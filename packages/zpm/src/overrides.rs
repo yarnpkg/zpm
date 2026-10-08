@@ -13,6 +13,7 @@
 use std::collections::BTreeMap;
 
 use zpm_primitives::{AnonymousSemverRange, AnonymousTagRange, Descriptor, Ident, Range, RegistrySemverRange, RegistryTagRange};
+use zpm_semver::pubgrub::ToRanges;
 use zpm_utils::ToFileString;
 
 /// Which packages the dependency must be declared by.
@@ -61,6 +62,10 @@ pub enum RequirementFilter {
     /// replace a package by a patched copy of one of its versions: the
     /// dependencies the copy can't stand for are left alone.
     SatisfiedBy(zpm_semver::Version),
+
+    /// Any semver range accepting at least one of the versions this range
+    /// accepts.
+    Intersects(zpm_semver::Range),
 }
 
 impl RequirementFilter {
@@ -80,6 +85,11 @@ impl RequirementFilter {
 
             RequirementFilter::SatisfiedBy(version) => match canonical_requirement(range) {
                 Range::AnonymousSemver(params) => params.range.check(version),
+                _ => false,
+            },
+
+            RequirementFilter::Intersects(expected) => match canonical_requirement(range) {
+                Range::AnonymousSemver(params) => !expected.to_ranges().intersection(&params.range.to_ranges()).is_empty(),
                 _ => false,
             },
         }
@@ -158,6 +168,11 @@ impl OverrideMatcher {
             RequirementFilter::SatisfiedBy(version) => {
                 fingerprint.push_str("@satisfied-by:");
                 fingerprint.push_str(&version.to_file_string());
+            },
+
+            RequirementFilter::Intersects(range) => {
+                fingerprint.push_str("@intersects:");
+                fingerprint.push_str(&range.to_file_string());
             },
         }
 
@@ -373,6 +388,7 @@ mod tests {
             OverrideMatcher::new(ident("child")),
             OverrideMatcher::new(ident("child")).with_requirement(RequirementFilter::Exact(range("^1.0.0"))),
             OverrideMatcher::new(ident("child")).with_requirement(RequirementFilter::SatisfiedBy(version("1.0.0"))),
+            OverrideMatcher::new(ident("child")).with_requirement(RequirementFilter::Intersects(zpm_semver::Range::from_file_string("1.0.0").unwrap())),
             OverrideMatcher::new(ident("child")).with_parent(ParentFilter::Ident(ident("@scope/parent"))),
             OverrideMatcher::new(ident("child")).with_parent(parent),
         ].map(|matcher| matcher.fingerprint());
@@ -381,6 +397,7 @@ mod tests {
             "child",
             "child@^1.0.0",
             "child@satisfied-by:1.0.0",
+            "child@intersects:1.0.0",
             "@scope/parent/child",
             "@scope/parent@^1.0.0/child",
         ]);

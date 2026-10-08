@@ -43,6 +43,14 @@ pub enum ResolutionSelector {
         parent_ident: Ident,
         ident: Ident,
     },
+
+    #[pattern(r"^(?<ident>.*)@intersects:(?<range>.*)$")]
+    #[to_file_string(|params| format!("{}@intersects:{}", params.ident.to_file_string(), params.range.to_file_string()))]
+    #[to_print_string(|params| format!("{}@intersects:{}", params.ident.to_print_string(), params.range.to_print_string()))]
+    Intersecting {
+        ident: Ident,
+        range: zpm_semver::Range,
+    },
 }
 
 impl ResolutionSelector {
@@ -70,6 +78,7 @@ impl ResolutionSelector {
             ResolutionSelector::Ident(params) => &params.ident,
             ResolutionSelector::DescriptorIdent(params) => &params.ident,
             ResolutionSelector::IdentIdent(params) => &params.ident,
+            ResolutionSelector::Intersecting(params) => &params.ident,
         }
     }
 
@@ -102,6 +111,11 @@ impl ResolutionSelector {
             ResolutionSelector::IdentIdent(params) => {
                 Some(OverrideMatcher::new(params.ident.clone())
                     .with_parent(ParentFilter::Ident(params.parent_ident.clone())))
+            },
+
+            ResolutionSelector::Intersecting(params) => {
+                Some(OverrideMatcher::new(params.ident.clone())
+                    .with_requirement(RequirementFilter::Intersects(params.range.clone())))
             },
         }
     }
@@ -227,6 +241,15 @@ fn invalid_selector(key: &str, reason: String) -> String {
 // The `key` parameter is the key as written in the manifest, only used to
 // build the error messages.
 fn parse_selector(key: &str, effective_key: &str) -> Result<ResolutionSelector, String> {
+    if let Some((ident, range)) = effective_key.split_once("@intersects:") {
+        let ident = Ident::from_file_string(ident)
+            .map_err(|_| invalid_selector(key, format!("'{ident}' isn't a valid package name")))?;
+        let range = zpm_semver::Range::from_file_string(range)
+            .map_err(|_| invalid_selector(key, format!("'{range}' isn't a valid semver range")))?;
+
+        return Ok(ResolutionSelector::Intersecting(IntersectingResolutionSelector {ident, range}));
+    }
+
     // Skip the `@scope/` slash when locating the parent/child split.
     let slash_search_start = if effective_key.starts_with('@') {
         effective_key.find('/').map_or(0, |idx| idx + 1)
@@ -541,6 +564,21 @@ mod tests {
         assert_eq!(ResolutionSelector::from_dependency(&dependency("has-flag@npm:latest")).unwrap().to_file_string(), "has-flag@latest");
         assert_eq!(ResolutionSelector::from_dependency(&dependency("alias@npm:has-flag@4.0.0")).unwrap().to_file_string(), "alias@npm:has-flag@4.0.0");
         assert!(ResolutionSelector::from_dependency(&dependency("has-flag@https://example.com/has-flag.tgz")).is_err());
+    }
+
+    #[test]
+    fn intersection_selectors_match_overlapping_ranges_without_changing_exact_selectors() {
+        let intersection = parse("child@intersects:1.0.0").unwrap().to_matcher().unwrap();
+        let exact = parse("child@1.0.0").unwrap().to_matcher().unwrap();
+        let parent = Ident::from_file_string("parent").unwrap();
+        let version = zpm_semver::Version::from_file_string("1.0.0").unwrap();
+        for (range, intersects, equals) in [("^1.0.0", true, false), ("1.0.0", true, true), ("^2.0.0", false, false), ("npm:other@^1.0.0", false, false)] {
+            let descriptor = dependency(&format!("child@{range}"));
+            assert_eq!(intersection.matches(&parent, &version, &descriptor), intersects);
+            assert_eq!(exact.matches(&parent, &version, &descriptor), equals);
+        }
+        let field: ResolutionsField = serde_json::from_str(r#"{"child@intersects:1.0.0":"2.0.0"}"#).unwrap();
+        assert_eq!(serde_json::to_string(&field).unwrap(), r#"{"child@intersects:1.0.0":"2.0.0"}"#);
     }
 
     #[test]
