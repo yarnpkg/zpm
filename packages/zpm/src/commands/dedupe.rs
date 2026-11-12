@@ -9,7 +9,7 @@ use crate::{
     dedupe::{into_enforced_resolutions, prepare_highest_dedupe},
     error::Error,
     install::InstallState,
-    project::{InstallMode, Project, RunInstallOptions},
+    project::{InstallCheck, InstallMode, InstallRequest, Project, RunInstallOptions},
     report::{StreamReport, StreamReportConfig, with_report_result},
 };
 
@@ -115,6 +115,56 @@ impl Dedupe {
             reject_lockfile_conflicts: self.check,
             ..Default::default()
         };
+
+        // Check freshness before creating cache directories: recreating a
+        // missing directory would hide the need to restore its archives.
+        let request = InstallRequest {
+            workspaces: None,
+            dev_dependencies: true,
+            complete: true,
+            deduplicated: false,
+        };
+        let can_reuse_install_state = (self.check || self.mode.is_none())
+            && !project.config.settings.enable_hardened_mode.value
+            && {
+                project.refresh_install_state()?;
+                project.check_install(&request)? == InstallCheck::Satisfied
+            };
+
+        if can_reuse_install_state {
+            let state = project.install_state.as_ref()
+                .expect("Satisfied check_install guarantees install_state");
+
+            if state.full_dedupe_complete {
+                return Ok(ExitCode::SUCCESS);
+            }
+
+            let enforced_resolutions
+                = prepare_highest_dedupe(state, &self.patterns);
+
+            if self.check {
+                if enforced_resolutions.is_empty() {
+                    return Ok(ExitCode::SUCCESS);
+                }
+
+                self.report_dedupe_needed(state, &enforced_resolutions);
+                return Ok(ExitCode::FAILURE);
+            }
+
+            if enforced_resolutions.is_empty() {
+                if self.patterns.is_empty() {
+                    if let Some(mut state) = project.install_state.take() {
+                        state.full_dedupe_complete = true;
+                        project.attach_install_state(state)?;
+                    }
+                }
+                return Ok(ExitCode::SUCCESS);
+            }
+
+            options.enforced_resolutions
+                = into_enforced_resolutions(enforced_resolutions);
+        }
+
         let report = StreamReport::new(StreamReportConfig {
             include_version: true,
             json: self.json,
@@ -127,23 +177,36 @@ impl Dedupe {
                 = project.package_cache()?;
             let mut install
                 = project.prepare_install(&options, &package_cache).await?;
-            let enforced_resolutions
-                = prepare_highest_dedupe(&install.install_state, &self.patterns);
+            let mut full_dedupe_complete
+                = false;
 
-            if self.check {
-                if enforced_resolutions.is_empty() {
-                    return Ok(None);
+            if !can_reuse_install_state {
+                let enforced_resolutions
+                    = prepare_highest_dedupe(&install.install_state, &self.patterns);
+
+                if self.check {
+                    if enforced_resolutions.is_empty() {
+                        return Ok(None);
+                    }
+
+                    return Ok(Some((install.install_state, enforced_resolutions)));
                 }
 
-                return Ok(Some((install.install_state, enforced_resolutions)));
+                if enforced_resolutions.is_empty() {
+                    full_dedupe_complete = self.patterns.is_empty();
+                } else {
+                    options.enforced_resolutions
+                        = into_enforced_resolutions(enforced_resolutions);
+
+                    install = project.prepare_install_from_lockfile(&options, &package_cache, install.lockfile).await?;
+                    full_dedupe_complete = self.patterns.is_empty()
+                        && prepare_highest_dedupe(&install.install_state, &[]).is_empty();
+                }
+            } else if self.patterns.is_empty() {
+                full_dedupe_complete = prepare_highest_dedupe(&install.install_state, &[]).is_empty();
             }
 
-            if !enforced_resolutions.is_empty() {
-                options.enforced_resolutions
-                    = into_enforced_resolutions(enforced_resolutions);
-
-                install = project.prepare_install_from_lockfile(&options, &package_cache, install.lockfile).await?;
-            }
+            install.install_state.full_dedupe_complete = full_dedupe_complete;
 
             install.link_and_build(&mut project, &package_cache).await?;
 

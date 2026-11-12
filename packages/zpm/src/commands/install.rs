@@ -185,6 +185,7 @@ impl Install {
             workspaces: None,
             dev_dependencies: true,
             complete: true,
+            deduplicated: project.config.settings.enable_auto_dedupe.value,
         };
 
         let is_up_to_date = can_skip_install && {

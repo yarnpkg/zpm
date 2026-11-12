@@ -247,12 +247,21 @@ pub struct InstallRequest {
     /// artifacts. Commands that only need the packages to be there (lazy
     /// installs) don't ask for it.
     pub complete: bool,
+
+    /// Whether the full dependency graph must have been verified to be
+    /// deduplicated. `yarn install` asks for this when `enableAutoDedupe`
+    /// is on; `yarn dedupe` inspects the graph itself instead.
+    pub deduplicated: bool,
 }
 
 impl InstallRequest {
     /// Whether what the install put on disk includes what's asked for.
     fn is_covered_by(&self, install_state: &InstallState) -> bool {
         if self.dev_dependencies && install_state.production {
+            return false;
+        }
+
+        if self.deduplicated && !install_state.full_dedupe_complete {
             return false;
         }
 
@@ -1697,8 +1706,9 @@ impl Project {
     /// Every decision to skip an install or to narrow it is taken here,
     /// from the request alone: `yarn install` asks for the whole project
     /// and a complete install, lazy installs for the workspaces of the
-    /// command they precede. Anything that makes an install worth less
-    /// than another one belongs here, where no caller can overlook it.
+    /// command they precede, and `yarn dedupe` for a complete graph it can
+    /// inspect itself. Anything that makes an install worth less than
+    /// another one belongs here, where no caller can overlook it.
     ///
     /// Lazy installs ask before every script, so what doesn't depend on
     /// `request.complete` must remain a handful of `stat` calls.
@@ -1741,9 +1751,9 @@ impl Project {
         Ok(InstallCheck::InstallAll)
     }
 
-    /// The part of `check_install` that only `yarn install` cares about:
-    /// whether a full install would find something left to do or to
-    /// repair. Anything uncertain counts as something to do.
+    /// The part of `check_install` that only `yarn install` and `yarn dedupe`
+    /// care about: whether a full install would find something left to do or
+    /// to repair. Anything uncertain counts as something to do.
     fn is_install_complete(&self, install_state: &InstallState) -> Result<bool, Error> {
         // Builds or constraints didn't go through (or didn't run at all);
         // only another install can tell whether they now do.
@@ -1753,15 +1763,6 @@ impl Project {
 
         // Full installs always leave a lockfile behind them.
         if install_state.lockfile_changed_at.is_none() {
-            return Ok(false);
-        }
-
-        // Explicit dedupe commands may have checked without changing anything,
-        // or only deduplicated selected patterns. Don't treat such a graph as
-        // current when a full install would still automatically deduplicate it.
-        if self.config.settings.enable_auto_dedupe.value
-            && !crate::dedupe::prepare_highest_dedupe(install_state, &[]).is_empty()
-        {
             return Ok(false);
         }
 
@@ -2106,6 +2107,7 @@ impl Project {
             // install left to do (builds that were skipped or that failed,
             // constraints) is for `yarn install` to bring up.
             complete: false,
+            deduplicated: false,
         };
 
         let install_roots = match self.check_install(&request)? {
@@ -2156,16 +2158,20 @@ impl Project {
                 = self.prepare_install(&options, &package_cache).await?;
 
             // Use the freshly resolved graph so versions introduced by this
-            // install can be reused. Focused installs preserve locked resolutions.
-            if self.config.settings.enable_auto_dedupe.value && !options.skip_auto_dedupe && options.roots.is_none() {
+            // install can be reused. Focused and production installs preserve
+            // locked resolutions.
+            if self.config.settings.enable_auto_dedupe.value && !options.skip_auto_dedupe && options.roots.is_none() && !options.prune_dev_dependencies {
                 let dedupe_resolutions
                     = crate::dedupe::prepare_highest_dedupe(&install.install_state, &[]);
 
-                if !dedupe_resolutions.is_empty() {
+                if dedupe_resolutions.is_empty() {
+                    install.install_state.full_dedupe_complete = true;
+                } else {
                     options.enforced_resolutions
                         = crate::dedupe::into_enforced_resolutions(dedupe_resolutions);
 
                     install = self.prepare_install_from_lockfile(&options, &package_cache, install.lockfile).await?;
+                    install.install_state.full_dedupe_complete = crate::dedupe::prepare_highest_dedupe(&install.install_state, &[]).is_empty();
                 }
             }
 
@@ -2934,6 +2940,7 @@ mod tests {
             workspaces: workspaces.map(idents),
             dev_dependencies,
             complete: false,
+            deduplicated: false,
         }
     }
 
@@ -2983,5 +2990,20 @@ mod tests {
         assert!(!request(Some(&["bar"]), false).is_covered_by(&state));
 
         assert!(request(Some(&["foo"]), false).is_covered_by(&state));
+    }
+
+    #[test]
+    fn deduplicated_request_requires_full_dedupe_complete() {
+        let mut state
+            = install_state(None, false);
+
+        let mut req
+            = request(None, true);
+        req.deduplicated = true;
+
+        assert!(!req.is_covered_by(&state));
+
+        state.full_dedupe_complete = true;
+        assert!(req.is_covered_by(&state));
     }
 }
