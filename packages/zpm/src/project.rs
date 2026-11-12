@@ -211,6 +211,8 @@ pub struct RunInstallOptions {
     /// Temporary installs have no constraints configuration to check.
     pub skip_constraints_check: bool,
     pub skip_auto_dedupe: bool,
+    /// Fail on conflicted lockfiles instead of attempting git autofix recovery.
+    pub reject_lockfile_conflicts: bool,
     pub json: bool,
     pub inline_builds: bool,
     pub force: bool,
@@ -2074,10 +2076,6 @@ impl Project {
     }
 
     pub async fn lazy_install(&mut self) -> Result<(), Error> {
-        self.lazy_install_with_auto_dedupe(true).await
-    }
-
-    pub(crate) async fn lazy_install_with_auto_dedupe(&mut self, auto_dedupe: bool) -> Result<(), Error> {
         self.refresh_install_state()?;
 
         // After a production install, the user explicitly asked to leave
@@ -2129,7 +2127,6 @@ impl Project {
             refresh_lockfile: false,
             silent_or_error: true,
             silent_progress,
-            skip_auto_dedupe: !auto_dedupe,
             mode: None,
             roots: install_roots,
             ..Default::default()
@@ -2177,10 +2174,10 @@ impl Project {
     }
 
     /// Validate the project and prepare a resolved dependency graph. Lockfile
-    /// conflict recovery follows regular install behavior, but packages are not
-    /// linked and no installed state is attached. The caller owns the report
-    /// and cache across preparations, and decides whether to finish with
-    /// `link_and_build`.
+    /// conflict recovery follows regular install behavior unless
+    /// `reject_lockfile_conflicts` is set, but packages are not linked and no
+    /// installed state is attached. The caller owns the report and cache across
+    /// preparations, and decides whether to finish with `link_and_build`.
     pub(crate) async fn prepare_install(&mut self, options: &RunInstallOptions, package_cache: &CompositeCache) -> Result<Install, Error> {
         // Reuse information such as content flags when available.
         if self.install_state.is_none() {
@@ -2216,32 +2213,34 @@ impl Project {
             }
         }).await;
 
-        if let Err(Error::LockfileParseError(_)) = lockfile {
-            let lockfile_path
-                = self.lockfile_path();
+        if !options.reject_lockfile_conflicts {
+            if let Err(Error::LockfileParseError(_)) = lockfile {
+                let lockfile_path
+                    = self.lockfile_path();
 
-            let lockfile_content = lockfile_path
-                .fs_read_text()?;
+                let lockfile_content = lockfile_path
+                    .fs_read_text()?;
 
-            if lockfile_content.contains("<<<<<<<") {
-                if self.config.settings.enable_immutable_installs.value {
-                    return Err(Error::ImmutableLockfileAutofix);
-                }
+                if lockfile_content.contains("<<<<<<<") {
+                    if self.config.settings.enable_immutable_installs.value {
+                        return Err(Error::ImmutableLockfileAutofix);
+                    }
 
-                let git_operation
-                    = detect_git_operation(&self.project_cwd)
+                    let git_operation
+                        = detect_git_operation(&self.project_cwd)
+                            .await?
+                            .unwrap_or(GitOperation::Merge);
+
+                    ScriptEnvironment::new()?
+                        .with_cwd(self.project_cwd.clone())
+                        .run_exec("git", vec!["checkout", git_operation.true_theirs(), &lockfile_path.to_native_string()])
                         .await?
-                        .unwrap_or(GitOperation::Merge);
+                        .ok()
+                        .map_err(|e| Error::LockfileAutofixGitError(e.to_string()))?;
 
-                ScriptEnvironment::new()?
-                    .with_cwd(self.project_cwd.clone())
-                    .run_exec("git", vec!["checkout", git_operation.true_theirs(), &lockfile_path.to_native_string()])
-                    .await?
-                    .ok()
-                    .map_err(|e| Error::LockfileAutofixGitError(e.to_string()))?;
-
-                lockfile
-                    = self.lockfile();
+                    lockfile
+                        = self.lockfile();
+                }
             }
         }
 
