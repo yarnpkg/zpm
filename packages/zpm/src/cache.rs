@@ -249,6 +249,16 @@ impl CompositeCache {
         panic!("Expected at least one cache to be set");
     }
 
+    pub fn clear_accessed(&self) {
+        if let Some(ref cache) = self.local_cache {
+            cache.clear_accessed();
+        }
+
+        if let Some(ref cache) = self.global_cache {
+            cache.clear_accessed();
+        }
+    }
+
     pub async fn clean(&self) -> Result<usize, Error> {
         if let Some(ref cache) = self.local_cache {
             return cache.clean().await;
@@ -464,6 +474,12 @@ impl DiskCache {
                 None => Ok(std::fs::read(key_path)?),
             }
         }).await?
+    }
+
+    pub fn clear_accessed(&self) {
+        if let Ok(mut accessed) = self.accessed_files.lock() {
+            accessed.clear();
+        }
     }
 
     pub async fn clean(&self) -> Result<usize, Error> {

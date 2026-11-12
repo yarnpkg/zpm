@@ -92,3 +92,9 @@ pub fn prepare_highest_dedupe(install_state: &InstallState, patterns: &[IdentGlo
 
     upgradable_candidates
 }
+
+pub fn into_enforced_resolutions(resolutions: BTreeMap<Descriptor, Locator>) -> BTreeMap<Descriptor, Option<Locator>> {
+    resolutions.into_iter()
+        .map(|(descriptor, locator)| (descriptor, Some(locator)))
+        .collect()
+}
