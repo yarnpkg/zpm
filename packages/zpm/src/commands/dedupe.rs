@@ -173,6 +173,8 @@ impl Dedupe {
         });
 
         let pending_check_report = with_report_result(report, async {
+            project.prepare_install_settings(self.check)?;
+
             let package_cache
                 = project.package_cache()?;
             let mut install

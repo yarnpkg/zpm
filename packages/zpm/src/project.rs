@@ -23,7 +23,7 @@ use crate::{
     http_npm,
     install::{Install, InstallContext, InstallManager, InstallResult, InstallState},
     lockfile::{Lockfile, LockfileMetadata, LockfileProject, from_legacy_berry_lockfile, from_lockfile_import},
-    lockfile_migration::{LockfileMigration, migrate_legacy_lockfile_settings},
+    lockfile_migration::{LockfileMigration, apply_legacy_lockfile_settings, migrate_legacy_lockfile_settings},
     manifest::{Manifest, helpers::read_manifest_with_size},
     manifest_finder::CachedManifestFinder,
     npm::NpmEntryExt,
@@ -2137,6 +2137,16 @@ impl Project {
         Ok(())
     }
 
+    /// Apply migration settings before constructing the cache or resolving.
+    /// Checks use the legacy defaults in memory without rewriting project files.
+    pub(crate) fn prepare_install_settings(&mut self, read_only: bool) -> Result<(), Error> {
+        if read_only {
+            apply_legacy_lockfile_settings(self)
+        } else {
+            migrate_legacy_lockfile_settings(self)
+        }
+    }
+
     pub async fn run_install(&mut self, mut options: RunInstallOptions) -> Result<InstallResult, Error> {
         let report = StreamReport::new(StreamReportConfig {
             include_version: true,
@@ -2147,10 +2157,7 @@ impl Project {
         });
 
         with_report_result(report, async {
-            // Must run before anything reads the settings it may change
-            // (linker, git approvals, age gate, build scripts), since the
-            // legacy lockfile gets replaced at the end of this install.
-            migrate_legacy_lockfile_settings(self)?;
+            self.prepare_install_settings(false)?;
 
             let package_cache
                 = self.package_cache()?;
