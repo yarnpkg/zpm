@@ -1013,20 +1013,32 @@ body:has(.pg-shell) {
   cursor: default;
 }
 
+/* Always hinted at, spelled out when pointed at. */
 .pg-card-jump-hint {
-  display: none;
+  display: inline-flex;
   flex: none;
   align-items: center;
   gap: 4px;
-  color: var(--accent);
   font-size: 12px;
   font-weight: 600;
+  opacity: 0.6;
+}
+
+.pg-card-jump-label {
+  display: none;
 }
 
 .pg-card-jump:hover:not(:disabled) .pg-card-jump-hint,
 .pg-card-jump:focus-visible .pg-card-jump-hint,
 .pg-card-jump-hint[data-active] {
-  display: inline-flex;
+  color: var(--accent);
+  opacity: 1;
+}
+
+.pg-card-jump:hover:not(:disabled) .pg-card-jump-label,
+.pg-card-jump:focus-visible .pg-card-jump-label,
+.pg-card-jump-hint[data-active] .pg-card-jump-label {
+  display: inline;
 }
 
 /* The step to work on. */

@@ -290,7 +290,7 @@ export function TutorialPane({canFastForward, checkResults, completedSteps, fast
                   <span className={`pg-card-number`} aria-hidden={`true`}>{index + 1}</span>
                   <span className={`pg-card-title`}>{step.title}</span>
                   <span className={`pg-card-jump-hint`} data-active={index === fastForwardTarget || undefined}>
-                    {index === fastForwardTarget ? `Jumping here…` : `Jump here`}
+                    <span className={`pg-card-jump-label`}>{index === fastForwardTarget ? `Jumping here…` : `Jump here`}</span>
                     <OctIcon icon={icons.chevronRight} size={12} />
                   </span>
                 </button>
