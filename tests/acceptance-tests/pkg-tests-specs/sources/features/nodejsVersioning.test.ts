@@ -14,6 +14,7 @@ describe(`Features`, () => {
           env: {
             YARN_CPU_OVERRIDE: `x64`,
             YARN_OS_OVERRIDE: `linux`,
+            YARN_LIBC_OVERRIDE: `glibc`,
           },
         });
 
@@ -33,6 +34,7 @@ describe(`Features`, () => {
           env: {
             YARN_CPU_OVERRIDE: `x64`,
             YARN_OS_OVERRIDE: `linux`,
+            YARN_LIBC_OVERRIDE: `glibc`,
           },
         });
 
@@ -55,6 +57,7 @@ describe(`Features`, () => {
           env: {
             YARN_CPU_OVERRIDE: `x64`,
             YARN_OS_OVERRIDE: `linux`,
+            YARN_LIBC_OVERRIDE: `glibc`,
           },
         });
 
@@ -74,6 +77,7 @@ describe(`Features`, () => {
           env: {
             YARN_CPU_OVERRIDE: `x64`,
             YARN_OS_OVERRIDE: `linux`,
+            YARN_LIBC_OVERRIDE: `glibc`,
           },
         });
 
@@ -90,7 +94,7 @@ describe(`Features`, () => {
       }),
     );
 
-    describe(`Unofficial musl builds`, () => {
+    describe(`musl systems`, () => {
       const muslSystem = {
         YARN_CPU_OVERRIDE: `x64`,
         YARN_OS_OVERRIDE: `linux`,
@@ -103,48 +107,33 @@ describe(`Features`, () => {
       };
 
       test(
-        `it should install the official build on musl systems by default`,
-        makeTemporaryEnv({
-          dependencies: {
-            [`@yarnpkg/node`]: `builtin:^22.0.0`,
-          },
-        }, async ({path, run, source}) => {
-          await run(`install`, {env: muslSystem});
-
-          const {stdout} = await run(`node`, `--version`, {env: muslSystem});
-          expect(stdout.trim()).toEqual(`node-v22.0.0-linux-x64`);
-        }),
-      );
-
-      test(
-        `it should install the musl build on musl systems when nodeBuild is set to unofficial-musl`,
+        `it should install the musl build on musl systems`,
         makeTemporaryEnv({
           dependencies: {
             [`@yarnpkg/node`]: `builtin:^21.0.0`,
           },
         }, async ({path, run, source}) => {
-          await xfs.writeJsonPromise(ppath.join(path, Filename.rc), {
-            nodeBuild: `unofficial-musl`,
-          });
-
           await run(`install`, {env: muslSystem});
 
           const {stdout} = await run(`node`, `--version`, {env: muslSystem});
           expect(stdout.trim()).toEqual(`node-v21.0.0-linux-x64-musl`);
+
+          const allCachedFiles = await xfs.readdirPromise(ppath.join(path, `.yarn/cache`));
+          const nodeFiles = allCachedFiles.sort().filter(file => file.startsWith(`@yarnpkg-node-`));
+
+          expect(nodeFiles).toEqual([
+            expect.stringMatching(/@yarnpkg-node-linux-x64-musl-builtin-21\.0\.0-/),
+          ]);
         }),
       );
 
       test(
-        `it should keep installing the official build on glibc systems when nodeBuild is set to unofficial-musl`,
+        `it should install the official build on glibc systems`,
         makeTemporaryEnv({
           dependencies: {
             [`@yarnpkg/node`]: `builtin:^21.0.0`,
           },
         }, async ({path, run, source}) => {
-          await xfs.writeJsonPromise(ppath.join(path, Filename.rc), {
-            nodeBuild: `unofficial-musl`,
-          });
-
           await run(`install`, {env: glibcSystem});
 
           const {stdout} = await run(`node`, `--version`, {env: glibcSystem});
@@ -153,35 +142,41 @@ describe(`Features`, () => {
       );
 
       test(
-        `it should only pick releases whose musl builds are all available when nodeBuild is set to unofficial-musl`,
+        `it should only pick releases that have been built for musl when resolving on a musl system`,
         makeTemporaryEnv({
           dependencies: {
             [`@yarnpkg/node`]: `builtin:>=20.0.0`,
           },
         }, async ({path, run, source}) => {
-          await xfs.writeJsonPromise(ppath.join(path, Filename.rc), {
-            nodeBuild: `unofficial-musl`,
-          });
-
           await run(`install`, {env: muslSystem});
 
-          // 22.0.0 exists, but hasn't been built for arm64 musl systems yet
+          // 22.0.0 exists, but hasn't been built for musl systems yet
           const {stdout} = await run(`node`, `--version`, {env: muslSystem});
           expect(stdout.trim()).toEqual(`node-v21.0.0-linux-x64-musl`);
         }),
       );
 
       test(
-        `it should produce the same lockfile on glibc and musl systems when nodeBuild is set to unofficial-musl`,
+        `it should pick the latest release when resolving on a glibc system`,
+        makeTemporaryEnv({
+          dependencies: {
+            [`@yarnpkg/node`]: `builtin:>=20.0.0`,
+          },
+        }, async ({path, run, source}) => {
+          await run(`install`, {env: glibcSystem});
+
+          const {stdout} = await run(`node`, `--version`, {env: glibcSystem});
+          expect(stdout.trim()).toEqual(`node-v22.0.0-linux-x64`);
+        }),
+      );
+
+      test(
+        `it should produce the same lockfile on glibc and musl systems`,
         makeTemporaryEnv({
           dependencies: {
             [`@yarnpkg/node`]: `builtin:^21.0.0`,
           },
         }, async ({path, run, source}) => {
-          await xfs.writeJsonPromise(ppath.join(path, Filename.rc), {
-            nodeBuild: `unofficial-musl`,
-          });
-
           await run(`install`, {env: muslSystem});
 
           const lockfilePath = ppath.join(path, Filename.lockfile);
@@ -197,6 +192,69 @@ describe(`Features`, () => {
           const lockfileGlibc = await xfs.readFilePromise(lockfilePath, `utf8`);
 
           expect(lockfileGlibc).toEqual(lockfileMusl);
+        }),
+      );
+
+      test(
+        `it should let a musl system install a release locked on a glibc one`,
+        makeTemporaryEnv({
+          dependencies: {
+            [`@yarnpkg/node`]: `builtin:^21.0.0`,
+          },
+        }, async ({path, run, source}) => {
+          await run(`install`, {env: glibcSystem});
+
+          const lockfilePath = ppath.join(path, Filename.lockfile);
+          const lockfile = await xfs.readFilePromise(lockfilePath, `utf8`);
+
+          await run(`install`, {env: muslSystem});
+
+          const {stdout} = await run(`node`, `--version`, {env: muslSystem});
+          expect(stdout.trim()).toEqual(`node-v21.0.0-linux-x64-musl`);
+
+          await expect(xfs.readFilePromise(lockfilePath, `utf8`)).resolves.toEqual(lockfile);
+        }),
+      );
+
+      test(
+        `it should explain why a release locked on a glibc system can't be installed when it hasn't been built for musl`,
+        makeTemporaryEnv({
+          dependencies: {
+            [`@yarnpkg/node`]: `builtin:^22.0.0`,
+          },
+        }, async ({path, run, source}) => {
+          await run(`install`, {env: glibcSystem});
+
+          await expect(run(`install`, {env: muslSystem})).rejects.toMatchObject({
+            stdout: expect.stringContaining(`Node.js 22.0.0 isn't available for linux-x64-musl`),
+          });
+        }),
+      );
+
+      test(
+        `it should fetch the builds of both libc when supportedArchitectures asks for them`,
+        makeTemporaryEnv({
+          dependencies: {
+            [`@yarnpkg/node`]: `builtin:^21.0.0`,
+          },
+        }, async ({path, run, source}) => {
+          await xfs.writeJsonPromise(ppath.join(path, Filename.rc), {
+            supportedArchitectures: {
+              os: [`linux`],
+              cpu: [`x64`],
+              libc: [`glibc`, `musl`],
+            },
+          });
+
+          await run(`install`, {env: glibcSystem});
+
+          const allCachedFiles = await xfs.readdirPromise(ppath.join(path, `.yarn/cache`));
+          const nodeFiles = allCachedFiles.sort().filter(file => file.startsWith(`@yarnpkg-node-`));
+
+          expect(nodeFiles).toEqual([
+            expect.stringMatching(/@yarnpkg-node-linux-x64-builtin-21\.0\.0-/),
+            expect.stringMatching(/@yarnpkg-node-linux-x64-musl-builtin-21\.0\.0-/),
+          ]);
         }),
       );
     });
@@ -229,6 +287,7 @@ describe(`Features`, () => {
               env: {
                 YARN_CPU_OVERRIDE: `x64`,
                 YARN_OS_OVERRIDE: `linux`,
+                YARN_LIBC_OVERRIDE: `glibc`,
               },
             });
 
@@ -252,6 +311,7 @@ describe(`Features`, () => {
             env: {
               YARN_CPU_OVERRIDE: `x64`,
               YARN_OS_OVERRIDE: `linux`,
+              YARN_LIBC_OVERRIDE: `glibc`,
             },
           });
 
@@ -271,6 +331,7 @@ describe(`Features`, () => {
             env: {
               YARN_CPU_OVERRIDE: `x64`,
               YARN_OS_OVERRIDE: `linux`,
+              YARN_LIBC_OVERRIDE: `glibc`,
             },
           });
 
@@ -292,6 +353,7 @@ describe(`Features`, () => {
             env: {
               YARN_CPU_OVERRIDE: `x64`,
               YARN_OS_OVERRIDE: `linux`,
+              YARN_LIBC_OVERRIDE: `glibc`,
             },
           });
 
@@ -322,6 +384,7 @@ describe(`Features`, () => {
             env: {
               YARN_CPU_OVERRIDE: `x64`,
               YARN_OS_OVERRIDE: `linux`,
+              YARN_LIBC_OVERRIDE: `glibc`,
             },
           });
 
@@ -353,6 +416,7 @@ describe(`Features`, () => {
             env: {
               YARN_CPU_OVERRIDE: `x64`,
               YARN_OS_OVERRIDE: `linux`,
+              YARN_LIBC_OVERRIDE: `glibc`,
             },
           });
 
@@ -389,6 +453,7 @@ describe(`Features`, () => {
             env: {
               YARN_CPU_OVERRIDE: `x64`,
               YARN_OS_OVERRIDE: `linux`,
+              YARN_LIBC_OVERRIDE: `glibc`,
             },
           });
 

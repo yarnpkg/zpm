@@ -256,6 +256,9 @@ pub enum Error {
     #[error("No candidates found for {}", .0.to_print_string())]
     NoCandidatesFound(Range),
 
+    #[error("Node.js {0} isn't available for {1}: the builds for musl-based systems are made separately from the releases they follow, and not for all of them")]
+    MissingNodeBuild(String, String),
+
     #[error("I/O error ({inner})\n\n{}", render_backtrace(backtrace))]
     IoError {
         inner: Arc<std::io::Error>,

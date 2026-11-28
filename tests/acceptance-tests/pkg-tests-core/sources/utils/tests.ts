@@ -419,6 +419,8 @@ export type Request = {
 } | {
   type: RequestType.NodeDistTarball;
   name: string;
+  version: string;
+  unofficial: boolean;
 } | {
   type: RequestType.OtelTraces;
   body?: unknown;
@@ -1662,9 +1664,9 @@ export const startPackageServer = ({type}: {type: keyof typeof packageServerUrls
         throw new Error(`Assertion failed: Invalid request type`);
 
       // The unofficial builds lag behind the releases: the latest one hasn't
-      // been built for every platform yet.
+      // been built for musl systems yet.
       const data = parsedRequest.unofficial ? [
-        {version: `22.0.0`, files: [`linux-x64-musl`]},
+        {version: `22.0.0`, files: [`linux-x64-glibc-217`]},
         {version: `21.0.0`, files: [`linux-arm64-musl`, `linux-x64-musl`]},
         {version: `20.0.0`, files: [`linux-arm64-musl`, `linux-x64-musl`]},
       ] : [
@@ -1680,6 +1682,12 @@ export const startPackageServer = ({type}: {type: keyof typeof packageServerUrls
     async [RequestType.NodeDistTarball](parsedRequest, request, response) {
       if (parsedRequest.type !== RequestType.NodeDistTarball)
         throw new Error(`Assertion failed: Invalid request type`);
+
+      if (parsedRequest.unofficial && parsedRequest.version === `22.0.0`) {
+        response.writeHead(404);
+        response.end();
+        return;
+      }
 
       response.writeHead(200, {[`Content-Type`]: `application/octet-stream`});
 
@@ -1811,10 +1819,12 @@ exit 0
         type: RequestType.NodeDistIndex,
         unofficial: match[1] === `unofficial`,
       };
-    } else if ((match = url.match(/^\/node\/(?:dist|unofficial)\/v([0-9]+\.[0-9]+\.[0-9]+)\/(node-v(\1)-[a-z0-9-]+)\.tar\.gz$/))) {
+    } else if ((match = url.match(/^\/node\/(dist|unofficial)\/v([0-9]+\.[0-9]+\.[0-9]+)\/(node-v(\2)-[a-z0-9-]+)\.tar\.gz$/))) {
       return {
         type: RequestType.NodeDistTarball,
-        name: match[2]!,
+        name: match[3]!,
+        version: match[2]!,
+        unofficial: match[1] === `unofficial`,
       };
     } else if (url === `/v1/traces`) {
       return {

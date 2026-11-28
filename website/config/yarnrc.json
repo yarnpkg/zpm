@@ -1532,24 +1532,10 @@
         }
       ]
     },
-    "nodeBuild": {
-      "_package": "@yarnpkg/core",
-      "title": "Node.js builds installed for `builtin:` Node.js dependencies.",
-      "description": "The official Node.js builds for Linux require glibc, and don't run on musl-based systems such as Alpine. Possible values are:\n\n- If `official`, Yarn only installs the official builds. Linux systems all get the glibc build.\n- If `unofficial-musl`, Yarn also locks the musl builds the Node.js project publishes as [unofficial builds](https://unofficial-builds.nodejs.org), and installs them on musl-based systems; the others keep getting the official builds. Only releases whose musl builds are available can then be selected.\n\nThe setting changes what's stored in the lockfile, so it should be the same for everyone working on a project.",
-      "type": "string",
-      "default": "official",
-      "_examples": [
-        {
-          "description": "Support musl-based systems, such as Alpine containers.",
-          "value": "unofficial-musl"
-        }
-      ],
-      "enum": ["official", "unofficial-musl"]
-    },
     "nodeDistUrl": {
       "_package": "@yarnpkg/core",
       "title": "URL used to download Node.js distributions.",
-      "description": "Yarn reads the list of releases (`index.json`) and downloads the Node.js binaries from this endpoint when resolving `builtin:` Node.js dependencies (for example `@yarnpkg/node: builtin:^22.0.0`).",
+      "description": "Yarn reads the list of releases (`index.json`) and downloads the Node.js binaries from this endpoint when resolving `builtin:` Node.js dependencies (for example `@yarnpkg/node: builtin:^22.0.0`). The builds for musl-based systems come from `nodeUnofficialDistUrl`.",
       "type": "string",
       "format": "uri",
       "default": "https://nodejs.org/dist",
@@ -1567,7 +1553,7 @@
     "nodeUnofficialDistUrl": {
       "_package": "@yarnpkg/core",
       "title": "URL used to download the unofficial Node.js builds.",
-      "description": "Yarn reads the list of releases (`index.json`) and downloads the musl builds of Node.js from this endpoint when `nodeBuild` is set to `unofficial-musl`. It's expected to follow the layout of the Node.js project's unofficial builds.",
+      "description": "The official Node.js builds for Linux require glibc, so on musl-based systems such as Alpine Yarn installs the musl builds the Node.js project publishes as [unofficial builds](https://unofficial-builds.nodejs.org). Those systems read the list of releases (`index.json`) and download their Node.js binaries from this endpoint, which is expected to follow the layout of the Node.js project's unofficial builds.",
       "type": "string",
       "format": "uri",
       "default": "https://unofficial-builds.nodejs.org/download/release",

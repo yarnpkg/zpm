@@ -40,7 +40,6 @@ fn sample_value(type_name: &str) -> &'static str {
         "crate::LazyInstallMode" => "all",
         "crate::NmHoistingLimits" => "workspaces",
         "crate::NmMode" => "hardlinks-local",
-        "crate::NodeBuild" => "unofficial-musl",
         "crate::NodeLinker" => "node-modules",
         "crate::NodePackageMapType" => "loose",
         "crate::NpmPublishAccess" => "restricted",

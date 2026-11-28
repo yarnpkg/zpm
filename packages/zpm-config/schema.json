@@ -291,11 +291,6 @@
         }
       }
     },
-    "nodeBuild": {
-      "type": "crate::NodeBuild",
-      "description": "Which Node.js builds to install for @yarnpkg/node: the official ones only (official), or also the unofficial musl builds on musl-based systems (unofficial-musl)",
-      "default": "official"
-    },
     "nodeDistUrl": {
       "type": "string",
       "description": "The URL to use for downloading Node.js distributions",
@@ -303,7 +298,7 @@
     },
     "nodeUnofficialDistUrl": {
       "type": "string",
-      "description": "The URL to use for downloading the unofficial Node.js builds",
+      "description": "The URL to use for downloading the unofficial Node.js builds, which is where the builds for musl-based systems come from",
       "default": "https://unofficial-builds.nodejs.org/download/release"
     },
     "nodeLinker": {

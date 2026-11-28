@@ -150,22 +150,6 @@ pub enum NodeLinker {
     NodeModules,
 }
 
-/// Which Node.js builds the `@yarnpkg/node` package is made of.
-#[zpm_enum(error = ConfigurationError, or_else = |s| Err(ConfigurationError::EnumError(s.to_string())))]
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum NodeBuild {
-    /// The builds released by the Node.js project. On Linux they require
-    /// glibc.
-    #[literal("official")]
-    Official,
-
-    /// The official builds, plus the musl builds the Node.js project
-    /// publishes as "unofficial builds", which are the ones installed on
-    /// musl-based systems.
-    #[literal("unofficial-musl")]
-    UnofficialMusl,
-}
-
 #[zpm_enum(error = ConfigurationError, or_else = |s| Err(ConfigurationError::EnumError(s.to_string())))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum NodePackageMapType {
