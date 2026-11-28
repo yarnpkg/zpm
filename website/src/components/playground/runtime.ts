@@ -30,15 +30,45 @@ const REGISTRY_UPSTREAM = `https://registry.npmjs.org`;
 const NODE_DIST_HOST = `nodejs.playground`;
 const NODE_ASSETS_URL = `/playground/node`;
 
-// The library that release needs and the image doesn't have.
-const LIBGCC_URL = `/playground/libgcc.apk`;
+// Alpine packages installed when the sandbox starts (git, and the library
+// that Node.js release needs), also republished with the site.
+const PACKAGES_URL = `/playground/packages`;
+
+/**
+ * The escape sequence through which the terminal learns which commands were
+ * run in it, and how they ended: `OSC <code> ; <exit status> ; <command> BEL`.
+ */
+export const COMMAND_REPORT_OSC = 5522;
 
 // `yarn` is the package manager itself rather than Yarn Switch, which would
 // try to download whatever version a project asks for. Switch is still
 // installed, as the sibling the package manager expects: it's what starts
 // the daemon tasks run on.
 const YARN_HOME = `/opt/yarn`;
-const YARN_LINK = `/usr/local/bin/yarn`;
+
+// The commands the tutorials are made of aren't run directly: they go through
+// wrappers reporting each one typed in the terminal to the page, which is how
+// the tutorials follow along. Commands whose output goes elsewhere (to a
+// pipe, a file) aren't reported.
+const WRAPPERS_PATH = `/usr/local/bin`;
+
+const WRAPPED_COMMANDS = {
+  git: `/usr/bin/git`,
+  yarn: `${YARN_HOME}/yarn-bin`,
+};
+
+function createCommandWrapper(name: string, target: string) {
+  return `#!/bin/sh
+${target} "$@"
+status=$?
+
+if [ -t 1 ]; then
+  printf '\\033]${COMMAND_REPORT_OSC};%s;${name} %s\\007' "$status" "$*"
+fi
+
+exit $status
+`;
+}
 
 // The image comes with launchers that install tools from the internet on
 // first use; they sit last on the PATH.
@@ -49,9 +79,10 @@ const SHIMS_PATH = `/usr/lib/kw/bin`;
 const BASH_SHIM = `#!/bin/sh\nexec /bin/sh "$@"\n`;
 
 // The sandbox has no Node.js of its own: a project gets one by depending on
-// `@yarnpkg/node`. Yarn exposes it to scripts and to `yarn node`, but a few
-// commands (such as `yarn constraints`) run the `node` found on the PATH,
-// which is why this one forwards to the project's.
+// `@yarnpkg/node`, which Yarn exposes to scripts and to `yarn node`. Releases
+// of Yarn that predate the fix ran `yarn constraints` on the `node` found on
+// the PATH instead, which is what this launcher is for: it forwards to the
+// project's. It can go once the playground runs a release that has the fix.
 const NODE_SHIM = `#!/bin/sh
 dir=$PWD
 
@@ -66,6 +97,65 @@ done
 
 echo "node: not installed in this sandbox; a project gets it by depending on @yarnpkg/node" >&2
 exit 127
+`;
+
+const GIT_CONFIG = `[user]
+\tname = Yarn Playground
+\temail = playground@example.com
+[init]
+\tdefaultBranch = main
+[core]
+\tpager = cat
+`;
+
+// Every project starts as a repository set up by `yarn init`, with all of its
+// files in the first commit.
+//
+// Since `yarn init` also installs the project, which is what many tutorials
+// are about to teach, it's run on a bare copy of the manifest (received on
+// the standard input) in a scratch folder; what it generated is then brought
+// over to the project.
+//
+// The caches are dropped first: the page just rewrote the project folder from
+// its side, which the guest can take up to a second to notice.
+const PREPARE_PROJECT_AS_ROOT = [
+  `pkill -f 'yarn-bin debug daemo[n]'`,
+  `echo 3 > /proc/sys/vm/drop_caches`,
+].join(`; `);
+
+const INIT_PATH = `/tmp/playground-init`;
+const INIT_FILES = [`.gitignore`, `.gitattributes`, `.editorconfig`, `README.md`, `yarn.lock`];
+
+const PREPARE_PROJECT = `
+set -e
+
+rm -rf ${INIT_PATH}
+mkdir -p ${INIT_PATH}
+cd ${INIT_PATH}
+
+cat > package.json
+${WRAPPED_COMMANDS.yarn} init
+
+cd ${PROJECT_PATH}
+cp -R ${INIT_PATH}/.git .
+
+for file in ${INIT_FILES.join(` `)}; do
+  [ -e "$file" ] || cp "${INIT_PATH}/$file" .
+done
+
+# The one change yarn init makes to an existing manifest.
+if ! grep -q '"packageManager"' package.json; then
+  field=$(grep '"packageManager"' ${INIT_PATH}/package.json)
+  awk -v field="$field" '{ print } NR == 1 { print field }' package.json > ${INIT_PATH}/manifest
+  cat ${INIT_PATH}/manifest > package.json
+fi
+
+${WRAPPED_COMMANDS.git} add -A
+${WRAPPED_COMMANDS.git} commit --quiet --amend --no-edit
+
+# Yarn Switch would otherwise try to download the release the manifest now
+# asks for when starting the daemon tasks run on, although it's right there.
+${YARN_HOME}/yarn switch link ${WRAPPED_COMMANDS.yarn}
 `;
 
 const SHELL_ENV = {
@@ -107,6 +197,9 @@ export type PlaygroundRuntime = {
   dispose(): void;
   /** The project folder, shared live between the page and the guest. */
   fs: ProjectFs;
+  /** The paths (relative to the project) that git ignores; folders are listed without their content. */
+  listIgnoredPaths(): Promise<Array<string>>;
+  /** Replaces the content of the project folder, and makes it a repository. */
   loadProject(files: Array<PlaygroundFile>): void;
   /** Resolves once the guest is booted and Yarn is installed in it. */
   ready: Promise<void>;
@@ -119,15 +212,11 @@ export type PlaygroundRuntime = {
  * Setting PUBLIC_PLAYGROUND_WISP_URL to the url of a Wisp proxy
  * (https://github.com/MercuryWorkshop/wisp-protocol) gives the guest access
  * to the whole internet rather than to the npm registry only; it's what it
- * takes for `apk add` (and so for installing Node.js) to work.
+ * takes for the likes of `apk add` or `git clone` to work.
  */
 function getWispUrl() {
   const env = import.meta.env as Record<string, string | undefined>;
   return env.PUBLIC_PLAYGROUND_WISP_URL || null;
-}
-
-function dirname(path: string) {
-  return path.slice(0, path.lastIndexOf(`/`));
 }
 
 function formatError(error: unknown) {
@@ -264,6 +353,27 @@ async function registryRoute(request: Request) {
   });
 }
 
+/** Optional: without them the sandbox works, short of git and Node.js. */
+async function fetchPackages() {
+  try {
+    const response = await fetch(`${PACKAGES_URL}/index.json`);
+    if (!response.ok)
+      return [];
+
+    const {files} = await response.json() as {files: Array<string>};
+
+    return await Promise.all(files.map(async file => {
+      const response = await fetch(`${PACKAGES_URL}/${file}`);
+      if (!response.ok)
+        throw new Error(`HTTP ${response.status}`);
+
+      return {data: new Uint8Array(await response.arrayBuffer()), file};
+    }));
+  } catch {
+    return [];
+  }
+}
+
 let nodeManifestPromise: Promise<NodeManifest> | undefined;
 
 function getNodeManifest() {
@@ -367,6 +477,34 @@ export function createPlaygroundRuntime({onOpenFile, onStage, version}: Playgrou
     onOpenFile(projectPath.slice(1));
   }
 
+  // Chained so that a project is never prepared while the previous run is
+  // still going; shells wait for the last one.
+  let projectReady = Promise.resolve();
+
+  function prepareProject() {
+    const kernel = vm;
+    if (!kernel)
+      return;
+
+    projectReady = projectReady.then(async () => {
+      // Read at the last moment: when projects are loaded in a row, only
+      // the last one is still there.
+      let name = `playground`;
+      try {
+        name = JSON.parse(fs.readText(`/package.json`)).name ?? name;
+      } catch {}
+
+      const manifest = `${JSON.stringify({name, private: true}, null, 2)}\n`;
+
+      try {
+        await kernel.exec(`sh`, [`-c`, PREPARE_PROJECT_AS_ROOT], {user: `root`});
+        await kernel.exec(`sh`, [`-c`, PREPARE_PROJECT], {env: SHELL_ENV, input: manifest});
+      } catch {
+        // The project is usable as it is; it just won't be a repository.
+      }
+    });
+  }
+
   const announcedPaths = new Set<string>();
   let announceTimer: ReturnType<typeof setTimeout> | null = null;
 
@@ -400,10 +538,7 @@ export function createPlaygroundRuntime({onOpenFile, onStage, version}: Playgrou
     // Avoids an unhandled rejection if the boot fails first.
     yarnBinariesPromise.catch(() => {});
 
-    // Optional: without it the sandbox works, short of running Node.js.
-    const libgccPromise = fetch(LIBGCC_URL).then(async response => {
-      return response.ok ? new Uint8Array(await response.arrayBuffer()) : null;
-    }, () => null);
+    const packagesPromise = fetchPackages();
 
     const distro = await fetchDistro();
     const wispUrl = getWispUrl();
@@ -436,44 +571,64 @@ export function createPlaygroundRuntime({onOpenFile, onStage, version}: Playgrou
 
     vm = kernel;
 
-    const yarnBinaries = await yarnBinariesPromise;
-    if (disposed)
-      return;
-
-    // The tools are only mounted for as long as it takes to copy them onto
-    // the guest's own disk, so the binaries aren't kept twice in memory.
+    // Everything but Yarn is small enough to be there by the time the kernel
+    // is up, and gets installed while its download completes. The files are
+    // only mounted for as long as it takes to copy them onto the guest's own
+    // disk, so that nothing is kept twice in memory.
     const tools = new MemoryFs();
-    tools.writeFile(`/yarn-bin`, yarnBinaries.packageManager, {mode: 0o755});
-    tools.writeFile(`/yarn`, yarnBinaries.switch, {mode: 0o755});
     tools.writeFile(`/bash`, BASH_SHIM, {mode: 0o755});
     tools.writeFile(`/node`, NODE_SHIM, {mode: 0o755});
+    tools.writeFile(`/gitconfig`, GIT_CONFIG);
 
-    const libgcc = await libgccPromise;
-    if (libgcc)
-      tools.writeFile(`/libgcc.apk`, libgcc);
+    for (const [name, target] of Object.entries(WRAPPED_COMMANDS))
+      tools.writeFile(`/wrappers/${name}`, createCommandWrapper(name, target), {mode: 0o755});
+
+    const packages = await packagesPromise;
+    for (const {data, file} of packages)
+      tools.writeFile(`/packages/${file}`, data);
 
     const toolsMount = await kernel.mount(TOOLS_PATH, tools, {readOnly: true});
-
-    onStage({kind: `setup`});
 
     // Without a usable image the kernel falls back to a bare rescue shell;
     // better to fail than to pretend that's the sandbox.
     const setup = await kernel.exec(`sh`, [`-c`, [
       `grep -q '^user:' /etc/passwd`,
-      `mkdir -p ${YARN_HOME} ${dirname(YARN_LINK)} ${SHIMS_PATH}`,
-      `cp -p ${TOOLS_PATH}/yarn ${TOOLS_PATH}/yarn-bin ${YARN_HOME}/`,
-      `ln -sf ${YARN_HOME}/yarn-bin ${YARN_LINK}`,
+      `mkdir -p ${YARN_HOME} ${WRAPPERS_PATH} ${SHIMS_PATH}`,
+      `cp -p ${TOOLS_PATH}/wrappers/* ${WRAPPERS_PATH}/`,
       `rm -f ${SHIMS_PATH}/node ${SHIMS_PATH}/npm ${SHIMS_PATH}/npx`,
       `cp -p ${TOOLS_PATH}/bash ${TOOLS_PATH}/node ${SHIMS_PATH}/`,
-      // What the Node.js releases served by nodeRoute link against. Node.js
-      // is optional, so is this.
-      `{ test ! -e ${TOOLS_PATH}/libgcc.apk || apk add --quiet --no-network ${TOOLS_PATH}/libgcc.apk || true; }`,
+      `cp ${TOOLS_PATH}/gitconfig /etc/gitconfig`,
+      // Not fatal: see fetchPackages.
+      ...packages.length > 0
+        ? [`{ apk add --quiet --no-network ${TOOLS_PATH}/packages/*.apk || true; }`]
+        : [],
     ].join(` && `)], {user: `root`});
 
     if (setup.exitCode !== 0)
       throw new Error(`Failed to set up the sandbox${setup.stderr.trim() ? `: ${setup.stderr.trim()}` : ``}`);
 
     await toolsMount.unmount().catch(() => {});
+
+    const yarnBinaries = await yarnBinariesPromise;
+    if (disposed)
+      return;
+
+    onStage({kind: `setup`});
+
+    const yarnFiles = new MemoryFs();
+    yarnFiles.writeFile(`/yarn-bin`, yarnBinaries.packageManager, {mode: 0o755});
+    yarnFiles.writeFile(`/yarn`, yarnBinaries.switch, {mode: 0o755});
+
+    const yarnMount = await kernel.mount(TOOLS_PATH, yarnFiles, {readOnly: true});
+
+    const install = await kernel.exec(`cp`, [`-p`, `${TOOLS_PATH}/yarn`, `${TOOLS_PATH}/yarn-bin`, `${YARN_HOME}/`], {user: `root`});
+    if (install.exitCode !== 0)
+      throw new Error(`Failed to install Yarn in the sandbox: ${install.stderr.trim()}`);
+
+    await yarnMount.unmount().catch(() => {});
+
+    prepareProject();
+    await projectReady;
 
     if (!disposed) {
       onStage({kind: `ready`});
@@ -510,15 +665,31 @@ export function createPlaygroundRuntime({onOpenFile, onStage, version}: Playgrou
       for (const file of files)
         fs.writeFile(`/${file.path}`, file.content);
 
-      // The daemon running tasks is tied to the project folder, and would
-      // keep serving what it knows of the previous project.
-      if (vm && !disposed) {
-        vm.exec(`pkill`, [`-f`, `yarn-bin debug daemon`]).catch(() => {});
+      // Before the guest is up there's nothing to do: the project the page
+      // settled on is prepared as part of the boot.
+      if (!disposed) {
+        prepareProject();
+      }
+    },
+
+    async listIgnoredPaths() {
+      if (!vm || disposed)
+        return [];
+
+      try {
+        const result = await vm.exec(WRAPPED_COMMANDS.git, [`ls-files`, `--others`, `--ignored`, `--exclude-standard`, `--directory`, `-z`], {cwd: PROJECT_PATH});
+        if (result.exitCode !== 0)
+          return [];
+
+        return result.stdout.split(`\0`).filter(Boolean).map(path => path.replace(/\/$/, ``));
+      } catch {
+        return [];
       }
     },
 
     async spawnShell({cols, rows}) {
       await ready;
+      await projectReady;
 
       return await vm!.spawn(`/bin/sh`, [`-l`], {
         cols,

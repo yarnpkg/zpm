@@ -34,7 +34,11 @@ The project has a `tmp` folder that shouldn't be there. Add a third script to [p
 "clean": "rm -rf tmp"
 ```
 
-Don't forget the comma after the previous entry! Then run it:
+Don't forget the comma after the previous entry!
+
+<!-- check: clean-script -->
+
+Then run it, and watch the folder go:
 
 ```sh
 yarn clean

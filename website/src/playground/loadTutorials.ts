@@ -1,24 +1,30 @@
-import {readdir, readFile, stat}                                                              from 'node:fs/promises';
-import path                                                                                   from 'node:path';
-import {fileURLToPath}                                                                        from 'node:url';
-import rehypeStringify                                                                        from 'rehype-stringify';
-import remarkGfm                                                                              from 'remark-gfm';
-import remarkParse                                                                            from 'remark-parse';
-import remarkRehype                                                                           from 'remark-rehype';
-import {createCssVariablesTheme, createHighlighter}                                           from 'shiki';
-import {unified}                                                                              from 'unified';
-import {visit}                                                                                from 'unist-util-visit';
+import {readdir, readFile, stat}                                                                              from 'node:fs/promises';
+import path                                                                                                   from 'node:path';
+import {fileURLToPath}                                                                                        from 'node:url';
+import rehypeStringify                                                                                        from 'rehype-stringify';
+import remarkGfm                                                                                              from 'remark-gfm';
+import remarkParse                                                                                            from 'remark-parse';
+import remarkRehype                                                                                           from 'remark-rehype';
+import {createCssVariablesTheme, createHighlighter}                                                           from 'shiki';
+import {unified}                                                                                              from 'unified';
+import {visit}                                                                                                from 'unist-util-visit';
 
-import type {PlaygroundCheck, PlaygroundFile, PlaygroundTutorial, PlaygroundTutorialManifest} from './types';
+import type {PlaygroundCheck, PlaygroundFile, PlaygroundStep, PlaygroundTutorial, PlaygroundTutorialManifest} from './types';
 
 // Each tutorial is a folder named `<order>-<id>` holding:
 //
-//   _tutorial.json   its title, description, goals and initially opened files
+//   _tutorial.json   its title, description, checks and initially opened files
 //   _tutorial.md     the text shown next to the editor
 //   anything else    the project the tutorial starts from
 //
-// In the markdown, `sh` code blocks get a button that types them into the
-// terminal, and `[label](file:some/path)` links open that file in the editor.
+// In the markdown:
+//
+//   - `sh` code blocks get a button that types them into the terminal. Each
+//     one ends a step: what follows only shows up once the command has been
+//     run (successfully, unless the block is tagged `sh fails`).
+//   - `<!-- check: some-id -->` shows a check from the manifest, and makes
+//     the step wait for it. That's how a step waits for a file to be edited.
+//   - `[label](file:some/path)` links open that file in the editor.
 const manifestName = `_tutorial.json`;
 const contentName = `_tutorial.md`;
 
@@ -40,6 +46,7 @@ type LoadPlaygroundTutorialsOptions = {
 
 type HastNode = {
   children?: Array<HastNode>;
+  data?: {meta?: string | null};
   properties?: Record<string, unknown>;
   tagName?: string;
   type: string;
@@ -87,8 +94,11 @@ function isPathAndText(value: unknown): value is {path: string, text: string} {
 function assertCheck(folder: string, value: unknown): asserts value is PlaygroundCheck {
   const check = (typeof value === `object` && value !== null ? value : {}) as Record<string, unknown>;
 
+  if (typeof check.id !== `string` || !/^[\w-]+$/.test(check.id))
+    throw new Error(`${folder}/${manifestName}: every check must define an "id"`);
+
   if (typeof check.label !== `string` || check.label.length === 0)
-    throw new Error(`${folder}/${manifestName}: every check must define a non-empty "label"`);
+    throw new Error(`${folder}/${manifestName}: check "${check.id}" must define a non-empty "label"`);
 
   const conditions = [
     isRelativePath(check.exists),
@@ -98,7 +108,7 @@ function assertCheck(folder: string, value: unknown): asserts value is Playgroun
   ];
 
   if (conditions.filter(Boolean).length !== 1) {
-    throw new Error(`${folder}/${manifestName}: check "${check.label}" must define exactly one of "exists", "missing", "contains", or "lacks"`);
+    throw new Error(`${folder}/${manifestName}: check "${check.id}" must define exactly one of "exists", "missing", "contains", or "lacks"`);
   }
 }
 
@@ -199,7 +209,9 @@ function rehypePlayground(highlighter: Awaited<ReturnType<typeof createHighlight
       const source = textOf(code).replace(/\n$/, ``);
 
       if (language && shellLanguages.has(language)) {
-        parent.children![index] = element(`div`, {className: [`pg-command`]}, [
+        const mayFail = (code.data?.meta ?? ``).split(/\s+/).includes(`fails`);
+
+        parent.children![index] = element(`div`, {className: [`pg-command`], dataMayFail: mayFail ? `` : undefined}, [
           element(`pre`, {}, [element(`code`, {}, [{type: `text`, value: source}])]),
           element(`button`, {type: `button`, className: [`pg-command-run`], dataRun: source, title: `Run in the terminal`}, [{type: `text`, value: `Run`}]),
         ]);
@@ -218,18 +230,85 @@ function rehypePlayground(highlighter: Awaited<ReturnType<typeof createHighlight
   };
 }
 
-async function renderContent(markdown: string) {
+/** Turns the `<!-- check: id -->` markers into the element showing that check. */
+function remarkChecks(folder: string, checks: Array<PlaygroundCheck>) {
+  return (tree: any) => {
+    visit(tree, `html`, (node: any) => {
+      const id = node.value.match(/^<!--\s*check:\s*([\w-]+)\s*-->$/)?.[1];
+      if (!id)
+        return;
+
+      const check = checks.find(check => check.id === id);
+      if (!check)
+        throw new Error(`${folder}/${contentName} refers to the check "${id}", which ${manifestName} doesn't define`);
+
+      // The page toggles `data-passed` on those as the project changes.
+      node.type = `playgroundCheck`;
+      node.data = {
+        hName: `div`,
+        hProperties: {className: [`pg-check`], dataCheck: id},
+        hChildren: [
+          element(`span`, {className: [`pg-check-marker`], ariaHidden: `true`}, []),
+          element(`span`, {}, [{type: `text`, value: check.label}]),
+        ],
+      };
+    });
+  };
+}
+
+async function renderSteps(folder: string, markdown: string, checks: Array<PlaygroundCheck>): Promise<Array<PlaygroundStep>> {
   const highlighter = await getHighlighter();
 
-  const file = await unified()
+  const processor = unified()
     .use(remarkParse)
     .use(remarkGfm)
+    .use(() => remarkChecks(folder, checks))
     .use(remarkRehype)
     .use(() => rehypePlayground(highlighter) as any)
-    .use(rehypeStringify)
-    .process(markdown);
+    .use(rehypeStringify);
 
-  return String(file);
+  const tree = await processor.run(processor.parse(markdown)) as unknown as HastNode;
+
+  const steps: Array<PlaygroundStep> = [];
+  let nodes: Array<HastNode> = [];
+
+  const closeStep = (command: PlaygroundStep[`command`]) => {
+    steps.push({
+      checks: nodes.flatMap(node => typeof node.properties?.dataCheck === `string` ? [node.properties.dataCheck] : []),
+      command,
+      html: processor.stringify({type: `root`, children: nodes} as any),
+    });
+
+    nodes = [];
+  };
+
+  for (const node of tree.children ?? []) {
+    nodes.push(node);
+
+    const classNames = (node.properties?.className ?? []) as Array<string>;
+    if (!classNames.includes(`pg-command`))
+      continue;
+
+    const line = textOf(node.children![0]);
+    if (line.includes(`\n`))
+      throw new Error(`${folder}/${contentName}: commands must fit on a single line ("${line}")`);
+
+    closeStep({line, mayFail: node.properties?.dataMayFail !== undefined});
+  }
+
+  // What follows the last command, if anything, is the conclusion.
+  if (nodes.some(node => node.type === `element`))
+    closeStep(null);
+
+  const usedChecks = new Set(steps.flatMap(step => step.checks));
+
+  for (const check of checks) {
+    if (!usedChecks.has(check.id)) {
+      throw new Error(`${folder}/${manifestName} defines the check "${check.id}", which ${contentName} never refers to`);
+    }
+  }
+
+  return steps;
 }
 
 async function loadTutorial(tutorialsPath: string, folder: string, options: LoadPlaygroundTutorialsOptions): Promise<PlaygroundTutorial> {
@@ -251,9 +330,9 @@ async function loadTutorial(tutorialsPath: string, folder: string, options: Load
     checks: manifest.checks ?? [],
     description: manifest.description,
     files,
-    html: await renderContent(content),
     id: folder.replace(/^\d+-/, ``),
     open: manifest.open ?? [],
+    steps: await renderSteps(folder, content, manifest.checks ?? []),
     title: manifest.title,
   };
 }

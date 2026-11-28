@@ -22,11 +22,17 @@ catalog:
   ms: ^2.1.3
 ```
 
+<!-- check: catalog-entry -->
+
 Then, in both [packages/app/package.json](file:packages/app/package.json) and [packages/utils/package.json](file:packages/utils/package.json), replace the range of `ms`:
 
 ```json
 "ms": "catalog:"
 ```
+
+<!-- check: app-catalog -->
+
+<!-- check: utils-catalog -->
 
 Install again, and check the result:
 

@@ -20,9 +20,11 @@ Let's trigger it. Add a dependency to [package.json](file:package.json) by hand,
 "ms": "^2.1.3"
 ```
 
+<!-- check: ms-added -->
+
 Then install the way a CI would:
 
-```sh
+```sh fails
 yarn install --immutable
 ```
 

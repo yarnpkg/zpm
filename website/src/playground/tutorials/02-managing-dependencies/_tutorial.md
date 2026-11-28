@@ -30,4 +30,10 @@ Finally, this project doesn't need `left-pad` anymore:
 yarn remove left-pad
 ```
 
+Four commands later, here's everything that changed in the manifest:
+
+```sh
+git diff package.json
+```
+
 > Editing `package.json` yourself works too: run `yarn install` afterwards and Yarn will bring the lockfile and the install up to date.

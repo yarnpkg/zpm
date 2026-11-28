@@ -1,6 +1,6 @@
 None of the tutorials ran any JavaScript so far, and for a good reason: this sandbox doesn't have Node.js. See for yourself by starting the project:
 
-```sh
+```sh fails
 yarn start
 ```
 

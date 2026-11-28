@@ -24,6 +24,6 @@ That command created [.yarnrc.yml](file:.yarnrc.yml), the file holding the setti
 yarn install
 ```
 
-The Plug'n'Play map is gone, and a `node_modules` folder took its place: unfold it in the explorer to look at the packages.
+The Plug'n'Play map is gone, and a `node_modules` folder took its place: unfold it in the file tree to look at the packages. It shows dimmed because git ignores it — unlike the Plug'n'Play map, it's rebuilt on each machine rather than committed.
 
 > A third linker, `pnpm`, builds `node_modules` out of links to a shared store. The [linkers documentation](/concepts/node-linkers) compares them in detail.

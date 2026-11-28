@@ -430,6 +430,11 @@ body:has(.pg-shell) {
   color: var(--fg);
 }
 
+/* What git ignores is still there, just not as prominent. */
+.pg-tree-item[data-ignored] {
+  opacity: 0.45;
+}
+
 .pg-tree-chevron {
   display: inline-flex;
   flex: none;
@@ -730,14 +735,20 @@ body:has(.pg-shell) {
 }
 
 .pg-tutorial-scroll {
+  position: relative;
   flex: 1;
   min-height: 0;
   overflow-y: auto;
+  container-type: size;
   scrollbar-width: thin;
 }
 
+.pg-tutorial-spacer {
+  height: calc(100cqh - 160px);
+}
+
 .pg-tutorial-article {
-  padding: 18px 20px 24px;
+  padding: 18px 20px 0;
 }
 
 .pg-tutorial-title {
@@ -899,60 +910,111 @@ body:has(.pg-shell) {
   background: var(--accent-line);
 }
 
-.pg-goals {
-  margin-top: 22px;
-  padding: 12px 14px;
-  border: 1px solid var(--line);
-  border-radius: 10px;
-  background: rgba(168, 176, 212, 0.04);
+/*
+  The text shows up one step at a time. Completed steps stay around, dimmed
+  so that the one to work on stands out.
+*/
+.pg-step {
+  transition: opacity 0.3s;
 }
 
-.pg-goals-title {
-  margin: 0 0 8px;
-  color: var(--fg-mute);
-  font-size: 11px;
-  font-weight: 700;
-  letter-spacing: 0.06em;
-  text-transform: uppercase;
+.pg-step[data-state='done'] {
+  opacity: 0.5;
 }
 
-.pg-goals-list {
-  display: flex;
-  flex-direction: column;
-  gap: 7px;
-  margin: 0;
-  padding: 0;
-  list-style: none;
+.pg-step[data-state='done']:hover,
+.pg-step[data-state='done']:focus-within {
+  opacity: 0.85;
 }
 
-.pg-goal {
+.pg-step[data-state='current']:not(:first-child) {
+  animation: pg-step-reveal 0.35s ease-out;
+}
+
+@keyframes pg-step-reveal {
+  from {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .pg-step {
+    transition: none;
+  }
+
+  .pg-step[data-state='current']:not(:first-child) {
+    animation: none;
+  }
+}
+
+/* A change the step waits for, ticked once the project reflects it. */
+.pg-check {
   display: flex;
   align-items: flex-start;
   gap: 9px;
+  padding: 8px 12px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: rgba(168, 176, 212, 0.04);
   color: var(--fg-dim);
   font-size: 13px;
 }
 
-.pg-goal[data-passed] {
+.pg-check[data-passed] {
   color: var(--fg);
 }
 
-.pg-goal-marker {
-  display: inline-flex;
+.pg-check-marker {
+  position: relative;
   flex: none;
-  align-items: center;
-  justify-content: center;
   width: 16px;
   height: 16px;
-  margin-top: 1px;
+  margin-top: 2px;
   border: 1px solid var(--line-strong);
   border-radius: 50%;
 }
 
-.pg-goal[data-passed] .pg-goal-marker {
+.pg-check[data-passed] .pg-check-marker {
   border-color: var(--pg-success);
   background: var(--pg-success);
-  color: var(--pg-chrome);
+}
+
+.pg-check[data-passed] .pg-check-marker::after {
+  content: '';
+  position: absolute;
+  top: 2px;
+  left: 5px;
+  width: 4px;
+  height: 8px;
+  border: solid var(--pg-chrome);
+  border-width: 0 2px 2px 0;
+  transform: rotate(45deg);
+}
+
+.pg-step-hint {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 10px;
+  margin: 14px 0 0;
+  color: var(--fg-mute);
+  font-size: 12.5px;
+}
+
+.pg-step-skip {
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--fg-mute) !important;
+  cursor: pointer;
+  font-size: 12.5px !important;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+.pg-step-skip:hover {
+  color: var(--fg-dim) !important;
 }
 
 .pg-tutorial-done {

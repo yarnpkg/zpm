@@ -1,9 +1,8 @@
 {
   "title": "Pinning Node.js",
   "description": "Let Yarn install the Node.js version a project needs.",
-  "open": ["package.json", "index.js"],
-  "checks": [
-    {"label": "Add Node.js to the project", "contains": {"path": "package.json", "text": "@yarnpkg/node"}},
-    {"label": "Run the start script", "exists": "greeting.txt"}
+  "open": [
+    "package.json",
+    "index.js"
   ]
 }

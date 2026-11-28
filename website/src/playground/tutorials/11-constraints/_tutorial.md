@@ -10,7 +10,7 @@ yarn install
 
 The project starts with a single rule: every workspace must be released under the MIT license. Notice that it doesn't *check* anything — it states what the field should be, and Yarn compares that with what the manifests say:
 
-```sh
+```sh fails
 yarn constraints
 ```
 
@@ -33,6 +33,8 @@ The two packages of this project depend on different versions of `ms`. Let's req
       dependency.update(`^2.1.3`);
     }
 ```
+
+<!-- check: ms-rule -->
 
 Then apply it, and install the dependency that changed:
 

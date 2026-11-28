@@ -1,9 +1,7 @@
 {
   "title": "Plug'n'Play and node_modules",
   "description": "Pick how packages are laid out on disk.",
-  "open": ["package.json"],
-  "checks": [
-    {"label": "Switch the project to the node-modules linker", "contains": {"path": ".yarnrc.yml", "text": "node-modules"}},
-    {"label": "Install the project again", "exists": "node_modules"}
+  "open": [
+    "package.json"
   ]
 }

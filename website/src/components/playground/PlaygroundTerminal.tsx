@@ -3,6 +3,7 @@ import type {FitAddon}                                                from '@xte
 import type {Terminal as XtermTerminal}                               from '@xterm/xterm';
 import {forwardRef, useEffect, useImperativeHandle, useRef, useState} from 'react';
 
+import {COMMAND_REPORT_OSC}                                           from './runtime';
 import type {BootStage, PlaygroundRuntime, PlaygroundShell}           from './runtime';
 
 export type PlaygroundTerminalHandle = {
@@ -14,6 +15,8 @@ export type PlaygroundTerminalHandle = {
 };
 
 interface Props {
+  /** Called when a command reported by the shell completes (see COMMAND_REPORT_OSC). */
+  onCommand?: (command: string, exitCode: number) => void;
   runtime: PlaygroundRuntime;
   stage: BootStage;
   versionLabel: string;
@@ -66,7 +69,7 @@ function describeStage(stage: BootStage, versionLabel: string) {
   }
 }
 
-export const PlaygroundTerminal = forwardRef<PlaygroundTerminalHandle, Props>(({runtime, stage, versionLabel}, ref) => {
+export const PlaygroundTerminal = forwardRef<PlaygroundTerminalHandle, Props>(({onCommand, runtime, stage, versionLabel}, ref) => {
   const containerRef = useRef<HTMLDivElement>(null);
 
   const termRef = useRef<XtermTerminal | null>(null);
@@ -79,6 +82,9 @@ export const PlaygroundTerminal = forwardRef<PlaygroundTerminalHandle, Props>(({
   const shellAttachedRef = useRef(false);
 
   const [termReady, setTermReady] = useState(false);
+
+  const onCommandRef = useRef(onCommand);
+  onCommandRef.current = onCommand;
 
   useImperativeHandle(ref, () => ({
     focus() {
@@ -214,6 +220,16 @@ export const PlaygroundTerminal = forwardRef<PlaygroundTerminalHandle, Props>(({
         }
 
         shellRef.current?.write(data).catch(() => {});
+      });
+
+      term.parser.registerOscHandler(COMMAND_REPORT_OSC, data => {
+        const separator = data.indexOf(`;`);
+        const exitCode = Number(data.slice(0, separator));
+
+        if (separator !== -1 && Number.isInteger(exitCode))
+          onCommandRef.current?.(data.slice(separator + 1).trim(), exitCode);
+
+        return true;
       });
 
       term.onResize(({cols, rows}) => {

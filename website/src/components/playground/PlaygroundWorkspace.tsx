@@ -153,6 +153,20 @@ function tabDetail(path: string, tabs: Array<string>) {
   return path.slice(0, -name.length - 1);
 }
 
+// Spellings of the same command that the tutorials shouldn't tell apart.
+const COMMAND_ALIASES: Record<string, string> = {
+  '-A': `--all`,
+  '-D': `--dev`,
+  '-R': `--recursive`,
+};
+
+function normalizeCommand(line: string) {
+  const words = line.trim().split(/\s+/).map(word => COMMAND_ALIASES[word] ?? word);
+
+  // Installing is what Yarn does when it isn't asked for anything.
+  return words.join(` `) === `yarn` ? `yarn install` : words.join(` `);
+}
+
 function initialDirectories(tutorial: PlaygroundTutorial) {
   return new Set(tutorial.files.flatMap(file => ancestorsOf(file.path)));
 }
@@ -351,6 +365,13 @@ export function PlaygroundWorkspace({icons, tutorials, version, versionLabel}: P
   const [expanded, setExpanded] = useState(() => initialDirectories(tutorial));
   const [completed, setCompleted] = useState(() => loadCompleted(tutorials));
 
+  // How far the user got into the current tutorial; its text is revealed one
+  // step at a time.
+  const [completedSteps, setCompletedSteps] = useState(0);
+
+  // The paths git ignores, shown as such in the explorer.
+  const [ignoredPaths, setIgnoredPaths] = useState<ReadonlySet<string>>(() => new Set());
+
   // Bumped whenever the project folder changes, to re-read what's derived
   // from it (the explorer, the goals).
   const [fsVersion, setFsVersion] = useState(0);
@@ -392,7 +413,7 @@ export function PlaygroundWorkspace({icons, tutorials, version, versionLabel}: P
   // it the whole editor area instead. It also takes over when no file is
   // opened, rather than leaving that area empty.
   const [showPanel, setShowPanel] = useState(true);
-  const [terminalTabSelected, setTerminalTabSelected] = useState(false);
+  const [terminalTabSelected, setTerminalTabSelected] = useState(true);
 
   const [timelineWidth, setTimelineWidth] = useState(230);
   const [tutorialWidth, setTutorialWidth] = useState(380);
@@ -489,7 +510,8 @@ export function PlaygroundWorkspace({icons, tutorials, version, versionLabel}: P
     setProjectGeneration(generation => generation + 1);
     setExpanded(initialDirectories(next));
     setFsVersion(version => version + 1);
-    setTerminalTabSelected(false);
+    setCompletedSteps(0);
+    setTerminalTabSelected(true);
 
     dispatch({type: `reset`, buffers: readBuffers(runtime.fs, next.open)});
 
@@ -503,10 +525,38 @@ export function PlaygroundWorkspace({icons, tutorials, version, versionLabel}: P
   }, [runtime, tutorials]);
 
   const checkResults = useMemo(() => {
-    return tutorial.checks.map(check => evaluateCheck(runtime.fs, check));
+    return Object.fromEntries(tutorial.checks.map(check => [check.id, evaluateCheck(runtime.fs, check)]));
   }, [fsVersion, runtime, tutorial]);
 
-  const allChecksPassed = tutorial.checks.length > 0 && checkResults.every(Boolean);
+  const currentStep = tutorial.steps[completedSteps] ?? null;
+
+  // Steps that don't end with a command are done once their checks pass
+  // (right away for those that have none, such as a conclusion).
+  useEffect(() => {
+    if (currentStep && currentStep.command === null && currentStep.checks.every(id => checkResults[id])) {
+      setCompletedSteps(completedSteps + 1);
+    }
+  }, [checkResults, completedSteps, currentStep]);
+
+  // The others wait for their command to be run in the terminal, whether it
+  // was typed or started from its button. An edit the step asks for has to
+  // be there by then: running the command first doesn't count.
+  const handleCommand = (line: string, exitCode: number) => {
+    const command = currentStep?.command;
+    if (!command || normalizeCommand(line) !== normalizeCommand(command.line))
+      return;
+
+    if (exitCode !== 0 && !command.mayFail)
+      return;
+
+    const pendingChecks = tutorial.checks.filter(check => {
+      return currentStep.checks.includes(check.id) && !evaluateCheck(runtime.fs, check);
+    });
+
+    if (pendingChecks.length === 0) {
+      setCompletedSteps(completedSteps + 1);
+    }
+  };
 
   const markCompleted = useCallback((id: string) => {
     setCompleted(previous => {
@@ -521,10 +571,33 @@ export function PlaygroundWorkspace({icons, tutorials, version, versionLabel}: P
   }, []);
 
   useEffect(() => {
-    if (allChecksPassed) {
+    if (completedSteps >= tutorial.steps.length) {
       markCompleted(tutorial.id);
     }
-  }, [allChecksPassed, markCompleted, tutorial.id]);
+  }, [completedSteps, markCompleted, tutorial]);
+
+  const isSandboxReady = stage.kind === `ready`;
+
+  useEffect(() => {
+    if (!isSandboxReady)
+      return undefined;
+
+    let cancelled = false;
+
+    // Debounced: installs change thousands of files in a row.
+    const timer = setTimeout(async () => {
+      const paths = await runtime.listIgnoredPaths();
+
+      if (!cancelled) {
+        setIgnoredPaths(new Set(paths));
+      }
+    }, 400);
+
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+    };
+  }, [fsVersion, isSandboxReady, runtime]);
 
   const previousTutorial = tutorials[tutorialIndex - 1];
   const nextTutorial = tutorials[tutorialIndex + 1];
@@ -534,13 +607,7 @@ export function PlaygroundWorkspace({icons, tutorials, version, versionLabel}: P
     : null;
 
   const goToNext = nextTutorial
-    ? () => {
-      // Tutorials without goals are completed by moving on.
-      if (tutorial.checks.length === 0)
-        markCompleted(tutorial.id);
-
-      selectTutorial(nextTutorial.id);
-    }
+    ? () => selectTutorial(nextTutorial.id)
     : null;
 
   const runCommand = useCallback((command: string) => {
@@ -653,13 +720,14 @@ export function PlaygroundWorkspace({icons, tutorials, version, versionLabel}: P
 
           <TutorialPane
             checkResults={checkResults}
+            completedSteps={completedSteps}
             icons={icons}
-            isCompleted={allChecksPassed}
             tutorial={tutorial}
             onNext={goToNext}
             onOpenFile={openFile}
             onPrevious={goToPrevious}
             onRunCommand={runCommand}
+            onSkipStep={() => setCompletedSteps(completedSteps + 1)}
           />
 
           <div {...tutorialResizer} data-edge={`right`} />
@@ -682,6 +750,7 @@ export function PlaygroundWorkspace({icons, tutorials, version, versionLabel}: P
                 fs={runtime.fs}
                 fsVersion={fsVersion}
                 icons={icons}
+                ignoredPaths={ignoredPaths}
                 onOpenFile={openFile}
                 onToggleDirectory={toggleDirectory}
               />
@@ -803,7 +872,7 @@ export function PlaygroundWorkspace({icons, tutorials, version, versionLabel}: P
             </header>
 
             <div className={`pg-panel-body`}>
-              <PlaygroundTerminal ref={terminalRef} runtime={runtime} stage={stage} versionLabel={versionLabel} />
+              <PlaygroundTerminal ref={terminalRef} runtime={runtime} stage={stage} versionLabel={versionLabel} onCommand={handleCommand} />
             </div>
           </section>
         </div>

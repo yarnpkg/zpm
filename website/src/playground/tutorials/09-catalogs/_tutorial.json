@@ -1,11 +1,35 @@
 {
   "title": "Catalogs",
   "description": "Keep the versions used across workspaces in one place.",
-  "open": [".yarnrc.yml", "packages/app/package.json", "packages/utils/package.json"],
+  "open": [
+    ".yarnrc.yml",
+    "packages/app/package.json",
+    "packages/utils/package.json"
+  ],
   "checks": [
-    {"label": "Declare ms in the catalog", "contains": {"path": ".yarnrc.yml", "text": "ms:"}},
-    {"label": "Make the app use the catalog", "contains": {"path": "packages/app/package.json", "text": "catalog:"}},
-    {"label": "Make the utils use the catalog", "contains": {"path": "packages/utils/package.json", "text": "catalog:"}},
-    {"label": "Install the project", "contains": {"path": "yarn.lock", "text": "ms@npm:"}}
+    {
+      "id": "catalog-entry",
+      "label": "Declare ms in the catalog",
+      "contains": {
+        "path": ".yarnrc.yml",
+        "text": "ms:"
+      }
+    },
+    {
+      "id": "app-catalog",
+      "label": "Make the app use the catalog",
+      "contains": {
+        "path": "packages/app/package.json",
+        "text": "\"ms\": \"catalog:\""
+      }
+    },
+    {
+      "id": "utils-catalog",
+      "label": "Make the utils use the catalog",
+      "contains": {
+        "path": "packages/utils/package.json",
+        "text": "\"ms\": \"catalog:\""
+      }
+    }
   ]
 }

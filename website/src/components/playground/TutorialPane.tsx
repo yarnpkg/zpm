@@ -1,31 +1,82 @@
-import {useEffect, useRef}       from 'react';
+import {forwardRef, useEffect, useMemo, useRef} from 'react';
 
-import type {PlaygroundTutorial} from '../../playground/types';
-import {OctIcon}                 from '../package/icons';
+import type {PlaygroundTutorial}                from '../../playground/types';
+import {OctIcon}                                from '../package/icons';
 
-import type {PlaygroundIcons}    from './icons';
+import type {PlaygroundIcons}                   from './icons';
 
 interface Props {
-  /** One entry per check of the tutorial, in order. */
-  checkResults: Array<boolean>;
+  /** Whether each check of the tutorial currently passes, by id. */
+  checkResults: Record<string, boolean>;
+  /** How many steps were completed; the next one is the one being worked on. */
+  completedSteps: number;
   icons: PlaygroundIcons;
-  isCompleted: boolean;
   onNext: (() => void) | null;
   onOpenFile: (path: string) => void;
   onPrevious: (() => void) | null;
   onRunCommand: (command: string) => void;
+  onSkipStep: () => void;
   tutorial: PlaygroundTutorial;
 }
 
-export function TutorialPane({checkResults, icons, isCompleted, onNext, onOpenFile, onPrevious, onRunCommand, tutorial}: Props) {
+/**
+ * The text of a step is static html. The object it's passed through is kept
+ * stable, as React would otherwise write it again on every render, undoing
+ * what was changed in it (the state of its checks) and replacing its buttons
+ * under the user's cursor.
+ */
+const TutorialStep = forwardRef<HTMLElement, {html: string, isCurrent: boolean}>(({html, isCurrent}, ref) => {
+  const content = useMemo(() => ({__html: html}), [html]);
+
+  return (
+    <section
+      ref={ref}
+      className={`pg-step pg-prose`}
+      data-state={isCurrent ? `current` : `done`}
+      dangerouslySetInnerHTML={content}
+    />
+  );
+});
+
+export function TutorialPane({checkResults, completedSteps, icons, onNext, onOpenFile, onPrevious, onRunCommand, onSkipStep, tutorial}: Props) {
   const scrollRef = useRef<HTMLDivElement>(null);
+  const currentStepRef = useRef<HTMLElement>(null);
+
+  const isCompleted = completedSteps >= tutorial.steps.length;
+
+  // Steps show up one at a time: everything that was completed, plus the one
+  // to work on.
+  const currentIndex = Math.min(completedSteps, tutorial.steps.length - 1);
+  const currentStep = tutorial.steps[currentIndex];
+
+  const pendingChecks = currentStep.checks.filter(id => !checkResults[id]);
+
+  const previousPositionRef = useRef({index: currentIndex, tutorialId: tutorial.id});
 
   useEffect(() => {
-    scrollRef.current?.scrollTo({top: 0});
-  }, [tutorial.id]);
+    const previous = previousPositionRef.current;
+    previousPositionRef.current = {index: currentIndex, tutorialId: tutorial.id};
 
-  // The tutorial text is static html; its buttons and file links are wired
-  // through delegation.
+    const container = scrollRef.current;
+    if (!container)
+      return;
+
+    if (previous.tutorialId !== tutorial.id || currentIndex === 0) {
+      container.scrollTo({top: 0});
+    } else if (previous.index !== currentIndex && currentStepRef.current) {
+      // A step that just got revealed is brought to the top of the pane.
+      container.scrollTo({behavior: `smooth`, top: currentStepRef.current.offsetTop - 12});
+    }
+  }, [currentIndex, tutorial.id]);
+
+  // The steps are static html; the checks they show are kept in sync here.
+  useEffect(() => {
+    for (const element of scrollRef.current?.querySelectorAll<HTMLElement>(`[data-check]`) ?? []) {
+      element.toggleAttribute(`data-passed`, checkResults[element.dataset.check!] === true);
+    }
+  }, [checkResults, currentIndex, tutorial.id]);
+
+  // Same for their buttons and file links, wired through delegation.
   const handleContentClick = (event: React.MouseEvent<HTMLDivElement>) => {
     const target = event.target as HTMLElement;
 
@@ -42,42 +93,40 @@ export function TutorialPane({checkResults, icons, isCompleted, onNext, onOpenFi
     }
   };
 
+  const hint = isCompleted
+    ? null
+    : pendingChecks.length > 0
+      ? `Make the change above to continue.`
+      : currentStep.command
+        ? `Run the command to continue.`
+        : null;
+
   return (
     <div ref={scrollRef} className={`pg-tutorial-scroll`}>
       <article className={`pg-tutorial-article`}>
         <h1 className={`pg-tutorial-title`}>{tutorial.title}</h1>
 
-        <div
-          className={`pg-prose`}
-          onClick={handleContentClick}
-          dangerouslySetInnerHTML={{__html: tutorial.html}}
-        />
+        <div onClick={handleContentClick}>
+          {tutorial.steps.slice(0, currentIndex + 1).map((step, index) => (
+            <TutorialStep
+              key={`${tutorial.id}/${index}`}
+              ref={index === currentIndex ? currentStepRef : undefined}
+              html={step.html}
+              isCurrent={index === currentIndex}
+            />
+          ))}
+        </div>
 
-        {tutorial.checks.length > 0 && (
-          <section className={`pg-goals`} aria-label={`Goals`}>
-            <h2 className={`pg-goals-title`}>Goals</h2>
-
-            <ul className={`pg-goals-list`}>
-              {tutorial.checks.map((check, checkIndex) => {
-                const passed = checkResults[checkIndex] ?? false;
-
-                return (
-                  <li key={check.label} className={`pg-goal`} data-passed={passed || undefined}>
-                    <span className={`pg-goal-marker`} aria-hidden={`true`}>
-                      {passed && <OctIcon icon={icons.check} size={10} />}
-                    </span>
-                    <span>
-                      {check.label}
-                      <span className={`pg-visually-hidden`}>{passed ? ` (done)` : ` (to do)`}</span>
-                    </span>
-                  </li>
-                );
-              })}
-            </ul>
-          </section>
+        {hint !== null && (
+          <p className={`pg-step-hint`}>
+            {hint}
+            <button type={`button`} className={`pg-step-skip`} onClick={onSkipStep}>
+              Skip this step
+            </button>
+          </p>
         )}
 
-        {isCompleted && tutorial.checks.length > 0 && (
+        {isCompleted && (
           <p className={`pg-tutorial-done`} role={`status`}>
             <OctIcon icon={icons.check} size={14} />
             {onNext ? `All done — on to the next one!` : `All done — you've reached the end!`}
@@ -90,11 +139,14 @@ export function TutorialPane({checkResults, icons, isCompleted, onNext, onOpenFi
             Previous
           </button>
 
-          <button type={`button`} className={`pg-button`} data-primary={isCompleted || tutorial.checks.length === 0 || undefined} disabled={!onNext} onClick={onNext ?? undefined}>
+          <button type={`button`} className={`pg-button`} data-primary={isCompleted || undefined} disabled={!onNext} onClick={onNext ?? undefined}>
             Next
             <OctIcon icon={icons.arrowRight} size={14} />
           </button>
         </nav>
+
+        {/* Leaves room for the last step to be scrolled to the top. */}
+        <div className={`pg-tutorial-spacer`} aria-hidden={`true`} />
       </article>
     </div>
   );

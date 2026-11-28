@@ -16,7 +16,9 @@ Linting and typechecking don't depend on each other, so there's no reason to wai
 build: lint& typecheck&
 ```
 
-then run it again:
+<!-- check: parallel -->
+
+Then run it again:
 
 ```sh
 yarn tasks run build
@@ -31,6 +33,8 @@ test: build
   echo "All tests passed" > dist/report.txt
   echo "Wrote dist/report.txt"
 ```
+
+<!-- check: test-task -->
 
 Asking for the tests now takes care of everything they need:
 

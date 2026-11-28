@@ -12,6 +12,8 @@ interface Props {
   /** Only there to re-render the tree when the file system changes. */
   fsVersion: number;
   icons: PlaygroundIcons;
+  /** Paths ignored by git; what's inside an ignored folder is ignored too. */
+  ignoredPaths: ReadonlySet<string>;
   onOpenFile: (path: string) => void;
   onToggleDirectory: (path: string) => void;
 }
@@ -60,10 +62,19 @@ function resolveSymlink(fs: ProjectFs, path: string) {
   }
 }
 
-function ExplorerEntries({depth, directory, ...props}: Props & {depth: number, directory: string}) {
-  const {activePath, expanded, fs, icons, onOpenFile, onToggleDirectory} = props;
+// Git's own folder is of no use in the tree, as in most editors.
+const HIDDEN_ENTRIES = new Set([`.git`]);
 
-  return listDirectory(fs, directory).map((entry: DirectoryEntry) => {
+function ExplorerEntries({depth, directory, isIgnored, ...props}: Props & {depth: number, directory: string, isIgnored: boolean}) {
+  const {activePath, expanded, fs, icons, ignoredPaths, onOpenFile, onToggleDirectory} = props;
+
+  const entries = listDirectory(fs, directory).filter(entry => {
+    return directory !== `` || !HIDDEN_ENTRIES.has(entry.name);
+  });
+
+  return entries.map((entry: DirectoryEntry) => {
+    const isEntryIgnored = isIgnored || ignoredPaths.has(entry.path);
+
     // Folders show their chevron where files show their icon, so that both
     // line up and a file never looks nested in the folder above it.
     const style = {paddingLeft: 10 + depth * 14};
@@ -78,6 +89,7 @@ function ExplorerEntries({depth, directory, ...props}: Props & {depth: number, d
             role={`treeitem`}
             aria-expanded={isExpanded}
             className={`pg-tree-item`}
+            data-ignored={isEntryIgnored || undefined}
             style={style}
             onClick={() => onToggleDirectory(entry.path)}
           >
@@ -89,7 +101,7 @@ function ExplorerEntries({depth, directory, ...props}: Props & {depth: number, d
 
           {isExpanded && (
             <ul role={`group`}>
-              <ExplorerEntries {...props} depth={depth + 1} directory={entry.path} />
+              <ExplorerEntries {...props} depth={depth + 1} directory={entry.path} isIgnored={isEntryIgnored} />
             </ul>
           )}
         </li>
@@ -106,6 +118,7 @@ function ExplorerEntries({depth, directory, ...props}: Props & {depth: number, d
             type={`button`}
             role={`treeitem`}
             className={`pg-tree-item`}
+            data-ignored={isEntryIgnored || undefined}
             style={style}
             title={target === null ? undefined : `→ ${target || `.`}`}
             disabled={!targetIsFile}
@@ -127,6 +140,7 @@ function ExplorerEntries({depth, directory, ...props}: Props & {depth: number, d
           role={`treeitem`}
           aria-selected={activePath === entry.path}
           className={`pg-tree-item`}
+          data-ignored={isEntryIgnored || undefined}
           style={style}
           onClick={() => onOpenFile(entry.path)}
         >
@@ -141,7 +155,7 @@ function ExplorerEntries({depth, directory, ...props}: Props & {depth: number, d
 export function Explorer(props: Props) {
   return (
     <ul className={`pg-tree`} role={`tree`} aria-label={`Project files`}>
-      <ExplorerEntries {...props} depth={0} directory={``} />
+      <ExplorerEntries {...props} depth={0} directory={``} isIgnored={false} />
     </ul>
   );
 }

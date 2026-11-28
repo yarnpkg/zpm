@@ -33,11 +33,35 @@ export const NODE_RUNTIME = {
 // and split so that no part gets near the file size limits of static hosts.
 const NODE_PART_SIZE = 16 * 1024 * 1024;
 
-// The one library that build of Node.js needs and that the image lacks. It's
-// served as the package Alpine distributes: the sandbox installs it with
-// `apk`, which checks its signature against the keys of the (pinned) image.
+// What gets installed on top of the image when the sandbox starts: git, and
+// the one library that build of Node.js needs. They're served as the packages
+// Alpine distributes: the sandbox installs them with `apk`, which checks
+// their signature against the keys of the (pinned) image.
 const ALPINE_REPOSITORY = `https://dl-cdn.alpinelinux.org/alpine/v3.24/main/aarch64`;
-const LIBGCC_FILE = `libgcc.apk`;
+const ALPINE_PACKAGES = [`git`, `libgcc`];
+
+// The packages the image already has (`apk info`), which don't have to be
+// served again when something depends on them. Tied to ALPINE_IMAGE.
+const IMAGE_PACKAGES = new Set([
+  `alpine-baselayout`,
+  `alpine-baselayout-data`,
+  `alpine-keys`,
+  `alpine-release`,
+  `apk-tools`,
+  `busybox`,
+  `busybox-binsh`,
+  `ca-certificates-bundle`,
+  `doas`,
+  `doas-sudo-shim`,
+  `libapk`,
+  `libcrypto3`,
+  `libssl3`,
+  `musl`,
+  `musl-utils`,
+  `scanelf`,
+  `ssl_client`,
+  `zlib`,
+]);
 
 // Unkernel ships a Linux kernel and a busybox-based base system, so their
 // license notices are republished next to the assets we serve.
@@ -175,20 +199,84 @@ async function ensureNode(targetDir, logger) {
   await writeFile(manifestUrl, `${JSON.stringify({parts, size: trimmed.length, source: expectedChecksum, version}, null, 2)}\n`);
 }
 
-async function ensureLibgcc(targetDir, logger) {
-  const target = new URL(LIBGCC_FILE, targetDir);
-  if (await readIfExists(target))
+function parseApkIndex(index) {
+  const packages = new Map();
+  const providers = new Map();
+
+  const stripConstraint = name => name.split(/[=<>~]/)[0];
+
+  for (const block of index.trim().split(`\n\n`)) {
+    const fields = Object.fromEntries(block.split(`\n`).map(line => [line[0], line.slice(2)]));
+
+    const entry = {
+      dependencies: (fields.D ?? ``).split(` `).filter(name => name && !name.startsWith(`!`)).map(stripConstraint),
+      file: `${fields.P}-${fields.V}.apk`,
+      name: fields.P,
+    };
+
+    packages.set(entry.name, entry);
+
+    for (const provided of [entry.name, ...(fields.p ?? ``).split(` `).filter(Boolean).map(stripConstraint)]) {
+      providers.set(provided, [...providers.get(provided) ?? [], entry.name]);
+    }
+  }
+
+  return {packages, providers};
+}
+
+/** The packages to install for `roots` to work, on top of what the image has. */
+function resolveApkClosure({packages, providers}, roots) {
+  const closure = new Map();
+  const seen = new Set();
+
+  const visit = name => {
+    if (seen.has(name) || IMAGE_PACKAGES.has(name))
+      return;
+
+    seen.add(name);
+
+    const entry = packages.get(name);
+    if (!entry)
+      throw new Error(`Couldn't find ${name} in the Alpine package index`);
+
+    closure.set(name, entry);
+
+    for (const dependency of entry.dependencies) {
+      const candidates = providers.get(dependency);
+      if (!candidates)
+        throw new Error(`Nothing provides ${dependency}, required by ${name}`);
+
+      visit(candidates.find(candidate => IMAGE_PACKAGES.has(candidate)) ?? candidates[0]);
+    }
+  };
+
+  for (const root of roots)
+    visit(root);
+
+  return [...closure.values()];
+}
+
+async function ensurePackages(targetDir, logger) {
+  const packagesDir = new URL(`packages/`, targetDir);
+  const manifestUrl = new URL(`index.json`, packagesDir);
+
+  const existing = await readIfExists(manifestUrl);
+  if (existing && JSON.parse(existing.toString()).roots.join() === ALPINE_PACKAGES.join())
     return;
 
-  // Alpine only keeps the latest build of each package, so the file name has
-  // to be looked up in the index.
+  // Alpine only keeps the latest build of each package, so what to download
+  // has to be worked out from the index.
   const index = gunzipSync(await download(`${ALPINE_REPOSITORY}/APKINDEX.tar.gz`, logger));
-  const version = findTarEntry(index, `APKINDEX`).toString().match(/^P:libgcc\nV:(.+)$/m)?.[1];
+  const closure = resolveApkClosure(parseApkIndex(findTarEntry(index, `APKINDEX`).toString()), ALPINE_PACKAGES);
 
-  if (!version)
-    throw new Error(`Couldn't find libgcc in the Alpine package index`);
+  await rm(packagesDir, {force: true, recursive: true});
+  await mkdir(packagesDir, {recursive: true});
 
-  await writeFile(target, await download(`${ALPINE_REPOSITORY}/libgcc-${version}.apk`, logger));
+  for (const {file} of closure)
+    await writeFile(new URL(file, packagesDir), await download(`${ALPINE_REPOSITORY}/${file}`, logger));
+
+  // Written last: its presence means that all the packages are there.
+  await writeFile(manifestUrl, `${JSON.stringify({files: closure.map(({file}) => file), roots: ALPINE_PACKAGES}, null, 2)}\n`);
 }
 
 async function copyLicenses(targetDir) {
@@ -214,7 +302,7 @@ export default function playgroundAssets() {
           await mkdir(targetDir, {recursive: true});
           await copyLicenses(targetDir);
           await ensureImage(targetDir, version, logger);
-          await ensureLibgcc(targetDir, logger);
+          await ensurePackages(targetDir, logger);
           await ensureNode(targetDir, logger);
         } catch (error) {
           // A production build without the image would ship a playground
