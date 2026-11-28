@@ -33,6 +33,10 @@ const REGISTRY_UPSTREAM = `https://registry.npmjs.org`;
 // as "unofficial builds", under another name than the one Yarn asks for. The
 // mirror is expected to follow the layout of
 // unofficial-builds.nodejs.org/download/release; nodeRoute translates.
+//
+// Yarn supports those builds by itself from the release that introduces the
+// `nodeBuild` setting: once the playground runs one, setting it (along with
+// `nodeUnofficialDistUrl`) makes the translation unnecessary.
 const NODE_DIST_HOST = `nodejs.playground`;
 const NODE_PLATFORM = `linux-arm64`;
 const NODE_MIRROR_PLATFORM = `${NODE_PLATFORM}-musl`;
