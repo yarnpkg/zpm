@@ -11,13 +11,13 @@ On a real machine, the situation is usually the opposite: Node.js is there, but 
 Yarn's take is that the runtime is a dependency like any other. It's declared with the `builtin:` protocol:
 
 ```sh
-yarn add --dev @yarnpkg/node@builtin:^{{NODE_MAJOR}}
+yarn add --dev @yarnpkg/node@builtin:^24
 ```
 
 Node.js weighs over a hundred megabytes, so this one takes a few seconds. Once it's done, have a look at what changed:
 
 - [package.json](file:package.json) lists `@yarnpkg/node` among the development dependencies, with the range you asked for.
-- [yarn.lock](file:yarn.lock) records the exact release that was picked, {{NODE_VERSION}}. Everyone installing the project gets that one, until someone decides to upgrade it.
+- [yarn.lock](file:yarn.lock) records the exact release that was picked. Everyone installing the project gets that one, until someone decides to upgrade it.
 
 ## Using it
 
@@ -37,4 +37,4 @@ yarn start
 
 No setup step, no version manager, no "which Node.js are you on?": cloning the project and running `yarn install` is all it takes, on a laptop as on CI.
 
-> This playground can only install Node.js {{NODE_VERSION}}; on your machine, any release works. In a monorepo, the dependency is usually declared once for all workspaces — see [Node.js versioning](/concepts/nvm).
+> In a monorepo, the dependency is usually declared once for all workspaces — see [Node.js versioning](/concepts/nvm).

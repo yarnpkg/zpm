@@ -5,6 +5,6 @@
     "packages/*"
   ],
   "devDependencies": {
-    "@yarnpkg/node": "builtin:^{{NODE_MAJOR}}"
+    "@yarnpkg/node": "builtin:^24"
   }
 }

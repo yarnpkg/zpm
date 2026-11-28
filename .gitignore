@@ -5,8 +5,8 @@
 !/website/.astro/content.d.ts
 !/website/.astro/types.d.ts
 
-# Fetched at build time by website/plugins/playground-assets.mjs
-/website/public/playground
+# Copied at build time by website/plugins/playground-assets.mjs
+/website/public/playground/licenses
 
 /artifacts
 /target

@@ -5,7 +5,7 @@ A few things to try:
 - `yarn add` your favorite packages, and inspect them with `yarn why` and `yarn info`.
 - Compare the linkers on a larger project: `yarn config set nodeLinker node-modules`.
 - Turn the project into a monorepo by adding a `workspaces` field to [package.json](file:package.json).
-- Add Node.js with `yarn add --dev @yarnpkg/node@builtin:^{{NODE_MAJOR}}`, and run what you installed.
+- Add Node.js with `yarn add --dev @yarnpkg/node@builtin:^24`, and run what you installed.
 - Browse the settings Yarn supports with `yarn config`, and its commands with `yarn --help`.
 
 ## Good to know

@@ -8,6 +8,7 @@
     "dev": "astro dev",
     "build": "puppeteer browsers install chrome && astro build && node --experimental-strip-types scripts/generate-og.ts",
     "preview": "astro preview",
+    "playground:image": "node scripts/playground-image.mjs",
     "record": "node --experimental-strip-types scripts/record-terminal.ts"
   },
   "dependencies": {

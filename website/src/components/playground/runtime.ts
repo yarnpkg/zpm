@@ -24,15 +24,21 @@ const REGISTRY_HOST = `registry.playground`;
 const REGISTRY_UPSTREAM = `https://registry.npmjs.org`;
 
 // Same idea for the Node.js releases Yarn installs when a project depends on
-// `@yarnpkg/node`: nodejs.org can't be fetched from a page, so that host
-// serves the one release republished with the site (see the
-// playground-assets integration).
+// `@yarnpkg/node`: that host is answered from a mirror of the Node.js
+// downloads that pages are allowed to fetch.
+//
+// The image runs on musl, which the official builds don't support. The
+// Node.js project publishes musl ones as "unofficial builds" (the layout of
+// unofficial-builds.nodejs.org/download/release, which the mirror follows),
+// under another name than the one Yarn asks for: nodeRoute translates.
 const NODE_DIST_HOST = `nodejs.playground`;
-const NODE_ASSETS_URL = `/playground/node`;
+const NODE_PLATFORM = `linux-arm64`;
+const NODE_MIRROR_PLATFORM = `${NODE_PLATFORM}-musl`;
 
-// Alpine packages installed when the sandbox starts (git, and the library
-// that Node.js release needs), also republished with the site.
-const PACKAGES_URL = `/playground/packages`;
+function getNodeMirrorUrl() {
+  const env = import.meta.env as Record<string, string | undefined>;
+  return env.PUBLIC_PLAYGROUND_NODE_MIRROR_URL || `https://repo.yarnpkg.com/nodejs/unofficial-builds`;
+}
 
 /**
  * The escape sequence through which the terminal learns which commands were
@@ -73,10 +79,6 @@ exit $status
 // The image comes with launchers that install tools from the internet on
 // first use; they sit last on the PATH.
 const SHIMS_PATH = `/usr/lib/kw/bin`;
-
-// Yarn runs package scripts through bash, which the base image doesn't ship.
-// A real bash wins over the shim if one gets installed.
-const BASH_SHIM = `#!/bin/sh\nexec /bin/sh "$@"\n`;
 
 // The sandbox has no Node.js of its own: a project gets one by depending on
 // `@yarnpkg/node`, which Yarn exposes to scripts and to `yarn node`. Releases
@@ -162,12 +164,6 @@ const SHELL_ENV = {
   YARN_NODE_DIST_URL: `http://${NODE_DIST_HOST}`,
   YARN_NPM_REGISTRY_SERVER: `http://${REGISTRY_HOST}`,
   YARN_UNSAFE_HTTP_WHITELIST: `*.playground`,
-};
-
-type NodeManifest = {
-  parts: Array<string>;
-  size: number;
-  version: string;
 };
 
 export type ProjectFs = MemoryFs;
@@ -353,82 +349,26 @@ async function registryRoute(request: Request) {
   });
 }
 
-/** Optional: without them the sandbox works, short of git and Node.js. */
-async function fetchPackages() {
-  try {
-    const response = await fetch(`${PACKAGES_URL}/index.json`);
-    if (!response.ok)
-      return [];
-
-    const {files} = await response.json() as {files: Array<string>};
-
-    return await Promise.all(files.map(async file => {
-      const response = await fetch(`${PACKAGES_URL}/${file}`);
-      if (!response.ok)
-        throw new Error(`HTTP ${response.status}`);
-
-      return {data: new Uint8Array(await response.arrayBuffer()), file};
-    }));
-  } catch {
-    return [];
-  }
-}
-
-let nodeManifestPromise: Promise<NodeManifest> | undefined;
-
-function getNodeManifest() {
-  return nodeManifestPromise ??= fetch(`${NODE_ASSETS_URL}/manifest.json`).then(async response => {
-    if (!response.ok)
-      throw new Error(`HTTP ${response.status}`);
-
-    return await response.json() as NodeManifest;
-  });
-}
-
 async function nodeRoute(request: Request) {
   const {pathname} = new URL(request.url);
+  const mirrorUrl = getNodeMirrorUrl();
 
-  let manifest: NodeManifest;
-  try {
-    manifest = await getNodeManifest();
-  } catch {
-    nodeManifestPromise = undefined;
-    return new Response(`Node.js isn't available in this playground`, {status: 503});
+  // The list of releases Yarn picks from, narrowed down to those the
+  // sandbox can run.
+  if (pathname === `/index.json`) {
+    const response = await fetch(`${mirrorUrl}/index.json`);
+    if (!response.ok)
+      return response;
+
+    const releases = await response.json() as Array<{files: Array<string>, version: string}>;
+    return Response.json(releases.filter(release => release.files.includes(NODE_MIRROR_PLATFORM)));
   }
 
-  // The list of releases Yarn picks from; it only reads their version.
-  if (pathname === `/index.json`)
-    return Response.json([{version: `v${manifest.version}`}]);
+  const archive = pathname.match(/^\/(v[^/]+)\/node-\1-(.+)\.tar\.gz$/);
+  if (!archive || archive[2] !== NODE_PLATFORM)
+    return new Response(`Not available in the playground`, {status: 404});
 
-  if (pathname !== `/v${manifest.version}/node-v${manifest.version}-linux-arm64.tar.gz`)
-    return new Response(`Only Node.js ${manifest.version} is available in this playground`, {status: 404});
-
-  // The archive is published in parts, streamed back one after the other.
-  const parts = manifest.parts.values();
-
-  const body = new ReadableStream<Uint8Array>({
-    async pull(controller) {
-      const part = parts.next();
-
-      if (part.done) {
-        controller.close();
-        return;
-      }
-
-      const response = await fetch(`${NODE_ASSETS_URL}/${part.value}`);
-      if (!response.ok)
-        throw new Error(`Couldn't download ${part.value} (HTTP ${response.status})`);
-
-      controller.enqueue(new Uint8Array(await response.arrayBuffer()));
-    },
-  });
-
-  return new Response(body, {
-    headers: {
-      'content-length': String(manifest.size),
-      'content-type': `application/gzip`,
-    },
-  });
+  return await fetch(`${mirrorUrl}/${archive[1]}/node-${archive[1]}-${NODE_MIRROR_PLATFORM}.tar.gz`);
 }
 
 function resolveGuestPath(cwd: string, target: string) {
@@ -523,6 +463,13 @@ export function createPlaygroundRuntime({onOpenFile, onStage, version}: Playgrou
   }
 
   async function boot() {
+    const bootStart = performance.now();
+
+    // Where the time goes is worth knowing when the sandbox feels slow.
+    const trace = (step: string) => {
+      console.debug(`[playground] ${step} after ${Math.round(performance.now() - bootStart)}ms`);
+    };
+
     const support = await checkSupport();
     if (!support.ok)
       throw new Error(`This browser can't run the playground: ${support.problems.join(`; `)}`);
@@ -537,8 +484,6 @@ export function createPlaygroundRuntime({onOpenFile, onStage, version}: Playgrou
 
     // Avoids an unhandled rejection if the boot fails first.
     yarnBinariesPromise.catch(() => {});
-
-    const packagesPromise = fetchPackages();
 
     const distro = await fetchDistro();
     const wispUrl = getWispUrl();
@@ -570,22 +515,17 @@ export function createPlaygroundRuntime({onOpenFile, onStage, version}: Playgrou
     }
 
     vm = kernel;
+    trace(`kernel booted`);
 
-    // Everything but Yarn is small enough to be there by the time the kernel
-    // is up, and gets installed while its download completes. The files are
-    // only mounted for as long as it takes to copy them onto the guest's own
-    // disk, so that nothing is kept twice in memory.
+    // The files the sandbox needs on top of its image. They're only mounted
+    // for as long as it takes to copy them onto the guest's own disk, so that
+    // nothing is kept twice in memory.
     const tools = new MemoryFs();
-    tools.writeFile(`/bash`, BASH_SHIM, {mode: 0o755});
     tools.writeFile(`/node`, NODE_SHIM, {mode: 0o755});
     tools.writeFile(`/gitconfig`, GIT_CONFIG);
 
     for (const [name, target] of Object.entries(WRAPPED_COMMANDS))
       tools.writeFile(`/wrappers/${name}`, createCommandWrapper(name, target), {mode: 0o755});
-
-    const packages = await packagesPromise;
-    for (const {data, file} of packages)
-      tools.writeFile(`/packages/${file}`, data);
 
     const toolsMount = await kernel.mount(TOOLS_PATH, tools, {readOnly: true});
 
@@ -596,22 +536,21 @@ export function createPlaygroundRuntime({onOpenFile, onStage, version}: Playgrou
       `mkdir -p ${YARN_HOME} ${WRAPPERS_PATH} ${SHIMS_PATH}`,
       `cp -p ${TOOLS_PATH}/wrappers/* ${WRAPPERS_PATH}/`,
       `rm -f ${SHIMS_PATH}/node ${SHIMS_PATH}/npm ${SHIMS_PATH}/npx`,
-      `cp -p ${TOOLS_PATH}/bash ${TOOLS_PATH}/node ${SHIMS_PATH}/`,
+      `cp -p ${TOOLS_PATH}/node ${SHIMS_PATH}/`,
       `cp ${TOOLS_PATH}/gitconfig /etc/gitconfig`,
-      // Not fatal: see fetchPackages.
-      ...packages.length > 0
-        ? [`{ apk add --quiet --no-network ${TOOLS_PATH}/packages/*.apk || true; }`]
-        : [],
     ].join(` && `)], {user: `root`});
 
     if (setup.exitCode !== 0)
       throw new Error(`Failed to set up the sandbox${setup.stderr.trim() ? `: ${setup.stderr.trim()}` : ``}`);
 
     await toolsMount.unmount().catch(() => {});
+    trace(`tools installed`);
 
     const yarnBinaries = await yarnBinariesPromise;
     if (disposed)
       return;
+
+    trace(`Yarn downloaded`);
 
     onStage({kind: `setup`});
 
@@ -626,9 +565,11 @@ export function createPlaygroundRuntime({onOpenFile, onStage, version}: Playgrou
       throw new Error(`Failed to install Yarn in the sandbox: ${install.stderr.trim()}`);
 
     await yarnMount.unmount().catch(() => {});
+    trace(`Yarn installed`);
 
     prepareProject();
     await projectReady;
+    trace(`project prepared`);
 
     if (!disposed) {
       onStage({kind: `ready`});
