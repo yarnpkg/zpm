@@ -445,6 +445,19 @@ async function loadTutorial(tutorialsPath: string, folder: string, options: Load
   };
 }
 
+function createBrokenTutorial(folder: string, error: unknown): PlaygroundTutorial {
+  return {
+    checks: [],
+    description: `This tutorial failed to load.`,
+    files: [{content: `{\n  "name": "broken"\n}\n`, path: `package.json`}],
+    id: folder.replace(/^\d+-/, ``),
+    intro: ``,
+    open: [],
+    steps: [],
+    title: `Failed to load: ${error instanceof Error ? error.message : String(error)}`,
+  };
+}
+
 export async function loadPlaygroundTutorials(options: LoadPlaygroundTutorialsOptions): Promise<Array<PlaygroundTutorial>> {
   const tutorialsPath = await resolveTutorialsPath();
 
@@ -453,5 +466,16 @@ export async function loadPlaygroundTutorials(options: LoadPlaygroundTutorialsOp
     .map(dirent => dirent.name)
     .sort(compareNames);
 
-  return await Promise.all(folders.map(folder => loadTutorial(tutorialsPath, folder, options)));
+  return await Promise.all(folders.map(async folder => {
+    try {
+      return await loadTutorial(tutorialsPath, folder, options);
+    } catch (error) {
+      // A tutorial that doesn't load fails the build; while writing one,
+      // the others are better left usable.
+      if (!import.meta.env.DEV)
+        throw error;
+
+      return createBrokenTutorial(folder, error);
+    }
+  }));
 }

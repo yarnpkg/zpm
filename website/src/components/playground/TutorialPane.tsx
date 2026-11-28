@@ -6,13 +6,19 @@ import {OctIcon}                                    from '../package/icons';
 import type {PlaygroundIcons}                       from './icons';
 
 interface Props {
+  /** Whether steps can be done on behalf of the user right now. */
+  canFastForward: boolean;
   /** Whether each check of the tutorial currently passes, by id. */
   checkResults: Record<string, boolean>;
   /** How many steps were completed; the next one is the one being worked on. */
   completedSteps: number;
+  /** The step being jumped to, while the ones before it are done for the user. */
+  fastForwardTarget: number | null;
   icons: PlaygroundIcons;
   /** Called when a check is clicked, for its edit to be made. */
   onApplyCheck: (id: string) => void;
+  /** Asks for the steps before the given one to be done, or (null) for that to stop. */
+  onFastForward: (index: number | null) => void;
   onNext: (() => void) | null;
   onOpenFile: (path: string) => void;
   onPrevious: (() => void) | null;
@@ -87,7 +93,7 @@ function DoneStep({icons, isSkipped, onToggle, step, view}: {icons: PlaygroundIc
   );
 }
 
-function CurrentStep({hasPendingChecks, icons, number, onRunCommand, onSkipStep, step}: {hasPendingChecks: boolean, icons: PlaygroundIcons, number: number, onRunCommand: (command: string) => void, onSkipStep: () => void, step: PlaygroundStep}) {
+function CurrentStep({hasPendingChecks, icons, isFastForwarding, number, onRunCommand, onSkipStep, onStopFastForward, step}: {hasPendingChecks: boolean, icons: PlaygroundIcons, isFastForwarding: boolean, number: number, onRunCommand: (command: string) => void, onSkipStep: () => void, onStopFastForward: () => void, step: PlaygroundStep}) {
   const {command} = step;
 
   const hint = command
@@ -112,19 +118,28 @@ function CurrentStep({hasPendingChecks, icons, number, onRunCommand, onSkipStep,
       {command && (
         <div className={`pg-command`}>
           <pre><code>{command.line}</code></pre>
-          <button type={`button`} className={`pg-command-run`} title={`Run in the terminal`} onClick={() => onRunCommand(command.line)}>
+          <button type={`button`} className={`pg-command-run`} title={`Run in the terminal`} disabled={isFastForwarding} onClick={() => onRunCommand(command.line)}>
             <OctIcon icon={icons.play} size={12} />
             Run
           </button>
         </div>
       )}
 
-      <p className={`pg-step-hint`}>
-        {hint}
-        <button type={`button`} className={`pg-step-skip`} onClick={onSkipStep}>
-          Skip this step
-        </button>
-      </p>
+      {isFastForwarding ? (
+        <p className={`pg-step-hint`} role={`status`}>
+          Doing this step for you…
+          <button type={`button`} className={`pg-step-skip`} onClick={onStopFastForward}>
+            Stop
+          </button>
+        </p>
+      ) : (
+        <p className={`pg-step-hint`}>
+          {hint}
+          <button type={`button`} className={`pg-step-skip`} onClick={onSkipStep}>
+            Skip this step
+          </button>
+        </p>
+      )}
     </>
   );
 }
@@ -133,7 +148,7 @@ function CurrentStep({hasPendingChecks, icons, number, onRunCommand, onSkipStep,
  * Shows a tutorial as a list of steps, each built around the command it asks
  * for. The parent is expected to mount a new pane for each tutorial.
  */
-export function TutorialPane({checkResults, completedSteps, icons, onApplyCheck, onNext, onOpenFile, onPrevious, onRunCommand, onSkipStep, tutorial}: Props) {
+export function TutorialPane({canFastForward, checkResults, completedSteps, fastForwardTarget, icons, onApplyCheck, onFastForward, onNext, onOpenFile, onPrevious, onRunCommand, onSkipStep, tutorial}: Props) {
   const scrollRef = useRef<HTMLDivElement>(null);
   const focusedStepRef = useRef<HTMLLIElement>(null);
 
@@ -252,10 +267,12 @@ export function TutorialPane({checkResults, completedSteps, icons, onApplyCheck,
                   <CurrentStep
                     hasPendingChecks={step.checks.some(id => !checkResults[id])}
                     icons={icons}
+                    isFastForwarding={fastForwardTarget !== null}
                     number={index + 1}
                     step={step}
                     onRunCommand={onRunCommand}
                     onSkipStep={handleSkipStep}
+                    onStopFastForward={() => onFastForward(null)}
                   />
                 </li>
               );
@@ -263,8 +280,20 @@ export function TutorialPane({checkResults, completedSteps, icons, onApplyCheck,
 
             return (
               <li key={index} className={`pg-card`} data-state={`upcoming`}>
-                <span className={`pg-card-number`} aria-hidden={`true`}>{index + 1}</span>
-                <span className={`pg-card-title`}>{step.title}</span>
+                <button
+                  type={`button`}
+                  className={`pg-card-jump`}
+                  title={`Jump to this step: the ones before it are done for you`}
+                  disabled={!canFastForward || fastForwardTarget !== null}
+                  onClick={() => onFastForward(index)}
+                >
+                  <span className={`pg-card-number`} aria-hidden={`true`}>{index + 1}</span>
+                  <span className={`pg-card-title`}>{step.title}</span>
+                  <span className={`pg-card-jump-hint`} data-active={index === fastForwardTarget || undefined}>
+                    {index === fastForwardTarget ? `Jumping here…` : `Jump here`}
+                    <OctIcon icon={icons.chevronRight} size={12} />
+                  </span>
+                </button>
               </li>
             );
           })}

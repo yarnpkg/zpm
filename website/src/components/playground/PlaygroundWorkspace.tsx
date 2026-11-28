@@ -95,8 +95,10 @@ function editorReducer(state: EditorState, action: EditorAction): EditorState {
     }
 
     case `edit`: {
-      return action.path in state.buffers
-        ? {...state, buffers: {...state.buffers, [action.path]: {content: action.content}}}
+      const buffer = state.buffers[action.path];
+
+      return buffer && `content` in buffer
+        ? {...state, buffers: {...state.buffers, [action.path]: {...buffer, content: action.content}}}
         : state;
     }
 
@@ -395,6 +397,13 @@ export function PlaygroundWorkspace({icons, tutorials, version, versionLabel}: P
   // step at a time.
   const [completedSteps, setCompletedSteps] = useState(0);
 
+  // The step the user asked to jump to, if any: the ones before it are
+  // being done for them, one after the other.
+  const [fastForwardTarget, setFastForwardTarget] = useState<number | null>(null);
+
+  const monacoEditorRef = useRef<any>(null);
+  const isSyncingEditorRef = useRef(false);
+
   // The paths git ignores, shown as such in the explorer.
   const [ignoredPaths, setIgnoredPaths] = useState<ReadonlySet<string>>(() => new Set());
 
@@ -517,6 +526,10 @@ export function PlaygroundWorkspace({icons, tutorials, version, versionLabel}: P
   }, []);
 
   const handleEditorChange = useCallback((path: string, content: string) => {
+    // The editor being brought in line with the file isn't an edit.
+    if (isSyncingEditorRef.current)
+      return;
+
     dispatch({type: `edit`, path, content});
 
     // What's derived from the project folder is read again once the write
@@ -562,6 +575,7 @@ export function PlaygroundWorkspace({icons, tutorials, version, versionLabel}: P
     setExpanded(initialDirectories(next));
     setFsVersion(version => version + 1);
     setCompletedSteps(0);
+    setFastForwardTarget(null);
     setTerminalTabSelected(true);
 
     dispatch({type: `reset`, buffers: readBuffers(runtime.fs, next.open)});
@@ -597,8 +611,12 @@ export function PlaygroundWorkspace({icons, tutorials, version, versionLabel}: P
     if (!command || normalizeCommand(line) !== normalizeCommand(command.line))
       return;
 
-    if (exitCode !== 0 && !command.mayFail)
+    if (exitCode !== 0 && !command.mayFail) {
+      // Something went wrong; better to leave the user look at it than to
+      // pile more commands on top.
+      setFastForwardTarget(null);
       return;
+    }
 
     const pendingChecks = tutorial.checks.filter(check => {
       return currentStep.checks.includes(check.id) && !evaluateCheck(runtime.fs, check);
@@ -668,7 +686,56 @@ export function PlaygroundWorkspace({icons, tutorials, version, versionLabel}: P
     terminalRef.current?.run(command);
   }, [revealWorkbench]);
 
+  // Fast-forwarding does what the user would: the edits the step to work
+  // on asks for, then its command, typed into the terminal. Each step
+  // completes the way it normally does, which brings up the next one.
+  const fastForwardedStepRef = useRef<string | null>(null);
+  const isApplyingChecksRef = useRef(false);
+
+  useEffect(() => {
+    if (fastForwardTarget === null)
+      return;
+
+    if (!currentStep || completedSteps >= fastForwardTarget) {
+      setFastForwardTarget(null);
+      return;
+    }
+
+    if (!isSandboxReady || isApplyingChecksRef.current)
+      return;
+
+    const pendingChecks = tutorial.checks.filter(check => {
+      return currentStep.checks.includes(check.id) && !checkResults[check.id];
+    });
+
+    if (pendingChecks.length > 0) {
+      isApplyingChecksRef.current = true;
+
+      // One at a time: several may be about the same file.
+      (async () => {
+        try {
+          for (const check of pendingChecks) {
+            await applyCheck(check, {reveal: false});
+          }
+        } finally {
+          isApplyingChecksRef.current = false;
+        }
+      })();
+
+      return;
+    }
+
+    const stepKey = `${projectGeneration}/${completedSteps}`;
+
+    if (currentStep.command && fastForwardedStepRef.current !== stepKey) {
+      fastForwardedStepRef.current = stepKey;
+      runCommand(currentStep.command.line);
+    }
+  }, [applyCheck, checkResults, completedSteps, currentStep, fastForwardTarget, isSandboxReady, projectGeneration, runCommand, tutorial]);
+
   const handleMonacoMount = useCallback((instance: any, monaco: any) => {
+    monacoEditorRef.current = instance;
+
     setupMonaco(monaco);
     setMonacoReady(true);
 
@@ -684,6 +751,30 @@ export function PlaygroundWorkspace({icons, tutorials, version, versionLabel}: P
 
   const activePath = editor.active;
   const activeBuffer = activePath === null ? null : editor.buffers[activePath] ?? null;
+
+  // The editor owns what's typed in it: feeding it its own content back
+  // through React would undo the keystrokes that came in before a render
+  // was committed. Only what was read from the project folder (a file that
+  // changed behind its back, a tab that's shown again) is written into it.
+  const activeContent = activeBuffer !== null && `content` in activeBuffer ? activeBuffer.content : null;
+  const activeRevision = activeBuffer !== null && `content` in activeBuffer ? activeBuffer.revision : null;
+
+  useEffect(() => {
+    const model = monacoEditorRef.current?.getModel();
+    if (!model || activeContent === null || model.getValue() === activeContent)
+      return;
+
+    isSyncingEditorRef.current = true;
+
+    try {
+      monacoEditorRef.current.executeEdits(`sync`, [{forceMoveMarkers: true, range: model.getFullModelRange(), text: activeContent}]);
+      monacoEditorRef.current.pushUndoStop();
+    } finally {
+      isSyncingEditorRef.current = false;
+    }
+    // The content is left out on purpose: typing changes it without changing
+    // the revision.
+  }, [activePath, activeRevision, monacoReady, projectGeneration]);
   const activeLanguage = activePath === null ? null : languageForPath(activePath);
 
   const isTerminalMaximized = terminalTabSelected || activePath === null;
@@ -782,6 +873,9 @@ export function PlaygroundWorkspace({icons, tutorials, version, versionLabel}: P
                 applyCheck(check, {reveal: true});
               }
             }}
+            canFastForward={isSandboxReady}
+            fastForwardTarget={fastForwardTarget}
+            onFastForward={setFastForwardTarget}
             onNext={goToNext}
             onOpenFile={openFile}
             onPrevious={goToPrevious}
@@ -909,7 +1003,7 @@ export function PlaygroundWorkspace({icons, tutorials, version, versionLabel}: P
                       }}
                       path={`${projectGeneration}/${activePath}`}
                       theme={editorTheme}
-                      value={activeBuffer.content}
+                      defaultValue={activeBuffer.content}
                     />
                   </Suspense>
                 </div>

@@ -51,8 +51,14 @@ export type DirectoryEntry = {
 };
 
 export type EditorBuffer =
-  | {content: string}
+  /**
+   * The revision changes each time the content is read from the project
+   * folder, as opposed to typed in the editor.
+   */
+  | {content: string, revision: number}
   | {unsupported: string};
+
+let lastRevision = 0;
 
 export function basename(path: string) {
   return path.slice(path.lastIndexOf(`/`) + 1);
@@ -115,7 +121,7 @@ export function readEditorBuffer(fs: ProjectFs, path: string): EditorBuffer | nu
   if (bytes.includes(0))
     return {unsupported: `This file is binary and can't be displayed in the editor.`};
 
-  return {content: new TextDecoder().decode(bytes)};
+  return {content: new TextDecoder().decode(bytes), revision: ++lastRevision};
 }
 
 export function isSameBuffer(a: EditorBuffer | undefined, b: EditorBuffer) {

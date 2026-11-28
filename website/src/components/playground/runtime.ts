@@ -106,6 +106,14 @@ echo "node: not installed in this sandbox; a project gets it by depending on @ya
 exit 127
 `;
 
+// What every shell starts with. Reading a file in the terminal goes through
+// bat, for its content to be highlighted; it behaves like cat when its
+// output isn't a terminal.
+const SHELL_PROFILE = `if command -v bat > /dev/null; then
+  alias cat='bat --paging=never --style=plain'
+fi
+`;
+
 const GIT_CONFIG = `[user]
 \tname = Yarn Playground
 \temail = playground@example.com
@@ -582,6 +590,7 @@ export function createPlaygroundRuntime({onOpenFile, onStage, version}: Playgrou
     const tools = new MemoryFs();
     tools.writeFile(`/node`, NODE_SHIM, {mode: 0o755});
     tools.writeFile(`/gitconfig`, GIT_CONFIG);
+    tools.writeFile(`/profile.sh`, SHELL_PROFILE);
 
     for (const [name, target] of Object.entries(WRAPPED_COMMANDS))
       tools.writeFile(`/wrappers/${name}`, createCommandWrapper(name, target), {mode: 0o755});
@@ -597,6 +606,7 @@ export function createPlaygroundRuntime({onOpenFile, onStage, version}: Playgrou
       `rm -f ${SHIMS_PATH}/node ${SHIMS_PATH}/npm ${SHIMS_PATH}/npx`,
       `cp -p ${TOOLS_PATH}/node ${SHIMS_PATH}/`,
       `cp ${TOOLS_PATH}/gitconfig /etc/gitconfig`,
+      `cp ${TOOLS_PATH}/profile.sh /etc/profile.d/playground.sh`,
     ].join(` && `)], {user: `root`});
 
     if (setup.exitCode !== 0)

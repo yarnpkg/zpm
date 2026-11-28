@@ -1,5 +1,6 @@
 // Builds the Linux image the playground boots: Unkernel's Alpine image, with
-// a few more packages installed (git, bash, and the library Node.js needs).
+// a few more packages installed (git, bash, bat, and the library Node.js
+// needs).
 //
 //   yarn workspace @yarnpkg/website playground:image
 //   yarn workspace @yarnpkg/website playground:image --update-packages
@@ -13,8 +14,12 @@
 // release the website depends on. Their Alpine build installs a list of
 // pinned packages by booting the image; ours are appended to that list.
 // `--update-packages` refreshes the pins (config/playground-image.json) from
-// Alpine's index: it only keeps the latest build of each package, so pins
+// Alpine's indexes: they only keep the latest build of each package, so pins
 // stop being downloadable over time.
+//
+// Unkernel only downloads packages from Alpine's main repository. Ours can
+// also come from community: those are downloaded here, into the folder
+// where its build looks for what it already has.
 //
 // Requirements: Linux, git, curl, python3, patch, zstd, and Zig 0.16 (on the
 // PATH, or through the ZIG variable).
@@ -34,6 +39,10 @@ const require = createRequire(import.meta.url);
 
 const UNKERNEL_REPOSITORY = `https://github.com/pithings/unkernel.git`;
 const PINS_PATH = `guest/distro/alpine/pins.sh`;
+const DOWNLOADS_PATH = `vendor/downloads/alpine-apks`;
+
+// In order of preference when several provide the same thing.
+const REPOSITORIES = [`main`, `community`];
 
 function fail(message) {
   console.error(`playground-image: ${message}`);
@@ -110,6 +119,10 @@ function readUpstreamPins(checkout) {
   };
 }
 
+function getRepositoryUrl(pins, repository) {
+  return pins.apksUrl.replace(/\/main\//, `/${repository}/`);
+}
+
 /**
  * Works out which packages have to be added for `config.packages` to be
  * installable in the image, on top of what Unkernel's build puts in it, and
@@ -118,13 +131,27 @@ function readUpstreamPins(checkout) {
 async function updatePackages(checkout, config) {
   const pins = readUpstreamPins(checkout);
 
-  const index = parseApkDatabase(findTarEntry(gunzipSync(await download(`${pins.apksUrl}/APKINDEX.tar.gz`)), `APKINDEX`).toString());
-  const packages = new Map(index.map(entry => [entry.name, entry]));
+  const index = [];
 
+  for (const repository of REPOSITORIES) {
+    const archive = gunzipSync(await download(`${getRepositoryUrl(pins, repository)}/APKINDEX.tar.gz`));
+
+    for (const entry of parseApkDatabase(findTarEntry(archive, `APKINDEX`).toString())) {
+      index.push({...entry, repository});
+    }
+  }
+
+  const packages = new Map();
   const providers = new Map();
-  for (const entry of index)
-    for (const provided of [entry.name, ...entry.provides])
+
+  for (const entry of index) {
+    if (!packages.has(entry.name))
+      packages.set(entry.name, entry);
+
+    for (const provided of [entry.name, ...entry.provides]) {
       providers.set(provided, [...providers.get(provided) ?? [], entry.name]);
+    }
+  }
 
   // What the image has before our packages: the content of Alpine's root
   // file system, and the packages Unkernel adds to it.
@@ -132,7 +159,7 @@ async function updatePackages(checkout, config) {
 
   const baseline = new Set([
     ...parseApkDatabase(findTarEntry(rootFileSystem, `lib/apk/db/installed`).toString()).map(entry => entry.name),
-    ...index.filter(entry => pins.apks.includes(entry.file)).map(entry => entry.name),
+    ...index.filter(entry => entry.repository === `main` && pins.apks.includes(entry.file)).map(entry => entry.name),
   ]);
 
   const closure = new Map();
@@ -143,7 +170,7 @@ async function updatePackages(checkout, config) {
 
     const entry = packages.get(name);
     if (!entry)
-      fail(`couldn't find ${name} in Alpine's index${requiredBy ? ` (required by ${requiredBy})` : ``}`);
+      fail(`couldn't find ${name} in Alpine's indexes${requiredBy ? ` (required by ${requiredBy})` : ``}`);
 
     closure.set(name, entry);
 
@@ -152,21 +179,47 @@ async function updatePackages(checkout, config) {
       if (!candidates)
         fail(`nothing provides ${dependency}, required by ${name}`);
 
-      visit(candidates.find(candidate => baseline.has(candidate)) ?? candidates[0], name);
+      visit(candidates.find(candidate => baseline.has(candidate) || closure.has(candidate)) ?? candidates[0], name);
     }
   };
 
   for (const name of config.packages)
     visit(name, null);
 
-  const apks = {};
+  const apks = Object.fromEntries(REPOSITORIES.map(repository => [repository, {}]));
 
-  for (const {file} of [...closure.values()].sort((a, b) => a.file.localeCompare(b.file))) {
-    console.log(`Pinning ${file}`);
-    apks[file] = sha256(await download(`${pins.apksUrl}/${file}`));
+  for (const {file, repository} of [...closure.values()].sort((a, b) => a.file.localeCompare(b.file))) {
+    console.log(`Pinning ${file} (${repository})`);
+    apks[repository][file] = sha256(await download(`${getRepositoryUrl(pins, repository)}/${file}`));
   }
 
   return {...config, apks};
+}
+
+/**
+ * Puts the packages Unkernel's build wouldn't find by itself where it looks
+ * for the ones it already downloaded.
+ */
+async function downloadExtraPackages(checkout, config) {
+  const pins = readUpstreamPins(checkout);
+  const downloadDir = path.join(checkout, DOWNLOADS_PATH);
+
+  mkdirSync(downloadDir, {recursive: true});
+
+  for (const repository of REPOSITORIES.filter(repository => repository !== `main`)) {
+    for (const [file, checksum] of Object.entries(config.apks[repository] ?? {})) {
+      const target = path.join(downloadDir, file);
+
+      if (existsSync(target) && sha256(readFileSync(target)) === checksum)
+        continue;
+
+      const content = await download(`${getRepositoryUrl(pins, repository)}/${file}`);
+      if (sha256(content) !== checksum)
+        fail(`${file} doesn't match its pin; refresh them with --update-packages`);
+
+      writeFileSync(target, content);
+    }
+  }
 }
 
 function checkRequirements() {
@@ -213,8 +266,10 @@ async function main() {
     writeFileSync(IMAGE_CONFIG_URL, `${JSON.stringify(config, null, 2)}\n`);
   }
 
+  await downloadExtraPackages(checkout, config);
+
   const pinsPath = path.join(checkout, PINS_PATH);
-  const extraPins = Object.entries(config.apks).map(([file, checksum]) => `${file} ${checksum}\n`).join(``);
+  const extraPins = Object.values(config.apks).flatMap(apks => Object.entries(apks)).map(([file, checksum]) => `${file} ${checksum}\n`).join(``);
 
   writeFileSync(pinsPath, `${readFileSync(pinsPath, `utf8`)}ALPINE_APKS="\${ALPINE_APKS}${extraPins}"\n`);
 

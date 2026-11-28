@@ -974,17 +974,59 @@ body:has(.pg-shell) {
   text-transform: uppercase;
 }
 
-/* The steps to come. */
+/*
+  The steps to come. Each one can be jumped to: the steps before it are
+  then done on behalf of the user.
+*/
 .pg-card[data-state='upcoming'] {
+  margin-bottom: 2px;
+  border-color: transparent;
+}
+
+.pg-card-jump {
   display: flex;
   align-items: center;
   gap: 10px;
+  width: 100%;
   min-height: 34px;
-  margin-bottom: 2px;
   padding: 0 13px;
-  border-color: transparent;
-  color: var(--fg-mute);
-  font-size: 13.5px;
+  border: 0;
+  border-radius: 10px;
+  background: transparent;
+  color: var(--fg-mute) !important;
+  cursor: pointer;
+  font-size: 13.5px !important;
+  text-align: left;
+}
+
+.pg-card-jump .pg-card-title {
+  flex: 1;
+}
+
+.pg-card-jump:hover:not(:disabled),
+.pg-card-jump:focus-visible {
+  background: var(--pg-hover);
+  color: var(--fg) !important;
+}
+
+.pg-card-jump:disabled {
+  cursor: default;
+}
+
+.pg-card-jump-hint {
+  display: none;
+  flex: none;
+  align-items: center;
+  gap: 4px;
+  color: var(--accent);
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.pg-card-jump:hover:not(:disabled) .pg-card-jump-hint,
+.pg-card-jump:focus-visible .pg-card-jump-hint,
+.pg-card-jump-hint[data-active] {
+  display: inline-flex;
 }
 
 /* The step to work on. */
@@ -1116,8 +1158,13 @@ body:has(.pg-shell) {
   font-weight: 700 !important;
 }
 
-.pg-command-run:hover {
+.pg-command-run:hover:not(:disabled) {
   background: oklch(0.84 0.14 var(--accent-h));
+}
+
+.pg-command-run:disabled {
+  cursor: default;
+  opacity: 0.5;
 }
 
 /* The steps that were completed. */
