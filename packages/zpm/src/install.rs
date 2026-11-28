@@ -1879,15 +1879,18 @@ impl<'a> InstallManager<'a> {
     /// the previous install didn't know about need their archives to be
     /// inspected, which is IO we parallelize across all of them.
     fn record_fetches(&mut self, fetches: Vec<(Locator, PackageData)>) -> Result<(), Error> {
-        let previous_content_flags
+        let previous_state
             = self.previous_state
-                .filter(|previous_state| previous_state.content_flags_version == ContentFlags::VERSION)
-                .map(|previous_state| &previous_state.content_flags);
+                .filter(|previous_state| previous_state.content_flags_version == ContentFlags::VERSION);
 
         let content_flags = fetches.par_iter()
             .map(|(locator, package_data)| {
-                previous_content_flags
-                    .and_then(|content_flags| content_flags.get(locator))
+                previous_state
+                    // Packages that weren't meant for the systems of the
+                    // previous install weren't fetched, so the flags it
+                    // recorded for them don't describe their content.
+                    .filter(|previous_state| !previous_state.disabled_locators.contains(locator))
+                    .and_then(|previous_state| previous_state.content_flags.get(locator))
                     .cloned()
                     .map_or_else(|| ContentFlags::extract(locator, package_data), Ok)
             })
