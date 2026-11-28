@@ -34,7 +34,7 @@ rkyv = { workspace = true, features = ["bytecheck"] }
 pep-508 = { workspace = true }
 pep440_rs = { workspace = true }
 toml_edit = "0.25"
-reqwest = { workspace = true, default-features = false, features = ["gzip", "http2", "hickory-dns"] }
+reqwest = { workspace = true, default-features = false, features = ["gzip", "http2", "hickory-dns", "rustls"] }
 regex = { workspace = true }
 rust-ini = { workspace = true }
 serde_with = { workspace = true }
@@ -85,11 +85,6 @@ libc = "0.2"
 [target.'cfg(windows)'.dependencies]
 same-file = { workspace = true }
 
-[target.'cfg(all(target_arch = "wasm64", target_vendor = "browserpod"))'.dependencies]
-reqwest = { workspace = true, default-features = false, features = ["default-tls"] }
-
-[target.'cfg(not(all(target_arch = "wasm64", target_vendor = "browserpod")))'.dependencies]
-reqwest = { workspace = true, default-features = false, features = ["rustls"] }
 
 [build-dependencies]
 flate2 = { workspace = true }
