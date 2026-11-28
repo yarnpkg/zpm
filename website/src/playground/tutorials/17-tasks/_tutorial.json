@@ -1,17 +1,17 @@
 {
   "title": "Tasks",
-  "description": "Describe how tasks depend on each other, and let Yarn run them in order.",
+  "description": "Run builds and tests across workspaces, in the right order and in parallel.",
   "open": [
-    "taskfile"
+    "taskfile",
+    "packages/app/package.json"
   ],
   "checks": [
     {
-      "id": "parallel",
-      "label": "Let lint and typecheck run in parallel",
-      "replace": {
+      "id": "build-task",
+      "label": "Give every workspace a build task",
+      "add": {
         "path": "taskfile",
-        "line": "build: lint typecheck",
-        "with": "build: lint& typecheck&"
+        "text": "@defaultTask\nbuild: *:build&"
       }
     },
     {
@@ -19,7 +19,16 @@
       "label": "Add a test task that depends on the build",
       "add": {
         "path": "taskfile",
-        "text": "test: build\n  echo \"All tests passed\" > dist/report.txt\n  echo \"Wrote dist/report.txt\""
+        "text": "@defaultTask\ntest: build\n  echo \"Looking for leftovers in bundle.js\"\n  ! grep -n FIXME bundle.js"
+      }
+    },
+    {
+      "id": "leftover",
+      "label": "Remove the leftover from the ui package",
+      "replace": {
+        "path": "packages/ui/index.js",
+        "line": "const debug = true; // FIXME: disable",
+        "with": "const debug = false;"
       }
     }
   ]

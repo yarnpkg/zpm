@@ -15,7 +15,7 @@
     },
     {
       "id": "patch-reference",
-      "label": "Make package.json point to the patch",
+      "label": "Make package.json refer to the patch",
       "set": {
         "path": "package.json",
         "key": [

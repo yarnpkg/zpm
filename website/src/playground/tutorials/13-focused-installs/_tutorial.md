@@ -1,28 +1,28 @@
 The workspaces of a monorepo share one install. That's convenient, until the repository holds dozens of them and you only work on one: every clone, every CI job, every Docker image pays for the dependencies of all the others. A *focused* install covers the workspaces you name and the workspaces they depend on, nothing else.
 
-This repository has four workspaces: `@acme/app`, which depends on `@acme/utils`, and two that have nothing to do with them, `@acme/docs` and `@acme/admin`. It uses the `node-modules` linker, so that what gets installed shows up as a folder in the file tree.
+This repository has four workspaces: `@acme/app`, which depends on `@acme/utils`, and two that have nothing to do with them, `@acme/docs` and `@acme/admin`. It uses the `node-modules` linker, so that what gets installed can be seen in a folder; focused installs work the same with Plug'n'Play.
 
 ## Focus on one workspace
 
-You just cloned the repository to work on the app. Rather than running `yarn install`, tell Yarn which workspace you're interested in.
+You just cloned the repository to work on the app. Rather than running `yarn install`, tell Yarn which workspace you came for.
 
 ```sh
 yarn workspaces focus @acme/app
 ```
 
-Yarn fetched three packages: `minimist` and `@types/minimist`, which the app depends on, and `camelcase`, which `@acme/utils` depends on. The app needs that workspace, so it's part of the install too.
+Yarn fetched three packages, 75 KiB in all: `minimist` and `@types/minimist`, which the app depends on, and `camelcase`, which `@acme/utils` depends on. The app needs that workspace, so it's part of the install too.
 
-The [lockfile](file:yarn.lock) lists two more packages: `slugify` for the docs and `lodash` for the admin, the latter weighing 1.5 MiB by itself. Neither was downloaded. Unfold `node_modules` in the file tree: they aren't there.
+The [lockfile](file:yarn.lock) lists two more packages: `slugify` for the docs and `lodash` for the admin, the latter weighing 1.5 MiB by itself. Neither was downloaded. Unfold the `node_modules` folder at the top of the file tree: they aren't there.
 
 ## Run a script
 
-To look at `node_modules` from the terminal, the app has an `installed` script that lists its content (it's in [packages/app/package.json](file:packages/app/package.json)). Run it.
+To look at that folder from the terminal, the app has an `installed` script that lists its content (see [packages/app/package.json](file:packages/app/package.json)). Run it.
 
 ```sh
 yarn workspace @acme/app run installed
 ```
 
-`lodash` and `slugify` are there, and nobody asked for them. (`monorepo` and what's inside `@acme` are links to the workspaces themselves.)
+`lodash` and `slugify` are there now, and nobody asked for them. (`monorepo` and what's inside `@acme` are links to the workspaces themselves.)
 
 That was a lazy install: before it runs a script, Yarn checks that the install is up to date, and by default that means the install of the *whole* project. It found one that covered only part of it, and completed it without a word. With the default settings, a focused install doesn't survive the first `yarn run`.
 
@@ -43,7 +43,7 @@ Then focus on the app again.
 yarn workspaces focus @acme/app
 ```
 
-Every package was already in Yarn's cache, so there was nothing to fetch and not much to report. But `node_modules` is back to what the app needs.
+Every package was already in Yarn's cache, so there was nothing to fetch and little to report. But `node_modules` is back to what the app needs.
 
 ## Run the script again
 
@@ -53,11 +53,11 @@ Same command as two steps ago.
 yarn workspace @acme/app run installed
 ```
 
-This time the install was left alone. Yarn checked that it covers `@acme/app` and the workspaces it depends on, and that's all this command needs.
+This time the install was left alone: it covers `@acme/app` and the workspace it depends on, and that's all this command needs.
 
 ## Work on another workspace
 
-So what happens with the workspaces you didn't focus on? The docs have the same script; run it from there.
+What about the workspaces you didn't focus on? The docs have the same script. Run it there.
 
 ```sh
 yarn workspace @acme/docs run installed
@@ -77,18 +77,20 @@ Focusing is also how the Docker image of a single service gets built. In there, 
 yarn workspaces focus @acme/app --production
 ```
 
-Look at `node_modules` in the file tree: `@types`, which held the only development dependency of the app, is gone. So is `slugify`, because focusing replaces the previous focus. What's left is what `@acme/app` needs at runtime.
+Once more there was nothing to fetch, and Yarn stayed quiet. But the top-level `node_modules` lost two entries: `@types`, which held the only development dependency of the app, and `slugify`, because focusing replaces the previous focus rather than adding to it. What's left is what `@acme/app` needs at runtime.
 
-To install every workspace that way, use `--all` instead of a name: `yarn workspaces focus --all --production` is what replaces the `yarn install --production` of older releases.
+To install every workspace that way, pass `--all` rather than names: `yarn workspaces focus --all --production` is what replaces the `yarn install --production` of older releases.
 
-## Go back to a full install
+## Run the script one last time
 
-A focus isn't something you have to undo. A plain install always covers the whole project.
+A script brought `lodash` back at the beginning. Would one bring the development dependencies back now?
 
 ```sh
-yarn install
+yarn workspace @acme/app run installed
 ```
 
-The four workspaces are installed again, development dependencies included.
+No: the production install was left as it was. A container can start its service with `yarn run` and stay as small as it was built.
 
-> `yarn workspaces focus` accepts several workspaces, and focuses on the one you're in when you name none. See its [reference](/cli/workspaces/focus), and the [`lazyInstallMode`](/configuration/yarnrc#field-lazyinstallmode) setting.
+That holds as long as `lazyInstallMode` is `focused`. With the default, that first script would install the whole project again, development dependencies included.
+
+> Nothing has to be undone afterwards: a plain `yarn install` always covers the whole project. `yarn workspaces focus` also accepts several names, and focuses on the workspace you're in when given none; see its [reference](/cli/workspaces/focus) and the [`lazyInstallMode`](/configuration/yarnrc#field-lazyinstallmode) setting.

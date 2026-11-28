@@ -44,7 +44,7 @@ With `--topological`, a workspace only starts once the workspaces it depends on 
 yarn workspaces foreach --all --topological run build
 ```
 
-The utils went first this time, and the app found what it was looking for: see [packages/app/dist/bundle.js](file:packages/app/dist/bundle.js). The order comes straight from the `dependencies` of each manifest, there's nothing else to maintain.
+The utils went first this time, and the app found what it was looking for: see [packages/app/dist/bundle.js](file:packages/app/dist/bundle.js). The order comes straight from the `workspace:` dependencies declared in the manifests; there's nothing else to maintain.
 
 > Add `--parallel` to build the workspaces that don't depend on each other at the same time, and `--jobs` to cap how many run at once. The usual incantation is `yarn workspaces foreach -Ap --topological run build`.
 

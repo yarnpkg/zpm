@@ -50,7 +50,7 @@ git stash
 
 ## Start the app once more
 
-So what does the app load now?
+`picocolors` is gone from the manifest, but not from `node_modules`. So what does the app load now?
 
 ```sh
 yarn start

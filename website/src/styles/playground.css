@@ -1134,12 +1134,14 @@ body:has(.pg-shell) {
   overflow: hidden;
 }
 
+/* Long commands wrap: what's about to be run has to be readable in full. */
 .pg-command pre {
   flex: 1;
   min-width: 0;
   margin: 0;
   padding: 12px 14px;
-  overflow-x: auto;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
   color: var(--fg);
   font-family: var(--pg-mono);
   font-size: 14px;
@@ -1272,12 +1274,10 @@ body:has(.pg-shell) {
 .pg-command-done code {
   flex: 1 1 auto;
   max-width: 100%;
-  overflow-x: auto;
+  overflow-wrap: anywhere;
   color: var(--fg-dim);
   font-family: var(--pg-mono);
   font-size: 12.5px;
-  white-space: nowrap;
-  scrollbar-width: none;
 }
 
 .pg-command-done span {

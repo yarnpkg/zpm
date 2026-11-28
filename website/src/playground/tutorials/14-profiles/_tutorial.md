@@ -30,7 +30,7 @@ A *profile* is a named set of development dependencies, declared under `workspac
 
 <!-- check: profile -->
 
-A workspace opts in by naming the profile in the `extends` field of its manifest. In [packages/api/package.json](file:packages/api/package.json), replace the list with it:
+A workspace opts in by naming the profile in the `extends` field of its manifest. In [packages/api/package.json](file:packages/api/package.json), replace the list with that field:
 
 ```diff json
  {
@@ -100,7 +100,7 @@ Moving dependencies around tends to make for nervous reviews. See what this one 
 git diff --stat
 ```
 
-The configuration and two manifests — but not `yarn.lock`. Yarn installed the project again after each of your edits, and never had anything to change in the lockfile: the workspaces depend on the very same packages as before, they just don't spell them out anymore. That makes profiles safe to adopt in an existing project, one workspace at a time.
+The configuration and two manifests — but not `yarn.lock`. Yarn installed the project again each time you changed it, and never found anything to update in the lockfile: the workspaces depend on the very same packages as before, they just don't spell them out anymore. That makes profiles safe to adopt in an existing project, one workspace at a time.
 
 ## Set up a new workspace
 
@@ -119,17 +119,19 @@ The profile pays off as soon as a workspace needs the same tools. `@acme/cli` is
 
 <!-- check: cli-extends -->
 
+See who depends on `chai` now.
+
 ```sh
 yarn why chai
 ```
 
 `@acme/cli` joined the list, with the same Chai 6 as `@acme/api`. Upgrades work the same way: change a range in [.yarnrc.yml](file:.yarnrc.yml), and every workspace extending the profile follows — except `web`, for as long as it keeps its own entry.
 
-> A typo in `extends` doesn't go unnoticed: Yarn refuses to install a workspace that refers to a profile it can't find.
+> A typo in `extends` doesn't go unnoticed: Yarn fails with `Workspace profile not found` rather than leaving the workspace without its tools.
 
 ## Give a tool to every workspace
 
-Some tools are wanted everywhere: a formatter, for instance. The profile named `default` is special: it applies to every workspace of the project, without any `extends`. Add it to [.yarnrc.yml](file:.yarnrc.yml):
+Some tools are wanted everywhere — a formatter, for instance. A profile named `default` applies to every workspace of the project, without any `extends`. Add one to [.yarnrc.yml](file:.yarnrc.yml):
 
 ```diff yaml
  workspaceProfiles:
@@ -144,10 +146,12 @@ Some tools are wanted everywhere: a formatter, for instance. The profile named `
 
 <!-- check: default-profile -->
 
+Then ask who depends on `prettier`.
+
 ```sh
 yarn why prettier
 ```
 
 Four workspaces depend on Prettier: the three packages, and `acme@workspace:.` — the root of the project, which never asked for anything. Not a single `package.json` was edited. The next tutorial relies on that same profile to give Node.js to every workspace.
 
-> Profiles can extend each other, with an `extends` list of their own, and a workspace can extend several. They only ever provide development dependencies, though: what a package needs at runtime stays in its own manifest. Don't mix them up with *catalogs*, which share the *version* of a dependency that each workspace still declares, where profiles share the dependency itself. More in the [profiles documentation](/concepts/profiles).
+> Profiles only provide development dependencies: what a package needs at runtime stays in its own manifest. They can also be built out of each other, with an `extends` list of their own. And they aren't *catalogs*, which share the *version* of a dependency that each workspace still declares: a profile shares the dependency itself. See the [profiles documentation](/concepts/profiles).

@@ -1,10 +1,10 @@
-A dependency does something wrong. The fix is a single line, but no release has it, and maybe none ever will. Forking the package means publishing and maintaining a copy of it, which is a lot of trouble for one line.
+A dependency has a bug, or does something your project can't live with. The fix is a single line, but no release has it, and maybe none ever will. Forking the package means publishing and maintaining a copy of it, which is a lot of trouble for one line.
 
 Yarn offers something lighter: keep the change as a *patch* in your repository, and let every install apply it.
 
 ## Install the project
 
-This project uses `ms`, which turns durations such as `2h` or `1y` into milliseconds. It's set up with the `node_modules` linker, so that the code of its dependencies can be opened in the editor.
+This project uses `ms`, which turns durations such as `2h` or `1y` into milliseconds. It's set up with the `node_modules` linker, only so that the code of its dependencies can be opened in the editor: patches work the same with Plug'n'Play.
 
 ```sh
 yarn install
@@ -43,7 +43,9 @@ A patch is a diff, like the ones `git diff` prints: the file to change, where (t
 
 <!-- check: patch-file -->
 
-Then make the project use it. In [package.json](file:package.json), replace the range of `ms` by a reference to the patch:
+The two lines without a sign are context: Yarn only applies the patch where it finds them, which is how it makes sure the code is the one the patch was written for.
+
+A patch does nothing until a dependency refers to it. In [package.json](file:package.json), replace the range of `ms` by a reference to the patch:
 
 ```diff json
    "dependencies": {
@@ -54,13 +56,15 @@ Then make the project use it. In [package.json](file:package.json), replace the 
 
 <!-- check: patch-reference -->
 
-That reference has two parts, separated by a `#`: the package to start from, `ms@^2.1.3`, which is the dependency as it was declared until now; and the patch to apply to it, where `~/` stands for the root of the project.
+That reference has two parts, separated by a `#`: the package to start from, `ms@^2.1.3`, which is the dependency as it was declared until now; and the patch to apply to it, where `~/` stands for the root of the project. Then install.
 
 ```sh
 yarn install
 ```
 
 The one package Yarn fetched is the patched `ms`: it took the original from its cache, applied the patch, and installed the result. Line 10 of [node_modules/ms/index.js](file:node_modules/ms/index.js) now says 365.
+
+> `yarn patch-commit` writes the same two things, in a slightly longer form: the name of the patch file ends with a hash, and the `@` and `^` of the reference are encoded as `%40` and `%5E`.
 
 ## See what to commit
 

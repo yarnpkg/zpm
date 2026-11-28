@@ -81,4 +81,4 @@ yarn explain peer-requirements
 
 There's a single requirement, and it's met: `my-app` provides `react` to `unstated-next`, and to the other dependency that asked for it. Both libraries now use the project's copy.
 
-> The key of an extension is a package name followed by the versions it applies to; `@*` means all of them. Extensions can also add regular `dependencies`: see the [`packageExtensions`](/configuration/yarnrc#field-packageextensions) setting, and the [peer dependencies](/concepts/peer-dependencies) documentation for more about the topic.
+> The key of an extension is a package name followed by the versions it applies to; `@*` means all of them. Installs warn about the extensions that stopped being useful, for instance once the package declares the dependency itself. See the [`packageExtensions`](/configuration/yarnrc#field-packageextensions) setting, and the [peer dependencies](/concepts/peer-dependencies) documentation for more about the topic.

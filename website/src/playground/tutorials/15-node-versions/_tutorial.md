@@ -19,7 +19,7 @@ No Node.js, no script. The message also gives away the fix: the project has to d
 Like a compiler or a test runner, it's a development dependency that all workspaces need, at the same version: a job for the `default` workspace profile, which applies to every workspace of the project. Declare it in [.yarnrc.yml](file:.yarnrc.yml):
 
 ```diff yaml
- # The settings of the project, shared by all its workspaces.
+ # The settings of this project.
 +
 +workspaceProfiles:
 +  default:
@@ -65,7 +65,7 @@ The release that was locked, no matter which Node.js the machine has, if any.
 
 Scripts get it too, without anything to configure. Run the `start` script of all the workspaces that have one.
 
-> Starting Node.js takes a few seconds in here, because the sandbox emulates the processor it runs on. It's instant on a real machine.
+> Starting Node.js takes about ten seconds in here, because the sandbox emulates the processor it runs on. It's instant on a real machine.
 
 ```sh
 yarn workspaces foreach --all run start

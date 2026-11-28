@@ -25,7 +25,7 @@
     },
     {
       "id": "api-clean",
-      "label": "Remove the tools from the api",
+      "label": "Remove the tools from @acme/api",
       "unset": {
         "path": "packages/api/package.json",
         "key": [
@@ -35,7 +35,7 @@
     },
     {
       "id": "api-extends",
-      "label": "Make the api extend the profile",
+      "label": "Make @acme/api extend the profile",
       "set": {
         "path": "packages/api/package.json",
         "key": [
@@ -48,7 +48,7 @@
     },
     {
       "id": "web-clean",
-      "label": "Remove uvu from the web workspace",
+      "label": "Remove uvu from @acme/web",
       "unset": {
         "path": "packages/web/package.json",
         "key": [
@@ -59,7 +59,7 @@
     },
     {
       "id": "web-extends",
-      "label": "Make the web workspace extend the profile",
+      "label": "Make @acme/web extend the profile",
       "set": {
         "path": "packages/web/package.json",
         "key": [
@@ -72,7 +72,7 @@
     },
     {
       "id": "cli-extends",
-      "label": "Make the cli extend the profile",
+      "label": "Make @acme/cli extend the profile",
       "set": {
         "path": "packages/cli/package.json",
         "key": [
