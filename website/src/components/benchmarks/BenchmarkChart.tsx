@@ -2,7 +2,7 @@ import {useState, useEffect, useId, useMemo, useRef, useCallback, type JSX}     
 
 import type {HoverInfo}                                                                                                       from './BenchmarkTooltip';
 import {SERIES_COLORS, median, getSeriesValues, type SeriesMeta, type Scenario, type Project, type Incident, type BenchPoint} from './BenchmarksDashboard';
-import type {VersionEntry}                                                                                                    from './useVersions';
+import {getSeriesVersions, type VersionEntry}                                                                                 from './useVersions';
 
 const ML = 30, MR = 6, MT = 8, MB = 18;
 
@@ -166,9 +166,11 @@ export function BenchmarkChart({scenario, project, data, seriesOrder, seriesMeta
         if (mutedSeries[sid])
           continue;
 
-        const vers = versions[sid] ?? [];
         const seriesP = data[sid];
-        if (!seriesP || !vers.length) continue;
+        if (!seriesP) continue;
+
+        const vers = getSeriesVersions(versions[sid], seriesP);
+        if (!vers.length) continue;
 
         for (let vi = 0; vi < vers.length; vi++) {
           const ver = vers[vi];
@@ -331,8 +333,8 @@ export function BenchmarkChart({scenario, project, data, seriesOrder, seriesMeta
     if (showVersions && versions) {
       versionMap = {};
       for (const sid of seriesOrder) {
-        const vers = versions[sid];
-        if (!vers?.length) continue;
+        const vers = getSeriesVersions(versions[sid], data[sid] ?? []);
+        if (!vers.length) continue;
         for (let i = vers.length - 1; i >= 0; i--) {
           if (vers[i].t <= ts) {
             versionMap[sid] = vers[i].v; break;

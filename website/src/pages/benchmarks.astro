@@ -6,7 +6,7 @@ import '../styles/docs.css';
 
 const benchmarkData = await fetch('https://repo.yarnpkg.com/benchmarks').then(r => r.json());
 
-interface BenchPoint { timestamp: number; value: number | null; }
+interface BenchPoint { timestamp: number; value: number | null; version?: string; }
 interface BenchEntry { subtest: string; test: string; pm: string; points: BenchPoint[]; }
 
 const SERIES_ORDER = ['zpm', 'yarn', 'npm', 'pnpm', 'classic'] as const;
@@ -67,8 +67,14 @@ for (const platform of PLATFORMS) {
 
   const platformData: (typeof DATA)[string] = DATA[platform.id] = {};
   for (const entry of entries) {
-    const values = new Map(entry.points.map(p => [p.timestamp, p.value]));
-    ((platformData[entry.subtest] ??= {})[entry.project] ??= {})[entry.pm] = timestamps.map(timestamp => ({ timestamp, value: values.get(timestamp) ?? null }));
+    const byTimestamp = new Map(entry.points.map(p => [p.timestamp, p]));
+    ((platformData[entry.subtest] ??= {})[entry.project] ??= {})[entry.pm] = timestamps.map(timestamp => {
+      const point = byTimestamp.get(timestamp);
+      // The version the CI measured, when it reported it
+      return point?.version !== undefined
+        ? { timestamp, value: point.value ?? null, version: point.version }
+        : { timestamp, value: point?.value ?? null };
+    });
   }
 }
 

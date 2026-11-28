@@ -29,9 +29,9 @@ const testTag = platform === DEFAULT_PLATFORM
   ? testName
   : `${testName}-${platform}`;
 
-// bench-run.sh records the exact version it measured, which the website
-// displays (through https://repo.yarnpkg.com/benchmarks/versions) instead of
-// guessing it from the registry. Yarn 6 is left out: it's built from the
+// bench-run.sh records the exact version it measured, which
+// https://repo.yarnpkg.com/benchmarks attaches to each point so that the
+// website displays it instead of guessing it from the registry. Yarn 6 is left out: it's built from the
 // current commit, so its version changes on every push and would only add
 // one Datadog series per commit.
 const versionPath = path.join(benchDir, `bench-version.txt`);

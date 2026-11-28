@@ -1,20 +1,11 @@
-import {useState, useEffect, useMemo, useRef} from 'react';
+import {useState, useEffect, useRef} from 'react';
 
 export interface VersionEntry {
   v: string;
   t: number;
 }
 
-// The versions the benchmarks measured, as reported by the CI since it started
-// recording them (one entry per package manager, platform and version)
-interface RecordedVersion {
-  pm: string;
-  os: string;
-  version: string;
-  days: Array<number>;
-}
-
-// Before the CI recorded the versions it measured, they can only be guessed
+// Before the CI reported the versions it measured, they can only be guessed
 // from the registry. The benchmarks only ever measure the highest release
 // line of each package manager (except for Yarn, whose 1.x and 4.x lines each
 // get their own series), so the releases made on older lines (pnpm 11.x after
@@ -101,35 +92,23 @@ function fetchRegistryVersions(benchMinTs: number, benchMaxTs: number) {
   });
 }
 
-function fetchRecordedVersions() {
-  return fetch(`https://repo.yarnpkg.com/benchmarks/versions`)
-    .then(r => r.ok ? r.json() as Promise<Array<RecordedVersion>> : [])
-    .catch(() => [] as Array<RecordedVersion>);
-}
+// The points measured since the CI started reporting the version it measured
+// carry it; the registry guess only fills in the points before that
+export function getSeriesVersions(registryEntries: Array<VersionEntry> | undefined, points: ReadonlyArray<{timestamp: number, version?: string}>) {
+  const firstRecorded = points.find(point => point.version !== undefined);
+  const firstRecordedTs = firstRecorded ? firstRecorded.timestamp : Infinity;
 
-// Turns the days during which each version was measured into the list of the
-// days on which the measured version changed
-function getRecordedEntries(recorded: Array<RecordedVersion>) {
-  const days: Array<{t: number, v: string, parsed: Array<number>}> = [];
-  for (const {version, days: versionDays} of recorded)
-    for (const t of versionDays)
-      days.push({t, v: version, parsed: parseVersion(version)});
+  const entries = (registryEntries ?? []).filter(entry => entry.t < firstRecordedTs);
 
-  // When the version changed during a day, both got measured that day; the
-  // highest one is the most recent
-  days.sort((a, b) => a.t - b.t || compareVersions(a.parsed, b.parsed));
-
-  const entries: Array<VersionEntry> = [];
-  for (const {t, v} of days)
-    if (entries.length === 0 || entries[entries.length - 1].v !== v)
-      entries.push({v, t});
+  for (const {timestamp, version} of points)
+    if (version !== undefined && (entries.length === 0 || entries[entries.length - 1].v !== version))
+      entries.push({v: version, t: timestamp});
 
   return entries;
 }
 
-export function useVersions(benchMinTs: number, benchMaxTs: number, platform: string, enabled: boolean) {
-  const [registryVersions, setRegistryVersions] = useState<Record<string, Array<VersionEntry>> | null>(null);
-  const [recordedVersions, setRecordedVersions] = useState<Array<RecordedVersion> | null>(null);
+export function useVersions(benchMinTs: number, benchMaxTs: number, enabled: boolean) {
+  const [versions, setVersions] = useState<Record<string, Array<VersionEntry>> | null>(null);
   const [loading, setLoading] = useState(false);
   const fetchedRef = useRef(false);
 
@@ -140,38 +119,11 @@ export function useVersions(benchMinTs: number, benchMaxTs: number, platform: st
     fetchedRef.current = true;
     setLoading(true);
 
-    Promise.all([
-      fetchRegistryVersions(benchMinTs, benchMaxTs),
-      fetchRecordedVersions(),
-    ]).then(([registry, recorded]) => {
-      setRegistryVersions(registry);
-      setRecordedVersions(recorded);
+    fetchRegistryVersions(benchMinTs, benchMaxTs).then(map => {
+      setVersions(map);
       setLoading(false);
     });
   }, [enabled, benchMinTs, benchMaxTs]);
-
-  const versions = useMemo(() => {
-    if (!registryVersions || !recordedVersions)
-      return null;
-
-    const map: Record<string, Array<VersionEntry>> = {};
-    for (const pm of new Set([...Object.keys(registryVersions), ...recordedVersions.map(r => r.pm)])) {
-      const recordedEntries = getRecordedEntries(recordedVersions.filter(r => r.pm === pm && r.os === platform));
-      const registryEntries = registryVersions[pm] ?? [];
-
-      // The recorded versions are authoritative from the first day they're
-      // available; the registry only fills in the days before that
-      const firstRecorded = recordedEntries.length > 0 ? recordedEntries[0].t : Infinity;
-      const entries = registryEntries.filter(entry => entry.t < firstRecorded);
-      for (const entry of recordedEntries)
-        if (entries.length === 0 || entries[entries.length - 1].v !== entry.v)
-          entries.push(entry);
-
-      map[pm] = entries;
-    }
-
-    return map;
-  }, [registryVersions, recordedVersions, platform]);
 
   return {versions, loading};
 }
