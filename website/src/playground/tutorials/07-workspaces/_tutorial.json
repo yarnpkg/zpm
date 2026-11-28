@@ -1,0 +1,10 @@
+{
+  "title": "Workspaces",
+  "description": "Manage several packages from a single repository.",
+  "open": ["package.json", "packages/app/package.json"],
+  "checks": [
+    {"label": "Install the project", "exists": "yarn.lock"},
+    {"label": "Make the app depend on @acme/utils", "contains": {"path": "packages/app/package.json", "text": "@acme/utils"}},
+    {"label": "Add ms to the utils workspace", "contains": {"path": "packages/utils/package.json", "text": "\"ms\""}}
+  ]
+}

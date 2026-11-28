@@ -1,0 +1,8 @@
+{
+  "title": "Exploring the dependency tree",
+  "description": "Find out what's installed, and why.",
+  "open": ["package.json"],
+  "checks": [
+    {"label": "Install the project's dependencies", "exists": "yarn.lock"}
+  ]
+}

@@ -7451,6 +7451,7 @@
           "tailwindcss": "^4.2.4",
           "unified": "^11.0.5",
           "unist-util-visit": "^5.1.0",
+          "unkernel": "0.2.0-261126-fd204d3",
           "vite": "^8.0.9"
         }
       }
@@ -18315,6 +18316,13 @@
       "resolution": {
         "resolution": "universal-user-agent@npm:7.0.3",
         "version": "7.0.3"
+      }
+    },
+    "unkernel@npm:0.2.0-261126-fd204d3": {
+      "checksum": "758dbe1f28e15f004454791cd30c1e34f16b276284ab57153b1377473f2ebd1ee75715ac1e4b825ec957a0081d4050b90025960c9ba52e8c39fc78894eddbbff",
+      "resolution": {
+        "resolution": "unkernel@npm:0.2.0-261126-fd204d3",
+        "version": "0.2.0-261126-fd204d3"
       }
     },
     "unpipe@npm:~1.0.0": {

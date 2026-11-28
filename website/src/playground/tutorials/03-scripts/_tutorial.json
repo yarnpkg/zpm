@@ -1,0 +1,10 @@
+{
+  "title": "Running scripts",
+  "description": "Run the commands of a project, and write your own.",
+  "open": ["package.json"],
+  "checks": [
+    {"label": "Run the build script", "exists": "dist/build.txt"},
+    {"label": "Add a clean script to package.json", "contains": {"path": "package.json", "text": "\"clean\""}},
+    {"label": "Run it to delete the tmp folder", "missing": "tmp"}
+  ]
+}

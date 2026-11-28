@@ -1,0 +1,11 @@
+{
+  "title": "Managing dependencies",
+  "description": "Add, upgrade and remove packages.",
+  "open": ["package.json"],
+  "checks": [
+    {"label": "Add ms to the dependencies", "contains": {"path": "package.json", "text": "\"ms\""}},
+    {"label": "Add prettier as a development dependency", "contains": {"path": "package.json", "text": "\"prettier\""}},
+    {"label": "Upgrade lodash", "lacks": {"path": "package.json", "text": "4.17.20"}},
+    {"label": "Remove left-pad", "lacks": {"path": "package.json", "text": "left-pad"}}
+  ]
+}

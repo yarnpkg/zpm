@@ -1,41 +1,208 @@
-import {lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState} from 'react';
+import {lazy, Suspense, useCallback, useEffect, useMemo, useReducer, useRef, useState} from 'react';
 
-import type {PlaygroundEntry, PlaygroundTemplate}                          from '../../playground/types';
-import {OctIcon}                                                           from '../package/icons';
-import type {IconData}                                                     from '../package/types';
+import type {PlaygroundTutorial}                                                       from '../../playground/types';
+import {BrandIcon, OctIcon}                                                            from '../package/icons';
+import type {IconData}                                                                 from '../package/types';
 
-import {PlaygroundTerminal}                                                from './PlaygroundTerminal';
-import type {PlaygroundFile, PlaygroundPodApi}                             from './PlaygroundTerminal';
+import {Explorer, FileIcon}                                                            from './Explorer';
+import {PlaygroundTerminal}                                                            from './PlaygroundTerminal';
+import type {PlaygroundTerminalHandle}                                                 from './PlaygroundTerminal';
+import {TutorialPane}                                                                  from './TutorialPane';
+import {TutorialTimeline}                                                              from './TutorialTimeline';
+import {basename, evaluateCheck, isSameBuffer, languageForPath, readEditorBuffer}      from './files';
+import type {EditorBuffer}                                                             from './files';
+import type {PlaygroundIcons}                                                          from './icons';
+import {createPlaygroundRuntime}                                                       from './runtime';
+import type {BootStage, ProjectFs}                                                     from './runtime';
 
 const MonacoEditor = lazy(() => import(`@monaco-editor/react`).then(m => ({default: m.default})));
 
-type TreeOcticons = {
-  file: IconData;
-  folder: IconData;
-  terminal: IconData;
+const COMPLETED_STORAGE_KEY = `yarn-playground:completed`;
+const NARROW_QUERY = `(max-width: 900px)`;
+
+const LANGUAGE_LABELS: Record<string, string> = {
+  css: `CSS`,
+  html: `HTML`,
+  javascript: `JavaScript`,
+  json: `JSON`,
+  markdown: `Markdown`,
+  plaintext: `Plain Text`,
+  shell: `Shell Script`,
+  typescript: `TypeScript`,
+  yaml: `YAML`,
 };
 
-const TERMINAL_ENTRY: PlaygroundEntry = {depth: 0, name: `terminal`, path: `terminal`, kind: `terminal`};
-const EMPTY_TEMPLATE: PlaygroundTemplate = {description: ``, entries: [], id: ``, label: `No templates`};
-
-const EDIT_SYNC_DEBOUNCE_MS = 400;
-
-const selectClassName = `h-[38px] w-full rounded-lg border border-[var(--line-strong)] bg-[color-mix(in_oklch,var(--fg)_6%,transparent)] px-3 font-mono text-xs font-medium text-[var(--fg)] outline-none focus:border-[var(--accent-line)] focus:shadow-[0_0_0_3px_var(--accent-soft)]`;
-const treeItemClassName = `flex min-h-[30px] w-full items-center gap-2 whitespace-nowrap rounded-[7px] border-0 bg-transparent py-0 pr-2 text-left font-[inherit] text-[13px] leading-none text-[var(--fg-dim)] disabled:cursor-default enabled:cursor-pointer enabled:hover:bg-[color-mix(in_oklch,var(--fg)_7%,transparent)] enabled:hover:text-[var(--fg)]`;
-const activeTreeItemClassName = `bg-[color-mix(in_oklch,var(--accent)_12%,transparent)] text-[var(--fg)]`;
-const tabClassName = `inline-flex h-[38px] flex-none items-center gap-[7px] whitespace-nowrap border-x border-y-0 border-x-transparent bg-transparent px-3 font-mono text-xs font-medium text-[var(--fg-mute)] hover:bg-[color-mix(in_oklch,var(--fg)_5%,transparent)] hover:text-[var(--fg-dim)]`;
-// Fixed width sized so `package.json` (the longest common name) fits without
-// truncation; longer names get an ellipsis.
-const fileTabClassName = `w-[164px]`;
-const activeTabClassName = `border-x-[var(--line)] bg-[color-mix(in_oklch,var(--fg)_7%,transparent)] text-[var(--fg)]`;
-const tabSelectClassName = `inline-flex min-w-0 flex-1 cursor-pointer items-center gap-[7px] border-0 bg-transparent p-0 font-[inherit] text-[length:inherit] text-inherit`;
-const tabCloseClassName = `inline-flex h-4 w-4 flex-none cursor-pointer items-center justify-center rounded border-0 bg-transparent p-0 text-[13px] leading-none text-[var(--fg-mute)] hover:bg-[color-mix(in_oklch,var(--fg)_12%,transparent)] hover:text-[var(--fg)]`;
-
-function classNames(...classes: Array<string | false | null | undefined>) {
-  return classes.filter(Boolean).join(` `);
+interface Props {
+  icons: PlaygroundIcons;
+  tutorials: Array<PlaygroundTutorial>;
+  /** The Yarn release the sandbox runs. */
+  version: string;
+  /** How that release is presented to the user. */
+  versionLabel: string;
 }
 
-function setupPlaygroundMonacoTheme(monaco: any) {
+type EditorState = {
+  active: string | null;
+  buffers: Record<string, EditorBuffer>;
+  tabs: Array<string>;
+};
+
+type EditorAction =
+  | {type: `close`, path: string}
+  | {type: `edit`, path: string, content: string}
+  | {type: `open`, path: string, buffer: EditorBuffer}
+  | {type: `reset`, buffers: Record<string, EditorBuffer>}
+  | {type: `select`, path: string}
+  /** What the file system now holds for the given paths; null when a file is gone. */
+  | {type: `sync`, updates: Record<string, EditorBuffer | null>};
+
+function closeTab(state: EditorState, path: string): EditorState {
+  const index = state.tabs.indexOf(path);
+  if (index === -1)
+    return state;
+
+  const tabs = state.tabs.filter(tab => tab !== path);
+  const {[path]: _closed, ...buffers} = state.buffers;
+
+  const active = state.active === path
+    ? tabs[Math.min(index, tabs.length - 1)] ?? null
+    : state.active;
+
+  return {active, buffers, tabs};
+}
+
+function editorReducer(state: EditorState, action: EditorAction): EditorState {
+  switch (action.type) {
+    case `open`: {
+      return {
+        active: action.path,
+        buffers: {...state.buffers, [action.path]: action.buffer},
+        tabs: state.tabs.includes(action.path) ? state.tabs : [...state.tabs, action.path],
+      };
+    }
+
+    case `close`: {
+      return closeTab(state, action.path);
+    }
+
+    case `select`: {
+      return state.tabs.includes(action.path) ? {...state, active: action.path} : state;
+    }
+
+    case `edit`: {
+      return action.path in state.buffers
+        ? {...state, buffers: {...state.buffers, [action.path]: {content: action.content}}}
+        : state;
+    }
+
+    case `sync`: {
+      let next = state;
+
+      for (const [path, buffer] of Object.entries(action.updates)) {
+        if (!(path in next.buffers))
+          continue;
+
+        if (buffer === null) {
+          next = closeTab(next, path);
+        } else if (!isSameBuffer(next.buffers[path], buffer)) {
+          next = {...next, buffers: {...next.buffers, [path]: buffer}};
+        }
+      }
+
+      return next;
+    }
+
+    case `reset`: {
+      const tabs = Object.keys(action.buffers);
+      return {active: tabs[0] ?? null, buffers: action.buffers, tabs};
+    }
+
+    default: {
+      return state;
+    }
+  }
+}
+
+function readBuffers(fs: ProjectFs, paths: Array<string>) {
+  const buffers: Record<string, EditorBuffer> = {};
+
+  for (const path of paths) {
+    const buffer = readEditorBuffer(fs, path);
+
+    if (buffer) {
+      buffers[path] = buffer;
+    }
+  }
+
+  return buffers;
+}
+
+function ancestorsOf(path: string) {
+  const segments = path.split(`/`).slice(0, -1);
+  return segments.map((_, index) => segments.slice(0, index + 1).join(`/`));
+}
+
+/** Tabs that share their file name are told apart by their folder. */
+function tabDetail(path: string, tabs: Array<string>) {
+  const name = basename(path);
+  if (!path.includes(`/`) || !tabs.some(tab => tab !== path && basename(tab) === name))
+    return null;
+
+  return path.slice(0, -name.length - 1);
+}
+
+function initialDirectories(tutorial: PlaygroundTutorial) {
+  return new Set(tutorial.files.flatMap(file => ancestorsOf(file.path)));
+}
+
+function requestedTutorialId(tutorials: Array<PlaygroundTutorial>) {
+  const requested = new URLSearchParams(window.location.search).get(`tutorial`);
+  return tutorials.some(tutorial => tutorial.id === requested) ? requested : null;
+}
+
+function syncTutorialToUrl(id: string) {
+  const url = new URL(window.location.href);
+  url.searchParams.set(`tutorial`, id);
+  window.history.replaceState(null, ``, url);
+}
+
+function loadCompleted(tutorials: Array<PlaygroundTutorial>) {
+  try {
+    const stored = JSON.parse(window.localStorage.getItem(COMPLETED_STORAGE_KEY) ?? `[]`) as unknown;
+
+    if (Array.isArray(stored)) {
+      return new Set(tutorials.map(tutorial => tutorial.id).filter(id => stored.includes(id)));
+    }
+  } catch {
+    // Progress is a nicety; private browsing or a mangled entry starts fresh.
+  }
+
+  return new Set<string>();
+}
+
+function saveCompleted(completed: ReadonlySet<string>) {
+  try {
+    window.localStorage.setItem(COMPLETED_STORAGE_KEY, JSON.stringify([...completed]));
+  } catch {}
+}
+
+function describeStage(stage: BootStage) {
+  switch (stage.kind) {
+    case `download`:
+      return stage.ratio === null ? `Downloading Yarn…` : `Downloading Yarn… ${Math.round(stage.ratio * 100)}%`;
+
+    case `setup`:
+      return `Starting the sandbox…`;
+
+    case `ready`:
+      return `Sandbox ready`;
+
+    default:
+      return `Sandbox failed to start`;
+  }
+}
+
+function setupMonaco(monaco: any) {
   monaco.editor.defineTheme(`playground-dark`, {
     base: `vs-dark`,
     inherit: true,
@@ -61,326 +228,611 @@ function setupPlaygroundMonacoTheme(monaco: any) {
       'scrollbarSlider.hoverBackground': `#a8b0d440`,
     },
   });
+
+  // The editor only sees the files that are opened, so anything relying on
+  // the rest of the project (such as imports) would be reported as broken.
+  for (const defaults of [monaco.languages.typescript?.typescriptDefaults, monaco.languages.typescript?.javascriptDefaults]) {
+    defaults?.setDiagnosticsOptions({noSemanticValidation: true});
+  }
 }
 
-function requestedPresetId(templates: Array<PlaygroundTemplate>) {
-  const requested = new URLSearchParams(window.location.search).get(`template`);
-  return requested && templates.some(template => template.id === requested)
-    ? requested
-    : null;
+function useMediaQuery(query: string) {
+  const [matches, setMatches] = useState(() => window.matchMedia(query).matches);
+
+  useEffect(() => {
+    const media = window.matchMedia(query);
+    const update = () => setMatches(media.matches);
+
+    update();
+    media.addEventListener(`change`, update);
+
+    return () => media.removeEventListener(`change`, update);
+  }, [query]);
+
+  return matches;
 }
 
-function syncPresetToUrl(presetId: string) {
-  if (typeof window === `undefined`)
-    return;
+/**
+ * Returns the props of a separator that resizes a pane when dragged.
+ * `direction` is 1 when dragging towards the bottom/right grows the pane.
+ */
+function useResizer({axis, direction, max, min, onChange, value}: {
+  axis: `x` | `y`;
+  direction: 1 | -1;
+  max: number;
+  min: number;
+  onChange: (value: number) => void;
+  value: number;
+}) {
+  const startRef = useRef<{position: number, value: number} | null>(null);
 
-  const url = new URL(window.location.href);
-  url.searchParams.set(`template`, presetId);
-  window.history.replaceState(null, ``, url);
+  return {
+    role: `separator`,
+    'aria-orientation': axis === `x` ? `vertical` as const : `horizontal` as const,
+    className: `pg-resizer`,
+    'data-axis': axis,
+
+    onPointerDown: (event: React.PointerEvent<HTMLDivElement>) => {
+      event.preventDefault();
+      event.currentTarget.setPointerCapture(event.pointerId);
+
+      startRef.current = {position: axis === `x` ? event.clientX : event.clientY, value};
+    },
+
+    onPointerMove: (event: React.PointerEvent<HTMLDivElement>) => {
+      const start = startRef.current;
+      if (!start)
+        return;
+
+      const delta = (axis === `x` ? event.clientX : event.clientY) - start.position;
+      onChange(Math.min(max, Math.max(min, start.value + delta * direction)));
+    },
+
+    onPointerUp: () => {
+      startRef.current = null;
+    },
+  };
 }
 
-export function PlaygroundWorkspace({version, octicons, templates}: {version: string, octicons: TreeOcticons, templates: Array<PlaygroundTemplate>}) {
-  // This component renders with client:only, so the ?template= deep link can
-  // be read synchronously here — the first render (and thus the single
-  // BrowserPod boot) already uses the requested template.
-  const [presetId, setPresetId] = useState(() => requestedPresetId(templates) ?? templates[0]?.id ?? ``);
-  const [selectedPath, setSelectedPath] = useState(`terminal`);
-  const [openFilePaths, setOpenFilePaths] = useState<Array<string>>([]);
-  const [lastFilePath, setLastFilePath] = useState<string | null>(null);
-  const [editedContents, setEditedContents] = useState<Record<string, string>>({});
+function IconButton({active, icon, label, onClick, size = 16}: {
+  active?: boolean;
+  icon: IconData;
+  label: string;
+  onClick: () => void;
+  size?: number;
+}) {
+  return (
+    <button type={`button`} className={`pg-icon-button`} aria-label={label} aria-pressed={active} title={label} onClick={onClick}>
+      <OctIcon icon={icon} size={size} />
+    </button>
+  );
+}
+
+export function PlaygroundWorkspace({icons, tutorials, version, versionLabel}: Props) {
+  // This component renders with client:only, so the ?tutorial= deep link can
+  // be read right away: the sandbox is only ever seeded with one project.
+  const [tutorialId, setTutorialId] = useState(() => requestedTutorialId(tutorials) ?? tutorials[0].id);
+
+  const tutorialIndex = Math.max(0, tutorials.findIndex(tutorial => tutorial.id === tutorialId));
+  const tutorial = tutorials[tutorialIndex];
+
+  const [stage, setStage] = useState<BootStage>({kind: `download`, ratio: null});
+
+  const terminalRef = useRef<PlaygroundTerminalHandle>(null);
+  const openFileRef = useRef<(path: string) => void>(() => {});
+
+  const [runtime] = useState(() => {
+    const runtime = createPlaygroundRuntime({
+      onOpenFile: path => openFileRef.current(path),
+      onStage: setStage,
+      version,
+    });
+
+    runtime.loadProject(tutorial.files);
+
+    return runtime;
+  });
+
+  useEffect(() => {
+    runtime.start();
+
+    return () => runtime.dispose();
+  }, [runtime]);
+
+  const [editor, dispatch] = useReducer(editorReducer, null, (): EditorState => {
+    const buffers = readBuffers(runtime.fs, tutorial.open);
+    const tabs = Object.keys(buffers);
+
+    return {active: tabs[0] ?? null, buffers, tabs};
+  });
+
+  const [expanded, setExpanded] = useState(() => initialDirectories(tutorial));
+  const [completed, setCompleted] = useState(() => loadCompleted(tutorials));
+
+  // Bumped whenever the project folder changes, to re-read what's derived
+  // from it (the explorer, the goals).
+  const [fsVersion, setFsVersion] = useState(0);
+
+  // Editor models are keyed by path; tutorials reuse the same paths, so each
+  // gets its own namespace.
+  const [projectGeneration, setProjectGeneration] = useState(0);
+
+  const [cursor, setCursor] = useState({column: 1, line: 1});
   const [monacoReady, setMonacoReady] = useState(false);
 
-  const podApiRef = useRef<PlaygroundPodApi | null>(null);
-  const pendingWritesRef = useRef(new Map<string, string>());
-  const syncTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const isNarrow = useMediaQuery(NARROW_QUERY);
 
-  const preset = templates.find(template => template.id === presetId) ?? templates[0] ?? EMPTY_TEMPLATE;
-  const entries = preset.entries;
+  const [showSidebar, setShowSidebar] = useState(() => !window.matchMedia(NARROW_QUERY).matches);
+  const [showTutorial, setShowTutorial] = useState(true);
+  const [showPanel, setShowPanel] = useState(true);
+
+  const [showTimeline, setShowTimeline] = useState(true);
+  const [showExplorer, setShowExplorer] = useState(true);
+
+  const [sidebarWidth, setSidebarWidth] = useState(260);
+  const [tutorialWidth, setTutorialWidth] = useState(400);
+  const [panelHeight, setPanelHeight] = useState(() => Math.round(Math.min(360, Math.max(180, window.innerHeight * 0.32))));
+
+  // On narrow screens the side panes are overlays, shown one at a time.
+  useEffect(() => {
+    if (isNarrow && showTutorial) {
+      setShowSidebar(false);
+    }
+  }, [isNarrow]);
+
+  const toggleSidebar = useCallback(() => {
+    setShowSidebar(shown => !shown);
+
+    if (isNarrow) {
+      setShowTutorial(false);
+    }
+  }, [isNarrow]);
+
+  const toggleTutorial = useCallback(() => {
+    setShowTutorial(shown => !shown);
+
+    if (isNarrow) {
+      setShowSidebar(false);
+    }
+  }, [isNarrow]);
+
+  const revealWorkbench = useCallback(() => {
+    if (isNarrow) {
+      setShowSidebar(false);
+      setShowTutorial(false);
+    }
+  }, [isNarrow]);
 
   useEffect(() => {
-    if (templates.some(template => template.id === presetId))
-      return;
+    let frame: number | null = null;
+    const dirty = new Set<string>();
 
-    setPresetId(templates[0]?.id ?? ``);
-  }, [presetId, templates]);
+    const flush = () => {
+      frame = null;
 
-  const selectedEntry = useMemo(() => {
-    if (selectedPath === `terminal`)
-      return TERMINAL_ENTRY;
+      const updates: Record<string, EditorBuffer | null> = {};
+      for (const path of dirty)
+        updates[path] = readEditorBuffer(runtime.fs, path);
 
-    return entries.find(file => file.path === selectedPath) ?? TERMINAL_ENTRY;
-  }, [entries, selectedPath]);
+      dirty.clear();
 
-  useEffect(() => {
-    if (selectedPath === `terminal`)
-      return;
+      setFsVersion(version => version + 1);
+      dispatch({type: `sync`, updates});
+    };
 
-    if (!entries.some(entry => entry.path === selectedPath && entry.kind !== `folder`)) {
-      setSelectedPath(`terminal`);
-    }
-  }, [entries, selectedPath]);
+    const unsubscribe = runtime.fs.onChange(change => {
+      dirty.add(change.path.slice(1));
 
-  const openFileEntries = useMemo(() => {
-    return openFilePaths
-      .map(path => entries.find(entry => entry.path === path && entry.kind === `file`))
-      .filter((entry): entry is PlaygroundEntry => !!entry);
-  }, [entries, openFilePaths]);
+      if (change.type === `rename` && change.to)
+        dirty.add(change.to.slice(1));
 
-  const terminalFiles = useMemo<Array<PlaygroundFile>>(() => {
-    return entries
-      .filter((entry): entry is PlaygroundEntry & {content: string} => entry.kind === `file` && typeof entry.content === `string`)
-      .map(entry => ({path: entry.path, content: entry.content}));
-  }, [entries]);
+      frame ??= requestAnimationFrame(flush);
+    });
 
-  const editorEntry = useMemo(() => {
-    if (selectedEntry.kind === `file`)
-      return selectedEntry;
-
-    return openFileEntries.find(entry => entry.path === lastFilePath) ?? openFileEntries[0] ?? null;
-  }, [lastFilePath, openFileEntries, selectedEntry]);
-
-  const selectEntry = useCallback((entry: PlaygroundEntry) => {
-    if (entry.kind === `folder`)
-      return;
-
-    if (entry.kind === `file`) {
-      setOpenFilePaths(paths => paths.includes(entry.path) ? paths : [...paths, entry.path]);
-      setLastFilePath(entry.path);
-    }
-
-    setSelectedPath(entry.path);
-  }, []);
-
-  const closeFile = useCallback((path: string) => {
-    const remaining = openFilePaths.filter(other => other !== path);
-    const fallback = remaining[remaining.length - 1] ?? null;
-
-    setOpenFilePaths(remaining);
-
-    if (selectedPath === path)
-      setSelectedPath(fallback ?? `terminal`);
-    if (lastFilePath === path) {
-      setLastFilePath(fallback);
-    }
-  }, [lastFilePath, openFilePaths, selectedPath]);
-
-  const flushPendingWrites = useCallback(() => {
-    const api = podApiRef.current;
-    if (!api)
-      return;
-
-    for (const [path, content] of pendingWritesRef.current) {
-      api.writeFile(path, content).catch(() => {
-        // Sync failures are non-fatal; the terminal reports pod-level errors.
-      });
-    }
-
-    pendingWritesRef.current.clear();
-  }, []);
-
-  const handlePodApi = useCallback((api: PlaygroundPodApi | null) => {
-    podApiRef.current = api;
-    flushPendingWrites();
-  }, [flushPendingWrites]);
-
-  const handleEditorChange = useCallback((path: string, content: string) => {
-    setEditedContents(contents => ({...contents, [path]: content}));
-    pendingWritesRef.current.set(path, content);
-
-    if (syncTimerRef.current !== null)
-      clearTimeout(syncTimerRef.current);
-
-    syncTimerRef.current = setTimeout(() => {
-      syncTimerRef.current = null;
-      flushPendingWrites();
-    }, EDIT_SYNC_DEBOUNCE_MS);
-  }, [flushPendingWrites]);
-
-  useEffect(() => {
     return () => {
-      if (syncTimerRef.current !== null) {
-        clearTimeout(syncTimerRef.current);
+      unsubscribe();
+
+      if (frame !== null) {
+        cancelAnimationFrame(frame);
       }
     };
+  }, [runtime]);
+
+  const openFile = useCallback((path: string) => {
+    const buffer = readEditorBuffer(runtime.fs, path);
+    if (!buffer)
+      return;
+
+    dispatch({type: `open`, path, buffer});
+
+    setExpanded(previous => {
+      const missing = ancestorsOf(path).filter(directory => !previous.has(directory));
+      return missing.length > 0 ? new Set([...previous, ...missing]) : previous;
+    });
+
+    // The file may just have been created by the page (`code new-file`).
+    setFsVersion(version => version + 1);
+
+    revealWorkbench();
+  }, [revealWorkbench, runtime]);
+
+  openFileRef.current = openFile;
+
+  const toggleDirectory = useCallback((path: string) => {
+    setExpanded(previous => {
+      const next = new Set(previous);
+
+      if (!next.delete(path))
+        next.add(path);
+
+      return next;
+    });
   }, []);
 
-  const handlePresetChange = useCallback((presetId: string) => {
-    if (syncTimerRef.current !== null) {
-      clearTimeout(syncTimerRef.current);
-      syncTimerRef.current = null;
+  const handleEditorChange = useCallback((path: string, content: string) => {
+    // Writes go straight to the shared folder, which the guest picks up
+    // within a second; the file keeps its mode (an edited script stays
+    // executable).
+    const mode = runtime.fs.stat(`/${path}`)?.mode;
+    runtime.fs.writeFile(`/${path}`, content, mode === undefined ? undefined : {mode});
+
+    dispatch({type: `edit`, path, content});
+    setFsVersion(version => version + 1);
+  }, [runtime]);
+
+  const selectTutorial = useCallback((id: string) => {
+    const next = tutorials.find(tutorial => tutorial.id === id);
+    if (!next)
+      return;
+
+    runtime.loadProject(next.files);
+
+    setTutorialId(id);
+    setProjectGeneration(generation => generation + 1);
+    setExpanded(initialDirectories(next));
+    setFsVersion(version => version + 1);
+
+    dispatch({type: `reset`, buffers: readBuffers(runtime.fs, next.open)});
+
+    terminalRef.current?.restart();
+    syncTutorialToUrl(id);
+
+    // On narrow screens the side bar covers everything else; what was just
+    // picked is what should be shown next.
+    if (isNarrow) {
+      setShowSidebar(false);
+      setShowTutorial(true);
     }
+  }, [isNarrow, runtime, tutorials]);
 
-    pendingWritesRef.current.clear();
+  const checkResults = useMemo(() => {
+    return tutorial.checks.map(check => evaluateCheck(runtime.fs, check));
+  }, [fsVersion, runtime, tutorial]);
 
-    setPresetId(presetId);
-    setOpenFilePaths([]);
-    setLastFilePath(null);
-    setEditedContents({});
-    setSelectedPath(`terminal`);
+  const allChecksPassed = tutorial.checks.length > 0 && checkResults.every(Boolean);
 
-    syncPresetToUrl(presetId);
+  const markCompleted = useCallback((id: string) => {
+    setCompleted(previous => {
+      if (previous.has(id))
+        return previous;
+
+      const next = new Set(previous).add(id);
+      saveCompleted(next);
+
+      return next;
+    });
   }, []);
 
-  const handleMonacoMount = useCallback((_editor: any, monaco: any) => {
-    setupPlaygroundMonacoTheme(monaco);
+  useEffect(() => {
+    if (allChecksPassed) {
+      markCompleted(tutorial.id);
+    }
+  }, [allChecksPassed, markCompleted, tutorial.id]);
+
+  const previousTutorial = tutorials[tutorialIndex - 1];
+  const nextTutorial = tutorials[tutorialIndex + 1];
+
+  const goToPrevious = previousTutorial
+    ? () => selectTutorial(previousTutorial.id)
+    : null;
+
+  const goToNext = nextTutorial
+    ? () => {
+      // Tutorials without goals are completed by moving on.
+      if (tutorial.checks.length === 0)
+        markCompleted(tutorial.id);
+
+      selectTutorial(nextTutorial.id);
+    }
+    : null;
+
+  const runCommand = useCallback((command: string) => {
+    setShowPanel(true);
+    revealWorkbench();
+
+    terminalRef.current?.run(command);
+  }, [revealWorkbench]);
+
+  const handleMonacoMount = useCallback((instance: any, monaco: any) => {
+    setupMonaco(monaco);
     setMonacoReady(true);
+
+    instance.onDidChangeCursorPosition((event: any) => {
+      setCursor({column: event.position.column, line: event.position.lineNumber});
+    });
   }, []);
+
+  const sidebarResizer = useResizer({axis: `x`, direction: 1, min: 180, max: 480, value: sidebarWidth, onChange: setSidebarWidth});
+  const tutorialResizer = useResizer({axis: `x`, direction: -1, min: 280, max: 680, value: tutorialWidth, onChange: setTutorialWidth});
+  const panelResizer = useResizer({axis: `y`, direction: -1, min: 100, max: 640, value: panelHeight, onChange: setPanelHeight});
+
+  const activePath = editor.active;
+  const activeBuffer = activePath === null ? null : editor.buffers[activePath] ?? null;
+  const activeLanguage = activePath === null ? null : languageForPath(activePath);
 
   // The playground window is pinned to the dark palette in both site themes,
   // so the editor always uses the dark theme.
   const editorTheme = monacoReady ? `playground-dark` : `vs-dark`;
 
   return (
-    <div className={`grid min-h-0 grid-cols-[minmax(210px,18vw)_minmax(0,1fr)] max-[900px]:grid-cols-1 max-[900px]:grid-rows-[auto_minmax(0,1fr)]`}>
-      <aside className={`min-w-0 overflow-auto border-r border-[var(--line)] bg-black/85 p-[18px] max-[900px]:max-h-[min(240px,32dvh)] max-[900px]:border-r-0 max-[900px]:border-b max-[560px]:p-3.5`} aria-label={`Playground files`}>
-        <div className={`mb-[22px]`}>
-          <select
-            id={`playground-preset`}
-            className={selectClassName}
-            aria-label={`Playground preset`}
-            value={presetId}
-            onChange={event => handlePresetChange(event.currentTarget.value)}
-          >
-            {templates.map(template => (
-              <option key={template.id} value={template.id}>
-                {template.label}
-              </option>
-            ))}
-          </select>
+    <div className={`pg-ide`} data-narrow={isNarrow || undefined}>
+      <header className={`pg-titlebar`}>
+        <div className={`pg-titlebar-brand`}>
+          <span className={`pg-titlebar-logo`} aria-hidden={`true`}>
+            <BrandIcon icon={icons.yarn} size={15} />
+          </span>
+          <span>Yarn Playground</span>
         </div>
 
-        <div className={`mb-2 block font-mono text-[10px] uppercase tracking-[0.12em] text-[var(--fg-mute)]`}>
-          Files
-        </div>
-
-        <ol className={`m-0 flex list-none flex-col gap-0.5 p-0`}>
-          {entries.map(file => {
-            const selectable = file.kind !== `folder`;
-            const icon = file.kind === `terminal`
-              ? octicons.terminal
-              : file.kind === `folder`
-                ? octicons.folder
-                : octicons.file;
-
-            return (
-              <li key={file.path} className={`m-0 p-0`}>
-                <button
-                  type={`button`}
-                  className={classNames(treeItemClassName, selectedPath === file.path && activeTreeItemClassName)}
-                  style={{paddingLeft: 8 + file.depth * 16}}
-                  disabled={!selectable}
-                  aria-current={selectedPath === file.path ? `page` : undefined}
-                  onClick={selectable ? () => selectEntry(file) : undefined}
-                >
-                  <span className={`inline-flex h-3.5 w-3.5 flex-none items-center justify-center text-[var(--fg-mute)]`} aria-hidden={`true`}>
-                    {/* The folder glyph spans the full 16px grid while file
-                        glyphs are inset; nudge it so left edges line up. */}
-                    <OctIcon icon={icon} size={14} className={file.kind === `folder` ? `translate-x-[1.5px] scale-[0.92]` : undefined} />
-                  </span>
-                  <span>{file.name}</span>
-                </button>
-              </li>
-            );
-          })}
-        </ol>
-      </aside>
-
-      <div
-        className={classNames(
-          `relative grid min-h-0 min-w-0 grid-rows-[auto_minmax(0,1fr)]`,
-          selectedEntry.kind === `terminal`
-            ? `bg-[radial-gradient(ellipse_70%_55%_at_75%_0%,oklch(0.55_0.10_205_/_0.08),transparent_70%),linear-gradient(180deg,rgba(0,0,0,0.96),rgba(0,0,0,0.92))] backdrop-blur-[20px] backdrop-saturate-150`
-            : `bg-[radial-gradient(ellipse_70%_55%_at_75%_0%,oklch(0.62_0.12_195_/_0.08),transparent_70%),rgba(0,0,0,0.9)]`,
-        )}
-        aria-label={selectedEntry.kind === `terminal` ? `Terminal output` : `Editor`}
-      >
-        <div className={`flex min-w-0 items-end gap-0.5 overflow-x-auto border-b border-[var(--line)] bg-black/85 px-3 [scrollbar-width:thin]`} aria-label={`Open playground views`}>
-          <button
-            type={`button`}
-            className={classNames(tabClassName, `cursor-pointer`, selectedPath === `terminal` && activeTabClassName)}
-            onClick={() => setSelectedPath(`terminal`)}
-          >
-            <OctIcon icon={octicons.terminal} size={14} />
-            <span className={`min-w-0 overflow-hidden text-ellipsis`}>terminal</span>
+        <div className={`pg-titlebar-center`}>
+          <button type={`button`} className={`pg-icon-button`} aria-label={`Previous tutorial`} title={`Previous tutorial`} disabled={!goToPrevious} onClick={goToPrevious ?? undefined}>
+            <OctIcon icon={icons.arrowLeft} size={14} />
           </button>
 
-          {openFileEntries.map(entry => (
-            <div
-              key={entry.path}
-              className={classNames(tabClassName, fileTabClassName, selectedPath === entry.path && activeTabClassName)}
-              title={entry.path}
-            >
-              <button
-                type={`button`}
-                className={tabSelectClassName}
-                onClick={() => setSelectedPath(entry.path)}
-              >
-                <OctIcon icon={octicons.file} size={14} />
-                <span className={`min-w-0 overflow-hidden text-ellipsis`}>{entry.name}</span>
-              </button>
-              <button
-                type={`button`}
-                className={tabCloseClassName}
-                aria-label={`Close ${entry.name}`}
-                onClick={() => closeFile(entry.path)}
-              >
-                ×
-              </button>
-            </div>
-          ))}
-
-        </div>
-
-        <div className={`relative min-h-0 min-w-0`}>
-          <div className={classNames(
-            `absolute inset-0 min-h-0 min-w-0`,
-            selectedEntry.kind === `terminal`
-              ? `visible pointer-events-auto opacity-100`
-              : `invisible pointer-events-none opacity-0`,
-          )}>
-            <PlaygroundTerminal files={terminalFiles} version={version} onApi={handlePodApi} />
+          <div className={`pg-command-center`} title={tutorial.description}>
+            <OctIcon icon={icons.tutorial} size={13} />
+            <span className={`pg-command-center-label`}>{tutorialIndex + 1}. {tutorial.title}</span>
           </div>
 
-          {editorEntry && (
-            <div className={classNames(
-              `absolute inset-0 min-h-0 min-w-0`,
-              selectedEntry.kind === `file`
-                ? `visible pointer-events-auto opacity-100`
-                : `invisible pointer-events-none opacity-0`,
-            )}>
-              <div className={`playground-editor-shell absolute inset-0 min-h-0 min-w-0`}>
-                <Suspense fallback={<div className={`flex items-center p-[18px] font-mono text-xs text-[var(--fg-mute)]`}>Loading editor...</div>}>
-                  <MonacoEditor
-                    height={`100%`}
-                    language={editorEntry.language ?? `plaintext`}
-                    onChange={value => handleEditorChange(editorEntry.path, value ?? ``)}
-                    onMount={handleMonacoMount}
-                    options={{
-                      automaticLayout: true,
-                      contextmenu: false,
-                      fontFamily: `'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace`,
-                      fontSize: 13,
-                      lineHeight: 20,
-                      minimap: {enabled: false},
-                      padding: {top: 16, bottom: 16},
-                      renderLineHighlight: `line`,
-                      scrollBeyondLastLine: false,
-                      scrollbar: {
-                        horizontalScrollbarSize: 8,
-                        verticalScrollbarSize: 8,
-                      },
-                      wordWrap: `on`,
-                    }}
-                    path={editorEntry.path}
-                    theme={editorTheme}
-                    value={editedContents[editorEntry.path] ?? editorEntry.content ?? ``}
-                  />
-                </Suspense>
-              </div>
-            </div>
-          )}
+          <button type={`button`} className={`pg-icon-button`} aria-label={`Next tutorial`} title={`Next tutorial`} disabled={!goToNext} onClick={goToNext ?? undefined}>
+            <OctIcon icon={icons.arrowRight} size={14} />
+          </button>
         </div>
+
+        <div className={`pg-titlebar-actions`}>
+          <IconButton icon={icons.sidebarLeft} label={`Toggle the side bar`} active={showSidebar} onClick={toggleSidebar} />
+          <IconButton icon={icons.panel} label={`Toggle the terminal`} active={showPanel} onClick={() => setShowPanel(shown => !shown)} />
+          <IconButton icon={icons.sidebarRight} label={`Toggle the tutorial`} active={showTutorial} onClick={toggleTutorial} />
+        </div>
+      </header>
+
+      <div className={`pg-body`}>
+        <nav className={`pg-activitybar`} aria-label={`Views`}>
+          <button type={`button`} className={`pg-activity`} aria-label={`Explorer`} aria-pressed={showSidebar} title={`Explorer`} onClick={toggleSidebar}>
+            <OctIcon icon={icons.explorer} size={22} />
+          </button>
+
+          <button type={`button`} className={`pg-activity`} aria-label={`Tutorial`} aria-pressed={showTutorial} title={`Tutorial`} onClick={toggleTutorial}>
+            <OctIcon icon={icons.tutorial} size={22} />
+          </button>
+
+          <button type={`button`} className={`pg-activity`} aria-label={`Terminal`} aria-pressed={showPanel} title={`Terminal`} onClick={() => setShowPanel(shown => !shown)}>
+            <OctIcon icon={icons.terminal} size={22} />
+          </button>
+
+          <span className={`pg-activitybar-spacer`} />
+
+          <button type={`button`} className={`pg-activity`} aria-label={`Reset this tutorial`} title={`Reset this tutorial`} onClick={() => selectTutorial(tutorial.id)}>
+            <OctIcon icon={icons.reset} size={20} />
+          </button>
+        </nav>
+
+        <aside className={`pg-sidebar`} hidden={!showSidebar} style={{width: sidebarWidth}} aria-label={`Side bar`}>
+          <section className={`pg-pane`}>
+            <button type={`button`} className={`pg-pane-header`} aria-expanded={showTimeline} onClick={() => setShowTimeline(shown => !shown)}>
+              <OctIcon icon={showTimeline ? icons.chevronDown : icons.chevronRight} size={12} />
+              <span className={`pg-pane-title`}>Tutorials</span>
+              <span className={`pg-pane-meta`}>{completed.size}/{tutorials.length}</span>
+            </button>
+
+            {showTimeline && (
+              <div className={`pg-pane-body pg-pane-body-timeline`}>
+                <TutorialTimeline
+                  completed={completed}
+                  currentId={tutorial.id}
+                  icons={icons}
+                  tutorials={tutorials}
+                  onSelect={selectTutorial}
+                />
+              </div>
+            )}
+          </section>
+
+          <section className={`pg-pane pg-pane-grow`}>
+            <button type={`button`} className={`pg-pane-header`} aria-expanded={showExplorer} onClick={() => setShowExplorer(shown => !shown)}>
+              <OctIcon icon={showExplorer ? icons.chevronDown : icons.chevronRight} size={12} />
+              <span className={`pg-pane-title`}>Project</span>
+            </button>
+
+            {showExplorer && (
+              <div className={`pg-pane-body`}>
+                <Explorer
+                  activePath={activePath}
+                  expanded={expanded}
+                  fs={runtime.fs}
+                  fsVersion={fsVersion}
+                  icons={icons}
+                  onOpenFile={openFile}
+                  onToggleDirectory={toggleDirectory}
+                />
+              </div>
+            )}
+          </section>
+
+          <div {...sidebarResizer} data-edge={`right`} />
+        </aside>
+
+        <div className={`pg-main`}>
+          <section className={`pg-editor`} aria-label={`Editor`}>
+            {editor.tabs.length > 0 && (
+              <div className={`pg-tabs`} role={`tablist`} aria-label={`Open files`}>
+                {editor.tabs.map(path => (
+                  <div key={path} className={`pg-tab`} data-active={path === activePath || undefined} title={path}>
+                    <button
+                      type={`button`}
+                      role={`tab`}
+                      aria-selected={path === activePath}
+                      className={`pg-tab-select`}
+                      onClick={() => dispatch({type: `select`, path})}
+                    >
+                      <FileIcon icons={icons} path={path} />
+                      <span className={`pg-tab-label`}>{basename(path)}</span>
+                      {tabDetail(path, editor.tabs) !== null && (
+                        <span className={`pg-tab-detail`}>{tabDetail(path, editor.tabs)}</span>
+                      )}
+                    </button>
+
+                    <button type={`button`} className={`pg-tab-close`} aria-label={`Close ${basename(path)}`} onClick={() => dispatch({type: `close`, path})}>
+                      <OctIcon icon={icons.x} size={12} />
+                    </button>
+                  </div>
+                ))}
+              </div>
+            )}
+
+            {activePath !== null && (
+              <div className={`pg-breadcrumbs`} aria-label={`File path`}>
+                {[`project`, ...activePath.split(`/`)].map((segment, index, segments) => (
+                  <span key={index} className={`pg-breadcrumb`}>
+                    {index === segments.length - 1 && <FileIcon icons={icons} path={activePath} />}
+                    {segment}
+                    {index < segments.length - 1 && <OctIcon icon={icons.chevronRight} size={11} />}
+                  </span>
+                ))}
+              </div>
+            )}
+
+            <div className={`pg-editor-body`}>
+              {activePath === null && (
+                <div className={`pg-editor-empty`}>
+                  <span className={`pg-editor-empty-logo`} aria-hidden={`true`}>
+                    <BrandIcon icon={icons.yarn} size={72} />
+                  </span>
+                  <p>Pick a file from the explorer to open it here.</p>
+                  <p>From the terminal, <code>code package.json</code> does the same.</p>
+                </div>
+              )}
+
+              {activeBuffer !== null && `unsupported` in activeBuffer && (
+                <div className={`pg-editor-empty`}>
+                  <p>{activeBuffer.unsupported}</p>
+                </div>
+              )}
+
+              {activePath !== null && activeBuffer !== null && `content` in activeBuffer && (
+                <div className={`pg-editor-mount`}>
+                  <Suspense fallback={<div className={`pg-editor-loading`}>Loading the editor…</div>}>
+                    <MonacoEditor
+                      height={`100%`}
+                      language={activeLanguage ?? `plaintext`}
+                      onChange={value => handleEditorChange(activePath, value ?? ``)}
+                      onMount={handleMonacoMount}
+                      options={{
+                        automaticLayout: true,
+                        contextmenu: false,
+                        fontFamily: `'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace`,
+                        fontSize: 13,
+                        lineHeight: 20,
+                        minimap: {enabled: false},
+                        padding: {top: 12, bottom: 12},
+                        renderLineHighlight: `line`,
+                        scrollBeyondLastLine: false,
+                        scrollbar: {
+                          horizontalScrollbarSize: 8,
+                          verticalScrollbarSize: 8,
+                        },
+                        wordWrap: `on`,
+                      }}
+                      path={`${projectGeneration}/${activePath}`}
+                      theme={editorTheme}
+                      value={activeBuffer.content}
+                    />
+                  </Suspense>
+                </div>
+              )}
+            </div>
+          </section>
+
+          <section className={`pg-panel`} hidden={!showPanel} style={{height: panelHeight}} aria-label={`Panel`}>
+            <div {...panelResizer} data-edge={`top`} />
+
+            <header className={`pg-panel-header`}>
+              <span className={`pg-panel-tab`} data-active={true}>Terminal</span>
+
+              <span className={`pg-panel-shell`}>
+                <OctIcon icon={icons.terminal} size={13} />
+                sh
+              </span>
+
+              <IconButton icon={icons.trash} label={`Kill the terminal and start a new one`} size={14} onClick={() => terminalRef.current?.restart()} />
+              <IconButton icon={icons.x} label={`Hide the terminal`} size={14} onClick={() => setShowPanel(false)} />
+            </header>
+
+            <div className={`pg-panel-body`}>
+              <PlaygroundTerminal ref={terminalRef} runtime={runtime} stage={stage} versionLabel={versionLabel} />
+            </div>
+          </section>
+        </div>
+
+        <aside className={`pg-tutorial`} hidden={!showTutorial} style={{width: tutorialWidth}} aria-label={`Tutorial`}>
+          <div {...tutorialResizer} data-edge={`left`} />
+
+          <header className={`pg-tutorial-header`}>
+            <span className={`pg-pane-title`}>Tutorial</span>
+            <IconButton icon={icons.x} label={`Hide the tutorial`} size={14} onClick={() => setShowTutorial(false)} />
+          </header>
+
+          <TutorialPane
+            checkResults={checkResults}
+            icons={icons}
+            index={tutorialIndex}
+            isCompleted={allChecksPassed}
+            total={tutorials.length}
+            tutorial={tutorial}
+            onNext={goToNext}
+            onOpenFile={openFile}
+            onPrevious={goToPrevious}
+            onRunCommand={runCommand}
+          />
+        </aside>
       </div>
+
+      <footer className={`pg-statusbar`}>
+        <a className={`pg-status-item pg-status-remote`} href={`https://github.com/pithings/unkernel`} target={`_blank`} rel={`noreferrer`} title={`The sandbox is a Linux kernel compiled to WebAssembly, running in this tab`}>
+          <OctIcon icon={icons.cpu} size={13} />
+          Unkernel
+        </a>
+
+        <span className={`pg-status-item`} role={`status`} data-stage={stage.kind}>
+          {describeStage(stage)}
+        </span>
+
+        <span className={`pg-status-item pg-status-optional`}>Yarn {versionLabel}</span>
+
+        <span className={`pg-statusbar-spacer`} />
+
+        {activePath !== null && activeLanguage !== null && (
+          <>
+            <span className={`pg-status-item pg-status-optional`}>Ln {cursor.line}, Col {cursor.column}</span>
+            <span className={`pg-status-item pg-status-optional`}>{LANGUAGE_LABELS[activeLanguage] ?? activeLanguage}</span>
+          </>
+        )}
+
+        <a className={`pg-status-item`} href={`/playground/licenses/unkernel-THIRD-PARTY.md`} target={`_blank`} rel={`noreferrer`}>
+          <OctIcon icon={icons.law} size={13} />
+          Licenses
+        </a>
+      </footer>
     </div>
   );
 }

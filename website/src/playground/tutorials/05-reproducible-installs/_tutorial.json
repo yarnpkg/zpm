@@ -1,0 +1,9 @@
+{
+  "title": "Reproducible installs",
+  "description": "Use the lockfile to get the same install everywhere.",
+  "open": ["package.json", "yarn.lock"],
+  "checks": [
+    {"label": "Add ms to package.json by hand", "contains": {"path": "package.json", "text": "\"ms\""}},
+    {"label": "Bring the lockfile up to date", "contains": {"path": "yarn.lock", "text": "ms@npm:"}}
+  ]
+}

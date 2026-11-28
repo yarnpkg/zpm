@@ -1,0 +1,10 @@
+{
+  "name": "@acme/app",
+  "version": "1.0.0",
+  "scripts": {
+    "check": "echo \"Nothing to report in $npm_package_name\""
+  },
+  "dependencies": {
+    "picocolors": "^1.1.1"
+  }
+}
