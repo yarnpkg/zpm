@@ -2326,6 +2326,7 @@ merge_settings!(crate::types::ArchitectureFilter<zpm_utils::Cpu>, |s: &str| From
 merge_settings!(crate::types::ArchitectureFilter<zpm_utils::Libc>, |s: &str| FromFileString::from_file_string(s).unwrap());
 merge_settings!(crate::types::ArchitectureFilter<zpm_utils::Os>, |s: &str| FromFileString::from_file_string(s).unwrap());
 
+merge_settings!(crate::types::NodeBuild, |s: &str| FromFileString::from_file_string(s).unwrap());
 merge_settings!(crate::types::NodeLinker, |s: &str| FromFileString::from_file_string(s).unwrap());
 merge_settings!(crate::types::NodePackageMapType, |s: &str| FromFileString::from_file_string(s).unwrap());
 merge_settings!(crate::types::IslandLinker, |s: &str| FromFileString::from_file_string(s).unwrap());
@@ -2338,6 +2339,7 @@ merge_settings!(crate::types::WinLinkType, |s: &str| FromFileString::from_file_s
 merge_settings!(crate::types::LogLevel, |s: &str| FromFileString::from_file_string(s).unwrap());
 merge_settings!(crate::types::NpmPublishAccess, |s: &str| FromFileString::from_file_string(s).unwrap());
 merge_settings!(crate::types::EcosystemFilter, |s: &str| FromFileString::from_file_string(s).unwrap());
+merge_optional_settings!(crate::types::NodeBuild);
 merge_optional_settings!(crate::types::NodeLinker);
 merge_optional_settings!(crate::types::NodePackageMapType);
 merge_optional_settings!(crate::types::IslandLinker);

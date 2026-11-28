@@ -85,3 +85,15 @@ The `@yarnpkg/node` package automatically downloads the correct binary for your 
 When working in a team with mixed platforms, Yarn will store metadata about all required platform variants in the lockfile, but each developer will only downloads the binary they need for their platform (configurable through `supportedArchitectures`).
 
 This ensures the lockfile remains consistent across the entire team while keeping installs as lightweight as possible.
+
+### Alpine and other musl-based systems
+
+The official Node.js builds for Linux are linked against glibc, and won't start on systems built on musl, the most common of which is Alpine. The Node.js project publishes musl builds separately, as part of its [unofficial builds](https://unofficial-builds.nodejs.org). Yarn can install those once you opt in from your `.yarnrc.yml`:
+
+```yaml
+nodeBuild: unofficial-musl
+```
+
+The musl builds are then locked along with the official ones, and each machine gets the one matching its system: an Alpine container will run the musl build, your teammates on Ubuntu or macOS the official ones. Since the unofficial builds are made after the releases they follow, Yarn will only select releases whose musl builds are available.
+
+Both sources can be pointed at mirrors, through the `nodeDistUrl` and `nodeUnofficialDistUrl` settings.

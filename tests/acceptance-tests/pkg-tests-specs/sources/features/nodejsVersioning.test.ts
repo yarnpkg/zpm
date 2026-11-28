@@ -90,6 +90,117 @@ describe(`Features`, () => {
       }),
     );
 
+    describe(`Unofficial musl builds`, () => {
+      const muslSystem = {
+        YARN_CPU_OVERRIDE: `x64`,
+        YARN_OS_OVERRIDE: `linux`,
+        YARN_LIBC_OVERRIDE: `musl`,
+      };
+
+      const glibcSystem = {
+        ...muslSystem,
+        YARN_LIBC_OVERRIDE: `glibc`,
+      };
+
+      test(
+        `it should install the official build on musl systems by default`,
+        makeTemporaryEnv({
+          dependencies: {
+            [`@yarnpkg/node`]: `builtin:^22.0.0`,
+          },
+        }, async ({path, run, source}) => {
+          await run(`install`, {env: muslSystem});
+
+          const {stdout} = await run(`node`, `--version`, {env: muslSystem});
+          expect(stdout.trim()).toEqual(`node-v22.0.0-linux-x64`);
+        }),
+      );
+
+      test(
+        `it should install the musl build on musl systems when nodeBuild is set to unofficial-musl`,
+        makeTemporaryEnv({
+          dependencies: {
+            [`@yarnpkg/node`]: `builtin:^21.0.0`,
+          },
+        }, async ({path, run, source}) => {
+          await xfs.writeJsonPromise(ppath.join(path, Filename.rc), {
+            nodeBuild: `unofficial-musl`,
+          });
+
+          await run(`install`, {env: muslSystem});
+
+          const {stdout} = await run(`node`, `--version`, {env: muslSystem});
+          expect(stdout.trim()).toEqual(`node-v21.0.0-linux-x64-musl`);
+        }),
+      );
+
+      test(
+        `it should keep installing the official build on glibc systems when nodeBuild is set to unofficial-musl`,
+        makeTemporaryEnv({
+          dependencies: {
+            [`@yarnpkg/node`]: `builtin:^21.0.0`,
+          },
+        }, async ({path, run, source}) => {
+          await xfs.writeJsonPromise(ppath.join(path, Filename.rc), {
+            nodeBuild: `unofficial-musl`,
+          });
+
+          await run(`install`, {env: glibcSystem});
+
+          const {stdout} = await run(`node`, `--version`, {env: glibcSystem});
+          expect(stdout.trim()).toEqual(`node-v21.0.0-linux-x64`);
+        }),
+      );
+
+      test(
+        `it should only pick releases whose musl builds are all available when nodeBuild is set to unofficial-musl`,
+        makeTemporaryEnv({
+          dependencies: {
+            [`@yarnpkg/node`]: `builtin:>=20.0.0`,
+          },
+        }, async ({path, run, source}) => {
+          await xfs.writeJsonPromise(ppath.join(path, Filename.rc), {
+            nodeBuild: `unofficial-musl`,
+          });
+
+          await run(`install`, {env: muslSystem});
+
+          // 22.0.0 exists, but hasn't been built for arm64 musl systems yet
+          const {stdout} = await run(`node`, `--version`, {env: muslSystem});
+          expect(stdout.trim()).toEqual(`node-v21.0.0-linux-x64-musl`);
+        }),
+      );
+
+      test(
+        `it should produce the same lockfile on glibc and musl systems when nodeBuild is set to unofficial-musl`,
+        makeTemporaryEnv({
+          dependencies: {
+            [`@yarnpkg/node`]: `builtin:^21.0.0`,
+          },
+        }, async ({path, run, source}) => {
+          await xfs.writeJsonPromise(ppath.join(path, Filename.rc), {
+            nodeBuild: `unofficial-musl`,
+          });
+
+          await run(`install`, {env: muslSystem});
+
+          const lockfilePath = ppath.join(path, Filename.lockfile);
+          const lockfileMusl = await xfs.readFilePromise(lockfilePath, `utf8`);
+
+          expect(lockfileMusl).toContain(`@yarnpkg/node-linux-x64@builtin:21.0.0`);
+          expect(lockfileMusl).toContain(`@yarnpkg/node-linux-x64-musl@builtin:21.0.0`);
+          expect(lockfileMusl).toContain(`@yarnpkg/node-linux-arm64-musl@builtin:21.0.0`);
+
+          await xfs.removePromise(lockfilePath);
+          await run(`install`, {env: glibcSystem});
+
+          const lockfileGlibc = await xfs.readFilePromise(lockfilePath, `utf8`);
+
+          expect(lockfileGlibc).toEqual(lockfileMusl);
+        }),
+      );
+    });
+
     describe(`Monorepo support`, () => {
       test(
         `it should allow declaring @yarnpkg/node in a workspace profile`,
