@@ -17,13 +17,18 @@ import type {PlaygroundCheck, PlaygroundFile, PlaygroundStep, PlaygroundTutorial
 //   _tutorial.md     the text shown next to the editor
 //   anything else    the project the tutorial starts from
 //
-// In the markdown:
+// The markdown is split into steps, one per `##` heading; what comes before
+// the first one is an introduction that's always shown. Within a step:
 //
-//   - `sh` code blocks get a button that types them into the terminal. Each
-//     one ends a step: what follows only shows up once the command has been
-//     run (successfully, unless the block is tagged `sh fails`).
-//   - `<!-- check: some-id -->` shows a check from the manifest, and makes
-//     the step wait for it. That's how a step waits for a file to be edited.
+//   - A `sh` code block is the command the step is about, shown with a button
+//     that types it into the terminal. There can only be one: the text before
+//     it tells what to do, and the text after it what the command showed,
+//     which is only displayed once it has been run (successfully, unless the
+//     block is tagged `sh fails`).
+//   - `<!-- check: some-id -->` shows a check from the manifest, which has to
+//     pass for the step to complete. That's how a step waits for a file to be
+//     edited. A step without a command completes on its checks alone, and
+//     what follows the last one is what's displayed afterwards.
 //   - `[label](file:some/path)` links open that file in the editor.
 const manifestName = `_tutorial.json`;
 const contentName = `_tutorial.md`;
@@ -206,10 +211,8 @@ function rehypePlayground(highlighter: Awaited<ReturnType<typeof createHighlight
       if (language && shellLanguages.has(language)) {
         const mayFail = (code.data?.meta ?? ``).split(/\s+/).includes(`fails`);
 
-        parent.children![index] = element(`div`, {className: [`pg-command`], dataMayFail: mayFail ? `` : undefined}, [
-          element(`pre`, {}, [element(`code`, {}, [{type: `text`, value: source}])]),
-          element(`button`, {type: `button`, className: [`pg-command-run`], dataRun: source, title: `Run in the terminal`}, [{type: `text`, value: `Run`}]),
-        ]);
+        // Only a marker: commands are displayed by the tutorial pane.
+        parent.children![index] = element(`div`, {className: [`pg-command`], dataMayFail: mayFail ? `` : undefined, dataLine: source}, []);
       } else if (language && highlightLanguages.includes(language)) {
         const highlighted = highlighter.codeToHast(source, {lang: language, theme: `css-variables`}) as unknown as HastNode;
         const pre = highlighted.children?.find(child => child.tagName === `pre`);
@@ -251,7 +254,11 @@ function remarkChecks(folder: string, checks: Array<PlaygroundCheck>) {
   };
 }
 
-async function renderSteps(folder: string, markdown: string, checks: Array<PlaygroundCheck>): Promise<Array<PlaygroundStep>> {
+function hasClass(node: HastNode, className: string) {
+  return ((node.properties?.className ?? []) as Array<string>).includes(className);
+}
+
+async function renderContent(folder: string, markdown: string, checks: Array<PlaygroundCheck>): Promise<{intro: string, steps: Array<PlaygroundStep>}> {
   const highlighter = await getHighlighter();
 
   const processor = unified()
@@ -264,36 +271,70 @@ async function renderSteps(folder: string, markdown: string, checks: Array<Playg
 
   const tree = await processor.run(processor.parse(markdown)) as unknown as HastNode;
 
-  const steps: Array<PlaygroundStep> = [];
-  let nodes: Array<HastNode> = [];
-
-  const closeStep = (command: PlaygroundStep[`command`]) => {
-    steps.push({
-      checks: nodes.flatMap(node => typeof node.properties?.dataCheck === `string` ? [node.properties.dataCheck] : []),
-      command,
-      html: processor.stringify({type: `root`, children: nodes} as any),
-    });
-
-    nodes = [];
+  const stringify = (nodes: Array<HastNode>) => {
+    return nodes.some(node => node.type === `element`)
+      ? processor.stringify({type: `root`, children: nodes} as any).trim()
+      : ``;
   };
 
+  const fail = (message: string): never => {
+    throw new Error(`${folder}/${contentName}: ${message}`);
+  };
+
+  const sections: Array<{nodes: Array<HastNode>, title: string | null}> = [{nodes: [], title: null}];
+
   for (const node of tree.children ?? []) {
-    nodes.push(node);
-
-    const classNames = (node.properties?.className ?? []) as Array<string>;
-    if (!classNames.includes(`pg-command`))
-      continue;
-
-    const line = textOf(node.children![0]);
-    if (line.includes(`\n`))
-      throw new Error(`${folder}/${contentName}: commands must fit on a single line ("${line}")`);
-
-    closeStep({line, mayFail: node.properties?.dataMayFail !== undefined});
+    if (node.tagName === `h2`) {
+      sections.push({nodes: [], title: textOf(node)});
+    } else {
+      sections[sections.length - 1].nodes.push(node);
+    }
   }
 
-  // What follows the last command, if anything, is the conclusion.
-  if (nodes.some(node => node.type === `element`))
-    closeStep(null);
+  const [introduction, ...stepSections] = sections;
+
+  if (introduction.nodes.some(node => hasClass(node, `pg-command`) || hasClass(node, `pg-check`)))
+    fail(`commands and checks must be part of a step (a "##" section)`);
+
+  const steps = stepSections.map(({nodes, title}): PlaygroundStep => {
+    const commandIndexes = nodes.flatMap((node, index) => hasClass(node, `pg-command`) ? [index] : []);
+    const checkIndexes = nodes.flatMap((node, index) => hasClass(node, `pg-check`) ? [index] : []);
+
+    if (commandIndexes.length > 1)
+      fail(`the step "${title}" has several commands; give each of them its own step`);
+
+    if (commandIndexes.length === 0 && checkIndexes.length === 0)
+      fail(`the step "${title}" has neither a command nor a check, so nothing would complete it`);
+
+    const [commandIndex] = commandIndexes;
+
+    if (commandIndex !== undefined && checkIndexes.some(index => index > commandIndex))
+      fail(`the checks of the step "${title}" must come before its command`);
+
+    // What completes the step: its command, or else its last check (which
+    // is displayed with what leads to it).
+    const leadEnd = commandIndex ?? checkIndexes[checkIndexes.length - 1] + 1;
+    const outcomeStart = commandIndex !== undefined ? commandIndex + 1 : leadEnd;
+
+    let command: PlaygroundStep[`command`] = null;
+
+    if (commandIndex !== undefined) {
+      const {dataLine, dataMayFail} = nodes[commandIndex].properties!;
+
+      if ((dataLine as string).includes(`\n`))
+        fail(`commands must fit on a single line ("${dataLine}")`);
+
+      command = {line: dataLine as string, mayFail: dataMayFail !== undefined};
+    }
+
+    return {
+      checks: checkIndexes.map(index => nodes[index].properties!.dataCheck as string),
+      command,
+      lead: stringify(nodes.slice(0, leadEnd)),
+      outcome: stringify(nodes.slice(outcomeStart)),
+      title: title!,
+    };
+  });
 
   const usedChecks = new Set(steps.flatMap(step => step.checks));
 
@@ -303,7 +344,7 @@ async function renderSteps(folder: string, markdown: string, checks: Array<Playg
     }
   }
 
-  return steps;
+  return {intro: stringify(introduction.nodes), steps};
 }
 
 async function loadTutorial(tutorialsPath: string, folder: string, options: LoadPlaygroundTutorialsOptions): Promise<PlaygroundTutorial> {
@@ -321,13 +362,16 @@ async function loadTutorial(tutorialsPath: string, folder: string, options: Load
     }
   }
 
+  const {intro, steps} = await renderContent(folder, content, manifest.checks ?? []);
+
   return {
     checks: manifest.checks ?? [],
     description: manifest.description,
     files,
     id: folder.replace(/^\d+-/, ``),
+    intro,
     open: manifest.open ?? [],
-    steps: await renderSteps(folder, content, manifest.checks ?? []),
+    steps,
     title: manifest.title,
   };
 }

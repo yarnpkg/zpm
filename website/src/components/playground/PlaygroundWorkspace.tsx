@@ -719,6 +719,7 @@ export function PlaygroundWorkspace({icons, tutorials, version, versionLabel}: P
           </header>
 
           <TutorialPane
+            key={tutorial.id}
             checkResults={checkResults}
             completedSteps={completedSteps}
             icons={icons}

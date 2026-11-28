@@ -1,22 +1,28 @@
 The more workspaces a project has, the harder it gets to keep them consistent: same license, same versions of shared dependencies, same fields filled in… *Constraints* turn those conventions into rules that Yarn checks, and can often fix by itself.
 
-Rules are written in JavaScript, in [yarn.config.cjs](file:yarn.config.cjs). Since they run on Node.js, this project depends on `@yarnpkg/node`, as seen in a previous tutorial:
+## Install the project
+
+Rules are written in JavaScript, in [yarn.config.cjs](file:yarn.config.cjs). Since they run on Node.js, this project depends on `@yarnpkg/node`, as seen in a previous tutorial.
 
 ```sh
 yarn install
 ```
 
-## Checking the rules
+## Check the rules
 
-The project starts with a single rule: every workspace must be released under the MIT license. Notice that it doesn't *check* anything — it states what the field should be, and Yarn compares that with what the manifests say:
+The project starts with a single rule: every workspace must be released under the MIT license. Notice that it doesn't *check* anything — it states what the field should be, and Yarn compares that with what the manifests say.
+
+> Like everything involving Node.js, this takes a few seconds in the sandbox.
 
 ```sh fails
 yarn constraints
 ```
 
-> Like everything involving Node.js, this takes a few seconds in the sandbox.
+Two workspaces are missing the field.
 
-Two workspaces are missing the field. Rather than editing them by hand:
+## Let Yarn fix them
+
+Rather than editing them by hand, ask Yarn to apply the rule.
 
 ```sh
 yarn constraints --fix
@@ -24,7 +30,7 @@ yarn constraints --fix
 
 Open [packages/utils/package.json](file:packages/utils/package.json) to see the result.
 
-## Writing a rule
+## Write a rule
 
 The two packages of this project depend on different versions of `ms`. Let's require a single one. In [yarn.config.cjs](file:yarn.config.cjs), add a second loop right after the first:
 
@@ -36,11 +42,15 @@ The two packages of this project depend on different versions of `ms`. Let's req
 
 <!-- check: ms-rule -->
 
-Then apply it, and install the dependency that changed:
+Then apply it.
 
 ```sh
 yarn constraints --fix
 ```
+
+## Install what changed
+
+The rule changed a manifest; install the dependency it now asks for.
 
 ```sh
 yarn install

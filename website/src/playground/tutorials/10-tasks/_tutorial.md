@@ -1,6 +1,10 @@
 Scripts are fine as long as they're independent from each other. In practice they rarely are: tests need a build, which needs generated code, which needs the build of another package… Chaining scripts with `&&` gets old quickly.
 
-*Tasks* are Yarn's answer. They're defined in a [taskfile](file:taskfile), where each task lists the ones it depends on, followed by the commands it runs. Here, `build` depends on `lint` and `typecheck`:
+*Tasks* are Yarn's answer. They're defined in a [taskfile](file:taskfile), where each task lists the ones it depends on, followed by the commands it runs.
+
+## Run a task
+
+Here, `build` depends on `lint` and `typecheck`.
 
 ```sh
 yarn tasks run build
@@ -8,7 +12,7 @@ yarn tasks run build
 
 Yarn ran the two dependencies first, one after the other, then the build itself.
 
-## Running in parallel
+## Run dependencies in parallel
 
 Linting and typechecking don't depend on each other, so there's no reason to wait for one before starting the other. Mark a dependency with `&` to let it run alongside its neighbours: in the [taskfile](file:taskfile), change the first line of the `build` task to
 
@@ -18,13 +22,13 @@ build: lint& typecheck&
 
 <!-- check: parallel -->
 
-Then run it again:
+Then run it again.
 
 ```sh
 yarn tasks run build
 ```
 
-## Adding a task
+## Add a task
 
 Dependencies are followed all the way down. Add a `test` task at the end of the [taskfile](file:taskfile):
 
@@ -36,7 +40,7 @@ test: build
 
 <!-- check: test-task -->
 
-Asking for the tests now takes care of everything they need:
+Asking for the tests now takes care of everything they need.
 
 ```sh
 yarn tasks run test

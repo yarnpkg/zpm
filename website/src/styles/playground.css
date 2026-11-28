@@ -32,6 +32,7 @@
   --pg-selected: oklch(0.78 0.16 var(--accent-h) / 0.16);
   --pg-status: oklch(0.42 0.16 var(--accent-h));
   --pg-success: oklch(0.80 0.15 150);
+  --pg-warning: oklch(0.82 0.12 80);
 
   --pg-mono: 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
 
@@ -770,7 +771,7 @@ body:has(.pg-shell) {
   margin: 0 0 12px;
 }
 
-.pg-prose h2 {
+.pg-prose h3 {
   margin-top: 22px;
   color: var(--fg);
   font-size: 15px;
@@ -862,23 +863,177 @@ body:has(.pg-shell) {
   color: var(--syn-fg);
 }
 
+/*
+  A tutorial is a list of steps, shown as cards: the one to work on stands
+  out, those that were completed fold down to a line (the last one keeps
+  showing what it led to), and the ones to come are only listed.
+*/
+.pg-progress {
+  margin: 0 0 16px;
+}
+
+.pg-progress-track {
+  height: 4px;
+  border-radius: 2px;
+  background: var(--line);
+  overflow: hidden;
+}
+
+.pg-progress-fill {
+  height: 100%;
+  border-radius: 2px;
+  background: var(--pg-success);
+  transition: width 0.3s;
+}
+
+.pg-progress-label {
+  margin: 6px 0 0;
+  color: var(--fg-mute);
+  font-size: 12px;
+}
+
+.pg-tutorial-intro {
+  margin-bottom: 16px;
+}
+
+.pg-cards {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.pg-card {
+  margin: 0 0 8px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+}
+
+.pg-card .pg-prose > :last-child {
+  margin-bottom: 0;
+}
+
+.pg-card-title {
+  min-width: 0;
+}
+
+.pg-card-number,
+.pg-card-marker {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  box-sizing: border-box;
+  border-radius: 50%;
+}
+
+.pg-card-number {
+  width: 20px;
+  height: 20px;
+  border: 1.5px solid var(--line-strong);
+  font-size: 11px;
+  font-weight: 600;
+}
+
+.pg-card-marker {
+  width: 18px;
+  height: 18px;
+}
+
+.pg-card-marker[data-kind='done'] {
+  background: var(--pg-success);
+  color: var(--pg-chrome);
+}
+
+.pg-card-marker[data-kind='skipped'] {
+  border: 1px solid var(--line-strong);
+  color: var(--fg-mute);
+}
+
+.pg-card-label {
+  margin: 0 0 4px;
+  color: var(--fg-mute);
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+}
+
+/* The steps to come. */
+.pg-card[data-state='upcoming'] {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 34px;
+  margin-bottom: 2px;
+  padding: 0 13px;
+  border-color: transparent;
+  color: var(--fg-mute);
+  font-size: 13.5px;
+}
+
+/* The step to work on. */
+.pg-card[data-state='current'] {
+  padding: 14px 14px 12px;
+  border-color: var(--accent);
+  background: color-mix(in oklab, var(--accent) 7%, transparent);
+  animation: pg-card-reveal 0.35s ease-out;
+}
+
+.pg-card-header {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-bottom: 10px;
+}
+
+.pg-card[data-state='current'] .pg-card-number {
+  width: 22px;
+  height: 22px;
+  border: 0;
+  background: var(--accent);
+  color: var(--pg-chrome);
+  font-size: 12px;
+  font-weight: 700;
+}
+
+.pg-card[data-state='current'] .pg-card-title {
+  margin: 0;
+  color: var(--fg);
+  font-size: 15.5px;
+  font-weight: 600;
+  line-height: 1.3;
+}
+
+.pg-card[data-state='current'] .pg-card-lead {
+  margin-bottom: 14px;
+  color: color-mix(in oklab, var(--fg) 70%, var(--fg-dim));
+}
+
 .pg-command {
   display: flex;
   align-items: stretch;
-  border: 1px solid var(--line-strong);
-  border-radius: 8px;
-  background: rgba(0, 0, 0, 0.35);
+  border: 1px solid var(--accent-line);
+  border-radius: 10px;
+  background: var(--pg-chrome);
   overflow: hidden;
 }
 
 .pg-command pre {
   flex: 1;
   min-width: 0;
-  padding: 9px 12px;
+  margin: 0;
+  padding: 12px 14px;
+  overflow-x: auto;
   color: var(--fg);
+  font-family: var(--pg-mono);
+  font-size: 14px;
+  font-weight: 500;
+  line-height: 1.55;
+  scrollbar-width: thin;
 }
 
-.pg-command pre::before {
+.pg-command pre::before,
+.pg-command-done code::before {
   content: '$ ';
   color: var(--fg-mute);
   user-select: none;
@@ -888,50 +1043,142 @@ body:has(.pg-shell) {
   display: inline-flex;
   flex: none;
   align-items: center;
-  gap: 6px;
-  padding: 0 12px;
+  gap: 7px;
+  min-height: 44px;
+  padding: 0 16px;
   border: 0;
-  border-left: 1px solid var(--line-strong);
-  background: var(--accent-soft);
-  color: var(--accent) !important;
+  background: var(--accent);
+  color: var(--pg-chrome) !important;
   cursor: pointer;
-  font-size: 12px !important;
-  font-weight: 600;
-}
-
-.pg-command-run::before {
-  content: '';
-  border-style: solid;
-  border-width: 4px 0 4px 7px;
-  border-color: transparent transparent transparent currentColor;
+  font-size: 13px !important;
+  font-weight: 700 !important;
 }
 
 .pg-command-run:hover {
-  background: var(--accent-line);
+  background: oklch(0.84 0.14 var(--accent-h));
 }
 
-/*
-  The text shows up one step at a time. Completed steps stay around, dimmed
-  so that the one to work on stands out.
-*/
-.pg-step {
-  transition: opacity 0.3s;
+/* The steps that were completed. */
+.pg-card[data-state='done']:not([data-view='collapsed']) {
+  background: rgba(168, 176, 212, 0.04);
 }
 
-.pg-step[data-state='done'] {
-  opacity: 0.5;
+.pg-card-toggle {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  min-height: 40px;
+  padding: 0 12px;
+  border: 0;
+  border-radius: 10px;
+  background: transparent;
+  color: var(--fg-dim) !important;
+  cursor: pointer;
+  font-size: 13px !important;
+  text-align: left;
 }
 
-.pg-step[data-state='done']:hover,
-.pg-step[data-state='done']:focus-within {
-  opacity: 0.85;
+.pg-card-toggle:hover {
+  color: var(--fg) !important;
 }
 
-.pg-step[data-state='current']:not(:first-child) {
-  animation: pg-step-reveal 0.35s ease-out;
+.pg-card-toggle .pg-card-title {
+  flex: 1;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
-@keyframes pg-step-reveal {
+.pg-card:not([data-view='collapsed']) .pg-card-toggle .pg-card-title {
+  color: var(--fg);
+  font-size: 14px;
+  font-weight: 600;
+}
+
+.pg-card-command-name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  font-family: var(--pg-mono);
+  font-size: 12.5px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* Next to its command, the title of a folded step only is a reminder. */
+.pg-card-command-name + .pg-card-title {
+  flex: 0 1 auto;
+  max-width: 45%;
+  color: var(--fg-mute);
+  font-size: 12px;
+}
+
+.pg-card-chevron {
+  flex: none;
+  color: var(--fg-mute);
+}
+
+.pg-card-body {
+  padding: 2px 14px 14px;
+}
+
+.pg-card[data-view='summary'] .pg-card-body {
+  animation: pg-card-reveal 0.35s ease-out;
+}
+
+.pg-card[data-state='done'] .pg-card-lead {
+  margin-bottom: 12px;
+  opacity: 0.75;
+}
+
+.pg-command-done {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 2px 10px;
+  margin-bottom: 12px;
+  padding: 8px 12px;
+  border-radius: 8px;
+  background: rgba(0, 0, 0, 0.3);
+}
+
+.pg-command-done:last-child {
+  margin-bottom: 0;
+}
+
+/* Its status moves under a command that leaves no room for it. */
+.pg-command-done code {
+  flex: 1 1 auto;
+  max-width: 100%;
+  overflow-x: auto;
+  color: var(--fg-dim);
+  font-family: var(--pg-mono);
+  font-size: 12.5px;
+  white-space: nowrap;
+  scrollbar-width: none;
+}
+
+.pg-command-done span {
+  flex: none;
+  color: var(--fg-mute);
+  font-size: 11.5px;
+  font-weight: 600;
+}
+
+.pg-command-done span[data-status='ran'] {
+  color: var(--pg-success);
+}
+
+.pg-command-done span[data-status='failed'] {
+  color: var(--pg-warning);
+}
+
+.pg-card-outcome {
+  color: var(--fg);
+}
+
+@keyframes pg-card-reveal {
   from {
     opacity: 0;
     transform: translateY(6px);
@@ -939,11 +1186,12 @@ body:has(.pg-shell) {
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .pg-step {
+  .pg-progress-fill {
     transition: none;
   }
 
-  .pg-step[data-state='current']:not(:first-child) {
+  .pg-card[data-state='current'],
+  .pg-card[data-view='summary'] .pg-card-body {
     animation: none;
   }
 }
@@ -997,7 +1245,7 @@ body:has(.pg-shell) {
   flex-wrap: wrap;
   align-items: center;
   gap: 4px 10px;
-  margin: 14px 0 0;
+  margin: 10px 0 0;
   color: var(--fg-mute);
   font-size: 12.5px;
 }

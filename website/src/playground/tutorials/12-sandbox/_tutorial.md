@@ -8,7 +8,7 @@ A few things to try:
 - Add Node.js with `yarn add --dev @yarnpkg/node@builtin:^24`, and run what you installed.
 - Browse the settings Yarn supports with `yarn config`, and its commands with `yarn --help`.
 
-## Good to know
+### Good to know
 
 - From the terminal, `code <file>` opens a file in the editor, creating it if needed.
 - The sandbox is reset when the page is reloaded; nothing is kept between visits besides which tutorials you completed.

@@ -24,8 +24,9 @@ export type PlaygroundTutorialManifest = {
 };
 
 /**
- * A tutorial is revealed one step at a time: each step ends with something to
- * do, and the next one only shows up once that's done.
+ * A tutorial is a list of steps, each built around the one thing it asks for:
+ * most of the time a command to run, sometimes only an edit to make. The next
+ * step only opens once that's done.
  */
 export type PlaygroundStep = {
   /**
@@ -39,7 +40,11 @@ export type PlaygroundStep = {
   } | null;
   /** Ids of the checks that must pass (by the time the command is run, if any). */
   checks: Array<string>;
-  html: string;
+  /** What to do and why, as html. */
+  lead: string;
+  /** What the step showed, as html; only displayed once it's completed. */
+  outcome: string;
+  title: string;
 };
 
 export type PlaygroundTutorial = {
@@ -47,8 +52,10 @@ export type PlaygroundTutorial = {
   description: string;
   files: Array<PlaygroundFile>;
   id: string;
+  /** What `_tutorial.md` says before its first step, as html. */
+  intro: string;
   open: Array<string>;
-  /** The tutorial text, rendered from `_tutorial.md`. */
+  /** The steps `_tutorial.md` is made of. */
   steps: Array<PlaygroundStep>;
   title: string;
 };

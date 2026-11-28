@@ -1,8 +1,16 @@
 When several workspaces depend on the same package, each of them declares its own range — and over time, they drift apart. That's what happened here: the two workspaces of this project don't agree on which `ms` to use.
 
+## Install the project
+
+Start by installing the project as it is.
+
 ```sh
 yarn install
 ```
+
+## Look for duplicates
+
+Ask Yarn what depends on `ms`.
 
 ```sh
 yarn why ms
@@ -10,11 +18,11 @@ yarn why ms
 
 Two copies of the same library, one of them years old. It's rarely intended, and upgrading means remembering every place that needs to be changed.
 
-## One place for versions
+## Declare the version once
 
 A *catalog* is a list of ranges kept in [.yarnrc.yml](file:.yarnrc.yml), which workspaces refer to rather than repeating them. This project already has one for `picocolors`: both workspaces declare it as `catalog:`, and the range comes from the configuration.
 
-Let's do the same for `ms`. First, add it to the catalog in [.yarnrc.yml](file:.yarnrc.yml):
+Let's do the same for `ms`. Add it to the catalog in [.yarnrc.yml](file:.yarnrc.yml):
 
 ```yaml
 catalog:
@@ -24,7 +32,9 @@ catalog:
 
 <!-- check: catalog-entry -->
 
-Then, in both [packages/app/package.json](file:packages/app/package.json) and [packages/utils/package.json](file:packages/utils/package.json), replace the range of `ms`:
+## Use it in the workspaces
+
+In both [packages/app/package.json](file:packages/app/package.json) and [packages/utils/package.json](file:packages/utils/package.json), replace the range of `ms`:
 
 ```json
 "ms": "catalog:"
@@ -34,11 +44,15 @@ Then, in both [packages/app/package.json](file:packages/app/package.json) and [p
 
 <!-- check: utils-catalog -->
 
-Install again, and check the result:
+Then install again.
 
 ```sh
 yarn install
 ```
+
+## Check the result
+
+See what depends on `ms` now.
 
 ```sh
 yarn why ms

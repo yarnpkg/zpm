@@ -7,15 +7,11 @@ A quick tour before we start:
 
 ## Install the project
 
-The project declares a single dependency in [package.json](file:package.json). Let's install it:
+The project declares a single dependency in [package.json](file:package.json). Installing is what you'll do most often, so plain `yarn` does the same thing as this command.
 
 ```sh
 yarn install
 ```
-
-Since installing is what you'll do most often, plain `yarn` does the same thing.
-
-## What just happened?
 
 Two files are worth a look:
 
@@ -24,9 +20,9 @@ Two files are worth a look:
 
 Just as interesting is what's missing: there is no `node_modules` folder. By default Yarn keeps packages as archives in a cache shared by all your projects, and lets Node.js load them straight from there. A later tutorial shows how to get a `node_modules` folder when you need one.
 
-## What to commit
+## See what to commit
 
-Like every project in this playground, this one is a git repository, set up the way `yarn init` does it. Ask git what the install changed:
+Like every project in this playground, this one is a git repository, set up the way `yarn init` does it. Ask git what the install changed.
 
 ```sh
 git status --short
