@@ -1,5 +1,6 @@
 import {PortablePath, npath, ppath, xfs} from '@yarnpkg/fslib';
 import {parseSyml}                       from '@yarnpkg/parsers';
+import {execFileSync}                    from 'child_process';
 import {realpathSync}                    from 'fs';
 import stream                            from 'stream';
 import tarFs                             from 'tar-fs';
@@ -86,12 +87,37 @@ export const toYarnPath = (path: string): string => {
   return npath.fromPortablePath(path).replace(/\\/g, `/`);
 };
 
+const nativeRealpaths = new Map<string, string>();
+
+/**
+ * Only the native realpath resolves the Windows short names, but the PnP
+ * runtime the tests run under replaces it by the JS implementation. We thus
+ * have to ask a Node process running without it.
+ */
+const realpathNative = (nativePath: string): string => {
+  if (!IS_WIN32)
+    return realpathSync(nativePath);
+
+  let realpath = nativeRealpaths.get(nativePath);
+
+  if (typeof realpath === `undefined`) {
+    realpath = execFileSync(process.execPath, [`-p`, `fs.realpathSync.native(process.argv[1])`, nativePath], {
+      encoding: `utf8`,
+      env: {...process.env, NODE_OPTIONS: ``},
+    }).trim();
+
+    nativeRealpaths.set(nativePath, realpath);
+  }
+
+  return realpath;
+};
+
 /**
  * Same as `toYarnPath`, but for paths Yarn canonicalizes first: symlinks and
  * Windows 8.3 short names (`RUNNER~1`) are resolved. The path must exist.
  */
 export const toCanonicalYarnPath = (path: string): string => {
-  return toYarnPath(realpathSync.native(npath.fromPortablePath(path)));
+  return toYarnPath(realpathNative(npath.fromPortablePath(path)));
 };
 
 /**
