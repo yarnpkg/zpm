@@ -92,7 +92,7 @@ export function BenchmarksDashboard({data, seriesOrder, seriesMeta, projects, pl
   const [hoverInfo, setHoverInfo] = useState<HoverInfo | null>(null);
   const [controlsOpen, setControlsOpen] = useState(false);
 
-  const {versions, loading: versionsLoading} = useVersions(benchMinTs, benchMaxTs, showVersions);
+  const {versions, loading: versionsLoading} = useVersions(benchMinTs, benchMaxTs, selectedPlatform, showVersions);
 
   const visibleProjects = selectedProject === `all`
     ? projects
