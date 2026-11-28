@@ -69,6 +69,14 @@ impl Link {
         let mut document
             = JsonDocument::new(manifest_content)?;
 
+        // Destinations are canonicalized, so the root must be as well for the
+        // two to be comparable: the cwd may go through symlinks or, on Windows,
+        // use 8.3 short names (`C:\Users\RUNNER~1`).
+        let canonical_root_path
+            = root_path.fs_canonicalize()?;
+        let root_path
+            = &canonical_root_path;
+
         for destination in &self.destinations {
             let canonical_destination
                 = destination.fs_canonicalize()?;

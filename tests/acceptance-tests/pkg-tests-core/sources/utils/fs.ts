@@ -1,5 +1,6 @@
 import {PortablePath, npath, ppath, xfs} from '@yarnpkg/fslib';
 import {parseSyml}                       from '@yarnpkg/parsers';
+import {realpathSync}                    from 'fs';
 import stream                            from 'stream';
 import tarFs                             from 'tar-fs';
 import zlib, {Gzip}                      from 'zlib';
@@ -75,6 +76,51 @@ export const readSyml = async (source: PortablePath): Promise<any> => {
   } catch {
     throw new Error(`Invalid syml file (${source})`);
   }
+};
+
+/**
+ * How Yarn prints the given path: in its native form, but with forward
+ * slashes on every platform (`C:/foo/bar` on Windows).
+ */
+export const toYarnPath = (path: string): string => {
+  return npath.fromPortablePath(path).replace(/\\/g, `/`);
+};
+
+/**
+ * Same as `toYarnPath`, but for paths Yarn canonicalizes first: symlinks and
+ * Windows 8.3 short names (`RUNNER~1`) are resolved. The path must exist.
+ */
+export const toCanonicalYarnPath = (path: string): string => {
+  return toYarnPath(realpathSync.native(npath.fromPortablePath(path)));
+};
+
+/**
+ * What `pwd` is expected to print (followed by the optional suffix) when a
+ * script runs in the given temporary folder.
+ *
+ * Scripts run through the MSYS bash on Windows, whose `pwd` prints POSIX
+ * paths that depend on its mount table (`/tmp/xfs-1234/test`,
+ * `/c/Users/foo/AppData/Local/Temp/xfs-1234/test`, ...), so we only check
+ * the segments following the unique `xfs-*` temporary folder there.
+ */
+export const pwdOutput = (path: PortablePath, suffix: string = ``): any => {
+  if (!IS_WIN32)
+    return `${npath.fromPortablePath(path)}${suffix}\n`;
+
+  const tailIndex = path.lastIndexOf(`/xfs-`);
+  const tail = `${path.slice(tailIndex !== -1 ? tailIndex : path.lastIndexOf(`/`))}${suffix}`;
+
+  return expect.stringMatching(new RegExp(`${tail.replace(/[.*+?^${}()|[\]\\]/g, `\\$&`)}\n$`));
+};
+
+/**
+ * Bins are symlinks on POSIX systems, but shell shims on Windows. Either way,
+ * the returned string contains the path of the script the bin runs.
+ */
+export const readBinTarget = async (binPath: PortablePath): Promise<string> => {
+  return IS_WIN32
+    ? await xfs.readFilePromise(binPath, `utf8`)
+    : await xfs.readlinkPromise(binPath);
 };
 
 export const makeFakeBinary = async (

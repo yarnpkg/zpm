@@ -140,6 +140,81 @@ pub fn windows_is_process_alive(pid: u32) -> bool {
     }
 }
 
+/// The jobs created by `WindowsProcessJob`, by the pid of their root process.
+/// Handles are stored as integers since raw pointers aren't `Send`.
+#[cfg(windows)]
+static WINDOWS_PROCESS_JOBS: std::sync::Mutex<std::collections::BTreeMap<u32, usize>>
+    = std::sync::Mutex::new(std::collections::BTreeMap::new());
+
+/// Tracks a process and all its descendants through a job object, so that
+/// `windows_kill_process_tree` can reliably terminate them all.
+///
+/// Windows process trees are a mere convention: each process records the
+/// pid of its parent, which may be long gone. MSYS programs break the chain
+/// every time they `exec` (the new image runs in a new process and the old
+/// one exits), so walking the tree of a script run through Git Bash misses
+/// the very commands the shell is running. Jobs keep track of every
+/// descendant no matter what.
+///
+/// The job is forgotten when the guard is dropped; processes still running
+/// by then are left untouched.
+#[cfg(windows)]
+pub struct WindowsProcessJob {
+    pid: u32,
+    job: usize,
+}
+
+#[cfg(windows)]
+impl WindowsProcessJob {
+    /// Puts a freshly spawned process into a new job. Returns `None` if the
+    /// system refuses to (the pid-based tree walk is then used as fallback).
+    pub fn track(pid: u32, process: std::os::windows::io::RawHandle) -> Option<Self> {
+        use windows_sys::Win32::{Foundation::CloseHandle, System::JobObjects::{AssignProcessToJobObject, CreateJobObjectW}};
+
+        // SAFETY: The job handle is checked before use, and closed either
+        // right away on failure or when the guard is dropped
+        let job = unsafe {
+            let job
+                = CreateJobObjectW(std::ptr::null(), std::ptr::null());
+
+            if job.is_null() {
+                return None;
+            }
+
+            if AssignProcessToJobObject(job, process as _) == 0 {
+                CloseHandle(job);
+                return None;
+            }
+
+            job as usize
+        };
+
+        WINDOWS_PROCESS_JOBS.lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .insert(pid, job);
+
+        Some(Self { pid, job })
+    }
+}
+
+#[cfg(windows)]
+impl Drop for WindowsProcessJob {
+    fn drop(&mut self) {
+        let mut jobs
+            = WINDOWS_PROCESS_JOBS.lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+
+        // The pid may have been reused by a process tracked by another guard
+        if jobs.get(&self.pid) == Some(&self.job) {
+            jobs.remove(&self.pid);
+        }
+
+        // SAFETY: The handle was created by `track` and isn't used anymore;
+        // holding the lock guarantees no kill is in progress
+        unsafe { windows_sys::Win32::Foundation::CloseHandle(self.job as _); }
+    }
+}
+
 /// Terminates the process with the given pid along with all its
 /// descendants. Windows has neither process groups nor termination
 /// signals, so this is the closest equivalent to `killpg(SIGKILL)`.
@@ -148,6 +223,20 @@ pub fn windows_kill_process_tree(pid: u32) -> bool {
     use std::os::windows::process::CommandExt;
 
     const CREATE_NO_WINDOW: u32 = 0x08000000;
+
+    {
+        let jobs
+            = WINDOWS_PROCESS_JOBS.lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+
+        if let Some(&job) = jobs.get(&pid) {
+            // SAFETY: Jobs are only closed while holding the lock. The exit
+            // code matches the one `taskkill /F` gives to the processes.
+            if unsafe { windows_sys::Win32::System::JobObjects::TerminateJobObject(job as _, 1) } != 0 {
+                return true;
+            }
+        }
+    }
 
     let status = Command::new("taskkill")
         .args(["/PID", &pid.to_string(), "/T", "/F"])

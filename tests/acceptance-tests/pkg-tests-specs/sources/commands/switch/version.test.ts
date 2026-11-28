@@ -1,4 +1,7 @@
 import {npath, ppath, xfs} from '@yarnpkg/fslib';
+import {tests}             from 'pkg-tests-core';
+
+const {testIf} = tests;
 
 // On Windows, Node always forwards USERPROFILE to child processes when it's
 // missing from their environment, so we set the variables to empty values,
@@ -33,7 +36,8 @@ describe(`Commands`, () => {
       }),
     );
 
-    test(
+    testIf(
+      `runnableFakeYarnRelease`,
       `it should download and run yarn when packageManager is set`,
       makeTemporaryEnv({
         packageManager: `yarn@6.0.0`,

@@ -421,6 +421,10 @@ pub enum TargetOutput {
 pub struct RunningScript {
     pub child: tokio::process::Child,
     program: String,
+
+    /// Lets the script be killed along with everything it spawned
+    #[cfg(windows)]
+    _job: Option<zpm_utils::WindowsProcessJob>,
 }
 
 impl RunningScript {
@@ -962,6 +966,14 @@ impl ScriptEnvironment {
         let mut child = cmd.spawn()
             .map_err(|e| Error::SpawnFailed { name: program.to_string(), path: self.cwd.clone(), error: Arc::new(Box::new(e)) })?;
 
+        // Windows has no process groups; a job fills the same role, as long
+        // as the child joins it before spawning processes of its own
+        #[cfg(windows)]
+        let job = match (child.id(), child.raw_handle()) {
+            (Some(pid), Some(handle)) => zpm_utils::WindowsProcessJob::track(pid, handle),
+            _ => None,
+        };
+
         if let Some(stdin) = &self.stdin {
             if let Some(mut child_stdin) = child.stdin.take() {
                 use tokio::io::AsyncWriteExt;
@@ -972,6 +984,9 @@ impl ScriptEnvironment {
         Ok(RunningScript {
             child,
             program: program.to_string(),
+
+            #[cfg(windows)]
+            _job: job,
         })
     }
 

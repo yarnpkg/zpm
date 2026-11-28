@@ -33,4 +33,4 @@ libc = "0.2"
 
 [target.'cfg(windows)'.dependencies]
 junction = { workspace = true }
-windows-sys = { workspace = true, features = ["Win32_Foundation", "Win32_System_Console", "Win32_System_Threading"] }
+windows-sys = { workspace = true, features = ["Win32_Foundation", "Win32_Security", "Win32_System_Console", "Win32_System_JobObjects", "Win32_System_Threading"] }

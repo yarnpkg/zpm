@@ -43,11 +43,14 @@ fn make_virtual_path(base: &Path, component: &str, to: &Path) -> Path {
         .peeking_take_while(|&c| *c == "..")
         .count();
 
+    // On Windows, the first component is a drive when the target lives on
+    // another one than the virtual folder (`../../../D:/foo`); it must be
+    // kept as a regular segment for the path to remain a virtual one.
     let final_components = &components[depth..];
     let full_virtual_path = base
         .with_join_str(format!("hash-{component}"))
         .with_join_str(&(depth - 1).to_string())
-        .with_join_str(final_components.join("/"));
+        .with_join_segments(final_components.iter().copied());
 
     full_virtual_path
 }

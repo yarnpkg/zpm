@@ -1,4 +1,4 @@
-import {ppath, xfs, PortablePath} from '@yarnpkg/fslib';
+import {npath, ppath, xfs, PortablePath} from '@yarnpkg/fslib';
 
 const parseEvents = (stdout: string) => stdout.trim().split(`\n`).filter(Boolean).map(line => JSON.parse(line));
 
@@ -323,7 +323,7 @@ describe(`Commands`, () => {
         await xfs.writeFilePromise(ppath.join(path, `.gitignore` as PortablePath), `.yarn\n`);
         const sh = async (...args: Array<string>) => {
           const {execFileSync} = require(`child_process`);
-          execFileSync(`git`, [`-c`, `commit.gpgsign=false`, ...args], {cwd: path, env: {...process.env, GIT_AUTHOR_NAME: `a`, GIT_AUTHOR_EMAIL: `a@b`, GIT_COMMITTER_NAME: `a`, GIT_COMMITTER_EMAIL: `a@b`}});
+          execFileSync(`git`, [`-c`, `commit.gpgsign=false`, ...args], {cwd: npath.fromPortablePath(path), env: {...process.env, GIT_AUTHOR_NAME: `a`, GIT_AUTHOR_EMAIL: `a@b`, GIT_COMMITTER_NAME: `a`, GIT_COMMITTER_EMAIL: `a@b`}});
         };
 
         await sh(`init`, `-q`, `-b`, `main`);

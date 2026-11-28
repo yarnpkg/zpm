@@ -1,4 +1,7 @@
-import {Filename, npath, ppath, xfs} from '@yarnpkg/fslib';
+import {Filename, ppath, xfs} from '@yarnpkg/fslib';
+import {fs as fsUtils}        from 'pkg-tests-core';
+
+const {pwdOutput} = fsUtils;
 
 describe(`Commands`, () => {
   describe(`exec`, () => {
@@ -19,7 +22,7 @@ describe(`Commands`, () => {
         await run(`install`);
         await expect(run(`exec`, `echo $(pwd)/package.json`)).resolves.toMatchObject({
           code: 0,
-          stdout: `${npath.fromPortablePath(path)}/package.json\n`,
+          stdout: pwdOutput(path, `/package.json`),
         });
       }),
     );

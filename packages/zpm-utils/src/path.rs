@@ -526,6 +526,23 @@ impl Path {
             && bytes[2] == b':'
     }
 
+    /// The volume an absolute path lives on: its drive (`/C:`) or its UNC
+    /// share (`/unc/server/share`). Relative paths can't cross volumes.
+    #[cfg(windows)]
+    fn windows_volume(&self) -> &str {
+        let segment_count = match self.path.starts_with("/unc/") {
+            true => 3,
+            false => 1,
+        };
+
+        let end = self.path
+            .match_indices('/')
+            .nth(segment_count)
+            .map_or(self.path.len(), |(index, _)| index);
+
+        &self.path[..end]
+    }
+
     pub fn is_absolute(&self) -> bool {
         self.path.starts_with('/')
     }
@@ -1184,12 +1201,22 @@ impl Path {
 
         #[cfg(windows)]
         {
-            let mut target_abs
-                = self.dirname().unwrap_or_default().with_join(target);
+            let mut link_dir
+                = self.dirname().unwrap_or_default();
 
-            if !target_abs.is_absolute() {
-                target_abs = Path::current_dir()?.with_join(&target_abs);
+            if !link_dir.is_absolute() {
+                link_dir = Path::current_dir()?.with_join(&link_dir);
             }
+
+            let target_abs
+                = link_dir.with_join(target);
+
+            // Relative paths can't lead to another volume, so the links
+            // pointing to one have to store their target as an absolute path
+            let target = match target.is_relative() && !target_abs.windows_volume().eq_ignore_ascii_case(link_dir.windows_volume()) {
+                true => &target_abs,
+                false => target,
+            };
 
             if target_abs.fs_is_file() {
                 let link_result
@@ -1309,6 +1336,27 @@ impl Path {
 
     pub fn join_str<T>(&mut self, other: T) -> &mut Self where T: AsRef<str> {
         self.join(&Path::from_str(other.as_ref()).unwrap())
+    }
+
+    /// Appends the segments to the path without interpreting them as a
+    /// native path first. Unlike `with_join_str`, segments starting with a
+    /// Windows drive (`C:/foo`) are appended like any other rather than
+    /// replacing the path, which matters for paths embedding the location of
+    /// a folder that lives on another drive (see the virtual paths).
+    pub fn with_join_segments<'a>(&self, segments: impl IntoIterator<Item = &'a str>) -> Path {
+        let mut copy
+            = self.clone();
+
+        for segment in segments {
+            if !copy.path.is_empty() && !copy.path.ends_with('/') {
+                copy.path.push('/');
+            }
+
+            copy.path.push_str(segment);
+        }
+
+        copy.normalize();
+        copy
     }
 
     /// ```
@@ -1473,6 +1521,27 @@ mod tests {
         assert_eq!(Path::from_str("foo//").unwrap().as_str(), "foo/");
         assert_eq!(Path::from_str("/foo///").unwrap().as_str(), "/foo/");
         assert_eq!(Path::from_str("///").unwrap().as_str(), "/");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn finds_the_windows_volume() {
+        let volume = |path: &str| Path { path: path.to_string() }.windows_volume().to_string();
+
+        assert_eq!(volume("/C:/foo/bar"), "/C:");
+        assert_eq!(volume("/C:/"), "/C:");
+        assert_eq!(volume("/C:"), "/C:");
+        assert_eq!(volume("/unc/server/share/foo"), "/unc/server/share");
+        assert_eq!(volume("/unc/server/share"), "/unc/server/share");
+    }
+
+    #[test]
+    fn joins_segments_without_interpreting_them() {
+        let base = Path { path: "/C:/project/__virtual__/hash/3".to_string() };
+
+        assert_eq!(base.with_join_segments(["D:", "packages", "foo"]).as_str(), "/C:/project/__virtual__/hash/3/D:/packages/foo");
+        assert_eq!(base.with_join_segments(["packages", "..", "foo"]).as_str(), "/C:/project/__virtual__/hash/3/foo");
+        assert_eq!(Path::new().with_join_segments(["foo", "bar"]).as_str(), "foo/bar");
     }
 
     #[test]

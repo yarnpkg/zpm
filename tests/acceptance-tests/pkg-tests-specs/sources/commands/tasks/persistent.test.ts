@@ -2,6 +2,8 @@ import {npath, ppath, xfs, PortablePath} from '@yarnpkg/fslib';
 import * as cp                           from 'child_process';
 import {delimiter}                       from 'path';
 
+import {testIf}                          from '../../../../pkg-tests-core/sources/utils/tests';
+
 const getYarnBinBinaryPath = () =>
   process.env.TEST_BINARY
     ?? require.resolve(`${__dirname}/../../../../../../target/release/yarn-bin${process.platform === `win32` ? `.exe` : ``}`);
@@ -58,7 +60,8 @@ const isAlive = (pid: number) => {
 
 describe(`Commands`, () => {
   describe(`tasks run (persistent tasks with workspace dependencies)`, () => {
-    test(
+    testIf(
+      `posixSignals`,
       `it should build the dependencies, then keep the @long-lived dev task running until interrupted`,
       makeTemporaryMonorepoEnv({
         name: `root`,
@@ -100,7 +103,8 @@ describe(`Commands`, () => {
       }),
     );
 
-    test(
+    testIf(
+      `posixSignals`,
       `SIGTERM should stop the run and its long-lived tasks`,
       makeTemporaryMonorepoEnv({
         name: `root`,

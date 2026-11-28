@@ -2,7 +2,7 @@ import {npath, ppath, xfs, PortablePath} from '@yarnpkg/fslib';
 import * as cp                           from 'child_process';
 import {delimiter}                       from 'path';
 
-import {RunFunction}                     from '../../../../pkg-tests-core/sources/utils/tests';
+import {RunFunction, testIf}             from '../../../../pkg-tests-core/sources/utils/tests';
 
 function cleanupDaemon(cb: RunFunction): RunFunction {
   return async args => {
@@ -94,39 +94,49 @@ describe(`Commands`, () => {
       }),
     );
 
-    for (const {scenario, script, message} of [
+    // The launcher is a shell script on POSIX systems and a batch file on
+    // Windows, where shell scripts can't be spawned as programs
+    for (const {scenario, script, batch, message} of [
       {
         scenario: `when the launcher prints a URL but exits with an error`,
         script: `echo ws://127.0.0.1:1\nexit 42`,
+        batch: `echo ws://127.0.0.1:1\r\nexit 42`,
         message: `Failed to start daemon: ws://127.0.0.1:1`,
       },
       {
         scenario: `when the launcher exits silently with an error`,
         script: `exit 42`,
-        message: `Failed to start daemon: exit status: 42`,
+        batch: `exit 42`,
+        message: `Failed to start daemon: ${process.platform === `win32` ? `exit code` : `exit status`}: 42`,
       },
       {
         scenario: `when the launcher reports an error on stderr`,
         script: `echo "Error: launcher failed" >&2\nexit 42`,
+        batch: `>&2 echo Error: launcher failed\r\nexit 42`,
         message: `Failed to start daemon: launcher failed`,
       },
       {
         scenario: `when the launcher reports multiple lines on both streams`,
         script: `echo "Error: launcher failed"\necho "stdout details"\necho "stderr details" >&2\nexit 42`,
+        batch: `echo Error: launcher failed\r\necho stdout details\r\n>&2 echo stderr details\r\nexit 42`,
         message: `Failed to start daemon: launcher failed\nstdout details\nstderr details`,
       },
       {
         scenario: `when the launcher is terminated by a signal`,
         script: `kill -TERM $$`,
+        // Windows processes aren't terminated by signals
+        batch: undefined,
         message: `Failed to start daemon: signal: 15`,
       },
       {
         scenario: `when the launcher succeeds without printing a URL`,
         script: `exit 0`,
+        batch: `exit 0`,
         message: `Daemon closed without printing URL`,
       },
     ]) {
-      test(
+      testIf(
+        process.platform !== `win32` || typeof batch !== `undefined`,
         `it should report daemon startup failure ${scenario}`,
         makeTemporaryEnv({
           name: `test-package`,
@@ -136,8 +146,8 @@ describe(`Commands`, () => {
             `  echo "building"`,
           ].join(`\n`));
 
-          const launcherPath = ppath.join(path, `launcher`);
-          await xfs.writeFilePromise(launcherPath, `#!/bin/sh\n${script}\n`);
+          const launcherPath = ppath.join(path, process.platform === `win32` ? `launcher.cmd` : `launcher`);
+          await xfs.writeFilePromise(launcherPath, process.platform === `win32` ? `@echo off\r\n${batch}\r\n` : `#!/bin/sh\n${script}\n`);
           await xfs.chmodPromise(launcherPath, 0o755);
 
           await expect(run(`tasks`, `run`, `build`, {
@@ -150,7 +160,8 @@ describe(`Commands`, () => {
       );
     }
 
-    test(
+    testIf(
+      `executableShellScripts`,
       `it should time out and terminate a daemon launcher that hangs after printing a URL`,
       makeTemporaryEnv({
         name: `test-package`,
@@ -1847,7 +1858,8 @@ describe(`Commands`, () => {
         }),
       );
 
-      test(
+      testIf(
+        `posixSignals`,
         `it should cancel no-script target via cancel_context when client receives SIGINT`,
         makeTemporaryEnv({
           name: `test-package`,
@@ -1903,7 +1915,8 @@ describe(`Commands`, () => {
         50000,
       );
 
-      test(
+      testIf(
+        `posixSignals`,
         `it should cancel no-script target at end of chain via cancel_context on SIGINT`,
         makeTemporaryEnv({
           name: `test-package`,
@@ -1955,7 +1968,8 @@ describe(`Commands`, () => {
         15000,
       );
 
-      test(
+      testIf(
+        `posixSignals`,
         `it should cancel both scripted and no-script targets via cancel_context on SIGINT`,
         makeTemporaryEnv({
           name: `test-package`,

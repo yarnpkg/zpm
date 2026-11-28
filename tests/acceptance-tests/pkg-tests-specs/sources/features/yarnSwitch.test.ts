@@ -365,7 +365,8 @@ describe(`Features`, () => {
     });
 
     describe(`switchVersionRequirement`, () => {
-      test(
+      testIf(
+        `runnableFakeYarnRelease`,
         `it should succeed when no config file exists`,
         makeTemporaryEnv({
           packageManager: `yarn@6.0.0`,
@@ -376,7 +377,8 @@ describe(`Features`, () => {
         }),
       );
 
-      test(
+      testIf(
+        `runnableFakeYarnRelease`,
         `it should succeed when the config file is empty`,
         makeTemporaryEnv({
           packageManager: `yarn@6.0.0`,
@@ -391,7 +393,8 @@ describe(`Features`, () => {
         }),
       );
 
-      test(
+      testIf(
+        `runnableFakeYarnRelease`,
         `it should succeed when the version matches the requirement`,
         makeTemporaryEnv({
           packageManager: `yarn@6.0.0`,

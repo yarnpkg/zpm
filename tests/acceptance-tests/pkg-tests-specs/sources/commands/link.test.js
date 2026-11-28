@@ -1,7 +1,7 @@
-import {Filename, npath, xfs} from '@yarnpkg/fslib';
+import {Filename, xfs} from '@yarnpkg/fslib';
 
 const {
-  fs: {writeJson},
+  fs: {writeJson, toCanonicalYarnPath},
 } = require(`pkg-tests-core`);
 
 describe(`Commands`, () => {
@@ -19,7 +19,7 @@ describe(`Commands`, () => {
 
         await expect(xfs.readJsonPromise(`${path}/package.json`)).resolves.toMatchObject({
           resolutions: {
-            [`my-package`]: `portal:${npath.toPortablePath(`${tmp}/my-package`)}`,
+            [`my-package`]: `portal:${toCanonicalYarnPath(`${tmp}/my-package`)}`,
           },
         });
       }),
@@ -49,7 +49,7 @@ describe(`Commands`, () => {
 
           await expect(xfs.readJsonPromise(`${path}/package.json`)).resolves.toMatchObject({
             resolutions: {
-              [`my-package`]: `portal:${npath.toPortablePath(`${tmp}/my-package`)}`,
+              [`my-package`]: `portal:${toCanonicalYarnPath(`${tmp}/my-package`)}`,
             },
           });
         },
@@ -78,8 +78,8 @@ describe(`Commands`, () => {
 
         await expect(xfs.readJsonPromise(`${path}/package.json`)).resolves.toMatchObject({
           resolutions: {
-            [`workspace-a`]: `portal:${npath.toPortablePath(`${tmp}/my-workspace/packages/workspace-a`)}`,
-            [`workspace-b`]: `portal:${npath.toPortablePath(`${tmp}/my-workspace/packages/workspace-b`)}`,
+            [`workspace-a`]: `portal:${toCanonicalYarnPath(`${tmp}/my-workspace/packages/workspace-a`)}`,
+            [`workspace-b`]: `portal:${toCanonicalYarnPath(`${tmp}/my-workspace/packages/workspace-b`)}`,
           },
         });
       }),
@@ -108,7 +108,7 @@ describe(`Commands`, () => {
 
         await expect(xfs.readJsonPromise(`${path}/package.json`)).resolves.toMatchObject({
           resolutions: {
-            [`workspace-a`]: `portal:${npath.toPortablePath(`${tmp}/my-workspace/packages/workspace-a`)}`,
+            [`workspace-a`]: `portal:${toCanonicalYarnPath(`${tmp}/my-workspace/packages/workspace-a`)}`,
           },
         });
 
@@ -143,8 +143,8 @@ describe(`Commands`, () => {
 
         await expect(xfs.readJsonPromise(`${path}/package.json`)).resolves.toMatchObject({
           resolutions: {
-            [`workspace-a`]: `portal:${npath.toPortablePath(`${tmp}/my-workspace/packages/workspace-a`)}`,
-            [`workspace-b`]: `portal:${npath.toPortablePath(`${tmp}/my-workspace/packages/workspace-b`)}`,
+            [`workspace-a`]: `portal:${toCanonicalYarnPath(`${tmp}/my-workspace/packages/workspace-a`)}`,
+            [`workspace-b`]: `portal:${toCanonicalYarnPath(`${tmp}/my-workspace/packages/workspace-b`)}`,
           },
         });
       }),
@@ -163,7 +163,7 @@ describe(`Commands`, () => {
 
           await expect(xfs.readJsonPromise(`${path}/package.json`)).resolves.toMatchObject({
             resolutions: {
-              [`portal-target`]: `portal:${npath.toPortablePath(target)}`,
+              [`portal-target`]: `portal:${toCanonicalYarnPath(target)}`,
             },
           });
         });
@@ -214,8 +214,8 @@ describe(`Commands`, () => {
         expect(manifest.resolutions).not.toHaveProperty(`workspace-a`);
         await expect(manifest).toMatchObject({
           resolutions: {
-            [`workspace-b`]: `portal:${npath.toPortablePath(`${tmp}/my-workspace/packages/workspace-b`)}`,
-            [`workspace-c`]: `portal:${npath.toPortablePath(`${tmp}/my-workspace/packages/workspace-c`)}`,
+            [`workspace-b`]: `portal:${toCanonicalYarnPath(`${tmp}/my-workspace/packages/workspace-b`)}`,
+            [`workspace-c`]: `portal:${toCanonicalYarnPath(`${tmp}/my-workspace/packages/workspace-c`)}`,
           },
         });
       }),

@@ -281,6 +281,12 @@ export const FEATURE_CHECKS = {
   // `RequestType.YarnSwitchTarball`) is a shell script; Yarn Switch installs
   // it as `yarn-bin.exe` on Windows, which can't execute it (os error 216)
   runnableFakeYarnRelease: process.platform !== `win32`,
+  // Windows has no signals: Node's `kill` terminates the target process
+  // right away whatever the signal, without letting it react, and negative
+  // pids (process groups) aren't supported
+  posixSignals: process.platform !== `win32`,
+  // Shell scripts can't be spawned as programs on Windows (os error 193)
+  executableShellScripts: process.platform !== `win32`,
 } as const;
 
 // Testing things inside a big-endian container takes forever

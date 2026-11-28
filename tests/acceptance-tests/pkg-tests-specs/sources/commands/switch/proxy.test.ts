@@ -1,8 +1,8 @@
-import {npath, ppath, xfs} from '@yarnpkg/fslib';
-import {spawn}             from 'child_process';
-import {delimiter}         from 'path';
+import {npath, ppath, xfs}   from '@yarnpkg/fslib';
+import {spawn}               from 'child_process';
+import {delimiter}           from 'path';
 
-import {RunFunction}       from '../../../../pkg-tests-core/sources/utils/tests';
+import {RunFunction, testIf} from '../../../../pkg-tests-core/sources/utils/tests';
 
 function cleanupDaemon(cb: RunFunction): RunFunction {
   return async args => {
@@ -24,7 +24,8 @@ const getYarnBinBinaryPath = () =>
 
 describe(`Commands`, () => {
   describe(`switch proxy`, () => {
-    test(
+    testIf(
+      `posixSignals`,
       `it should exit with code 0 when a long-lived task receives SIGINT`,
       makeTemporaryEnv({
         name: `test-package`,
@@ -79,7 +80,8 @@ describe(`Commands`, () => {
       })),
     );
 
-    test(
+    testIf(
+      `posixSignals`,
       `it should delegate SIGINT to child when sent to the process group`,
       makeTemporaryEnv({
         name: `test-package`,
@@ -146,7 +148,8 @@ describe(`Commands`, () => {
       }),
     );
 
-    test(
+    testIf(
+      `posixSignals`,
       `it should delegate SIGTERM to child when sent to the process group`,
       makeTemporaryEnv({
         name: `test-package`,
