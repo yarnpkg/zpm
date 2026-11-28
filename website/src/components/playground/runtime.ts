@@ -27,17 +27,19 @@ const REGISTRY_UPSTREAM = `https://registry.npmjs.org`;
 // `@yarnpkg/node`: that host is answered from a mirror of the Node.js
 // downloads that pages are allowed to fetch.
 //
-// The image runs on musl, which the official builds don't support. The
-// Node.js project publishes musl ones as "unofficial builds" (the layout of
-// unofficial-builds.nodejs.org/download/release, which the mirror follows),
-// under another name than the one Yarn asks for: nodeRoute translates.
+// The image runs on musl, which the official builds (mirrored under
+// repo.yarnpkg.com/node/dist) don't support: they don't even start with
+// Alpine's glibc compatibility layer. The Node.js project publishes musl ones
+// as "unofficial builds", under another name than the one Yarn asks for. The
+// mirror is expected to follow the layout of
+// unofficial-builds.nodejs.org/download/release; nodeRoute translates.
 const NODE_DIST_HOST = `nodejs.playground`;
 const NODE_PLATFORM = `linux-arm64`;
 const NODE_MIRROR_PLATFORM = `${NODE_PLATFORM}-musl`;
 
 function getNodeMirrorUrl() {
   const env = import.meta.env as Record<string, string | undefined>;
-  return env.PUBLIC_PLAYGROUND_NODE_MIRROR_URL || `https://repo.yarnpkg.com/nodejs/unofficial-builds`;
+  return env.PUBLIC_PLAYGROUND_NODE_MIRROR_URL || `https://repo.yarnpkg.com/node/unofficial-builds`;
 }
 
 /**
