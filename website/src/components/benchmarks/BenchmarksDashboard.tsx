@@ -8,6 +8,9 @@ import {useVersions}                                from './useVersions';
 export interface BenchPoint {
   timestamp: number;
   value: number | null;
+  // The version the CI measured (only reported since late 2026, and never for
+  // Yarn 6)
+  version?: string;
 }
 
 export interface SeriesMeta {

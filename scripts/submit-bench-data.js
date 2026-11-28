@@ -29,6 +29,26 @@ const testTag = platform === DEFAULT_PLATFORM
   ? testName
   : `${testName}-${platform}`;
 
+// bench-run.sh records the exact version it measured, which
+// https://repo.yarnpkg.com/benchmarks attaches to each point so that the
+// website displays it instead of guessing it from the registry. Yarn 6 is left out: it's built from the
+// current commit, so its version changes on every push and would only add
+// one Datadog series per commit.
+const versionPath = path.join(benchDir, `bench-version.txt`);
+const version = packageManager !== `zpm` && fs.existsSync(versionPath)
+  ? fs.readFileSync(versionPath, `utf8`).trim()
+  : null;
+
+// Datadog lowercases tags and replaces the characters it doesn't support,
+// so anything that isn't a plain version is better left out
+const VERSION_TAG = /^[0-9]+\.[0-9]+\.[0-9]+(-[0-9a-z.-]+)?$/;
+if (version !== null && !VERSION_TAG.test(version))
+  console.warn(`Unexpected version ${JSON.stringify(version)}; it won't be reported`);
+
+const versionTags = version !== null && VERSION_TAG.test(version)
+  ? [`version:${version}`]
+  : [];
+
 const BENCHMARK = /^bench-(.*)\.json$/;
 const benchmarkEntries = entries.filter(entry => {
   return entry.match(BENCHMARK);
@@ -50,7 +70,7 @@ for (const entry of benchmarkEntries) {
   series.push({
     metric: `perftest.duration`,
     type: `gauge`,
-    tags: [`pm:${packageManager}`, `test:${testTag}`, `subtest:${subtestName}`, `os:${platform}`, `iteration:${ITERATION}`],
+    tags: [`pm:${packageManager}`, `test:${testTag}`, `subtest:${subtestName}`, `os:${platform}`, `iteration:${ITERATION}`, ...versionTags],
     points: points.map(([timestamp, value]) => [timestamp, value]),
   });
 }
