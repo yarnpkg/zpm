@@ -64,7 +64,9 @@ function ExplorerEntries({depth, directory, ...props}: Props & {depth: number, d
   const {activePath, expanded, fs, icons, onOpenFile, onToggleDirectory} = props;
 
   return listDirectory(fs, directory).map((entry: DirectoryEntry) => {
-    const style = {paddingLeft: 8 + depth * 12};
+    // Folders show their chevron where files show their icon, so that both
+    // line up and a file never looks nested in the folder above it.
+    const style = {paddingLeft: 10 + depth * 14};
 
     if (entry.kind === `dir`) {
       const isExpanded = expanded.has(entry.path);
@@ -109,7 +111,6 @@ function ExplorerEntries({depth, directory, ...props}: Props & {depth: number, d
             disabled={!targetIsFile}
             onClick={() => onOpenFile(target!)}
           >
-            <span className={`pg-tree-chevron`} aria-hidden={`true`} />
             <span className={`pg-file-icon`} aria-hidden={`true`}>
               <OctIcon icon={icons.symlink} size={13} />
             </span>
@@ -129,7 +130,6 @@ function ExplorerEntries({depth, directory, ...props}: Props & {depth: number, d
           style={style}
           onClick={() => onOpenFile(entry.path)}
         >
-          <span className={`pg-tree-chevron`} aria-hidden={`true`} />
           <FileIcon icons={icons} path={entry.path} />
           <span className={`pg-tree-label`}>{entry.name}</span>
         </button>

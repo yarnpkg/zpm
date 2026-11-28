@@ -9,17 +9,15 @@ interface Props {
   /** One entry per check of the tutorial, in order. */
   checkResults: Array<boolean>;
   icons: PlaygroundIcons;
-  index: number;
   isCompleted: boolean;
   onNext: (() => void) | null;
   onOpenFile: (path: string) => void;
   onPrevious: (() => void) | null;
   onRunCommand: (command: string) => void;
-  total: number;
   tutorial: PlaygroundTutorial;
 }
 
-export function TutorialPane({checkResults, icons, index, isCompleted, onNext, onOpenFile, onPrevious, onRunCommand, total, tutorial}: Props) {
+export function TutorialPane({checkResults, icons, isCompleted, onNext, onOpenFile, onPrevious, onRunCommand, tutorial}: Props) {
   const scrollRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
@@ -47,10 +45,6 @@ export function TutorialPane({checkResults, icons, index, isCompleted, onNext, o
   return (
     <div ref={scrollRef} className={`pg-tutorial-scroll`}>
       <article className={`pg-tutorial-article`}>
-        <p className={`pg-tutorial-eyebrow`}>
-          Tutorial {index + 1} of {total}
-        </p>
-
         <h1 className={`pg-tutorial-title`}>{tutorial.title}</h1>
 
         <div

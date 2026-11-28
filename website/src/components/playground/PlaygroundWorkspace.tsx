@@ -18,7 +18,9 @@ import type {BootStage, ProjectFs}                                              
 const MonacoEditor = lazy(() => import(`@monaco-editor/react`).then(m => ({default: m.default})));
 
 const COMPLETED_STORAGE_KEY = `yarn-playground:completed`;
-const NARROW_QUERY = `(max-width: 900px)`;
+const NARROW_QUERY = `(max-width: 960px)`;
+
+type SidePane = `explorer` | `timeline` | `tutorial`;
 
 const LANGUAGE_LABELS: Record<string, string> = {
   css: `CSS`,
@@ -362,46 +364,40 @@ export function PlaygroundWorkspace({icons, tutorials, version, versionLabel}: P
 
   const isNarrow = useMediaQuery(NARROW_QUERY);
 
-  const [showSidebar, setShowSidebar] = useState(() => !window.matchMedia(NARROW_QUERY).matches);
-  const [showTutorial, setShowTutorial] = useState(true);
-  const [showPanel, setShowPanel] = useState(true);
+  // The panes around the editor. They sit side by side when there's room for
+  // them; on narrow screens they turn into overlays, shown one at a time.
+  const [sidePanes, setSidePanes] = useState<Record<SidePane, boolean>>(() => ({
+    explorer: true,
+    timeline: window.innerWidth >= 1280,
+    tutorial: true,
+  }));
 
-  const [showTimeline, setShowTimeline] = useState(true);
-  const [showExplorer, setShowExplorer] = useState(true);
+  const [overlay, setOverlay] = useState<SidePane | null>(`tutorial`);
 
-  const [sidebarWidth, setSidebarWidth] = useState(260);
-  const [tutorialWidth, setTutorialWidth] = useState(400);
-  const [panelHeight, setPanelHeight] = useState(() => Math.round(Math.min(360, Math.max(180, window.innerHeight * 0.32))));
+  const isPaneShown = (pane: SidePane) => isNarrow ? overlay === pane : sidePanes[pane];
 
-  // On narrow screens the side panes are overlays, shown one at a time.
-  useEffect(() => {
-    if (isNarrow && showTutorial) {
-      setShowSidebar(false);
-    }
-  }, [isNarrow]);
-
-  const toggleSidebar = useCallback(() => {
-    setShowSidebar(shown => !shown);
-
+  const togglePane = useCallback((pane: SidePane) => {
     if (isNarrow) {
-      setShowTutorial(false);
-    }
-  }, [isNarrow]);
-
-  const toggleTutorial = useCallback(() => {
-    setShowTutorial(shown => !shown);
-
-    if (isNarrow) {
-      setShowSidebar(false);
+      setOverlay(current => current === pane ? null : pane);
+    } else {
+      setSidePanes(panes => ({...panes, [pane]: !panes[pane]}));
     }
   }, [isNarrow]);
 
   const revealWorkbench = useCallback(() => {
-    if (isNarrow) {
-      setShowSidebar(false);
-      setShowTutorial(false);
-    }
-  }, [isNarrow]);
+    setOverlay(null);
+  }, []);
+
+  // The terminal lives in the panel under the editor; selecting its tab gives
+  // it the whole editor area instead. It also takes over when no file is
+  // opened, rather than leaving that area empty.
+  const [showPanel, setShowPanel] = useState(true);
+  const [terminalTabSelected, setTerminalTabSelected] = useState(false);
+
+  const [timelineWidth, setTimelineWidth] = useState(230);
+  const [tutorialWidth, setTutorialWidth] = useState(380);
+  const [explorerWidth, setExplorerWidth] = useState(200);
+  const [panelHeight, setPanelHeight] = useState(() => Math.round(Math.min(360, Math.max(180, window.innerHeight * 0.32))));
 
   useEffect(() => {
     let frame: number | null = null;
@@ -444,6 +440,7 @@ export function PlaygroundWorkspace({icons, tutorials, version, versionLabel}: P
       return;
 
     dispatch({type: `open`, path, buffer});
+    setTerminalTabSelected(false);
 
     setExpanded(previous => {
       const missing = ancestorsOf(path).filter(directory => !previous.has(directory));
@@ -491,19 +488,18 @@ export function PlaygroundWorkspace({icons, tutorials, version, versionLabel}: P
     setProjectGeneration(generation => generation + 1);
     setExpanded(initialDirectories(next));
     setFsVersion(version => version + 1);
+    setTerminalTabSelected(false);
 
     dispatch({type: `reset`, buffers: readBuffers(runtime.fs, next.open)});
 
     terminalRef.current?.restart();
     syncTutorialToUrl(id);
 
-    // On narrow screens the side bar covers everything else; what was just
-    // picked is what should be shown next.
-    if (isNarrow) {
-      setShowSidebar(false);
-      setShowTutorial(true);
-    }
-  }, [isNarrow, runtime, tutorials]);
+    // What was just picked is what should be shown next, whether the text
+    // was hidden or (on narrow screens) covered by the list of tutorials.
+    setSidePanes(panes => panes.tutorial ? panes : {...panes, tutorial: true});
+    setOverlay(`tutorial`);
+  }, [runtime, tutorials]);
 
   const checkResults = useMemo(() => {
     return tutorial.checks.map(check => evaluateCheck(runtime.fs, check));
@@ -562,13 +558,17 @@ export function PlaygroundWorkspace({icons, tutorials, version, versionLabel}: P
     });
   }, []);
 
-  const sidebarResizer = useResizer({axis: `x`, direction: 1, min: 180, max: 480, value: sidebarWidth, onChange: setSidebarWidth});
-  const tutorialResizer = useResizer({axis: `x`, direction: -1, min: 280, max: 680, value: tutorialWidth, onChange: setTutorialWidth});
+  const timelineResizer = useResizer({axis: `x`, direction: 1, min: 170, max: 400, value: timelineWidth, onChange: setTimelineWidth});
+  const tutorialResizer = useResizer({axis: `x`, direction: 1, min: 260, max: 640, value: tutorialWidth, onChange: setTutorialWidth});
+  const explorerResizer = useResizer({axis: `x`, direction: 1, min: 140, max: 420, value: explorerWidth, onChange: setExplorerWidth});
   const panelResizer = useResizer({axis: `y`, direction: -1, min: 100, max: 640, value: panelHeight, onChange: setPanelHeight});
 
   const activePath = editor.active;
   const activeBuffer = activePath === null ? null : editor.buffers[activePath] ?? null;
   const activeLanguage = activePath === null ? null : languageForPath(activePath);
+
+  const isTerminalMaximized = terminalTabSelected || activePath === null;
+  const isExplorerShown = isPaneShown(`explorer`);
 
   // The playground window is pinned to the dark palette in both site themes,
   // so the editor always uses the dark theme.
@@ -598,25 +598,23 @@ export function PlaygroundWorkspace({icons, tutorials, version, versionLabel}: P
             <OctIcon icon={icons.arrowRight} size={14} />
           </button>
         </div>
-
-        <div className={`pg-titlebar-actions`}>
-          <IconButton icon={icons.sidebarLeft} label={`Toggle the side bar`} active={showSidebar} onClick={toggleSidebar} />
-          <IconButton icon={icons.panel} label={`Toggle the terminal`} active={showPanel} onClick={() => setShowPanel(shown => !shown)} />
-          <IconButton icon={icons.sidebarRight} label={`Toggle the tutorial`} active={showTutorial} onClick={toggleTutorial} />
-        </div>
       </header>
 
       <div className={`pg-body`}>
         <nav className={`pg-activitybar`} aria-label={`Views`}>
-          <button type={`button`} className={`pg-activity`} aria-label={`Explorer`} aria-pressed={showSidebar} title={`Explorer`} onClick={toggleSidebar}>
-            <OctIcon icon={icons.explorer} size={22} />
+          <button type={`button`} className={`pg-activity`} aria-label={`Tutorials`} aria-pressed={isPaneShown(`timeline`)} title={`Tutorials`} onClick={() => togglePane(`timeline`)}>
+            <OctIcon icon={icons.timeline} size={22} />
           </button>
 
-          <button type={`button`} className={`pg-activity`} aria-label={`Tutorial`} aria-pressed={showTutorial} title={`Tutorial`} onClick={toggleTutorial}>
+          <button type={`button`} className={`pg-activity`} aria-label={`Instructions`} aria-pressed={isPaneShown(`tutorial`)} title={`Instructions`} onClick={() => togglePane(`tutorial`)}>
             <OctIcon icon={icons.tutorial} size={22} />
           </button>
 
-          <button type={`button`} className={`pg-activity`} aria-label={`Terminal`} aria-pressed={showPanel} title={`Terminal`} onClick={() => setShowPanel(shown => !shown)}>
+          <button type={`button`} className={`pg-activity`} aria-label={`Explorer`} aria-pressed={isExplorerShown} title={`Explorer`} onClick={() => togglePane(`explorer`)}>
+            <OctIcon icon={icons.explorer} size={22} />
+          </button>
+
+          <button type={`button`} className={`pg-activity`} aria-label={`Terminal panel`} aria-pressed={showPanel} title={`Terminal panel`} onClick={() => setShowPanel(shown => !shown)}>
             <OctIcon icon={icons.terminal} size={22} />
           </button>
 
@@ -627,79 +625,116 @@ export function PlaygroundWorkspace({icons, tutorials, version, versionLabel}: P
           </button>
         </nav>
 
-        <aside className={`pg-sidebar`} hidden={!showSidebar} style={{width: sidebarWidth}} aria-label={`Side bar`}>
-          <section className={`pg-pane`}>
-            <button type={`button`} className={`pg-pane-header`} aria-expanded={showTimeline} onClick={() => setShowTimeline(shown => !shown)}>
-              <OctIcon icon={showTimeline ? icons.chevronDown : icons.chevronRight} size={12} />
-              <span className={`pg-pane-title`}>Tutorials</span>
-              <span className={`pg-pane-meta`}>{completed.size}/{tutorials.length}</span>
-            </button>
+        <aside className={`pg-side pg-timeline-pane`} hidden={!isPaneShown(`timeline`)} style={{width: timelineWidth}} aria-label={`Tutorials`}>
+          <header className={`pg-side-header`}>
+            <span className={`pg-side-title`}>Tutorials</span>
+            <span className={`pg-side-meta`}>{completed.size}/{tutorials.length}</span>
+          </header>
 
-            {showTimeline && (
-              <div className={`pg-pane-body pg-pane-body-timeline`}>
-                <TutorialTimeline
-                  completed={completed}
-                  currentId={tutorial.id}
-                  icons={icons}
-                  tutorials={tutorials}
-                  onSelect={selectTutorial}
-                />
-              </div>
-            )}
-          </section>
+          <div className={`pg-side-body pg-side-body-timeline`}>
+            <TutorialTimeline
+              completed={completed}
+              currentId={tutorial.id}
+              icons={icons}
+              tutorials={tutorials}
+              onSelect={selectTutorial}
+            />
+          </div>
 
-          <section className={`pg-pane pg-pane-grow`}>
-            <button type={`button`} className={`pg-pane-header`} aria-expanded={showExplorer} onClick={() => setShowExplorer(shown => !shown)}>
-              <OctIcon icon={showExplorer ? icons.chevronDown : icons.chevronRight} size={12} />
-              <span className={`pg-pane-title`}>Project</span>
-            </button>
-
-            {showExplorer && (
-              <div className={`pg-pane-body`}>
-                <Explorer
-                  activePath={activePath}
-                  expanded={expanded}
-                  fs={runtime.fs}
-                  fsVersion={fsVersion}
-                  icons={icons}
-                  onOpenFile={openFile}
-                  onToggleDirectory={toggleDirectory}
-                />
-              </div>
-            )}
-          </section>
-
-          <div {...sidebarResizer} data-edge={`right`} />
+          <div {...timelineResizer} data-edge={`right`} />
         </aside>
 
-        <div className={`pg-main`}>
-          <section className={`pg-editor`} aria-label={`Editor`}>
-            {editor.tabs.length > 0 && (
-              <div className={`pg-tabs`} role={`tablist`} aria-label={`Open files`}>
-                {editor.tabs.map(path => (
-                  <div key={path} className={`pg-tab`} data-active={path === activePath || undefined} title={path}>
-                    <button
-                      type={`button`}
-                      role={`tab`}
-                      aria-selected={path === activePath}
-                      className={`pg-tab-select`}
-                      onClick={() => dispatch({type: `select`, path})}
-                    >
-                      <FileIcon icons={icons} path={path} />
-                      <span className={`pg-tab-label`}>{basename(path)}</span>
-                      {tabDetail(path, editor.tabs) !== null && (
-                        <span className={`pg-tab-detail`}>{tabDetail(path, editor.tabs)}</span>
-                      )}
-                    </button>
+        <aside className={`pg-side pg-tutorial`} hidden={!isPaneShown(`tutorial`)} style={{width: tutorialWidth}} aria-label={`Instructions`}>
+          <header className={`pg-side-header`}>
+            <span className={`pg-side-title`}>Tutorial {tutorialIndex + 1} of {tutorials.length}</span>
+            <IconButton icon={icons.x} label={`Hide the instructions`} size={14} onClick={() => togglePane(`tutorial`)} />
+          </header>
 
-                    <button type={`button`} className={`pg-tab-close`} aria-label={`Close ${basename(path)}`} onClick={() => dispatch({type: `close`, path})}>
-                      <OctIcon icon={icons.x} size={12} />
-                    </button>
-                  </div>
-                ))}
-              </div>
-            )}
+          <TutorialPane
+            checkResults={checkResults}
+            icons={icons}
+            isCompleted={allChecksPassed}
+            tutorial={tutorial}
+            onNext={goToNext}
+            onOpenFile={openFile}
+            onPrevious={goToPrevious}
+            onRunCommand={runCommand}
+          />
 
+          <div {...tutorialResizer} data-edge={`right`} />
+        </aside>
+
+        <div
+          className={`pg-workbench`}
+          data-terminal-maximized={isTerminalMaximized || undefined}
+          style={{[`--pg-explorer-width` as string]: isExplorerShown && !isNarrow ? `${explorerWidth}px` : `0px`}}
+        >
+          <aside className={`pg-side pg-explorer`} hidden={!isExplorerShown} aria-label={`Explorer`}>
+            <header className={`pg-side-header`}>
+              <span className={`pg-side-title`}>Project</span>
+            </header>
+
+            <div className={`pg-side-body`}>
+              <Explorer
+                activePath={isTerminalMaximized ? null : activePath}
+                expanded={expanded}
+                fs={runtime.fs}
+                fsVersion={fsVersion}
+                icons={icons}
+                onOpenFile={openFile}
+                onToggleDirectory={toggleDirectory}
+              />
+            </div>
+
+            <div {...explorerResizer} data-edge={`right`} />
+          </aside>
+
+          <div className={`pg-tabs`} role={`tablist`} aria-label={`Open views`}>
+            <div className={`pg-tab`} data-active={isTerminalMaximized || undefined}>
+              <button
+                type={`button`}
+                role={`tab`}
+                aria-selected={isTerminalMaximized}
+                className={`pg-tab-select`}
+                onClick={() => setTerminalTabSelected(true)}
+              >
+                <span className={`pg-file-icon`} aria-hidden={`true`}>
+                  <OctIcon icon={icons.terminal} size={13} />
+                </span>
+                <span className={`pg-tab-label`}>Terminal</span>
+              </button>
+            </div>
+
+            {editor.tabs.map(path => {
+              const isActive = !isTerminalMaximized && path === activePath;
+              const detail = tabDetail(path, editor.tabs);
+
+              return (
+                <div key={path} className={`pg-tab`} data-active={isActive || undefined} title={path}>
+                  <button
+                    type={`button`}
+                    role={`tab`}
+                    aria-selected={isActive}
+                    className={`pg-tab-select`}
+                    onClick={() => {
+                      dispatch({type: `select`, path});
+                      setTerminalTabSelected(false);
+                    }}
+                  >
+                    <FileIcon icons={icons} path={path} />
+                    <span className={`pg-tab-label`}>{basename(path)}</span>
+                    {detail !== null && <span className={`pg-tab-detail`}>{detail}</span>}
+                  </button>
+
+                  <button type={`button`} className={`pg-tab-close`} aria-label={`Close ${basename(path)}`} onClick={() => dispatch({type: `close`, path})}>
+                    <OctIcon icon={icons.x} size={12} />
+                  </button>
+                </div>
+              );
+            })}
+          </div>
+
+          <section className={`pg-editor`} hidden={isTerminalMaximized} aria-label={`Editor`}>
             {activePath !== null && (
               <div className={`pg-breadcrumbs`} aria-label={`File path`}>
                 {[`project`, ...activePath.split(`/`)].map((segment, index, segments) => (
@@ -713,16 +748,6 @@ export function PlaygroundWorkspace({icons, tutorials, version, versionLabel}: P
             )}
 
             <div className={`pg-editor-body`}>
-              {activePath === null && (
-                <div className={`pg-editor-empty`}>
-                  <span className={`pg-editor-empty-logo`} aria-hidden={`true`}>
-                    <BrandIcon icon={icons.yarn} size={72} />
-                  </span>
-                  <p>Pick a file from the explorer to open it here.</p>
-                  <p>From the terminal, <code>code package.json</code> does the same.</p>
-                </div>
-              )}
-
               {activeBuffer !== null && `unsupported` in activeBuffer && (
                 <div className={`pg-editor-empty`}>
                   <p>{activeBuffer.unsupported}</p>
@@ -763,19 +788,17 @@ export function PlaygroundWorkspace({icons, tutorials, version, versionLabel}: P
             </div>
           </section>
 
-          <section className={`pg-panel`} hidden={!showPanel} style={{height: panelHeight}} aria-label={`Panel`}>
+          {/* The terminal is never unmounted or moved around in the DOM: the
+              panel is either laid out under the editor, or in place of it. */}
+          <section className={`pg-panel`} hidden={!showPanel && !isTerminalMaximized} style={{height: panelHeight}} aria-label={`Terminal`}>
             <div {...panelResizer} data-edge={`top`} />
 
             <header className={`pg-panel-header`}>
               <span className={`pg-panel-tab`} data-active={true}>Terminal</span>
 
-              <span className={`pg-panel-shell`}>
-                <OctIcon icon={icons.terminal} size={13} />
-                sh
-              </span>
-
               <IconButton icon={icons.trash} label={`Kill the terminal and start a new one`} size={14} onClick={() => terminalRef.current?.restart()} />
-              <IconButton icon={icons.x} label={`Hide the terminal`} size={14} onClick={() => setShowPanel(false)} />
+              <IconButton icon={icons.maximize} label={`Open the terminal in a tab`} size={14} onClick={() => setTerminalTabSelected(true)} />
+              <IconButton icon={icons.x} label={`Hide the terminal panel`} size={14} onClick={() => setShowPanel(false)} />
             </header>
 
             <div className={`pg-panel-body`}>
@@ -783,28 +806,6 @@ export function PlaygroundWorkspace({icons, tutorials, version, versionLabel}: P
             </div>
           </section>
         </div>
-
-        <aside className={`pg-tutorial`} hidden={!showTutorial} style={{width: tutorialWidth}} aria-label={`Tutorial`}>
-          <div {...tutorialResizer} data-edge={`left`} />
-
-          <header className={`pg-tutorial-header`}>
-            <span className={`pg-pane-title`}>Tutorial</span>
-            <IconButton icon={icons.x} label={`Hide the tutorial`} size={14} onClick={() => setShowTutorial(false)} />
-          </header>
-
-          <TutorialPane
-            checkResults={checkResults}
-            icons={icons}
-            index={tutorialIndex}
-            isCompleted={allChecksPassed}
-            total={tutorials.length}
-            tutorial={tutorial}
-            onNext={goToNext}
-            onOpenFile={openFile}
-            onPrevious={goToPrevious}
-            onRunCommand={runCommand}
-          />
-        </aside>
       </div>
 
       <footer className={`pg-statusbar`}>
@@ -821,7 +822,7 @@ export function PlaygroundWorkspace({icons, tutorials, version, versionLabel}: P
 
         <span className={`pg-statusbar-spacer`} />
 
-        {activePath !== null && activeLanguage !== null && (
+        {!isTerminalMaximized && activeLanguage !== null && (
           <>
             <span className={`pg-status-item pg-status-optional`}>Ln {cursor.line}, Col {cursor.column}</span>
             <span className={`pg-status-item pg-status-optional`}>{LANGUAGE_LABELS[activeLanguage] ?? activeLanguage}</span>

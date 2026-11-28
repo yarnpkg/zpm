@@ -1,7 +1,7 @@
 /*
-  The playground is laid out like a code editor: a title bar, an activity bar,
-  a side bar (tutorials + files), the editor with a terminal panel under it, a
-  tutorial pane on the right, and a status bar.
+  The playground reads left to right: the list of tutorials, the text of the
+  current one, then a small code editor to follow it in (file tree, editor
+  tabs, and a terminal panel), all between a title bar and a status bar.
 
   It keeps its dark look in both site themes, so the theme tokens it relies
   on are pinned to their dark values here.
@@ -127,6 +127,7 @@ body:has(.pg-shell) {
 
 .pg-titlebar-center {
   display: flex;
+  grid-column: 2;
   align-items: center;
   gap: 4px;
   min-width: 0;
@@ -152,12 +153,6 @@ body:has(.pg-shell) {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-}
-
-.pg-titlebar-actions {
-  display: flex;
-  justify-content: flex-end;
-  gap: 2px;
 }
 
 .pg-icon-button {
@@ -241,71 +236,58 @@ body:has(.pg-shell) {
   background: var(--accent);
 }
 
-/* --- Side bar ------------------------------------------------------------ */
+/* --- Side panes ---------------------------------------------------------- */
 
-.pg-sidebar {
+.pg-side {
   position: relative;
   display: flex;
   flex: none;
   flex-direction: column;
+  min-width: 0;
   min-height: 0;
   border-right: 1px solid var(--line);
   background: var(--pg-surface);
 }
 
-.pg-pane {
-  display: flex;
-  flex: none;
-  flex-direction: column;
-  min-height: 0;
-  max-height: 60%;
-  border-bottom: 1px solid var(--line);
-}
-
-.pg-pane-grow {
-  flex: 1;
-  max-height: none;
-  border-bottom: 0;
-}
-
-.pg-pane-header {
+.pg-side-header {
   display: flex;
   flex: none;
   align-items: center;
-  gap: 4px;
-  height: 26px;
-  padding: 0 10px 0 6px;
-  border: 0;
-  background: transparent;
+  gap: 8px;
+  height: 35px;
+  padding: 0 8px 0 16px;
+  border-bottom: 1px solid var(--line);
   color: var(--fg-dim);
-  cursor: pointer;
-  text-align: left;
 }
 
-.pg-pane-title {
+.pg-side-title {
   flex: 1;
+  overflow: hidden;
   font-size: 11px;
   font-weight: 700;
   letter-spacing: 0.06em;
+  text-overflow: ellipsis;
   text-transform: uppercase;
+  white-space: nowrap;
 }
 
-.pg-pane-meta {
+.pg-side-meta {
+  padding-right: 8px;
   color: var(--fg-mute);
   font-family: var(--pg-mono);
   font-size: 11px;
 }
 
-.pg-pane-body {
+.pg-side-body {
   flex: 1;
   min-height: 0;
   overflow: auto;
-  padding-bottom: 8px;
+  padding: 6px 0 8px;
   scrollbar-width: thin;
 }
 
-.pg-pane-body-timeline {
-  padding: 4px 10px 10px 12px;
+.pg-side-body-timeline {
+  padding: 10px 10px 10px 12px;
 }
 
 /* --- Tutorial timeline --------------------------------------------------- */
@@ -422,7 +404,7 @@ body:has(.pg-shell) {
 .pg-tree-item {
   display: flex;
   align-items: center;
-  gap: 5px;
+  gap: 6px;
   width: 100%;
   height: 22px;
   padding: 0 8px 0 0;
@@ -453,7 +435,7 @@ body:has(.pg-shell) {
   flex: none;
   align-items: center;
   justify-content: center;
-  width: 14px;
+  width: 16px;
   color: var(--fg-mute);
 }
 
@@ -482,27 +464,42 @@ body:has(.pg-shell) {
   letter-spacing: -0.04em;
 }
 
-/* --- Editor -------------------------------------------------------------- */
+/* --- Workbench ----------------------------------------------------------- */
 
-.pg-main {
-  display: flex;
+/*
+  The file tree sits left of the tabs and of the editor; the terminal panel
+  spans the whole width under them. When the terminal is shown as a tab, the
+  very same panel is laid out in place of the editor instead.
+*/
+.pg-workbench {
+  display: grid;
   flex: 1;
+  grid-template-rows: auto minmax(0, 1fr) auto;
+  grid-template-columns: var(--pg-explorer-width) minmax(0, 1fr);
+  min-width: 0;
+  min-height: 0;
+  background: var(--pg-editor);
+}
+
+.pg-explorer {
+  grid-row: 1 / span 2;
+  grid-column: 1;
+}
+
+.pg-editor {
+  display: flex;
+  grid-row: 2;
+  grid-column: 2;
   flex-direction: column;
   min-width: 0;
   min-height: 0;
 }
 
-.pg-editor {
-  display: flex;
-  flex: 1;
-  flex-direction: column;
-  min-height: 0;
-  background: var(--pg-editor);
-}
-
 .pg-tabs {
   display: flex;
-  flex: none;
+  grid-row: 1;
+  grid-column: 2;
+  min-width: 0;
   overflow-x: auto;
   border-bottom: 1px solid var(--line);
   background: var(--pg-surface);
@@ -514,7 +511,7 @@ body:has(.pg-shell) {
   flex: none;
   align-items: center;
   gap: 4px;
-  height: 34px;
+  height: 35px;
   padding: 0 6px 0 12px;
   border-right: 1px solid var(--line);
   color: var(--fg-mute);
@@ -528,6 +525,10 @@ body:has(.pg-shell) {
   background: var(--pg-editor);
   box-shadow: inset 0 1px 0 var(--accent);
   color: var(--fg);
+}
+
+.pg-tab:not(:has(.pg-tab-close)) {
+  padding-right: 14px;
 }
 
 .pg-tab-select {
@@ -644,31 +645,35 @@ body:has(.pg-shell) {
   margin: 0;
 }
 
-.pg-editor-empty code {
-  padding: 1px 5px;
-  border-radius: 4px;
-  background: rgba(168, 176, 212, 0.1);
-  color: var(--fg-dim);
-  font-family: var(--pg-mono);
-  font-size: 12px;
-}
-
-.pg-editor-empty-logo {
-  display: inline-flex;
-  margin-bottom: 14px;
-  opacity: 0.12;
-}
-
 /* --- Panel (terminal) ---------------------------------------------------- */
 
 .pg-panel {
   position: relative;
   display: flex;
-  flex: none;
+  grid-row: 3;
+  grid-column: 1 / -1;
   flex-direction: column;
-  max-height: calc(100% - 80px);
+  min-width: 0;
+  max-height: calc(100dvh - var(--playground-nav-height, 73px) - 180px);
   border-top: 1px solid var(--line);
   background: var(--pg-editor);
+}
+
+.pg-workbench[data-terminal-maximized] .pg-panel {
+  grid-row: 2;
+  grid-column: 2;
+  height: auto !important;
+  max-height: none;
+  border-top: 0;
+}
+
+.pg-workbench[data-terminal-maximized] .pg-panel-header,
+.pg-workbench[data-terminal-maximized] .pg-panel > .pg-resizer {
+  display: none;
+}
+
+.pg-workbench[data-terminal-maximized] .pg-terminal-mount {
+  top: 12px;
 }
 
 .pg-panel-header {
@@ -697,16 +702,6 @@ body:has(.pg-shell) {
   border-bottom-color: var(--accent);
 }
 
-.pg-panel-shell {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  margin-right: 6px;
-  color: var(--fg-mute);
-  font-family: var(--pg-mono);
-  font-size: 12px;
-}
-
 .pg-panel-body {
   position: relative;
   flex: 1;
@@ -731,23 +726,7 @@ body:has(.pg-shell) {
 /* --- Tutorial pane ------------------------------------------------------- */
 
 .pg-tutorial {
-  position: relative;
-  display: flex;
-  flex: none;
-  flex-direction: column;
-  min-height: 0;
-  border-left: 1px solid var(--line);
-  background: var(--pg-surface);
-}
-
-.pg-tutorial-header {
-  display: flex;
-  flex: none;
-  align-items: center;
-  height: 34px;
-  padding: 0 8px 0 18px;
-  border-bottom: 1px solid var(--line);
-  color: var(--fg-dim);
+  background: var(--pg-editor);
 }
 
 .pg-tutorial-scroll {
@@ -759,15 +738,6 @@ body:has(.pg-shell) {
 
 .pg-tutorial-article {
   padding: 18px 20px 24px;
-}
-
-.pg-tutorial-eyebrow {
-  margin: 0 0 6px;
-  color: var(--accent);
-  font-family: var(--pg-mono);
-  font-size: 11px;
-  letter-spacing: 0.08em;
-  text-transform: uppercase;
 }
 
 .pg-tutorial-title {
@@ -1124,8 +1094,7 @@ a.pg-status-item:hover {
   The side panes don't fit next to the editor anymore: they turn into
   overlays covering it, toggled from the activity bar.
 */
-.pg-ide[data-narrow] .pg-sidebar,
-.pg-ide[data-narrow] .pg-tutorial {
+.pg-ide[data-narrow] .pg-side {
   position: absolute;
   z-index: 10;
   inset: 0 0 0 44px;
@@ -1138,7 +1107,6 @@ a.pg-status-item:hover {
 }
 
 .pg-ide[data-narrow] .pg-resizer[data-axis='x'],
-.pg-ide[data-narrow] .pg-titlebar-actions,
 .pg-ide[data-narrow] .pg-titlebar-brand span:last-child,
 .pg-ide[data-narrow] .pg-status-optional {
   display: none;
@@ -1146,7 +1114,6 @@ a.pg-status-item:hover {
 
 .pg-ide[data-narrow] .pg-titlebar {
   grid-template-columns: auto minmax(0, 1fr);
-  padding: 0 8px 0 14px;
 }
 
 .pg-ide[data-narrow] .pg-command-center {

@@ -74,6 +74,10 @@ export const PlaygroundTerminal = forwardRef<PlaygroundTerminalHandle, Props>(({
   const startShellRef = useRef<(() => void) | null>(null);
   const pendingCommandsRef = useRef<Array<string>>([]);
 
+  // Whether a shell ever took over the screen; the boot progress isn't
+  // reported past that point.
+  const shellAttachedRef = useRef(false);
+
   const [termReady, setTermReady] = useState(false);
 
   useImperativeHandle(ref, () => ({
@@ -148,7 +152,9 @@ export const PlaygroundTerminal = forwardRef<PlaygroundTerminalHandle, Props>(({
       // A full reset, sent through the write queue so that it's applied after
       // whatever the terminal hasn't rendered yet (the boot progress).
       term.write(`\x1bc`);
+
       shellRef.current = shell;
+      shellAttachedRef.current = true;
 
       // The terminal may have been resized while the shell was starting.
       shell.resize(term.cols, term.rows);
@@ -230,6 +236,7 @@ export const PlaygroundTerminal = forwardRef<PlaygroundTerminalHandle, Props>(({
 
     return () => {
       disposed = true;
+      shellAttachedRef.current = false;
 
       resizeObserver?.disconnect();
 
@@ -245,8 +252,10 @@ export const PlaygroundTerminal = forwardRef<PlaygroundTerminalHandle, Props>(({
 
   // Until the shell takes over the screen, it shows how the boot is going.
   useEffect(() => {
+    // Effects can be flushed late: without the second check, the last report
+    // could land on top of the prompt of a shell that already started.
     const term = termRef.current;
-    if (!term || !termReady)
+    if (!term || !termReady || shellAttachedRef.current)
       return;
 
     const description = describeStage(stage, versionLabel);
