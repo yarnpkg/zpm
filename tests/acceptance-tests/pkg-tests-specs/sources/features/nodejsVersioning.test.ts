@@ -63,6 +63,33 @@ describe(`Features`, () => {
       }),
     );
 
+    test(
+      `it should run the constraints with the managed Node.js version`,
+      makeTemporaryEnv({
+        dependencies: {
+          [`@yarnpkg/node`]: `builtin:^22.0.0`,
+        },
+      }, async ({path, run, source}) => {
+        await run(`install`, {
+          env: {
+            YARN_CPU_OVERRIDE: `x64`,
+            YARN_OS_OVERRIDE: `linux`,
+          },
+        });
+
+        await xfs.writeFilePromise(ppath.join(path, `yarn.config.cjs`), `
+          exports.constraints = () => {};
+        `);
+
+        // The Node.js builds served by the test registry only print their
+        // name, so the command can't complete; what matters is which binary
+        // it attempted to run the constraints with.
+        await expect(run(`constraints`)).rejects.toMatchObject({
+          stdout: expect.stringContaining(`node-v22.0.0-linux-x64`),
+        });
+      }),
+    );
+
     describe(`Monorepo support`, () => {
       test(
         `it should allow declaring @yarnpkg/node in a workspace profile`,
