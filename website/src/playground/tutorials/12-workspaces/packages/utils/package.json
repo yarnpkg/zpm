@@ -1,8 +1,7 @@
 {
   "name": "@acme/utils",
   "version": "1.0.0",
-  "exports": "./index.js",
   "scripts": {
-    "check": "echo \"Nothing to report in $npm_package_name\""
+    "build": "mkdir -p dist && cp index.js dist/index.js && echo Built @acme/utils"
   }
 }

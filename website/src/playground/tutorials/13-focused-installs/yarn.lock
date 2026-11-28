@@ -1,0 +1,91 @@
+{
+  "__metadata": {
+    "version": 10
+  },
+  "entries": {
+    "@acme/admin@workspace:^": {
+      "checksum": null,
+      "resolution": {
+        "resolution": "@acme/admin@workspace:@acme/admin",
+        "version": "1.0.0",
+        "dependencies": {
+          "lodash": "^4.17.21"
+        }
+      }
+    },
+    "@acme/app@workspace:^": {
+      "checksum": null,
+      "resolution": {
+        "resolution": "@acme/app@workspace:@acme/app",
+        "version": "1.0.0",
+        "dependencies": {
+          "@acme/utils": "workspace:^",
+          "@types/minimist": "^1.2.5",
+          "minimist": "^1.2.8"
+        }
+      }
+    },
+    "@acme/docs@workspace:^": {
+      "checksum": null,
+      "resolution": {
+        "resolution": "@acme/docs@workspace:@acme/docs",
+        "version": "1.0.0",
+        "dependencies": {
+          "slugify": "^1.6.6"
+        }
+      }
+    },
+    "@acme/utils@workspace:^": {
+      "checksum": null,
+      "resolution": {
+        "resolution": "@acme/utils@workspace:@acme/utils",
+        "version": "1.0.0",
+        "dependencies": {
+          "camelcase": "^8.0.0"
+        }
+      }
+    },
+    "@types/minimist@npm:^1.2.5": {
+      "checksum": "1ca8d0579902e81f2d621ca8dea3514162c6c951cd53b3c50e7894f1338088969caf874dc88c28abcbaa2b982edc9a532f883a23c3a9192eca25f05ce8a7f9a0",
+      "resolution": {
+        "resolution": "@types/minimist@npm:1.2.5",
+        "version": "1.2.5"
+      }
+    },
+    "camelcase@npm:^8.0.0": {
+      "checksum": "a3ddaa8510716da3849282b0e1cb1d8e30140246447ad99a980501744fc313af65c4342004a85ac08e54accf21f9cc6b457154a3359085fff982a339f0511ab4",
+      "resolution": {
+        "resolution": "camelcase@npm:8.0.0",
+        "version": "8.0.0"
+      }
+    },
+    "lodash@npm:^4.17.21": {
+      "checksum": "42147a91f2fff62defced3acb3874d41609fcda287b0dbd6496bc3d48ecd22b6a71fd763bf2329ec31ae5450f5e1f6a59ad8be0c6b1419c3c9a24a588a556f3d",
+      "resolution": {
+        "resolution": "lodash@npm:4.18.1",
+        "version": "4.18.1"
+      }
+    },
+    "minimist@npm:^1.2.8": {
+      "checksum": "9fe239b2e173255f790dc9a95449573885f12b83a2f586a9a14687426250c9184ee863b0a3cf9455a1a603b370a8451b7f383af7af4e1add1df2c38a5a3ede2e",
+      "resolution": {
+        "resolution": "minimist@npm:1.2.8",
+        "version": "1.2.8"
+      }
+    },
+    "monorepo@workspace:^": {
+      "checksum": null,
+      "resolution": {
+        "resolution": "monorepo@workspace:monorepo",
+        "version": "0.0.0"
+      }
+    },
+    "slugify@npm:^1.6.6": {
+      "checksum": "bcd5ed8fcbf961ba8fc69a358de046e373b1fc5be7d0c98da8df051630a690429260a168db8c7d5600f39b136470b64418e12890957aca1151bd18f1b1bb9bdf",
+      "resolution": {
+        "resolution": "slugify@npm:1.6.9",
+        "version": "1.6.9"
+      }
+    }
+  }
+}

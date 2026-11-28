@@ -2,9 +2,9 @@
   "name": "@acme/app",
   "version": "1.0.0",
   "scripts": {
-    "check": "echo \"Nothing to report in $npm_package_name\""
+    "build": "mkdir -p dist && cat ../utils/dist/index.js index.js > dist/bundle.js && echo Built @acme/app"
   },
   "dependencies": {
-    "picocolors": "^1.1.1"
+    "@acme/utils": "workspace:^"
   }
 }

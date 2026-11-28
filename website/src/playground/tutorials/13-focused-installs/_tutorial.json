@@ -1,0 +1,21 @@
+{
+  "title": "Focused installs",
+  "description": "Install only the workspaces you work on.",
+  "open": [
+    "package.json",
+    "packages/app/package.json"
+  ],
+  "checks": [
+    {
+      "id": "lazy-focused",
+      "label": "Make lazy installs focused",
+      "set": {
+        "path": ".yarnrc.yml",
+        "key": [
+          "lazyInstallMode"
+        ],
+        "value": "focused"
+      }
+    }
+  ]
+}

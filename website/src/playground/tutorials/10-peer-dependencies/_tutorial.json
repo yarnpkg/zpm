@@ -1,0 +1,23 @@
+{
+  "title": "Peer dependencies",
+  "description": "Make sense of peer dependency warnings, and fix them.",
+  "open": [
+    "package.json"
+  ],
+  "checks": [
+    {
+      "id": "extension",
+      "label": "Declare the peer dependency unstated-next forgot",
+      "set": {
+        "path": ".yarnrc.yml",
+        "key": [
+          "packageExtensions",
+          "unstated-next@*",
+          "peerDependencies",
+          "react"
+        ],
+        "value": "*"
+      }
+    }
+  ]
+}

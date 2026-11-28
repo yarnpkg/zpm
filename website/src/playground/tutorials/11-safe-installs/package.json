@@ -1,0 +1,16 @@
+{
+  "name": "playground",
+  "private": true,
+  "dependencies": {
+    "bigint-buffer": "1.1.5",
+    "es5-ext": "0.10.64"
+  },
+  "dependenciesMeta": {
+    "bigint-buffer": {
+      "built": true
+    },
+    "es5-ext": {
+      "built": true
+    }
+  }
+}

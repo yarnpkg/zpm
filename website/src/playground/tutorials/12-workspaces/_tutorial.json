@@ -4,5 +4,16 @@
   "open": [
     "package.json",
     "packages/app/package.json"
+  ],
+  "checks": [
+    {
+      "id": "greeting",
+      "label": "Change the greeting of the utils",
+      "replace": {
+        "path": "packages/utils/index.js",
+        "line": "const greeting = `Hello`;",
+        "with": "const greeting = `Hello, world`;"
+      }
+    }
   ]
 }

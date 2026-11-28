@@ -1,0 +1,8 @@
+{
+  "title": "Safe installs",
+  "description": "Keep compromised releases out of a project.",
+  "open": [
+    "package.json"
+  ],
+  "checks": []
+}

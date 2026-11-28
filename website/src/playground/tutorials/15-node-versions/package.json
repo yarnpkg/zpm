@@ -1,7 +1,7 @@
 {
-  "name": "node-demo",
+  "name": "acme",
   "private": true,
-  "scripts": {
-    "start": "node index.js"
-  }
+  "workspaces": [
+    "packages/*"
+  ]
 }

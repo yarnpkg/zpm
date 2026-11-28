@@ -1,0 +1,150 @@
+{
+  "__metadata": {
+    "version": 10
+  },
+  "entries": {
+    "@acme/api@workspace:^": {
+      "checksum": null,
+      "resolution": {
+        "resolution": "@acme/api@workspace:@acme/api",
+        "version": "1.0.0",
+        "dependencies": {
+          "chai": "^6.2.2",
+          "uvu": "^0.5.6"
+        }
+      }
+    },
+    "@acme/cli@workspace:^": {
+      "checksum": null,
+      "resolution": {
+        "resolution": "@acme/cli@workspace:@acme/cli",
+        "version": "1.0.0"
+      }
+    },
+    "@acme/web@workspace:^": {
+      "checksum": null,
+      "resolution": {
+        "resolution": "@acme/web@workspace:@acme/web",
+        "version": "1.0.0",
+        "dependencies": {
+          "chai": "^5.3.3",
+          "uvu": "^0.5.6"
+        }
+      }
+    },
+    "acme@workspace:^": {
+      "checksum": null,
+      "resolution": {
+        "resolution": "acme@workspace:acme",
+        "version": "0.0.0"
+      }
+    },
+    "assertion-error@npm:^2.0.1": {
+      "checksum": "5acef493a2505d9292b8599974f7dea076075fc471a349f0e22b4a9e824b5207fe3a841830a50032771692ac5db4347bf0f3de4f4d8690f6322c627add7d1b20",
+      "resolution": {
+        "resolution": "assertion-error@npm:2.0.1",
+        "version": "2.0.1"
+      }
+    },
+    "chai@npm:^5.3.3": {
+      "checksum": "c0dade42de4f406389e4bcd9afff3dfcd07c735db02da1cd4ce985c8e033d468357efd5ea68ecfa7f13631527e75f7e5661e33eab7ccd462dbe5960b32dff84d",
+      "resolution": {
+        "resolution": "chai@npm:5.3.3",
+        "version": "5.3.3",
+        "dependencies": {
+          "assertion-error": "^2.0.1",
+          "check-error": "^2.1.1",
+          "deep-eql": "^5.0.1",
+          "loupe": "^3.1.0",
+          "pathval": "^2.0.0"
+        }
+      }
+    },
+    "chai@npm:^6.2.2": {
+      "checksum": "be8eb2f3dc17f62b4bea20dcb6a3c65e2502b654e1c60e8c804e71cdeaf83aea2eda4ac95805d08b39e3ada99077f22eed726138570388dc4ece518d83c36f54",
+      "resolution": {
+        "resolution": "chai@npm:6.3.0",
+        "version": "6.3.0"
+      }
+    },
+    "check-error@npm:^2.1.1": {
+      "checksum": "0febb6a03e1ad7bfefb8f92530a6d7d787d3ece692020c630c402708fe332a2525285b47535b4333e02f5180424ea9e930acf139b9a149171b6e9780caa3c71e",
+      "resolution": {
+        "resolution": "check-error@npm:2.1.3",
+        "version": "2.1.3"
+      }
+    },
+    "deep-eql@npm:^5.0.1": {
+      "checksum": "d8018a688b10a548dfea158e78a54ef8c4aeaf24af5169f6c4815f41babb11a662250df63dd580593074890268458ade80d27f1908fe6be61e6e6e106cd16102",
+      "resolution": {
+        "resolution": "deep-eql@npm:5.0.2",
+        "version": "5.0.2"
+      }
+    },
+    "dequal@npm:^2.0.0": {
+      "checksum": "502dda25e9e1bfb3fa11f17714b15ac8d0e94dfdf574956df05a882e234432296fc4e02cd5e4a78c63701db725e5edd1e4e6000631464e7dd614a35a9473b342",
+      "resolution": {
+        "resolution": "dequal@npm:2.0.3",
+        "version": "2.0.3"
+      }
+    },
+    "diff@npm:^5.0.0": {
+      "checksum": "6e5a3e9e77451dcd46e9b6e82a865e7f4a39ffa1c336b765243f9dc5a64aaa7081580c75523fc4f1c04c763eb3345b5d590d6b4b19e6f5728779a7aab3d391d8",
+      "resolution": {
+        "resolution": "diff@npm:5.2.2",
+        "version": "5.2.2"
+      }
+    },
+    "kleur@npm:^4.0.3": {
+      "checksum": "8dd375ffc1a8ce503deb717e4139644340b61dcc73efaa6b25ce7ca00a751dd73b6066d6518be483f6c73a1d6c0443bba07b83cbbac1c2c57b3ea0b3c3960aa7",
+      "resolution": {
+        "resolution": "kleur@npm:4.1.5",
+        "version": "4.1.5"
+      }
+    },
+    "loupe@npm:^3.1.0": {
+      "checksum": "7d624881de3e93004f7272607584e4ac365c15dc3e22310e6bdd2f3b047c37a187daa7c77cbcf40dcdbec56d6bd5f2d1f8caa413e47492c1297a8983a6f4a2ae",
+      "resolution": {
+        "resolution": "loupe@npm:3.2.1",
+        "version": "3.2.1"
+      }
+    },
+    "mri@npm:^1.1.0": {
+      "checksum": "d4fc54b5a16eff8e8a1d9c68b89a6cb59b9f86954140ca1655af62c74a17893d63b1e0cb3d186e09ffea769a37ae8d99fabdf12a07f44300b734f32797c5ef9d",
+      "resolution": {
+        "resolution": "mri@npm:1.2.0",
+        "version": "1.2.0"
+      }
+    },
+    "pathval@npm:^2.0.0": {
+      "checksum": "45faead93ec9400ad7957306195b4ef24093d132a24055e4288a56d02c0f8fafe3e69d7b5dba2d6f5414d7af942c82fffd63c1950c708762b4109b2d1c9c3a4e",
+      "resolution": {
+        "resolution": "pathval@npm:2.0.1",
+        "version": "2.0.1"
+      }
+    },
+    "sade@npm:^1.7.3": {
+      "checksum": "338405037e882f63fbf81417f9c9e385185d3adf9799f1e6eee13da4cde4a14749b72495027d54dcc27720b0bb7fae5c4ecdab565dfe06c82cbc6cefdd2ac112",
+      "resolution": {
+        "resolution": "sade@npm:1.8.1",
+        "version": "1.8.1",
+        "dependencies": {
+          "mri": "^1.1.0"
+        }
+      }
+    },
+    "uvu@npm:^0.5.6": {
+      "checksum": "11ed0eb651874b58fb9d65b81f32432eca45310c584eb777b503eee5d31afedc3fd78f4191c2621b12494736248d5251024311a0f7bcfc642201a39c96377f03",
+      "resolution": {
+        "resolution": "uvu@npm:0.5.6",
+        "version": "0.5.6",
+        "dependencies": {
+          "dequal": "^2.0.0",
+          "diff": "^5.0.0",
+          "kleur": "^4.0.3",
+          "sade": "^1.7.3"
+        }
+      }
+    }
+  }
+}

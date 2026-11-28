@@ -1,3 +1,1 @@
-import pc from 'picocolors';
-
-console.log(pc.green(`The app is running`));
+console.log(`${greeting} from the app`);

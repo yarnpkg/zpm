@@ -1,0 +1,24 @@
+{
+  "__metadata": {
+    "version": 10
+  },
+  "entries": {
+    "lazy-installs@workspace:^": {
+      "checksum": null,
+      "resolution": {
+        "resolution": "lazy-installs@workspace:lazy-installs",
+        "version": "0.0.0",
+        "dependencies": {
+          "ms": "^2.1.3"
+        }
+      }
+    },
+    "ms@npm:^2.1.3": {
+      "checksum": "6bbb3b34df198b189cdd89fd4374e887ce8884ffe478d2bc7f0f5c9041fe8112521c67a0c5984d6a04810755d46a9bf89a514ac9776c5828cba207bcd8802892",
+      "resolution": {
+        "resolution": "ms@npm:2.1.3",
+        "version": "2.1.3"
+      }
+    }
+  }
+}

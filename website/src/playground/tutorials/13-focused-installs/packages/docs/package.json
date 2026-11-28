@@ -1,0 +1,10 @@
+{
+  "name": "@acme/docs",
+  "version": "1.0.0",
+  "scripts": {
+    "installed": "ls ../../node_modules"
+  },
+  "dependencies": {
+    "slugify": "^1.6.6"
+  }
+}
