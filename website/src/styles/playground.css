@@ -744,10 +744,6 @@ body:has(.pg-shell) {
   scrollbar-width: thin;
 }
 
-.pg-tutorial-spacer {
-  height: calc(100cqh - 160px);
-}
-
 .pg-tutorial-article {
   padding: 18px 20px 0;
 }
@@ -906,6 +902,25 @@ body:has(.pg-shell) {
   margin: 0 0 8px;
   border: 1px solid var(--line);
   border-radius: 10px;
+}
+
+/*
+  Any step can be scrolled to the top of the pane, however little follows
+  it: the last one reserves the height of the pane, counted from its own top.
+*/
+.pg-card:last-child {
+  position: relative;
+}
+
+.pg-card:last-child::after {
+  content: '';
+  position: absolute;
+  top: 0;
+  left: 0;
+  width: 1px;
+  height: calc(100cqh - 12px);
+  pointer-events: none;
+  visibility: hidden;
 }
 
 .pg-card .pg-prose > :last-child {
@@ -1357,6 +1372,51 @@ body:has(.pg-shell) {
   top: -3px;
 }
 
+/* --- Welcome dialog ------------------------------------------------------ */
+
+.pg-welcome {
+  width: min(540px, calc(100vw - 32px));
+  max-height: calc(100dvh - 32px);
+  /* The site resets margins, which is what centers a modal dialog. */
+  margin: auto;
+  padding: 0;
+  border: 1px solid var(--line-strong);
+  border-radius: 14px;
+  background: var(--pg-surface);
+  color: var(--fg-dim);
+  box-shadow: 0 24px 64px rgba(0, 0, 0, 0.5);
+}
+
+.pg-welcome::backdrop {
+  background: rgba(5, 6, 15, 0.7);
+}
+
+.pg-welcome-content {
+  padding: 26px 28px 22px;
+}
+
+.pg-welcome-title {
+  margin: 0 0 14px;
+  color: var(--fg);
+  font-size: 21px;
+  font-weight: 600;
+  line-height: 1.25;
+  text-wrap: balance;
+}
+
+.pg-welcome-actions {
+  display: flex;
+  justify-content: flex-end;
+  margin-top: 20px;
+}
+
+.pg-welcome-actions .pg-button {
+  height: 36px;
+  padding: 0 18px;
+  font-size: 13.5px;
+  font-weight: 600;
+}
+
 /* --- Status bar ---------------------------------------------------------- */
 
 .pg-statusbar {
@@ -1385,7 +1445,14 @@ body:has(.pg-shell) {
   text-decoration: none;
 }
 
-a.pg-status-item:hover {
+button.pg-status-item {
+  border: 0;
+  background: transparent;
+  cursor: pointer;
+}
+
+a.pg-status-item:hover,
+button.pg-status-item:hover {
   background: rgba(255, 255, 255, 0.14);
 }
 

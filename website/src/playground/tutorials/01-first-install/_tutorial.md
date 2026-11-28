@@ -1,10 +1,3 @@
-Welcome! This playground is a small Linux machine running entirely in this browser tab, with Yarn {{YARN_VERSION}} installed. Feel free to experiment: nothing here can break anything, and the reset button at the bottom of the activity bar puts a tutorial back in its initial state.
-
-A quick tour before we start:
-
-- The **terminal** is a regular shell, opened in the project folder. Commands can be typed there, or started from their *Run* button.
-- The **file tree** lists the files of the project. Opening one brings up the **editor**, with the terminal moving underneath; the *Terminal* tab gives it the whole space back.
-
 ## Install the project
 
 The project declares a single dependency in [package.json](file:package.json). Installing is what you'll do most often, so plain `yarn` does the same thing as this command.

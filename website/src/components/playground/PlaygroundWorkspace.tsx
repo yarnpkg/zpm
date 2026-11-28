@@ -9,6 +9,7 @@ import {PlaygroundTerminal}                                                     
 import type {PlaygroundTerminalHandle}                                                 from './PlaygroundTerminal';
 import {TutorialPane}                                                                  from './TutorialPane';
 import {TutorialTimeline}                                                              from './TutorialTimeline';
+import {WelcomeDialog}                                                                 from './WelcomeDialog';
 import {basename, evaluateCheck, isSameBuffer, languageForPath, readEditorBuffer}      from './files';
 import type {EditorBuffer}                                                             from './files';
 import type {PlaygroundIcons}                                                          from './icons';
@@ -18,6 +19,7 @@ import type {BootStage, ProjectFs}                                              
 const MonacoEditor = lazy(() => import(`@monaco-editor/react`).then(m => ({default: m.default})));
 
 const COMPLETED_STORAGE_KEY = `yarn-playground:completed`;
+const WELCOMED_STORAGE_KEY = `yarn-playground:welcomed`;
 const NARROW_QUERY = `(max-width: 960px)`;
 
 type SidePane = `explorer` | `timeline` | `tutorial`;
@@ -202,6 +204,21 @@ function saveCompleted(completed: ReadonlySet<string>) {
   } catch {}
 }
 
+function wasWelcomed() {
+  try {
+    return window.localStorage.getItem(WELCOMED_STORAGE_KEY) !== null;
+  } catch {
+    // Without storage the welcome shows on every visit, which beats never.
+    return false;
+  }
+}
+
+function saveWelcomed() {
+  try {
+    window.localStorage.setItem(WELCOMED_STORAGE_KEY, `1`);
+  } catch {}
+}
+
 function describeStage(stage: BootStage) {
   switch (stage.kind) {
     case `download`:
@@ -364,6 +381,14 @@ export function PlaygroundWorkspace({icons, tutorials, version, versionLabel}: P
 
   const [expanded, setExpanded] = useState(() => initialDirectories(tutorial));
   const [completed, setCompleted] = useState(() => loadCompleted(tutorials));
+
+  // First-time visitors are told what they're looking at before they start.
+  const [isWelcomeOpen, setIsWelcomeOpen] = useState(() => !wasWelcomed());
+
+  const closeWelcome = useCallback(() => {
+    saveWelcomed();
+    setIsWelcomeOpen(false);
+  }, []);
 
   // How far the user got into the current tutorial; its text is revealed one
   // step at a time.
@@ -900,11 +925,18 @@ export function PlaygroundWorkspace({icons, tutorials, version, versionLabel}: P
           </>
         )}
 
+        <button type={`button`} className={`pg-status-item`} onClick={() => setIsWelcomeOpen(true)}>
+          <OctIcon icon={icons.info} size={13} />
+          Welcome
+        </button>
+
         <a className={`pg-status-item`} href={`/playground/licenses/unkernel-THIRD-PARTY.md`} target={`_blank`} rel={`noreferrer`}>
           <OctIcon icon={icons.law} size={13} />
           Licenses
         </a>
       </footer>
+
+      <WelcomeDialog isOpen={isWelcomeOpen} versionLabel={versionLabel} onClose={closeWelcome} />
     </div>
   );
 }

@@ -133,12 +133,16 @@ function CurrentStep({hasPendingChecks, icons, number, onRunCommand, onSkipStep,
  */
 export function TutorialPane({checkResults, completedSteps, icons, onNext, onOpenFile, onPrevious, onRunCommand, onSkipStep, tutorial}: Props) {
   const scrollRef = useRef<HTMLDivElement>(null);
-  const lastDoneRef = useRef<HTMLLIElement>(null);
+  const focusedStepRef = useRef<HTMLLIElement>(null);
 
   const {steps} = tutorial;
 
   const doneCount = Math.min(completedSteps, steps.length);
   const isCompleted = steps.length > 0 && doneCount === steps.length;
+
+  // The step the pane scrolls to: the one to work on or, once they're all
+  // done, the last of them.
+  const focusedIndex = Math.min(doneCount, steps.length - 1);
 
   const [skippedSteps, setSkippedSteps] = useState<ReadonlySet<number>>(() => new Set());
   const [chosenViews, setChosenViews] = useState<Record<number, DoneView>>({});
@@ -169,10 +173,9 @@ export function TutorialPane({checkResults, completedSteps, icons, onNext, onOpe
       setChosenViews({});
 
       container.scrollTo({top: 0});
-    } else if (lastDoneRef.current) {
-      // What the step that was just completed showed is brought to the top
-      // of the pane, with the next step right under it.
-      container.scrollTo({behavior: `smooth`, top: lastDoneRef.current.offsetTop - 12});
+    } else if (focusedStepRef.current) {
+      // The step to work on next is brought to the top of the pane.
+      container.scrollTo({behavior: `smooth`, top: focusedStepRef.current.offsetTop - 12});
     }
   }, [doneCount]);
 
@@ -222,7 +225,7 @@ export function TutorialPane({checkResults, completedSteps, icons, onNext, onOpe
               const view = getView(index);
 
               return (
-                <li key={index} ref={index === doneCount - 1 ? lastDoneRef : undefined} className={`pg-card`} data-state={`done`} data-view={view}>
+                <li key={index} ref={index === focusedIndex ? focusedStepRef : undefined} className={`pg-card`} data-state={`done`} data-view={view}>
                   <DoneStep
                     icons={icons}
                     isSkipped={skippedSteps.has(index)}
@@ -236,7 +239,7 @@ export function TutorialPane({checkResults, completedSteps, icons, onNext, onOpe
 
             if (index === doneCount) {
               return (
-                <li key={index} className={`pg-card`} data-state={`current`}>
+                <li key={index} ref={index === focusedIndex ? focusedStepRef : undefined} className={`pg-card`} data-state={`current`}>
                   <CurrentStep
                     hasPendingChecks={step.checks.some(id => !checkResults[id])}
                     icons={icons}
@@ -276,9 +279,6 @@ export function TutorialPane({checkResults, completedSteps, icons, onNext, onOpe
             <OctIcon icon={icons.arrowRight} size={14} />
           </button>
         </nav>
-
-        {/* Leaves room for the last step to be scrolled to the top. */}
-        <div className={`pg-tutorial-spacer`} aria-hidden={`true`} />
       </article>
     </div>
   );

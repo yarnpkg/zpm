@@ -9,6 +9,7 @@ export const PLAYGROUND_OCTICONS = {
   chevronRight: `chevron-right-16`,
   cpu: `cpu-16`,
   explorer: `file-directory-16`,
+  info: `info-16`,
   file: `file-16`,
   law: `law-16`,
   maximize: `screen-full-16`,
