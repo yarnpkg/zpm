@@ -1,0 +1,11 @@
+{
+  "title": "Constraints",
+  "description": "Enforce rules across the workspaces of a project.",
+  "open": ["yarn.config.cjs", "packages/utils/package.json"],
+  "checks": [
+    {"label": "Install the project", "exists": "yarn.lock"},
+    {"label": "Fix the license of every workspace", "contains": {"path": "packages/utils/package.json", "text": "\"license\""}},
+    {"label": "Add a rule about the version of ms", "contains": {"path": "yarn.config.cjs", "text": "Yarn.dependencies"}},
+    {"label": "Apply it", "lacks": {"path": "packages/utils/package.json", "text": "2.0.0"}}
+  ]
+}

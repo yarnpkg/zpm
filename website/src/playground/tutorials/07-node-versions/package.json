@@ -1,0 +1,7 @@
+{
+  "name": "node-demo",
+  "private": true,
+  "scripts": {
+    "start": "node index.js"
+  }
+}

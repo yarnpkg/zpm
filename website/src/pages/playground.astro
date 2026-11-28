@@ -9,6 +9,7 @@ import {PlaygroundWorkspace} from '../components/playground/PlaygroundWorkspace'
 import {PLAYGROUND_OCTICONS} from '../components/playground/icons';
 import type {PlaygroundIcons} from '../components/playground/icons';
 import {loadPlaygroundTutorials} from '../playground/loadTutorials';
+import {NODE_RUNTIME} from '../../plugins/playground-assets.mjs';
 import '../styles/theme.css';
 import '../styles/playground.css';
 
@@ -19,7 +20,7 @@ const yarnVersion = rootPackage.packageManager.replace(/^yarn@/, ``);
 // download them but is a mouthful to display.
 const yarnVersionLabel = yarnVersion.replace(/\.hash-[0-9a-f]+$/, ``);
 
-const tutorials = await loadPlaygroundTutorials({yarnVersion: yarnVersionLabel});
+const tutorials = await loadPlaygroundTutorials({nodeVersion: NODE_RUNTIME.version, yarnVersion: yarnVersionLabel});
 
 function extractOct(name: string) {
   const icon = (octIconData as any).icons[name];

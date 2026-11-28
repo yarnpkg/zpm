@@ -1,0 +1,10 @@
+lint:
+  echo "Checking the code style"
+
+typecheck:
+  echo "Checking the types"
+
+build: lint typecheck
+  mkdir -p dist
+  echo "Built on $(date)" > dist/bundle.txt
+  echo "Wrote dist/bundle.txt"

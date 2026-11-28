@@ -1,0 +1,11 @@
+{
+  "title": "Tasks",
+  "description": "Describe how tasks depend on each other, and let Yarn run them in order.",
+  "open": ["taskfile"],
+  "checks": [
+    {"label": "Run the build task", "exists": "dist/bundle.txt"},
+    {"label": "Let lint and typecheck run in parallel", "contains": {"path": "taskfile", "text": "lint&"}},
+    {"label": "Add a test task that depends on the build", "contains": {"path": "taskfile", "text": "test: build"}},
+    {"label": "Run the test task", "exists": "dist/report.txt"}
+  ]
+}

@@ -33,6 +33,8 @@ const cssVarsTheme = createCssVariablesTheme({
 });
 
 type LoadPlaygroundTutorialsOptions = {
+  /** The Node.js release the playground is able to install. */
+  nodeVersion: string;
   yarnVersion: string;
 };
 
@@ -127,8 +129,11 @@ function compareNames(a: string, b: string) {
   return a.localeCompare(b, `en`, {numeric: true});
 }
 
-function applyPlaceholders(content: string, {yarnVersion}: LoadPlaygroundTutorialsOptions) {
-  return content.replaceAll(`{{YARN_VERSION}}`, yarnVersion);
+function applyPlaceholders(content: string, {nodeVersion, yarnVersion}: LoadPlaygroundTutorialsOptions) {
+  return content
+    .replaceAll(`{{YARN_VERSION}}`, yarnVersion)
+    .replaceAll(`{{NODE_VERSION}}`, nodeVersion)
+    .replaceAll(`{{NODE_MAJOR}}`, nodeVersion.split(`.`)[0]);
 }
 
 async function loadFiles(absoluteFolder: string, relativeFolder: string, options: LoadPlaygroundTutorialsOptions): Promise<Array<PlaygroundFile>> {

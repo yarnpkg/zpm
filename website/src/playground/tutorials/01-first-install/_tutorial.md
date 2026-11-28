@@ -2,9 +2,8 @@ Welcome! This playground is a small Linux machine running entirely in this brows
 
 A quick tour before we start:
 
-- The **side bar** on the left lists the tutorials and the files of the current project.
-- The **editor** in the middle lets you change those files. Changes are saved as you type.
-- The **terminal** under it is a regular shell, opened in the project folder.
+- The **file tree** lists the files of the current project, and the **editor** next to it lets you change them. Changes are saved as you type.
+- The **terminal** under them is a regular shell, opened in the project folder. Its tab, left of the opened files, gives it the whole space.
 
 ## Install the project
 

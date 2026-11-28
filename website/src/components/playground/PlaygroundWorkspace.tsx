@@ -472,6 +472,7 @@ export function PlaygroundWorkspace({icons, tutorials, version, versionLabel}: P
     // executable).
     const mode = runtime.fs.stat(`/${path}`)?.mode;
     runtime.fs.writeFile(`/${path}`, content, mode === undefined ? undefined : {mode});
+    runtime.announceChange(path);
 
     dispatch({type: `edit`, path, content});
     setFsVersion(version => version + 1);

@@ -40,4 +40,4 @@ Don't forget the comma after the previous entry! Then run it:
 yarn clean
 ```
 
-> This sandbox doesn't include Node.js, so these scripts stick to shell commands. In a real project they would mostly call tools from your dependencies (`tsc`, `vitest`, `eslint`…), which Yarn makes available to scripts without any setup.
+> These scripts stick to shell commands because the sandbox doesn't have Node.js — yet. In a real project they would mostly call tools from your dependencies (`tsc`, `vitest`, `eslint`…), which Yarn makes available to scripts without any setup.

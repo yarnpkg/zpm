@@ -12,6 +12,8 @@ export const PROJECT_PATH = `/home/user/project`;
 const DISTRO_URL = `/playground/alpine.erofs`;
 const TOOLS_PATH = `/mnt/playground`;
 
+const ANNOUNCE_DELAY_MS = 250;
+
 const YARN_RELEASE_TARGET = `aarch64-unknown-linux-musl`;
 const YARN_CACHE_NAME = `yarn-playground`;
 
@@ -21,16 +23,61 @@ const YARN_CACHE_NAME = `yarn-playground`;
 const REGISTRY_HOST = `registry.playground`;
 const REGISTRY_UPSTREAM = `https://registry.npmjs.org`;
 
-const YARN_PATH = `/usr/local/bin/yarn`;
+// Same idea for the Node.js releases Yarn installs when a project depends on
+// `@yarnpkg/node`: nodejs.org can't be fetched from a page, so that host
+// serves the one release republished with the site (see the
+// playground-assets integration).
+const NODE_DIST_HOST = `nodejs.playground`;
+const NODE_ASSETS_URL = `/playground/node`;
+
+// The library that release needs and the image doesn't have.
+const LIBGCC_URL = `/playground/libgcc.apk`;
+
+// `yarn` is the package manager itself rather than Yarn Switch, which would
+// try to download whatever version a project asks for. Switch is still
+// installed, as the sibling the package manager expects: it's what starts
+// the daemon tasks run on.
+const YARN_HOME = `/opt/yarn`;
+const YARN_LINK = `/usr/local/bin/yarn`;
+
+// The image comes with launchers that install tools from the internet on
+// first use; they sit last on the PATH.
+const SHIMS_PATH = `/usr/lib/kw/bin`;
 
 // Yarn runs package scripts through bash, which the base image doesn't ship.
-// The shim sits last on the PATH, so a real bash wins if one gets installed.
-const BASH_SHIM_PATH = `/usr/lib/kw/bin/bash`;
+// A real bash wins over the shim if one gets installed.
 const BASH_SHIM = `#!/bin/sh\nexec /bin/sh "$@"\n`;
 
+// The sandbox has no Node.js of its own: a project gets one by depending on
+// `@yarnpkg/node`. Yarn exposes it to scripts and to `yarn node`, but a few
+// commands (such as `yarn constraints`) run the `node` found on the PATH,
+// which is why this one forwards to the project's.
+const NODE_SHIM = `#!/bin/sh
+dir=$PWD
+
+while :; do
+  for candidate in "$dir"/.yarn/unplugged/@yarnpkg-node-*/node_modules/@yarnpkg/node-*/bin/node "$dir"/node_modules/@yarnpkg/node-*/bin/node; do
+    [ -x "$candidate" ] && exec "$candidate" "$@"
+  done
+
+  [ "$dir" = / ] && break
+  dir=$(dirname "$dir")
+done
+
+echo "node: not installed in this sandbox; a project gets it by depending on @yarnpkg/node" >&2
+exit 127
+`;
+
 const SHELL_ENV = {
+  YARN_NODE_DIST_URL: `http://${NODE_DIST_HOST}`,
   YARN_NPM_REGISTRY_SERVER: `http://${REGISTRY_HOST}`,
-  YARN_UNSAFE_HTTP_WHITELIST: REGISTRY_HOST,
+  YARN_UNSAFE_HTTP_WHITELIST: `*.playground`,
+};
+
+type NodeManifest = {
+  parts: Array<string>;
+  size: number;
+  version: string;
 };
 
 export type ProjectFs = MemoryFs;
@@ -51,6 +98,12 @@ export type PlaygroundRuntimeOptions = {
 };
 
 export type PlaygroundRuntime = {
+  /**
+   * Tells the guest that the page changed a file of the project. The change
+   * itself is visible there regardless, but programs watching the file (such
+   * as the daemon running tasks) wouldn't be notified.
+   */
+  announceChange(path: string): void;
   dispose(): void;
   /** The project folder, shared live between the page and the guest. */
   fs: ProjectFs;
@@ -123,7 +176,7 @@ async function readBody(response: Response, onProgress: (ratio: number | null) =
   return body.subarray(0, received);
 }
 
-async function fetchYarnBinary(version: string, onProgress: (ratio: number | null) => void) {
+async function fetchYarnBinaries(version: string, onProgress: (ratio: number | null) => void) {
   const url = `https://repo.yarnpkg.com/releases/${version}/${YARN_RELEASE_TARGET}`;
   const cache = await openYarnCache();
 
@@ -150,7 +203,10 @@ async function fetchYarnBinary(version: string, onProgress: (ratio: number | nul
     } catch {}
   }
 
-  return await extractZipEntry(archive, `yarn-bin`);
+  return {
+    packageManager: await extractZipEntry(archive, `yarn-bin`),
+    switch: await extractZipEntry(archive, `yarn`),
+  };
 }
 
 /**
@@ -208,6 +264,63 @@ async function registryRoute(request: Request) {
   });
 }
 
+let nodeManifestPromise: Promise<NodeManifest> | undefined;
+
+function getNodeManifest() {
+  return nodeManifestPromise ??= fetch(`${NODE_ASSETS_URL}/manifest.json`).then(async response => {
+    if (!response.ok)
+      throw new Error(`HTTP ${response.status}`);
+
+    return await response.json() as NodeManifest;
+  });
+}
+
+async function nodeRoute(request: Request) {
+  const {pathname} = new URL(request.url);
+
+  let manifest: NodeManifest;
+  try {
+    manifest = await getNodeManifest();
+  } catch {
+    nodeManifestPromise = undefined;
+    return new Response(`Node.js isn't available in this playground`, {status: 503});
+  }
+
+  // The list of releases Yarn picks from; it only reads their version.
+  if (pathname === `/index.json`)
+    return Response.json([{version: `v${manifest.version}`}]);
+
+  if (pathname !== `/v${manifest.version}/node-v${manifest.version}-linux-arm64.tar.gz`)
+    return new Response(`Only Node.js ${manifest.version} is available in this playground`, {status: 404});
+
+  // The archive is published in parts, streamed back one after the other.
+  const parts = manifest.parts.values();
+
+  const body = new ReadableStream<Uint8Array>({
+    async pull(controller) {
+      const part = parts.next();
+
+      if (part.done) {
+        controller.close();
+        return;
+      }
+
+      const response = await fetch(`${NODE_ASSETS_URL}/${part.value}`);
+      if (!response.ok)
+        throw new Error(`Couldn't download ${part.value} (HTTP ${response.status})`);
+
+      controller.enqueue(new Uint8Array(await response.arrayBuffer()));
+    },
+  });
+
+  return new Response(body, {
+    headers: {
+      'content-length': String(manifest.size),
+      'content-type': `application/gzip`,
+    },
+  });
+}
+
 function resolveGuestPath(cwd: string, target: string) {
   const segments: Array<string> = [];
 
@@ -254,6 +367,23 @@ export function createPlaygroundRuntime({onOpenFile, onStage, version}: Playgrou
     onOpenFile(projectPath.slice(1));
   }
 
+  const announcedPaths = new Set<string>();
+  let announceTimer: ReturnType<typeof setTimeout> | null = null;
+
+  function flushAnnouncements() {
+    announceTimer = null;
+
+    const paths = [...announcedPaths].map(path => `${PROJECT_PATH}/${path}`);
+    announcedPaths.clear();
+
+    // Updating the timestamps from the guest's side is what raises the
+    // notifications; it doesn't touch the content, so it can't conflict with
+    // what's being typed in the meantime.
+    if (vm && !disposed) {
+      vm.exec(`touch`, [`-c`, `--`, ...paths]).catch(() => {});
+    }
+  }
+
   async function boot() {
     const support = await checkSupport();
     if (!support.ok)
@@ -263,12 +393,17 @@ export function createPlaygroundRuntime({onOpenFile, onStage, version}: Playgrou
 
     // The kernel boots in a fraction of the time the download takes, so both
     // are started at once.
-    const yarnBinaryPromise = fetchYarnBinary(version, ratio => {
+    const yarnBinariesPromise = fetchYarnBinaries(version, ratio => {
       onStage({kind: `download`, ratio});
     });
 
     // Avoids an unhandled rejection if the boot fails first.
-    yarnBinaryPromise.catch(() => {});
+    yarnBinariesPromise.catch(() => {});
+
+    // Optional: without it the sandbox works, short of running Node.js.
+    const libgccPromise = fetch(LIBGCC_URL).then(async response => {
+      return response.ok ? new Uint8Array(await response.arrayBuffer()) : null;
+    }, () => null);
 
     const distro = await fetchDistro();
     const wispUrl = getWispUrl();
@@ -288,7 +423,10 @@ export function createPlaygroundRuntime({onOpenFile, onStage, version}: Playgrou
       kernel: kernelUrl,
       log: message => console.debug(message),
       mounts: {[PROJECT_PATH]: fs},
-      net: fetchRoutes(wispUrl ? wispBackend(wispUrl) : undefined, {[REGISTRY_HOST]: registryRoute}),
+      net: fetchRoutes(wispUrl ? wispBackend(wispUrl) : undefined, {
+        [NODE_DIST_HOST]: nodeRoute,
+        [REGISTRY_HOST]: registryRoute,
+      }),
     });
 
     if (disposed) {
@@ -298,15 +436,21 @@ export function createPlaygroundRuntime({onOpenFile, onStage, version}: Playgrou
 
     vm = kernel;
 
-    const yarnBinary = await yarnBinaryPromise;
+    const yarnBinaries = await yarnBinariesPromise;
     if (disposed)
       return;
 
     // The tools are only mounted for as long as it takes to copy them onto
-    // the guest's own disk, so the binary isn't kept twice in memory.
+    // the guest's own disk, so the binaries aren't kept twice in memory.
     const tools = new MemoryFs();
-    tools.writeFile(`/yarn`, yarnBinary, {mode: 0o755});
+    tools.writeFile(`/yarn-bin`, yarnBinaries.packageManager, {mode: 0o755});
+    tools.writeFile(`/yarn`, yarnBinaries.switch, {mode: 0o755});
     tools.writeFile(`/bash`, BASH_SHIM, {mode: 0o755});
+    tools.writeFile(`/node`, NODE_SHIM, {mode: 0o755});
+
+    const libgcc = await libgccPromise;
+    if (libgcc)
+      tools.writeFile(`/libgcc.apk`, libgcc);
 
     const toolsMount = await kernel.mount(TOOLS_PATH, tools, {readOnly: true});
 
@@ -316,10 +460,14 @@ export function createPlaygroundRuntime({onOpenFile, onStage, version}: Playgrou
     // better to fail than to pretend that's the sandbox.
     const setup = await kernel.exec(`sh`, [`-c`, [
       `grep -q '^user:' /etc/passwd`,
-      `mkdir -p ${dirname(YARN_PATH)} ${dirname(BASH_SHIM_PATH)}`,
-      `cp ${TOOLS_PATH}/yarn ${YARN_PATH}`,
-      `cp ${TOOLS_PATH}/bash ${BASH_SHIM_PATH}`,
-      `chmod 755 ${YARN_PATH} ${BASH_SHIM_PATH}`,
+      `mkdir -p ${YARN_HOME} ${dirname(YARN_LINK)} ${SHIMS_PATH}`,
+      `cp -p ${TOOLS_PATH}/yarn ${TOOLS_PATH}/yarn-bin ${YARN_HOME}/`,
+      `ln -sf ${YARN_HOME}/yarn-bin ${YARN_LINK}`,
+      `rm -f ${SHIMS_PATH}/node ${SHIMS_PATH}/npm ${SHIMS_PATH}/npx`,
+      `cp -p ${TOOLS_PATH}/bash ${TOOLS_PATH}/node ${SHIMS_PATH}/`,
+      // What the Node.js releases served by nodeRoute link against. Node.js
+      // is optional, so is this.
+      `{ test ! -e ${TOOLS_PATH}/libgcc.apk || apk add --quiet --no-network ${TOOLS_PATH}/libgcc.apk || true; }`,
     ].join(` && `)], {user: `root`});
 
     if (setup.exitCode !== 0)
@@ -350,12 +498,22 @@ export function createPlaygroundRuntime({onOpenFile, onStage, version}: Playgrou
       });
     },
 
+    announceChange(path) {
+      announcedPaths.add(path);
+      announceTimer ??= setTimeout(flushAnnouncements, ANNOUNCE_DELAY_MS);
+    },
+
     loadProject(files) {
       for (const name of fs.list(`/`))
         fs.rm(`/${name}`, {force: true, recursive: true});
 
-      for (const file of files) {
+      for (const file of files)
         fs.writeFile(`/${file.path}`, file.content);
+
+      // The daemon running tasks is tied to the project folder, and would
+      // keep serving what it knows of the previous project.
+      if (vm && !disposed) {
+        vm.exec(`pkill`, [`-f`, `yarn-bin debug daemon`]).catch(() => {});
       }
     },
 
@@ -372,6 +530,10 @@ export function createPlaygroundRuntime({onOpenFile, onStage, version}: Playgrou
 
     dispose() {
       disposed = true;
+
+      if (announceTimer !== null)
+        clearTimeout(announceTimer);
+
       vm?.stop();
     },
   };
