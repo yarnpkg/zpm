@@ -24,8 +24,12 @@ On CI, a lockfile that needs changes is a red flag: it means that what's about t
 
 Let's trigger it. Add a dependency to [package.json](file:package.json) by hand, without telling Yarn:
 
-```json
-"ms": "^2.1.3"
+```diff json
+   "dependencies": {
+-    "lodash": "^4.17.21"
++    "lodash": "^4.17.21",
++    "ms": "^2.1.3"
+   }
 ```
 
 <!-- check: ms-added -->

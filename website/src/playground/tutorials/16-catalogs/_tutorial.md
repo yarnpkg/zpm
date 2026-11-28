@@ -24,23 +24,37 @@ A *catalog* is a list of ranges kept in [.yarnrc.yml](file:.yarnrc.yml), which w
 
 Let's do the same for `ms`. Add it to the catalog in [.yarnrc.yml](file:.yarnrc.yml):
 
-```yaml
-catalog:
-  picocolors: ^1.1.1
-  ms: ^2.1.3
+```diff yaml
+ catalog:
+   picocolors: ^1.1.1
++  ms: ^2.1.3
 ```
 
 <!-- check: catalog-entry -->
 
 ## Use it in the workspaces
 
-In both [packages/app/package.json](file:packages/app/package.json) and [packages/utils/package.json](file:packages/utils/package.json), replace the range of `ms`:
+Each workspace still has its own range of `ms`. Replace it in [packages/app/package.json](file:packages/app/package.json):
 
-```json
-"ms": "catalog:"
+```diff json
+   "dependencies": {
+-    "ms": "^2.1.3",
++    "ms": "catalog:",
+     "picocolors": "catalog:"
+   }
 ```
 
 <!-- check: app-catalog -->
+
+And in [packages/utils/package.json](file:packages/utils/package.json):
+
+```diff json
+   "dependencies": {
+-    "ms": "2.0.0",
++    "ms": "catalog:",
+     "picocolors": "catalog:"
+   }
+```
 
 <!-- check: utils-catalog -->
 

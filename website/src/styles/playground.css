@@ -33,6 +33,7 @@
   --pg-status: oklch(0.42 0.16 var(--accent-h));
   --pg-success: oklch(0.80 0.15 150);
   --pg-warning: oklch(0.82 0.12 80);
+  --pg-danger: oklch(0.72 0.17 25);
 
   --pg-mono: 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
 
@@ -1024,6 +1025,52 @@ body:has(.pg-shell) {
   color: color-mix(in oklab, var(--fg) 70%, var(--fg-dim));
 }
 
+/* A change to make to a file, with the lines around it. */
+.pg-prose pre.pg-diff {
+  padding: 8px 0;
+}
+
+.pg-diff code {
+  display: block;
+  width: max-content;
+  min-width: 100%;
+}
+
+.pg-diff-line {
+  display: block;
+  position: relative;
+  min-height: 1lh;
+  padding: 0 12px 0 26px;
+}
+
+.pg-diff-line::before {
+  position: absolute;
+  left: 10px;
+  user-select: none;
+}
+
+.pg-diff-line[data-kind='add'] {
+  background: color-mix(in oklab, var(--pg-success) 14%, transparent);
+}
+
+.pg-diff-line[data-kind='add']::before {
+  content: '+';
+  color: var(--pg-success);
+}
+
+.pg-diff-line[data-kind='remove'] {
+  background: color-mix(in oklab, var(--pg-danger) 16%, transparent);
+}
+
+.pg-diff-line[data-kind='remove']::before {
+  content: '−';
+  color: var(--pg-danger);
+}
+
+.pg-diff-line[data-kind='context'] {
+  opacity: 0.7;
+}
+
 .pg-command {
   display: flex;
   align-items: stretch;
@@ -1211,21 +1258,50 @@ body:has(.pg-shell) {
   }
 }
 
-/* A change the step waits for, ticked once the project reflects it. */
+/*
+  A change the step waits for, ticked once the project reflects it. Clicking
+  it makes the change.
+*/
 .pg-check {
   display: flex;
   align-items: flex-start;
   gap: 9px;
+  width: 100%;
   padding: 8px 12px;
   border: 1px solid var(--line);
   border-radius: 8px;
   background: rgba(168, 176, 212, 0.04);
-  color: var(--fg-dim);
-  font-size: 13px;
+  color: var(--fg-dim) !important;
+  cursor: pointer;
+  font-size: 13px !important;
+  line-height: 1.5;
+  text-align: left;
+}
+
+.pg-check:hover:not([data-passed]) {
+  border-color: var(--accent-line);
+  background: var(--accent-soft);
 }
 
 .pg-check[data-passed] {
-  color: var(--fg);
+  color: var(--fg) !important;
+  cursor: default;
+}
+
+.pg-check-label {
+  flex: 1;
+  min-width: 0;
+}
+
+.pg-check-action {
+  flex: none;
+  color: var(--accent);
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.pg-check[data-passed] .pg-check-action {
+  display: none;
 }
 
 .pg-check-marker {

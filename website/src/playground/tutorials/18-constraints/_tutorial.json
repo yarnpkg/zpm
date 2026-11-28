@@ -9,9 +9,10 @@
     {
       "id": "ms-rule",
       "label": "Add a rule about the version of ms",
-      "contains": {
+      "add": {
         "path": "yarn.config.cjs",
-        "text": "Yarn.dependencies"
+        "after": "    }",
+        "text": "    for (const dependency of Yarn.dependencies({ident: `ms`})) {\n      dependency.update(`^2.1.3`);\n    }"
       }
     }
   ]

@@ -12,7 +12,6 @@ export const PROJECT_PATH = `/home/user/project`;
 const DISTRO_URL = `/playground/alpine.erofs`;
 const TOOLS_PATH = `/mnt/playground`;
 
-const ANNOUNCE_DELAY_MS = 250;
 
 const YARN_RELEASE_TARGET = `aarch64-unknown-linux-musl`;
 const YARN_CACHE_NAME = `yarn-playground`;
@@ -166,6 +165,9 @@ ${WRAPPED_COMMANDS.git} commit --quiet --amend --no-edit
 ${YARN_HOME}/yarn switch link ${WRAPPED_COMMANDS.yarn}
 `;
 
+const WRITE_FILE = `mkdir -p "$(dirname "$0")" && cat > "$0"`;
+const WRITE_EMPTY_FILE = `mkdir -p "$(dirname "$0")" && : > "$0"`;
+
 const SHELL_ENV = {
   YARN_NODE_DIST_URL: `http://${NODE_DIST_HOST}`,
   YARN_NPM_REGISTRY_SERVER: `http://${REGISTRY_HOST}`,
@@ -190,12 +192,8 @@ export type PlaygroundRuntimeOptions = {
 };
 
 export type PlaygroundRuntime = {
-  /**
-   * Tells the guest that the page changed a file of the project. The change
-   * itself is visible there regardless, but programs watching the file (such
-   * as the daemon running tasks) wouldn't be notified.
-   */
-  announceChange(path: string): void;
+  /** Whether a write to that file is still on its way to the guest. */
+  isWriting(path: string): boolean;
   dispose(): void;
   /** The project folder, shared live between the page and the guest. */
   fs: ProjectFs;
@@ -208,6 +206,17 @@ export type PlaygroundRuntime = {
   spawnShell(size: {cols: number, rows: number}): Promise<PlaygroundShell>;
   /** Boots the guest; the project folder can be used before that. */
   start(): void;
+  /**
+   * Changes the content of a file of the project, creating it if needed.
+   *
+   * The write is made by the guest. The page could change the shared folder
+   * directly, but the guest wouldn't see it right: its kernel keeps what it
+   * read of a file in memory, and has no way to tell that it changed behind
+   * its back; programs would then read a mix of the old and new content.
+   * Going through the guest also raises the notifications that programs
+   * watching the folder (such as the daemon running tasks) rely on.
+   */
+  writeFile(path: string, content: string): Promise<void>;
 };
 
 /**
@@ -451,21 +460,65 @@ export function createPlaygroundRuntime({onOpenFile, onStage, version}: Playgrou
     });
   }
 
-  const announcedPaths = new Set<string>();
-  let announceTimer: ReturnType<typeof setTimeout> | null = null;
+  // The content each file is being given; keystrokes that pile up while a
+  // write is running are folded into the next one.
+  const pendingWrites = new Map<string, {content: string, done: Promise<void>}>();
 
-  function flushAnnouncements() {
-    announceTimer = null;
+  function writeFromPage(path: string, content: string) {
+    const mode = fs.stat(`/${path}`)?.mode;
+    fs.writeFile(`/${path}`, content, mode === undefined ? undefined : {mode});
+  }
 
-    const paths = [...announcedPaths].map(path => `${PROJECT_PATH}/${path}`);
-    announcedPaths.clear();
+  async function writeFromGuest(kernel: KernelInstance, path: string, content: string) {
+    // Writing in place keeps the mode of the file (an edited script stays
+    // executable).
+    const result = content === ``
+      ? await kernel.exec(`sh`, [`-c`, WRITE_EMPTY_FILE, `${PROJECT_PATH}/${path}`])
+      : await kernel.exec(`sh`, [`-c`, WRITE_FILE, `${PROJECT_PATH}/${path}`], {input: content});
 
-    // Updating the timestamps from the guest's side is what raises the
-    // notifications; it doesn't touch the content, so it can't conflict with
-    // what's being typed in the meantime.
-    if (vm && !disposed) {
-      vm.exec(`touch`, [`-c`, `--`, ...paths]).catch(() => {});
+    if (result.exitCode !== 0) {
+      throw new Error(`Couldn't write ${path}`);
     }
+  }
+
+  function writeFile(path: string, content: string) {
+    const kernel = vm;
+
+    // Until the guest is up it hasn't read anything, so there's nothing it
+    // could get wrong.
+    if (!kernel || disposed) {
+      writeFromPage(path, content);
+      return Promise.resolve();
+    }
+
+    const pending = pendingWrites.get(path);
+    if (pending) {
+      pending.content = content;
+      return pending.done;
+    }
+
+    const entry = {content, done: Promise.resolve()};
+
+    entry.done = (async () => {
+      try {
+        // A project that's being prepared is about to be committed.
+        await projectReady;
+
+        let written: string;
+        do {
+          written = entry.content;
+          await writeFromGuest(kernel, path, written);
+        } while (entry.content !== written && !disposed);
+      } catch {
+        // Better a write the guest may misread than a lost one.
+        writeFromPage(path, entry.content);
+      } finally {
+        pendingWrites.delete(path);
+      }
+    })();
+
+    pendingWrites.set(path, entry);
+    return entry.done;
   }
 
   async function boot() {
@@ -600,10 +653,11 @@ export function createPlaygroundRuntime({onOpenFile, onStage, version}: Playgrou
       });
     },
 
-    announceChange(path) {
-      announcedPaths.add(path);
-      announceTimer ??= setTimeout(flushAnnouncements, ANNOUNCE_DELAY_MS);
+    isWriting(path) {
+      return pendingWrites.has(path);
     },
+
+    writeFile,
 
     loadProject(files) {
       for (const name of fs.list(`/`))
@@ -648,9 +702,6 @@ export function createPlaygroundRuntime({onOpenFile, onStage, version}: Playgrou
 
     dispose() {
       disposed = true;
-
-      if (announceTimer !== null)
-        clearTimeout(announceTimer);
 
       vm?.stop();
     },

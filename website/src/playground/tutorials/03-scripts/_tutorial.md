@@ -36,8 +36,13 @@ yarn build
 
 The project has a `tmp` folder that shouldn't be there. Add a third script to [package.json](file:package.json) to get rid of it:
 
-```json
-"clean": "rm -rf tmp"
+```diff json
+   "scripts": {
+     "hello": "…",
+-    "build": "…"
++    "build": "…",
++    "clean": "rm -rf tmp"
+   }
 ```
 
 Don't forget the comma after the previous entry!

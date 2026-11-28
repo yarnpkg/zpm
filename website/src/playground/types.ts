@@ -4,18 +4,27 @@ export type PlaygroundFile = {
 };
 
 /**
- * A condition on the project folder, checked live while the user works. Every
- * path is relative to the project root.
+ * A change a tutorial asks the user to make to a file of the project. Paths
+ * are relative to the project root.
  */
-export type PlaygroundCheck = {id: string, label: string} & (
-  | {exists: string}
-  | {missing: string}
-  | {contains: {path: string, text: string}}
-  | {lacks: {path: string, text: string}}
-);
+export type PlaygroundEdit =
+  /** Gives a value to a key of a JSON or YAML file, which must remain valid. */
+  | {set: {path: string, key: Array<string>, value: unknown}}
+  /** Removes a key from a JSON or YAML file. */
+  | {unset: {path: string, key: Array<string>}}
+  /** Replaces a line of a file by another. */
+  | {replace: {path: string, line: string, with: string}}
+  /** Adds lines to a file: after a given line, or else at its end. */
+  | {add: {path: string, text: string, after?: string}};
+
+/**
+ * An edit the tutorial waits for, checked live while the user works; they
+ * can also ask for it to be made for them.
+ */
+export type PlaygroundCheck = {id: string, label: string} & PlaygroundEdit;
 
 export type PlaygroundTutorialManifest = {
-  /** Conditions the tutorial text refers to, to wait for an edit to be made. */
+  /** The edits the tutorial text refers to, to wait for them to be made. */
   checks?: Array<PlaygroundCheck>;
   description: string;
   /** Files opened in the editor when the tutorial starts. */

@@ -1,6 +1,7 @@
-import type {PlaygroundCheck} from '../../playground/types';
+import {getEditPath, isEditApplied} from '../../playground/edits';
+import type {PlaygroundCheck}       from '../../playground/types';
 
-import type {ProjectFs}       from './runtime';
+import type {ProjectFs}             from './runtime';
 
 const MAX_EDITABLE_SIZE = 2 * 1024 * 1024;
 
@@ -127,24 +128,15 @@ export function isSameBuffer(a: EditorBuffer | undefined, b: EditorBuffer) {
   return `unsupported` in a && `unsupported` in b;
 }
 
-function fileIncludes(fs: ProjectFs, path: string, text: string) {
+/** Returns null when the path doesn't point to a file that can be read as text. */
+export function readProjectText(fs: ProjectFs, path: string) {
   try {
-    return fs.readText(`/${path}`).includes(text);
+    return fs.readText(`/${path}`);
   } catch {
     return null;
   }
 }
 
 export function evaluateCheck(fs: ProjectFs, check: PlaygroundCheck) {
-  if (`exists` in check)
-    return fs.exists(`/${check.exists}`);
-
-  if (`missing` in check)
-    return !fs.exists(`/${check.missing}`);
-
-  if (`contains` in check)
-    return fileIncludes(fs, check.contains.path, check.contains.text) === true;
-
-  // A missing file doesn't count: the check is about what the file says.
-  return fileIncludes(fs, check.lacks.path, check.lacks.text) === false;
+  return isEditApplied(readProjectText(fs, getEditPath(check)), check);
 }

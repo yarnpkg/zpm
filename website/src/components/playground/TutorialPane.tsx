@@ -11,6 +11,8 @@ interface Props {
   /** How many steps were completed; the next one is the one being worked on. */
   completedSteps: number;
   icons: PlaygroundIcons;
+  /** Called when a check is clicked, for its edit to be made. */
+  onApplyCheck: (id: string) => void;
   onNext: (() => void) | null;
   onOpenFile: (path: string) => void;
   onPrevious: (() => void) | null;
@@ -131,7 +133,7 @@ function CurrentStep({hasPendingChecks, icons, number, onRunCommand, onSkipStep,
  * Shows a tutorial as a list of steps, each built around the command it asks
  * for. The parent is expected to mount a new pane for each tutorial.
  */
-export function TutorialPane({checkResults, completedSteps, icons, onNext, onOpenFile, onPrevious, onRunCommand, onSkipStep, tutorial}: Props) {
+export function TutorialPane({checkResults, completedSteps, icons, onApplyCheck, onNext, onOpenFile, onPrevious, onRunCommand, onSkipStep, tutorial}: Props) {
   const scrollRef = useRef<HTMLDivElement>(null);
   const focusedStepRef = useRef<HTMLLIElement>(null);
 
@@ -186,8 +188,15 @@ export function TutorialPane({checkResults, completedSteps, icons, onNext, onOpe
     }
   }, [checkResults, chosenViews, doneCount]);
 
-  // Same for its file links, wired through delegation.
+  // Same for its checks and file links, wired through delegation.
   const handleContentClick = (event: React.MouseEvent<HTMLElement>) => {
+    const check = (event.target as HTMLElement).closest<HTMLElement>(`[data-check]`);
+
+    if (check) {
+      onApplyCheck(check.dataset.check!);
+      return;
+    }
+
     const fileLink = (event.target as HTMLElement).closest<HTMLElement>(`[data-open]`);
 
     if (fileLink) {

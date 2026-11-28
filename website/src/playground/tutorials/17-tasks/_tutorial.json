@@ -8,17 +8,18 @@
     {
       "id": "parallel",
       "label": "Let lint and typecheck run in parallel",
-      "contains": {
+      "replace": {
         "path": "taskfile",
-        "text": "lint&"
+        "line": "build: lint typecheck",
+        "with": "build: lint& typecheck&"
       }
     },
     {
       "id": "test-task",
       "label": "Add a test task that depends on the build",
-      "contains": {
+      "add": {
         "path": "taskfile",
-        "text": "test: build"
+        "text": "test: build\n  echo \"All tests passed\" > dist/report.txt\n  echo \"Wrote dist/report.txt\""
       }
     }
   ]

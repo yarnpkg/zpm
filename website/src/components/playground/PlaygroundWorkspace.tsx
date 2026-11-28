@@ -1,20 +1,21 @@
-import {lazy, Suspense, useCallback, useEffect, useMemo, useReducer, useRef, useState} from 'react';
+import {lazy, Suspense, useCallback, useEffect, useMemo, useReducer, useRef, useState}             from 'react';
 
-import type {PlaygroundTutorial}                                                       from '../../playground/types';
-import {BrandIcon, OctIcon}                                                            from '../package/icons';
-import type {IconData}                                                                 from '../package/types';
+import {applyEdit, getEditPath}                                                                    from '../../playground/edits';
+import type {PlaygroundCheck, PlaygroundTutorial}                                                  from '../../playground/types';
+import {BrandIcon, OctIcon}                                                                        from '../package/icons';
+import type {IconData}                                                                             from '../package/types';
 
-import {Explorer, FileIcon}                                                            from './Explorer';
-import {PlaygroundTerminal}                                                            from './PlaygroundTerminal';
-import type {PlaygroundTerminalHandle}                                                 from './PlaygroundTerminal';
-import {TutorialPane}                                                                  from './TutorialPane';
-import {TutorialTimeline}                                                              from './TutorialTimeline';
-import {WelcomeDialog}                                                                 from './WelcomeDialog';
-import {basename, evaluateCheck, isSameBuffer, languageForPath, readEditorBuffer}      from './files';
-import type {EditorBuffer}                                                             from './files';
-import type {PlaygroundIcons}                                                          from './icons';
-import {createPlaygroundRuntime}                                                       from './runtime';
-import type {BootStage, ProjectFs}                                                     from './runtime';
+import {Explorer, FileIcon}                                                                        from './Explorer';
+import {PlaygroundTerminal}                                                                        from './PlaygroundTerminal';
+import type {PlaygroundTerminalHandle}                                                             from './PlaygroundTerminal';
+import {TutorialPane}                                                                              from './TutorialPane';
+import {TutorialTimeline}                                                                          from './TutorialTimeline';
+import {WelcomeDialog}                                                                             from './WelcomeDialog';
+import {basename, evaluateCheck, isSameBuffer, languageForPath, readEditorBuffer, readProjectText} from './files';
+import type {EditorBuffer}                                                                         from './files';
+import type {PlaygroundIcons}                                                                      from './icons';
+import {createPlaygroundRuntime}                                                                   from './runtime';
+import type {BootStage, ProjectFs}                                                                 from './runtime';
 
 const MonacoEditor = lazy(() => import(`@monaco-editor/react`).then(m => ({default: m.default})));
 
@@ -452,9 +453,12 @@ export function PlaygroundWorkspace({icons, tutorials, version, versionLabel}: P
     const flush = () => {
       frame = null;
 
+      // A file the editor is writing goes through states that aren't worth
+      // showing (it's emptied first), and ends up as the editor has it.
       const updates: Record<string, EditorBuffer | null> = {};
       for (const path of dirty)
-        updates[path] = readEditorBuffer(runtime.fs, path);
+        if (!runtime.isWriting(path))
+          updates[path] = readEditorBuffer(runtime.fs, path);
 
       dirty.clear();
 
@@ -513,16 +517,38 @@ export function PlaygroundWorkspace({icons, tutorials, version, versionLabel}: P
   }, []);
 
   const handleEditorChange = useCallback((path: string, content: string) => {
-    // Writes go straight to the shared folder, which the guest picks up
-    // within a second; the file keeps its mode (an edited script stays
-    // executable).
-    const mode = runtime.fs.stat(`/${path}`)?.mode;
-    runtime.fs.writeFile(`/${path}`, content, mode === undefined ? undefined : {mode});
-    runtime.announceChange(path);
-
     dispatch({type: `edit`, path, content});
-    setFsVersion(version => version + 1);
+
+    // What's derived from the project folder is read again once the write
+    // has reached it.
+    runtime.writeFile(path, content).then(() => {
+      setFsVersion(version => version + 1);
+    });
   }, [runtime]);
+
+  /**
+   * Makes the edit a check is about. An edit the file is in no state to take
+   * (a manifest that doesn't parse anymore, a line that's gone) is made to
+   * the file the tutorial started with instead.
+   */
+  const applyCheck = useCallback(async (check: PlaygroundCheck, {reveal}: {reveal: boolean}) => {
+    const path = getEditPath(check);
+
+    const content = applyEdit(readProjectText(runtime.fs, path), check)
+      ?? applyEdit(tutorial.files.find(file => file.path === path)?.content ?? null, check);
+
+    if (content === null)
+      return;
+
+    await runtime.writeFile(path, content);
+
+    dispatch({type: `sync`, updates: {[path]: readEditorBuffer(runtime.fs, path)}});
+    setFsVersion(version => version + 1);
+
+    if (reveal) {
+      openFile(path);
+    }
+  }, [openFile, runtime, tutorial]);
 
   const selectTutorial = useCallback((id: string) => {
     const next = tutorials.find(tutorial => tutorial.id === id);
@@ -749,6 +775,13 @@ export function PlaygroundWorkspace({icons, tutorials, version, versionLabel}: P
             completedSteps={completedSteps}
             icons={icons}
             tutorial={tutorial}
+            onApplyCheck={id => {
+              const check = tutorial.checks.find(check => check.id === id);
+
+              if (check && !checkResults[id]) {
+                applyCheck(check, {reveal: true});
+              }
+            }}
             onNext={goToNext}
             onOpenFile={openFile}
             onPrevious={goToPrevious}

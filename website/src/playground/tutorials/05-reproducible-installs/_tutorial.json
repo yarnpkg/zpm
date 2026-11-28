@@ -9,9 +9,13 @@
     {
       "id": "ms-added",
       "label": "Add ms to package.json by hand",
-      "contains": {
+      "set": {
         "path": "package.json",
-        "text": "\"ms\""
+        "key": [
+          "dependencies",
+          "ms"
+        ],
+        "value": "^2.1.3"
       }
     }
   ]

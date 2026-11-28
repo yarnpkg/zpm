@@ -34,10 +34,14 @@ Open [packages/utils/package.json](file:packages/utils/package.json) to see the 
 
 The two packages of this project depend on different versions of `ms`. Let's require a single one. In [yarn.config.cjs](file:yarn.config.cjs), add a second loop right after the first:
 
-```js
-    for (const dependency of Yarn.dependencies({ident: `ms`})) {
-      dependency.update(`^2.1.3`);
-    }
+```diff javascript
+     for (const workspace of Yarn.workspaces()) {
+       workspace.set(`license`, `MIT`);
+     }
++    for (const dependency of Yarn.dependencies({ident: `ms`})) {
++      dependency.update(`^2.1.3`);
++    }
+   },
 ```
 
 <!-- check: ms-rule -->

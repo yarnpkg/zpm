@@ -14,10 +14,12 @@ Yarn ran the two dependencies first, one after the other, then the build itself.
 
 ## Run dependencies in parallel
 
-Linting and typechecking don't depend on each other, so there's no reason to wait for one before starting the other. Mark a dependency with `&` to let it run alongside its neighbours: in the [taskfile](file:taskfile), change the first line of the `build` task to
+Linting and typechecking don't depend on each other, so there's no reason to wait for one before starting the other. Mark a dependency with `&` to let it run alongside its neighbours: in the [taskfile](file:taskfile), change the first line of the `build` task:
 
-```
-build: lint& typecheck&
+```diff
+-build: lint typecheck
++build: lint& typecheck&
+   mkdir -p dist
 ```
 
 <!-- check: parallel -->
@@ -32,10 +34,12 @@ yarn tasks run build
 
 Dependencies are followed all the way down. Add a `test` task at the end of the [taskfile](file:taskfile):
 
-```
-test: build
-  echo "All tests passed" > dist/report.txt
-  echo "Wrote dist/report.txt"
+```diff
+   echo "Wrote dist/bundle.txt"
+ 
++test: build
++  echo "All tests passed" > dist/report.txt
++  echo "Wrote dist/report.txt"
 ```
 
 <!-- check: test-task -->

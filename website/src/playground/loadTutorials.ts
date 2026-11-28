@@ -9,6 +9,7 @@ import {createCssVariablesTheme, createHighlighter}                             
 import {unified}                                                                                              from 'unified';
 import {visit}                                                                                                from 'unist-util-visit';
 
+import {applyEdit, getEditPath, isEditApplied, validateEdit}                                                  from './edits';
 import type {PlaygroundCheck, PlaygroundFile, PlaygroundStep, PlaygroundTutorial, PlaygroundTutorialManifest} from './types';
 
 // Each tutorial is a folder named `<order>-<id>` holding:
@@ -29,7 +30,15 @@ import type {PlaygroundCheck, PlaygroundFile, PlaygroundStep, PlaygroundTutorial
 //     pass for the step to complete. That's how a step waits for a file to be
 //     edited. A step without a command completes on its checks alone, and
 //     what follows the last one is what's displayed afterwards.
+//   - `diff` code blocks show the change to make, with the lines around it
+//     for context. The language of the file can follow for it to be
+//     highlighted (`diff json`).
 //   - `[label](file:some/path)` links open that file in the editor.
+//
+// A check describes an edit to a file (see PlaygroundEdit): setting a key of
+// a JSON or YAML file, replacing a line, adding lines. That description is
+// what tells whether the user made the change, and what makes it for them
+// when they click the check.
 const manifestName = `_tutorial.json`;
 const contentName = `_tutorial.md`;
 
@@ -86,13 +95,7 @@ function isRelativePath(value: unknown): value is string {
   return typeof value === `string` && value.length > 0 && !value.startsWith(`/`) && !value.split(`/`).includes(`..`);
 }
 
-function isPathAndText(value: unknown): value is {path: string, text: string} {
-  if (typeof value !== `object` || value === null)
-    return false;
-
-  const {path: checkPath, text} = value as Record<string, unknown>;
-  return isRelativePath(checkPath) && typeof text === `string` && text.length > 0;
-}
+const editKinds = [`set`, `unset`, `replace`, `add`] as const;
 
 function assertCheck(folder: string, value: unknown): asserts value is PlaygroundCheck {
   const check = (typeof value === `object` && value !== null ? value : {}) as Record<string, unknown>;
@@ -103,15 +106,40 @@ function assertCheck(folder: string, value: unknown): asserts value is Playgroun
   if (typeof check.label !== `string` || check.label.length === 0)
     throw new Error(`${folder}/${manifestName}: check "${check.id}" must define a non-empty "label"`);
 
-  const conditions = [
-    isRelativePath(check.exists),
-    isRelativePath(check.missing),
-    isPathAndText(check.contains),
-    isPathAndText(check.lacks),
-  ];
+  const kinds = editKinds.filter(kind => typeof check[kind] === `object` && check[kind] !== null);
 
-  if (conditions.filter(Boolean).length !== 1) {
-    throw new Error(`${folder}/${manifestName}: check "${check.id}" must define exactly one of "exists", "missing", "contains", or "lacks"`);
+  if (kinds.length !== 1)
+    throw new Error(`${folder}/${manifestName}: check "${check.id}" must define exactly one of ${editKinds.map(kind => `"${kind}"`).join(`, `)}`);
+
+  if (!isRelativePath((check[kinds[0]] as Record<string, unknown>).path))
+    throw new Error(`${folder}/${manifestName}: check "${check.id}" must apply to a "path" relative to the project`);
+
+  const problem = validateEdit(check as PlaygroundCheck);
+
+  if (problem !== null) {
+    throw new Error(`${folder}/${manifestName}: check "${check.id}": ${problem}`);
+  }
+}
+
+/**
+ * Checks are edits the user makes on top of the files the tutorial starts
+ * with; when that's the case of the file, we can tell right away whether
+ * the edit makes sense.
+ */
+function assertChecksApply(folder: string, checks: Array<PlaygroundCheck>, files: Array<PlaygroundFile>) {
+  for (const check of checks) {
+    const file = files.find(file => file.path === getEditPath(check));
+    if (!file)
+      continue;
+
+    if (isEditApplied(file.content, check))
+      throw new Error(`${folder}/${manifestName}: the edit of check "${check.id}" is already part of ${file.path}`);
+
+    const edited = applyEdit(file.content, check);
+
+    if (edited === null || !isEditApplied(edited, check)) {
+      throw new Error(`${folder}/${manifestName}: the edit of check "${check.id}" can't be made to ${file.path}`);
+    }
   }
 }
 
@@ -180,6 +208,41 @@ function element(tagName: string, properties: Record<string, unknown>, children:
   return {type: `element`, tagName, properties, children};
 }
 
+const diffKinds: Record<string, string> = {
+  '+': `add`,
+  '-': `remove`,
+};
+
+/**
+ * Renders a diff as a snippet whose lines are marked as added, removed, or
+ * there for context, optionally highlighted as the language of the file.
+ */
+function renderDiff(highlighter: Awaited<ReturnType<typeof createHighlighter>>, source: string, language: string): HastNode {
+  const sourceLines = source.split(`\n`);
+  const kinds = sourceLines.map(line => diffKinds[line[0]] ?? `context`);
+  const content = sourceLines.map(line => line.slice(1));
+
+  let lines: Array<HastNode> = content.map(line => element(`span`, {}, [{type: `text`, value: line}]));
+
+  if (highlightLanguages.includes(language)) {
+    const highlighted = highlighter.codeToHast(content.join(`\n`), {lang: language, theme: `css-variables`}) as unknown as HastNode;
+
+    const highlightedLines = highlighted.children
+      ?.find(child => child.tagName === `pre`)?.children
+      ?.find(child => child.tagName === `code`)?.children
+      ?.filter(child => child.tagName === `span`);
+
+    if (highlightedLines?.length === content.length) {
+      lines = highlightedLines;
+    }
+  }
+
+  for (const [index, line] of lines.entries())
+    line.properties = {className: [`pg-diff-line`], dataKind: kinds[index]};
+
+  return element(`pre`, {className: [`pg-snippet`, `pg-diff`]}, [element(`code`, {}, lines)]);
+}
+
 function rehypePlayground(highlighter: Awaited<ReturnType<typeof createHighlighter>>) {
   return (tree: HastNode) => {
     visit(tree as any, `element`, (node: HastNode, index: number | undefined, parent: HastNode | undefined) => {
@@ -213,6 +276,8 @@ function rehypePlayground(highlighter: Awaited<ReturnType<typeof createHighlight
 
         // Only a marker: commands are displayed by the tutorial pane.
         parent.children![index] = element(`div`, {className: [`pg-command`], dataMayFail: mayFail ? `` : undefined, dataLine: source}, []);
+      } else if (language === `diff`) {
+        parent.children![index] = renderDiff(highlighter, source, (code.data?.meta ?? ``).trim());
       } else if (language && highlightLanguages.includes(language)) {
         const highlighted = highlighter.codeToHast(source, {lang: language, theme: `css-variables`}) as unknown as HastNode;
         const pre = highlighted.children?.find(child => child.tagName === `pre`);
@@ -240,14 +305,16 @@ function remarkChecks(folder: string, checks: Array<PlaygroundCheck>) {
       if (!check)
         throw new Error(`${folder}/${contentName} refers to the check "${id}", which ${manifestName} doesn't define`);
 
-      // The page toggles `data-passed` on those as the project changes.
+      // The page toggles `data-passed` on those as the project changes, and
+      // makes the edit when they're clicked.
       node.type = `playgroundCheck`;
       node.data = {
-        hName: `div`,
-        hProperties: {className: [`pg-check`], dataCheck: id},
+        hName: `button`,
+        hProperties: {type: `button`, className: [`pg-check`], dataCheck: id, title: `Make this change for me`},
         hChildren: [
           element(`span`, {className: [`pg-check-marker`], ariaHidden: `true`}, []),
-          element(`span`, {}, [{type: `text`, value: check.label}]),
+          element(`span`, {className: [`pg-check-label`]}, [{type: `text`, value: check.label}]),
+          element(`span`, {className: [`pg-check-action`], ariaHidden: `true`}, [{type: `text`, value: `Do it for me`}]),
         ],
       };
     });
@@ -361,6 +428,8 @@ async function loadTutorial(tutorialsPath: string, folder: string, options: Load
       throw new Error(`${folder}/${manifestName} opens "${openPath}", which isn't part of the tutorial`);
     }
   }
+
+  assertChecksApply(folder, manifest.checks ?? [], files);
 
   const {intro, steps} = await renderContent(folder, content, manifest.checks ?? []);
 
