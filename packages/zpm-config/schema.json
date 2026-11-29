@@ -258,7 +258,7 @@
     },
     "lazyInstallMode": {
       "type": "crate::LazyInstallMode",
-      "description": "Whether lazy installs should install only the active workspace and its dependencies or the entire project",
+      "description": "Whether lazy installs always install the entire project (`all`), or keep a focused install focused (`focused`): when the previous install was made by `yarn workspaces focus`, they only add the active workspace and the workspaces it depends on to it. Without a previous focused install (a fresh clone, or after `yarn install`), lazy installs install the entire project in both modes.",
       "affectsInstall": false,
       "default": "all"
     },
