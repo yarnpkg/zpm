@@ -152,6 +152,10 @@ pub struct Project {
     pub install_state: Option<InstallState>,
     pub http_client: std::sync::Arc<HttpClient>,
     pub clone_limiter: std::sync::Arc<tokio::sync::Semaphore>,
+
+    /// Whether an install got far enough to write the lockfile; from this
+    /// point on the lockfile describes the manifests the project was loaded from.
+    pub lockfile_written: bool,
 }
 
 impl Project {
@@ -286,6 +290,8 @@ impl Project {
             install_state: None,
             http_client,
             clone_limiter,
+
+            lockfile_written: false,
         })
     }
 
@@ -546,7 +552,14 @@ impl Project {
         Ok(())
     }
 
-    pub fn write_lockfile(&self, lockfile: &Lockfile) -> Result<(), Error> {
+    pub fn write_lockfile(&mut self, lockfile: &Lockfile) -> Result<(), Error> {
+        self.persist_lockfile(lockfile)?;
+        self.lockfile_written = true;
+
+        Ok(())
+    }
+
+    fn persist_lockfile(&self, lockfile: &Lockfile) -> Result<(), Error> {
         let lockfile_path
             = self.lockfile_path();
 
