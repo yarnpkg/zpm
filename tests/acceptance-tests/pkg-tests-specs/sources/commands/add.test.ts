@@ -878,7 +878,7 @@ describe(`Commands`, () => {
 
     test.each([
       [`a range that doesn't match any version`, `no-deps@>=99.0.0`, {}, /No candidates found/],
-      [`a range whose only candidates are too recent`, `release-date@>=1.1.1`, {npmMinimalAgeGate: `1d`}, /No candidates found/],
+      [`a range whose only candidates are too recent`, `release-date@>=1.1.1`, {npmMinimalAgeGate: `1d`}, /No candidates old enough/],
       [`a folder that doesn't exist`, `no-deps@file:./does-not-exist`, {}, /./],
     ])(
       `it shouldn't modify the project when the install fails (%s)`,
