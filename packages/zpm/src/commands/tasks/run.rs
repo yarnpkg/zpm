@@ -56,7 +56,9 @@ use crate::workspace_selection::{FollowedDependencies, WorkspaceSelection};
 /// (`yarn tasks run build,typecheck -A`).
 ///
 /// Output modes: interlaced (default), `--buffered`, `--silent-dependencies`,
-/// `--errors-only` (only print the logs of failed tasks), and `--json`.
+/// `--errors-only` (only print the logs of failed tasks), and `--json`. When
+/// tasks fail, the run ends with a summary of the ones that failed and of the
+/// ones that were cancelled because of it (`--json` reports them as events).
 ///
 /// By default the tasks run through the background daemon; on CI (when the
 /// `CI` environment variable is set) they run in an in-process daemon instead
@@ -221,13 +223,7 @@ impl TaskRun {
         };
 
         if self.errors_only {
-            let mut handler = ErrorsOnlyHandler {
-                succeeded: 0,
-                failed: vec![],
-                cancelled: 0,
-            };
-
-            return run_tasks(&mut handler, &names, &self.args, &options).await;
+            return run_tasks(&mut ErrorsOnlyHandler, &names, &self.args, &options).await;
         }
 
         if self.buffered {
