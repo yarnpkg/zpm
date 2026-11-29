@@ -129,6 +129,39 @@ describe(`Commands`, () => {
     );
 
     test(
+      `it should only list the '@types' peer requirements that packages declare themselves`,
+      makeTemporaryMonorepoEnv(
+        {
+          workspaces: [`packages/*`],
+          dependencies: {
+            [`first`]: `workspace:*`,
+            [`peer-deps`]: `1.0.0`,
+            [`no-deps`]: `1.0.0`,
+          },
+        },
+        {
+          [`packages/first`]: {
+            name: `first`,
+            peerDependencies: {
+              [`no-deps`]: `*`,
+              [`@types/no-deps`]: `*`,
+            },
+          },
+        },
+        async ({path, run}) => {
+          await run(`install`);
+
+          const {stdout} = await run(`explain`, `peer-requirements`);
+          const typesRequirements = stdout.split(`\n`).filter(line => line.includes(`@types/no-deps`));
+
+          // `peer-deps` only gets its peer on the types from Yarn
+          expect(typesRequirements).toHaveLength(1);
+          expect(typesRequirements[0]).toMatch(/p[a-f0-9]{6} → ✘ .* doesn't provide @types\/no-deps to first/);
+        },
+      ),
+    );
+
+    test(
       `it should reject an unknown hash`,
       makeTemporaryEnv({}, async ({path, run}) => {
         await run(`install`);
