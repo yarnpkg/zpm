@@ -296,6 +296,11 @@
       "description": "The URL to use for downloading Node.js distributions",
       "default": "https://nodejs.org/dist"
     },
+    "nodeUnofficialDistUrl": {
+      "type": "string",
+      "description": "The URL to use for downloading the unofficial Node.js builds, which is where the builds for musl-based systems come from",
+      "default": "https://unofficial-builds.nodejs.org/download/release"
+    },
     "nodeLinker": {
       "type": "crate::NodeLinker",
       "description": "The linker to use for node_modules",

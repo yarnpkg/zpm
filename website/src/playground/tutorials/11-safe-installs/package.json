@@ -1,0 +1,8 @@
+{
+  "name": "safe-installs",
+  "private": true,
+  "dependencies": {
+    "core-js": "2.6.10",
+    "left-pad": "github:left-pad/left-pad"
+  }
+}

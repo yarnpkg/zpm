@@ -298,6 +298,9 @@ pub enum Error {
     #[error("No candidates found for {}", .0.to_print_string())]
     NoCandidatesFound(Range),
 
+    #[error("Node.js {0} isn't available for {1}: the builds for musl-based systems are made separately from the releases they follow, and not for all of them")]
+    MissingNodeBuild(String, String),
+
     #[error(
         "No candidates old enough for {}: {} requires versions to be at least {} old, and the newest one that matches, {}@{}, was published on {}. To install it anyway, add it to {}, or pass {} to {} or {}.",
         range.to_print_string(),

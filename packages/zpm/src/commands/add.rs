@@ -159,6 +159,9 @@ async fn expand_with_types<'a>(install_context: &InstallContext<'a>, _resolve_op
 ///   are two exceptions: workspace packages use their local version, and `-P,--peer` defaults to `*` without resolving the range (unless the
 ///   range references a catalog, such as `catalog:` or `catalog:<name>`, in which case it's kept as-is).
 ///
+/// - Packages that Yarn provides itself, such as `@yarnpkg/node`, aren't published on the registry: asked for by name or with a bare range
+///   (`@yarnpkg/node@^24`), they're added through the `builtin:` protocol.
+///
 /// - If the added package specifies a range (such as `^1.0.0`, `latest`, or `rc`), Yarn will add this range as-is in the resulting package.json entry (in particular, tags such as `rc` will be encoded as-is rather than being converted into a semver range).
 ///
 /// If the `--mode=<mode>` option is set, Yarn will change which artifacts are generated. The modes currently supported are:

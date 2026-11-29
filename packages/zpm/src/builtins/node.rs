@@ -5,19 +5,60 @@ use serde::{Deserialize, Serialize};
 use zpm_formats::{Entry, iter_ext::IterExt};
 use zpm_parsers::JsonDocument;
 use zpm_primitives::{BuiltinRange, BuiltinReference, Descriptor, Ident, Locator};
-use zpm_utils::{Cpu, Os, Path, RawPath, System, ToFileString};
+use zpm_utils::{Cpu, Libc, Os, Path, RawPath, System, ToFileString};
 
 use crate::{
     error::Error, fetchers::PackageData, install::{FetchResult, InstallContext, IntoResolutionResult, ResolutionResult}, manifest::bin::BinField, npm::NpmEntryExt, resolvers::Resolution
 };
 
-static PLATFORM_VARIANTS: &[(System, &str, &str)] = &[
-    (System::new(Some(Cpu::X86_64), Some(Os::Linux), None), "linux-x64", "bin/node"),
-    (System::new(Some(Cpu::Aarch64), Some(Os::Linux), None), "linux-arm64", "bin/node"),
-    (System::new(Some(Cpu::X86_64), Some(Os::MacOS), None), "darwin-x64", "bin/node"),
-    (System::new(Some(Cpu::Aarch64), Some(Os::MacOS), None), "darwin-arm64", "bin/node"),
-    (System::new(Some(Cpu::X86_64), Some(Os::Windows), None), "win-x64", "node.exe"),
-    (System::new(Some(Cpu::Aarch64), Some(Os::Windows), None), "win-arm64", "node.exe"),
+/// Who publishes a build of Node.js, and so where it's downloaded from.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum BuildSource {
+    /// The Node.js releases themselves (the `nodeDistUrl` setting).
+    Official,
+
+    /// The Node.js project's "unofficial builds", which cover platforms the
+    /// releases don't (the `nodeUnofficialDistUrl` setting).
+    Unofficial,
+}
+
+struct PlatformVariant {
+    system: System,
+    file_name: &'static str,
+    bin_file: &'static str,
+    source: BuildSource,
+}
+
+impl PlatformVariant {
+    const fn new(system: System, file_name: &'static str, bin_file: &'static str, source: BuildSource) -> Self {
+        Self {system, file_name, bin_file, source}
+    }
+
+    fn find(ident: &Ident) -> Option<&'static PlatformVariant> {
+        PLATFORM_VARIANTS.iter()
+            .find(|variant| ident.as_str() == format!("@yarnpkg/node-{}", variant.file_name))
+    }
+
+    /// Whether the variant is the one that gets installed on the system
+    /// Yarn is running on.
+    fn is_current(&self) -> bool {
+        self.system.to_requirements().validate_system(System::current())
+    }
+}
+
+// The official Linux builds are linked against glibc. Systems built on musl
+// (Alpine being the most common) get the builds the Node.js project makes
+// for them as part of its unofficial builds; which one a system uses is
+// decided the way it is for any other package with a libc requirement.
+static PLATFORM_VARIANTS: &[PlatformVariant] = &[
+    PlatformVariant::new(System::new(Some(Cpu::X86_64), Some(Os::Linux), Some(Libc::Glibc)), "linux-x64", "bin/node", BuildSource::Official),
+    PlatformVariant::new(System::new(Some(Cpu::Aarch64), Some(Os::Linux), Some(Libc::Glibc)), "linux-arm64", "bin/node", BuildSource::Official),
+    PlatformVariant::new(System::new(Some(Cpu::X86_64), Some(Os::MacOS), None), "darwin-x64", "bin/node", BuildSource::Official),
+    PlatformVariant::new(System::new(Some(Cpu::Aarch64), Some(Os::MacOS), None), "darwin-arm64", "bin/node", BuildSource::Official),
+    PlatformVariant::new(System::new(Some(Cpu::X86_64), Some(Os::Windows), None), "win-x64", "node.exe", BuildSource::Official),
+    PlatformVariant::new(System::new(Some(Cpu::Aarch64), Some(Os::Windows), None), "win-arm64", "node.exe", BuildSource::Official),
+    PlatformVariant::new(System::new(Some(Cpu::X86_64), Some(Os::Linux), Some(Libc::Musl)), "linux-x64-musl", "bin/node", BuildSource::Unofficial),
+    PlatformVariant::new(System::new(Some(Cpu::Aarch64), Some(Os::Linux), Some(Libc::Musl)), "linux-arm64-musl", "bin/node", BuildSource::Unofficial),
 ];
 
 pub async fn resolve_nodejs_version(context: &InstallContext<'_>, range: &zpm_semver::Range) -> Result<Option<zpm_semver::Version>, Error> {
@@ -28,8 +69,21 @@ pub async fn resolve_nodejs_version(context: &InstallContext<'_>, range: &zpm_se
     let project = context.project
         .expect("The project is required for resolving a workspace package");
 
+    // The unofficial builds are made after the releases they follow, and
+    // not for all of them. A system that runs on one picks its releases from
+    // their own index, so that it never locks one it couldn't install; the
+    // index lists the builds of each release, which mirrors may omit.
+    let unofficial_variant
+        = PLATFORM_VARIANTS.iter()
+            .find(|variant| variant.source == BuildSource::Unofficial && variant.is_current());
+
+    let dist_url = match unofficial_variant {
+        Some(_) => &project.config.settings.node_unofficial_dist_url.value,
+        None => &project.config.settings.node_dist_url.value,
+    };
+
     let release_url
-        = format!("{}/index.json", project.config.settings.node_dist_url.value);
+        = format!("{}/index.json", dist_url);
 
     let text
         = project.http_client.get(&release_url)?.send_text().await?;
@@ -37,6 +91,9 @@ pub async fn resolve_nodejs_version(context: &InstallContext<'_>, range: &zpm_se
     #[derive(Deserialize)]
     struct NodejsManifest {
         version: zpm_semver::Version,
+
+        #[serde(default)]
+        files: Option<Vec<String>>,
     }
 
     let releases: Vec<NodejsManifest>
@@ -45,6 +102,10 @@ pub async fn resolve_nodejs_version(context: &InstallContext<'_>, range: &zpm_se
     let highest_matching_version
         = releases.into_iter()
             .filter(|release| range.check(&release.version))
+            .filter(|release| match (unofficial_variant, &release.files) {
+                (Some(variant), Some(files)) => files.iter().any(|file| file == variant.file_name),
+                _ => true,
+            })
             .max_by(|a, b| a.version.cmp(&b.version))
             .map(|release| release.version);
 
@@ -73,9 +134,9 @@ pub async fn resolve_nodejs_locator(context: &InstallContext<'_>, locator: &Loca
 }
 
 fn build_nodejs_parent_resolution(context: &InstallContext<'_>, locator: Locator, version: zpm_semver::Version) -> Result<ResolutionResult, Error> {
-    let variants = PLATFORM_VARIANTS.iter().map(|(_, file_name, _)| {
+    let variants = PLATFORM_VARIANTS.iter().map(|variant| {
         let name
-            = format!("@yarnpkg/node-{}", file_name);
+            = format!("@yarnpkg/node-{}", variant.file_name);
         let range
             = zpm_semver::Range::exact(version.clone());
 
@@ -96,9 +157,8 @@ fn build_nodejs_parent_resolution(context: &InstallContext<'_>, locator: Locator
 }
 
 pub async fn resolve_nodejs_variant_descriptor(context: &InstallContext<'_>, descriptor: &Descriptor, range: &zpm_semver::Range) -> Result<ResolutionResult, Error> {
-    let (system, _, _)
-        = PLATFORM_VARIANTS.iter()
-            .find(|(_, file_name, _)| descriptor.ident.as_str() == &format!("@yarnpkg/node-{}", file_name))
+    let variant
+        = PlatformVariant::find(&descriptor.ident)
             .ok_or(Error::Unsupported)?;
 
     let version
@@ -112,30 +172,35 @@ pub async fn resolve_nodejs_variant_descriptor(context: &InstallContext<'_>, des
     let mut resolution
         = Resolution::new_empty(locator, version);
 
-    resolution.requirements = system.to_requirements();
+    resolution.requirements = variant.system.to_requirements();
 
     resolution.into_resolution_result(context)
 }
 
 pub async fn resolve_nodejs_variant_locator(context: &InstallContext<'_>, locator: &Locator, version: &zpm_semver::Version) -> Result<ResolutionResult, Error> {
-    let (system, _, _)
-        = PLATFORM_VARIANTS.iter()
-            .find(|(_, file_name, _)| locator.ident.as_str() == &format!("@yarnpkg/node-{}", file_name))
+    let variant
+        = PlatformVariant::find(&locator.ident)
             .ok_or(Error::Unsupported)?;
 
     let mut resolution
         = Resolution::new_empty(locator.clone(), version.clone());
 
-    resolution.requirements = system.to_requirements();
+    resolution.requirements = variant.system.to_requirements();
 
     resolution.into_resolution_result(context)
 }
 
 pub async fn fetch_nodejs_locator<'a>(context: &InstallContext<'a>, locator: &Locator, version: &zpm_semver::Version, is_mock_request: bool) -> Result<FetchResult, Error> {
-    let (system, file_name, bin_file)
-        = PLATFORM_VARIANTS.iter()
-            .find(|(_, file_name, _)| locator.ident.as_str() == &format!("@yarnpkg/node-{}", file_name))
+    let variant
+        = PlatformVariant::find(&locator.ident)
             .ok_or(Error::Unsupported)?;
+
+    let system
+        = &variant.system;
+    let file_name
+        = variant.file_name;
+    let bin_file
+        = variant.bin_file;
 
     if is_mock_request {
         let archive_path = context.package_cache.unwrap()
@@ -157,8 +222,13 @@ pub async fn fetch_nodejs_locator<'a>(context: &InstallContext<'a>, locator: &Lo
     let is_zip_dist
         = system.os == Some(Os::Windows);
 
+    let dist_url = match variant.source {
+        BuildSource::Official => &project.config.settings.node_dist_url.value,
+        BuildSource::Unofficial => &project.config.settings.node_unofficial_dist_url.value,
+    };
+
     let url
-        = format!("{}/v{}/node-v{}-{}.{}", project.config.settings.node_dist_url.value, version_str, version_str, file_name, if is_zip_dist {"zip"} else {"tar.gz"});
+        = format!("{}/v{}/node-v{}-{}.{}", dist_url, version_str, version_str, file_name, if is_zip_dist {"zip"} else {"tar.gz"});
 
     let package_cache = context.package_cache
         .expect("The package cache is required for fetching npm packages");
@@ -177,11 +247,23 @@ pub async fn fetch_nodejs_locator<'a>(context: &InstallContext<'a>, locator: &Lo
         = system.os.clone();
     let system_arch
         = system.arch.clone();
+    let system_libc
+        = system.libc.clone();
+    let source
+        = variant.source;
+    let missing_build_version
+        = version_str.clone();
 
     let cached_blob = package_cache.ensure_blob(locator.clone(), ".zip", || async move {
         let (_, bytes)
             = project.http_client.get(&url)?
-                .send_bytes().await?;
+                .send_bytes().await
+                .map_err(|err| match (source, err.status()) {
+                    (BuildSource::Unofficial, Some(reqwest::StatusCode::NOT_FOUND))
+                        => Error::MissingNodeBuild(missing_build_version, file_name.to_string()),
+
+                    _ => err.into(),
+                })?;
 
         let archive = tokio::task::spawn_blocking(move || -> Result<Vec<u8>, Error> {
             let tar_data;
@@ -204,6 +286,8 @@ pub async fn fetch_nodejs_locator<'a>(context: &InstallContext<'a>, locator: &Lo
                 version: &'a str,
                 os: &'a Os,
                 cpu: &'a Cpu,
+                #[serde(skip_serializing_if = "Option::is_none")]
+                libc: Option<&'a Libc>,
                 prefer_unplugged: bool,
                 bin: BinField,
             }
@@ -213,6 +297,7 @@ pub async fn fetch_nodejs_locator<'a>(context: &InstallContext<'a>, locator: &Lo
                 version: version_str.as_str(),
                 os: system_os.as_ref().unwrap(),
                 cpu: system_arch.as_ref().unwrap(),
+                libc: system_libc.as_ref(),
                 prefer_unplugged: true,
                 bin: BinField::Map(BTreeMap::from([(Ident::from_str("node").unwrap(), RawPath {
                     raw: bin_file.clone(),

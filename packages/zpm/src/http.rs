@@ -5,9 +5,7 @@ use dashmap::DashMap;
 use hickory_resolver::{config::LookupIpStrategy, TokioResolver};
 use http::HeaderMap;
 use itertools::Itertools;
-#[cfg(not(all(target_arch = "wasm64", target_vendor = "browserpod")))]
-use reqwest::Identity;
-use reqwest::{dns::{self, Addrs}, header::{HeaderName, HeaderValue}, Body, Certificate, Client, ClientBuilder, Method, Proxy, RequestBuilder, Response, Url};
+use reqwest::{dns::{self, Addrs}, header::{HeaderName, HeaderValue}, Body, Certificate, Client, ClientBuilder, Identity, Method, Proxy, RequestBuilder, Response, Url};
 use tokio::sync::{OnceCell, OwnedSemaphorePermit, Semaphore};
 use wax::Program;
 use zpm_config::{Configuration, NetworkSettings, Setting};
@@ -460,12 +458,9 @@ impl<'a> HttpRequest<'a> {
 
 impl HttpClient {
     fn build_client(options: &ClientOptions, network_settings: Option<&NetworkSettings>) -> Result<Client, Error> {
-        let client_builder = reqwest::Client::builder();
+        let mut client_builder = reqwest::Client::builder()
+            .use_rustls_tls()
 
-        #[cfg(not(all(target_arch = "wasm64", target_vendor = "browserpod")))]
-        let client_builder = client_builder.use_rustls_tls();
-
-        let mut client_builder = client_builder
             // Connection pooling settings
             .pool_max_idle_per_host(options.network_concurrency)
             .pool_idle_timeout(Duration::from_secs(30))
@@ -523,32 +518,22 @@ impl HttpClient {
 
         match (https_cert_file_path, https_key_file_path) {
             (Some(cert_path), Some(key_path)) => {
-                #[cfg(all(target_arch = "wasm64", target_vendor = "browserpod"))]
-                {
-                    let _ = (cert_path, key_path);
+                let cert_content
+                    = cert_path.fs_read_prealloc()?;
 
-                    return Err(Error::ConflictingOptions("httpsCertFilePath / httpsKeyFilePath (PEM client identity) require reqwest's rustls-tls feature, currently disabled for the browserpod target".to_string()));
-                }
+                let key_content
+                    = key_path.fs_read_prealloc()?;
 
-                #[cfg(not(all(target_arch = "wasm64", target_vendor = "browserpod")))]
-                {
-                    let cert_content
-                        = cert_path.fs_read_prealloc()?;
+                let mut identity_content
+                    = cert_content;
 
-                    let key_content
-                        = key_path.fs_read_prealloc()?;
+                identity_content.push(b'\n');
+                identity_content.extend_from_slice(&key_content);
 
-                    let mut identity_content
-                        = cert_content;
+                let identity
+                    = Identity::from_pem(&identity_content)?;
 
-                    identity_content.push(b'\n');
-                    identity_content.extend_from_slice(&key_content);
-
-                    let identity
-                        = Identity::from_pem(&identity_content)?;
-
-                    client_builder = client_builder.identity(identity);
-                }
+                client_builder = client_builder.identity(identity);
             },
 
             (Some(_), None) | (None, Some(_)) => {

@@ -1535,7 +1535,7 @@
     "nodeDistUrl": {
       "_package": "@yarnpkg/core",
       "title": "URL used to download Node.js distributions.",
-      "description": "Yarn reads the list of releases (`index.json`) and downloads the Node.js binaries from this endpoint when resolving `builtin:` Node.js dependencies (for example `@yarnpkg/node: builtin:^22.0.0`).",
+      "description": "Yarn reads the list of releases (`index.json`) and downloads the Node.js binaries from this endpoint when resolving `builtin:` Node.js dependencies (for example `@yarnpkg/node: builtin:^22.0.0`). The builds for musl-based systems come from `nodeUnofficialDistUrl`.",
       "type": "string",
       "format": "uri",
       "default": "https://nodejs.org/dist",
@@ -1547,6 +1547,20 @@
         {
           "description": "Use an internal mirror for Node.js distributions.",
           "value": "https://artifacts.example.com/nodejs/dist"
+        }
+      ]
+    },
+    "nodeUnofficialDistUrl": {
+      "_package": "@yarnpkg/core",
+      "title": "URL used to download the unofficial Node.js builds.",
+      "description": "The official Node.js builds for Linux require glibc, so on musl-based systems such as Alpine Yarn installs the musl builds the Node.js project publishes as [unofficial builds](https://unofficial-builds.nodejs.org). Those systems read the list of releases (`index.json`) and download their Node.js binaries from this endpoint, which is expected to follow the layout of the Node.js project's unofficial builds.",
+      "type": "string",
+      "format": "uri",
+      "default": "https://unofficial-builds.nodejs.org/download/release",
+      "_examples": [
+        {
+          "description": "Use an internal mirror for the unofficial Node.js builds.",
+          "value": "https://artifacts.example.com/nodejs/unofficial-builds"
         }
       ]
     },

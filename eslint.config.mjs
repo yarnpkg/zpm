@@ -23,7 +23,7 @@ export default [
       `**/dist`,
       `tests/acceptance-tests/pkg-tests-fixtures`,
       `website/.astro`,
-      `website/src/playground/templates/**`,
+      `website/src/playground/tutorials/**`,
       `packages/zpm/src/constraints/constraints.tpl.js`,
       `**/generated/**`,
       `**/*.generated.ts`,

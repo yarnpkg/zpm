@@ -1,0 +1,59 @@
+{
+  "title": "Safe installs",
+  "description": "Keep compromised releases out of a project.",
+  "open": [
+    "package.json",
+    ".yarnrc.yml"
+  ],
+  "checks": [
+    {
+      "id": "left-pad-release",
+      "label": "Depend on a published release of left-pad",
+      "set": {
+        "path": "package.json",
+        "key": [
+          "dependencies",
+          "left-pad"
+        ],
+        "value": "^1.3.0"
+      }
+    },
+    {
+      "id": "core-js-built",
+      "label": "Allow core-js to run its install script",
+      "set": {
+        "path": "package.json",
+        "key": [
+          "dependenciesMeta",
+          "core-js",
+          "built"
+        ],
+        "value": true
+      }
+    },
+    {
+      "id": "age-gate",
+      "label": "Set the age gate to 2000 days",
+      "set": {
+        "path": ".yarnrc.yml",
+        "key": [
+          "npmMinimalAgeGate"
+        ],
+        "value": "2000d"
+      }
+    },
+    {
+      "id": "preapproved",
+      "label": "Preapprove lodash 4.18.1",
+      "set": {
+        "path": ".yarnrc.yml",
+        "key": [
+          "npmPreapprovedPackages"
+        ],
+        "value": [
+          "lodash@4.18.1"
+        ]
+      }
+    }
+  ]
+}

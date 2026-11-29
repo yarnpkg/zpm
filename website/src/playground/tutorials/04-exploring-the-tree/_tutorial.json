@@ -1,0 +1,7 @@
+{
+  "title": "Exploring the dependency tree",
+  "description": "Find out what's installed, and why.",
+  "open": [
+    "package.json"
+  ]
+}
