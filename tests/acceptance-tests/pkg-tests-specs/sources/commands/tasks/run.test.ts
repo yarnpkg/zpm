@@ -1,7 +1,7 @@
 import {npath, ppath, xfs, PortablePath} from '@yarnpkg/fslib';
-import * as cp                           from 'child_process';
 import {delimiter}                       from 'path';
 
+import {interrupt, spawnInterruptible}   from '../../../../pkg-tests-core/sources/utils/exec';
 import {RunFunction, testIf}             from '../../../../pkg-tests-core/sources/utils/tests';
 
 function cleanupDaemon(cb: RunFunction): RunFunction {
@@ -40,7 +40,7 @@ function spawnYarnBin(testPath: PortablePath, args: Array<string>, env: Record<s
   const nativePath = npath.fromPortablePath(testPath);
   const yarnBin    = getYarnBinBinaryPath();
 
-  const child = cp.spawn(yarnBin, args, {
+  const child = spawnInterruptible(yarnBin, args, {
     cwd: nativePath,
     env: {
       HOME: npath.dirname(nativePath),
@@ -1858,8 +1858,7 @@ describe(`Commands`, () => {
         }),
       );
 
-      testIf(
-        `posixSignals`,
+      test(
         `it should cancel no-script target via cancel_context when client receives SIGINT`,
         makeTemporaryEnv({
           name: `test-package`,
@@ -1893,7 +1892,7 @@ describe(`Commands`, () => {
           await new Promise(resolve => setTimeout(resolve, 500));
 
           // Send SIGINT → triggers cancel_context in the daemon
-          child.kill(`SIGINT`);
+          await interrupt(child);
 
           const result = await closed;
 
@@ -1915,8 +1914,7 @@ describe(`Commands`, () => {
         50000,
       );
 
-      testIf(
-        `posixSignals`,
+      test(
         `it should cancel no-script target at end of chain via cancel_context on SIGINT`,
         makeTemporaryEnv({
           name: `test-package`,
@@ -1946,7 +1944,7 @@ describe(`Commands`, () => {
 
           await new Promise(resolve => setTimeout(resolve, 500));
 
-          child.kill(`SIGINT`);
+          await interrupt(child);
           const result = await closed;
 
           expect(result.code).toBe(130);
@@ -1968,8 +1966,7 @@ describe(`Commands`, () => {
         15000,
       );
 
-      testIf(
-        `posixSignals`,
+      test(
         `it should cancel both scripted and no-script targets via cancel_context on SIGINT`,
         makeTemporaryEnv({
           name: `test-package`,
@@ -1999,7 +1996,7 @@ describe(`Commands`, () => {
 
           await new Promise(resolve => setTimeout(resolve, 500));
 
-          child.kill(`SIGINT`);
+          await interrupt(child);
           const result = await closed;
 
           expect(result.code).toBe(130);

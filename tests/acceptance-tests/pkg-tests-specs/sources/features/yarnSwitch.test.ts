@@ -1,9 +1,5 @@
 import {Filename, PortablePath, ppath, xfs} from '@yarnpkg/fslib';
 
-const {
-  tests: {testIf},
-} = require(`pkg-tests-core`);
-
 describe(`Features`, () => {
   describe(`Yarn Switch`, () => {
     describe(`project package manager`, () => {
@@ -148,8 +144,7 @@ describe(`Features`, () => {
         {packageManager: {name: 42}},
         {packageManager: [{name: 42}, `yarn`, [`yarn`]]},
       ]) {
-        testIf(
-          `runnableFakeYarnRelease`,
+        test(
           `it should ignore a malformed devEngines field (${JSON.stringify(devEngines)})`,
           makeTemporaryEnv({
             packageManager: `yarn@6.0.0`,
@@ -336,8 +331,7 @@ describe(`Features`, () => {
         );
       }
 
-      testIf(
-        `runnableFakeYarnRelease`,
+      test(
         `it should allow an explicit Yarn selector to override a Yarn devEngines entry`,
         makeTemporaryEnv({
           devEngines: {packageManager: {name: `yarn`, version: `5.0.0`}},
@@ -349,8 +343,7 @@ describe(`Features`, () => {
         }),
       );
 
-      testIf(
-        `runnableFakeYarnRelease`,
+      test(
         `it should allow an explicit Yarn selector to override the project manager`,
         makeTemporaryEnv({
           packageManager: `pnpm@10.0.0`,
@@ -365,8 +358,7 @@ describe(`Features`, () => {
     });
 
     describe(`switchVersionRequirement`, () => {
-      testIf(
-        `runnableFakeYarnRelease`,
+      test(
         `it should succeed when no config file exists`,
         makeTemporaryEnv({
           packageManager: `yarn@6.0.0`,
@@ -377,8 +369,7 @@ describe(`Features`, () => {
         }),
       );
 
-      testIf(
-        `runnableFakeYarnRelease`,
+      test(
         `it should succeed when the config file is empty`,
         makeTemporaryEnv({
           packageManager: `yarn@6.0.0`,
@@ -393,8 +384,7 @@ describe(`Features`, () => {
         }),
       );
 
-      testIf(
-        `runnableFakeYarnRelease`,
+      test(
         `it should succeed when the version matches the requirement`,
         makeTemporaryEnv({
           packageManager: `yarn@6.0.0`,

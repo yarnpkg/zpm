@@ -1,11 +1,6 @@
-import {tests} from 'pkg-tests-core';
-
-const {testIf} = tests;
-
 describe(`Commands`, () => {
   describe(`switch cache`, () => {
-    testIf(
-      `runnableFakeYarnRelease`,
+    test(
       `it should cache downloaded versions`,
       makeTemporaryEnv({
         packageManager: `yarn@6.0.0`,
