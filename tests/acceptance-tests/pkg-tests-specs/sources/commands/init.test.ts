@@ -160,5 +160,43 @@ describe(`Commands`, () => {
         });
       }),
     );
+
+    test(
+      `it should keep the install artifacts out of the repository`,
+      makeTemporaryEnv({}, async ({path, run, source}) => {
+        await xfs.mktempPromise(async tmpDir => {
+          const pkgDir = ppath.join(tmpDir, `my-package`);
+          await xfs.mkdirpPromise(pkgDir);
+
+          await run(`init`, {
+            cwd: pkgDir,
+          });
+
+          // The Plug'n'Play files refer to the cache of the machine that
+          // generated them, which is global by default.
+          const patterns = (await xfs.readFilePromise(ppath.join(pkgDir, `.gitignore`), `utf8`)).split(`\n`);
+          expect(patterns).toContain(`node_modules`);
+          expect(patterns).toContain(`.pnp.*`);
+        });
+      }),
+    );
+
+    test(
+      `it shouldn't touch an existing .gitignore`,
+      makeTemporaryEnv({}, async ({path, run, source}) => {
+        await xfs.mktempPromise(async tmpDir => {
+          const pkgDir = ppath.join(tmpDir, `my-package`);
+          await xfs.mkdirpPromise(pkgDir);
+
+          await xfs.writeFilePromise(ppath.join(pkgDir, `.gitignore`), `dist\n`);
+
+          await run(`init`, {
+            cwd: pkgDir,
+          });
+
+          await expect(xfs.readFilePromise(ppath.join(pkgDir, `.gitignore`), `utf8`)).resolves.toEqual(`dist\n`);
+        });
+      }),
+    );
   });
 });
