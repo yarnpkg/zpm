@@ -9,7 +9,8 @@ use crate::{
 /// Install a focused set of workspaces
 ///
 /// This command runs an install as if the specified workspaces, and the workspaces they depend on, were the only workspaces in the project. If no
-/// workspace is listed, Yarn focuses the active workspace.
+/// workspace is listed, Yarn focuses the active workspace. Workspaces are selected by name; the command fails if one of the names isn't a
+/// workspace of the project.
 ///
 /// This command has limited impact when using zero-installs, since the cache already contains all packages. In that case, the main difference between
 /// a full install and a focused install is a few extra lines in the `.pnp.cjs` file, at the cost of additional workflow complexity.
@@ -62,10 +63,11 @@ impl WorkspacesFocus {
         } else if self.workspaces.is_empty() {
             vec![project.active_workspace()?.name.clone()]
         } else {
-            project.workspaces.iter()
-                .filter(|workspace| self.workspaces.contains(&workspace.name))
-                .map(|workspace| workspace.name.clone())
-                .collect::<Vec<_>>()
+            // Each name must be one of the project's workspaces; otherwise
+            // we'd focus on less than what was asked for (possibly nothing)
+            self.workspaces.iter()
+                .map(|name| project.workspace_by_ident(name).map(|workspace| workspace.name.clone()))
+                .collect::<Result<Vec<_>, _>>()?
         };
 
         let focused_workspaces
