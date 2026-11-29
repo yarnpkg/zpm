@@ -19,7 +19,7 @@ The script ran right away, and failed on the bundles that `@acme/ui` and `@acme/
 Tasks are declared in the [taskfile](file:taskfile) at the root of the project: a name, a colon, then the tasks that must complete first. Add this one:
 
 ```diff
- # Tasks marked with @defaultTask are given to every workspace of the project
+ # The tasks of the project
 +
 +@defaultTask
 +build: *:build&
@@ -29,7 +29,7 @@ Tasks are declared in the [taskfile](file:taskfile) at the root of the project: 
 
 - `@defaultTask` gives the task to each workspace of the project, rather than to the root.
 - `*:build` is the `build` task of every workspace the current one depends on; `@acme/ui:build` would name a single one.
-- `&` lets those run at the same time.
+- `&` lets those run at the same time, rather than one after the other.
 
 The task has no commands of its own: in each workspace, it runs the `build` script. Build the app again, as a task this time.
 
@@ -37,7 +37,7 @@ The task has no commands of its own: in each workspace, it runs the `build` scri
 yarn workspace @acme/app tasks run build
 ```
 
-Each line starts with the task it comes from. `@acme/utils` and `@acme/api` were built first, side by side, since nothing ties one to the other; `@acme/ui` waited for the utils it bundles, and the app for everything else.
+Each line starts with the task it comes from, and Yarn tells when the process of a task starts and exits. `@acme/utils` and `@acme/api` were built first, side by side, since nothing ties one to the other; `@acme/ui` waited for the utils it bundles, and the app for everything else.
 
 `yarn run build` still runs the script alone. It's `yarn tasks run build` that brings along what the build depends on.
 
@@ -53,7 +53,7 @@ A task can also have its own commands, on indented lines below its name. Give ev
 +
 +@defaultTask
 +test: build
-+  echo "Looking for leftovers in bundle.js"
++  echo "Looking for leftovers"
 +  ! grep -n FIXME bundle.js
 ```
 
@@ -98,7 +98,6 @@ That line comes from [packages/ui/index.js](file:packages/ui/index.js). Deal wit
 ```diff javascript
 -const debug = true; // FIXME: disable
 +const debug = false;
- const button = label => `<button>${capitalize(label)}</button>`;
 ```
 
 <!-- check: leftover -->

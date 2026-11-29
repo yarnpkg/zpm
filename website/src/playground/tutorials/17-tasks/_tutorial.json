@@ -19,7 +19,7 @@
       "label": "Add a test task that depends on the build",
       "add": {
         "path": "taskfile",
-        "text": "@defaultTask\ntest: build\n  echo \"Looking for leftovers in bundle.js\"\n  ! grep -n FIXME bundle.js"
+        "text": "@defaultTask\ntest: build\n  echo \"Looking for leftovers\"\n  ! grep -n FIXME bundle.js"
       }
     },
     {
