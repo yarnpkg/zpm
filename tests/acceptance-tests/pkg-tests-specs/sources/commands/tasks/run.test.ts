@@ -1205,6 +1205,51 @@ describe(`Commands`, () => {
 
     describe(`dependency resolution`, () => {
       test(
+        `it should fail rather than hang when a sequential list contradicts the dependencies of its tasks`,
+        makeTemporaryMonorepoEnv({
+          name: `root`,
+          workspaces: [`packages/*`],
+        }, {
+          [`packages/pkg-a`]: {name: `pkg-a`},
+          [`packages/pkg-b`]: {name: `pkg-b`, dependencies: {[`pkg-a`]: `workspace:*`}},
+          [`packages/pkg-c`]: {name: `pkg-c`, dependencies: {[`pkg-a`]: `workspace:*`, [`pkg-b`]: `workspace:*`}},
+        }, async ({path, run, runSwitch}) => {
+          await xfs.writeFilePromise(ppath.join(path, `packages/pkg-a/taskfile`), [
+            `build:`,
+            `  echo "build-a"`,
+          ].join(`\n`));
+
+          await xfs.writeFilePromise(ppath.join(path, `packages/pkg-b/taskfile`), [
+            `build: pkg-a:build`,
+            `  echo "build-b"`,
+          ].join(`\n`));
+
+          // pkg-b:build can't run before pkg-a:build, which it depends on
+          await xfs.writeFilePromise(ppath.join(path, `packages/pkg-c/taskfile`), [
+            `build: pkg-b:build pkg-a:build`,
+            `  echo "build-c"`,
+            ``,
+            `ordered: pkg-a:build pkg-b:build`,
+            `  echo "ordered-c"`,
+          ].join(`\n`));
+
+          await run(`install`);
+
+          const cwd = ppath.join(path, `packages/pkg-c`);
+
+          const result = await runSwitch(`tasks`, `run`, `--standalone`, `build`, {cwd}).catch(e => e);
+
+          expect(result.code).toBe(1);
+          expect(result.stdout).toContain(`Task 'pkg-c:build' lists 'pkg-b:build' before 'pkg-a:build', but 'pkg-b:build' depends on 'pkg-a:build'`);
+          expect(result.stdout).not.toContain(`build-a`);
+
+          // The same list in an order that the dependencies allow
+          const {stdout} = await runSwitch(`tasks`, `run`, `--standalone`, `ordered`, {cwd});
+          expect(stdout).toEqual(`build-a\nbuild-b\nordered-c\n`);
+        }),
+      );
+
+      test(
         `it should handle diamond dependency pattern correctly`,
         makeTemporaryEnv({
           name: `test-package`,

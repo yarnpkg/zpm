@@ -1,11 +1,11 @@
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet, VecDeque};
 
 use serde::Serialize;
 use zpm_primitives::{Ident, IdentGlob};
 use zpm_utils::scc_tarjan_pearce;
 
 use crate::ast::{Dependency, TaskFile, TaskId};
-use crate::error::Error;
+use crate::error::{Error, OrderConstraint};
 
 #[derive(Debug, Clone, Serialize)]
 pub struct ResolvedTasks {
@@ -73,8 +73,8 @@ where
         Ok(())
     };
 
-    let mut task_data: HashMap<TaskId, Vec<(TaskId, bool, usize)>>
-        = HashMap::new();
+    let mut task_data: BTreeMap<TaskId, Vec<(TaskId, bool, usize)>>
+        = BTreeMap::new();
 
     let mut graph: BTreeMap<TaskId, BTreeSet<TaskId>>
         = BTreeMap::new();
@@ -153,6 +153,15 @@ where
                                     workspace: ws.clone(),
                                     task_name: task_name.clone(),
                                 };
+
+                                // A glob can match a task that the list
+                                // already names (`pkg:build *:build`); it
+                                // keeps its first position rather than
+                                // being ordered after itself
+                                if all_deps.contains(&dep_id) {
+                                    continue;
+                                }
+
                                 deps_with_parallel.push((dep_id.clone(), *parallel, group));
                                 all_deps.insert(dep_id.clone());
                                 if !visited.contains(&dep_id) {
@@ -187,13 +196,12 @@ where
         }
     }
 
-    let sorted: Vec<TaskId>
-        = sccs.into_iter().map(|mut scc| scc.pop().unwrap()).collect();
-
+    // On top of waiting for its dependencies, each task waits for the ones
+    // listed before it by the tasks that depend on it sequentially
     let mut happens_before: BTreeMap<TaskId, BTreeSet<TaskId>>
         = BTreeMap::new();
 
-    for task_id in sorted.iter() {
+    for task_id in graph.keys() {
         happens_before.insert(task_id.clone(), BTreeSet::new());
     }
 
@@ -219,6 +227,19 @@ where
         }
     }
 
+    // The dependencies have no cycle, so one in what the tasks wait for
+    // comes from a list whose order contradicts the rest of the graph;
+    // none of these tasks could ever start.
+    let sccs
+        = scc_tarjan_pearce(&happens_before);
+
+    if let Some(scc) = sccs.iter().find(|scc| scc.len() > 1) {
+        return Err(explain_order_conflict(scc, &graph, &happens_before, &task_data));
+    }
+
+    let sorted: Vec<TaskId>
+        = sccs.into_iter().map(|mut scc| scc.pop().unwrap()).collect();
+
     for task_id in sorted.iter() {
         let direct_deps: BTreeSet<TaskId>
             = happens_before.get(task_id).cloned().unwrap_or_default();
@@ -243,6 +264,95 @@ where
             .collect();
 
     Ok(ResolvedTasks { tasks, task_files })
+}
+
+/// Describe a cycle between tasks that wait for each other because of the
+/// order of a sequential list: find such a list, and why its order can't be
+/// followed.
+fn explain_order_conflict(
+    cycle: &[TaskId],
+    graph: &BTreeMap<TaskId, BTreeSet<TaskId>>,
+    happens_before: &BTreeMap<TaskId, BTreeSet<TaskId>>,
+    task_data: &BTreeMap<TaskId, Vec<(TaskId, bool, usize)>>,
+) -> Error {
+    let depends_on = |task: &TaskId, dependency: &TaskId| {
+        graph.get(task).map_or(false, |deps| deps.contains(dependency))
+    };
+
+    // Find a task whose dependencies are listed in an order that puts a
+    // matching (first, second) pair of them one after the other
+    let find_list = |is_candidate: &dyn Fn(&TaskId, &TaskId) -> bool| {
+        for (task_id, deps_with_parallel) in task_data {
+            let mut barrier: Vec<TaskId>
+                = Vec::new();
+
+            for phase in build_dependency_phases(deps_with_parallel.clone()) {
+                for second in &phase {
+                    if let Some(first) = barrier.iter().find(|first| is_candidate(first, second)) {
+                        return Some((task_id.clone(), first.clone(), second.clone()));
+                    }
+                }
+
+                barrier.extend(phase);
+            }
+        }
+
+        None
+    };
+
+    // The cycle goes through an order that only comes from a list
+    let conflict
+        = find_list(&|first, second| cycle.contains(first) && cycle.contains(second) && !depends_on(second, first));
+
+    let Some((task, first, second)) = conflict else {
+        return Error::CycleDetected(cycle.to_vec());
+    };
+
+    // `second` waits for `first` then; follow what the tasks wait for from
+    // `first` to `second` to tell why it can't
+    let mut previous: BTreeMap<TaskId, TaskId>
+        = BTreeMap::new();
+
+    let mut queue
+        = VecDeque::from([first.clone()]);
+
+    while let Some(current) = queue.pop_front() {
+        if current == second {
+            break;
+        }
+
+        for next in happens_before.get(&current).into_iter().flatten() {
+            if cycle.contains(next) && *next != first && !previous.contains_key(next) {
+                previous.insert(next.clone(), current.clone());
+                queue.push_back(next.clone());
+            }
+        }
+    }
+
+    let mut constraints
+        = Vec::new();
+
+    let mut after
+        = second.clone();
+
+    while let Some(current) = previous.get(&after) {
+        let listed_by = match depends_on(current, &after) {
+            true => None,
+            false => find_list(&|first, second| *first == after && second == current).map(|(task_id, _, _)| task_id),
+        };
+
+        constraints.push(OrderConstraint {
+            task: current.clone(),
+            after: after.clone(),
+            listed_by,
+        });
+
+        after = current.clone();
+    }
+
+    constraints.reverse();
+
+    Error::OrderConflict { task, first, second, constraints }
 }
 
 fn build_dependency_phases(deps: Vec<(TaskId, bool, usize)>) -> Vec<Vec<TaskId>> {
@@ -555,6 +665,176 @@ mod tests {
             }
             _ => panic!("Expected CycleDetected error"),
         }
+    }
+
+    fn resolve_local(tasks: Vec<(&str, Vec<(&str, bool)>)>, root: &str) -> Result<ResolvedTasks, Error> {
+        let ws = Ident::new("my-package");
+
+        let tasks: BTreeMap<TaskName, Task>
+            = tasks.into_iter().map(|(name, deps)| (task_name(name), make_task(deps))).collect();
+
+        resolve(
+            &task_id(&ws, root),
+            single_workspace_getter(ws.clone(), make_task_file(tasks)),
+            no_external_deps,
+            no_includes,
+        )
+    }
+
+    #[test]
+    fn test_order_contradicting_dependency() {
+        // The list wants b then a, but b itself needs a
+        let ws = Ident::new("my-package");
+
+        let result = resolve_local(vec![
+            ("build", vec![("b", false), ("a", false)]),
+            ("b", vec![("a", false)]),
+            ("a", vec![]),
+        ], "build");
+
+        match result {
+            Err(Error::OrderConflict { task, first, second, constraints }) => {
+                assert_eq!(task, task_id(&ws, "build"));
+                assert_eq!(first, task_id(&ws, "b"));
+                assert_eq!(second, task_id(&ws, "a"));
+
+                assert_eq!(constraints, vec![OrderConstraint {
+                    task: task_id(&ws, "b"),
+                    after: task_id(&ws, "a"),
+                    listed_by: None,
+                }]);
+            }
+            _ => panic!("Expected OrderConflict error"),
+        }
+    }
+
+    #[test]
+    fn test_order_contradicting_transitive_dependency() {
+        // The list wants c then a, but c needs b, which needs a
+        let ws = Ident::new("my-package");
+
+        let error = resolve_local(vec![
+            ("build", vec![("c", false), ("a", false)]),
+            ("c", vec![("b", false)]),
+            ("b", vec![("a", false)]),
+            ("a", vec![]),
+        ], "build").unwrap_err();
+
+        match &error {
+            Error::OrderConflict { constraints, .. } => {
+                assert_eq!(constraints, &vec![
+                    OrderConstraint { task: task_id(&ws, "c"), after: task_id(&ws, "b"), listed_by: None },
+                    OrderConstraint { task: task_id(&ws, "b"), after: task_id(&ws, "a"), listed_by: None },
+                ]);
+            }
+            _ => panic!("Expected OrderConflict error"),
+        }
+
+        assert_eq!(
+            error.to_string(),
+            "Task 'my-package:build' lists 'my-package:c' before 'my-package:a', but 'my-package:c' depends on 'my-package:b' and 'my-package:b' depends on 'my-package:a'",
+        );
+    }
+
+    #[test]
+    fn test_order_contradicting_another_list() {
+        // x wants a then b, y wants b then a
+        let error = resolve_local(vec![
+            ("build", vec![("x", true), ("y", true)]),
+            ("x", vec![("a", false), ("b", false)]),
+            ("y", vec![("b", false), ("a", false)]),
+            ("a", vec![]),
+            ("b", vec![]),
+        ], "build").unwrap_err();
+
+        assert_eq!(
+            error.to_string(),
+            "Task 'my-package:x' lists 'my-package:a' before 'my-package:b', but 'my-package:y' lists 'my-package:b' before 'my-package:a'",
+        );
+    }
+
+    #[test]
+    fn test_order_repeating_dependency() {
+        // The list wants a then b, which b needs anyway
+        let ws = Ident::new("my-package");
+
+        let result = resolve_local(vec![
+            ("build", vec![("a", false), ("b", false)]),
+            ("b", vec![("a", false)]),
+            ("a", vec![]),
+        ], "build").unwrap();
+
+        let mut expected = BTreeMap::new();
+        expected.insert(task_id(&ws, "a"), vec![]);
+        expected.insert(task_id(&ws, "b"), vec![task_id(&ws, "a")]);
+        expected.insert(task_id(&ws, "build"), vec![task_id(&ws, "a"), task_id(&ws, "b")]);
+
+        assert_eq!(result.tasks, expected);
+    }
+
+    #[test]
+    fn test_order_is_transitive() {
+        // b waits for z because of the list, hence for what z depends on
+        let ws = Ident::new("my-package");
+
+        let result = resolve_local(vec![
+            ("build", vec![("z", false), ("b", false)]),
+            ("z", vec![("z1", false)]),
+            ("z1", vec![("z2", false)]),
+            ("z2", vec![]),
+            ("b", vec![]),
+        ], "build").unwrap();
+
+        assert_eq!(
+            result.tasks[&task_id(&ws, "b")],
+            vec![task_id(&ws, "z"), task_id(&ws, "z1"), task_id(&ws, "z2")],
+        );
+    }
+
+    #[test]
+    fn test_glob_matching_a_named_dependency() {
+        // `lib:build *:build`: the glob matches lib again, which must not
+        // end up waiting for itself
+        let app = Ident::new("app");
+        let lib = Ident::new("lib");
+        let other = Ident::new("other");
+
+        let external = |glob: &str| Dependency::External {
+            ident_glob: IdentGlob::new(glob).unwrap(),
+            task_name: task_name("build"),
+            parallel: false,
+        };
+
+        let mut app_tasks = BTreeMap::new();
+        app_tasks.insert(task_name("build"), Task {
+            attributes: Vec::new(),
+            dependencies: vec![external("lib"), external("*")],
+            script: Vec::new(),
+        });
+
+        let mut dep_tasks = BTreeMap::new();
+        dep_tasks.insert(task_name("build"), make_simple_task(vec![]));
+
+        let app_task_file = make_task_file(app_tasks);
+        let dep_task_file = make_task_file(dep_tasks);
+
+        let result = resolve(
+            &task_id(&app, "build"),
+            |ident, _path| match *ident == app {
+                true => Some(app_task_file.clone()),
+                false => Some(dep_task_file.clone()),
+            },
+            |glob, _context| vec![lib.clone(), other.clone()].into_iter().filter(|ident| glob.check(ident)).collect(),
+            no_includes,
+        )
+        .unwrap();
+
+        let mut expected = BTreeMap::new();
+        expected.insert(task_id(&lib, "build"), vec![]);
+        expected.insert(task_id(&other, "build"), vec![task_id(&lib, "build")]);
+        expected.insert(task_id(&app, "build"), vec![task_id(&lib, "build"), task_id(&other, "build")]);
+
+        assert_eq!(result.tasks, expected);
     }
 
     #[test]
