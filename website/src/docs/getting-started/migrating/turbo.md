@@ -36,7 +36,7 @@ test: build
 
 Keep the `build` and `test` scripts in each workspace's `package.json`. The `@defaultTask` annotation supplies the task to every non-root workspace that doesn't define its own task with the same name. When the default has no commands, Yarn runs the workspace's matching package script after its dependencies complete.
 
-The `&` suffix allows dependency builds to run concurrently. Yarn dependencies are sequential unless marked with `&`; Turbo's `dependsOn` array doesn't impose an order between its entries.
+The dependency builds matched by `*:build` run concurrently, with or without `&`. The suffix matters between the entries of a dependency list: Yarn runs them one after the other unless they're marked with `&`, whereas Turbo's `dependsOn` array doesn't impose an order between its entries. In both cases, the [`taskConcurrency`](/configuration/yarnrc#field-taskconcurrency) setting caps how many tasks run at the same time.
 
 ## Translate task dependencies
 
@@ -47,7 +47,7 @@ The `&` suffix allows dependency builds to run concurrently. Yarn dependencies a
 | `"dependsOn": ["lint", "build"]` | `test: lint& build&` |
 | `"dependsOn": ["utils#build"]` | `build: utils:build` |
 
-In Yarn, `utils:build` and `*:build` only match workspaces declared in the current workspace's `dependencies` or `devDependencies`. Turbo's explicit `package#task` references can point outside those dependency relationships, so check those references during migration.
+In Yarn, `utils:build` and `*:build` only refer to workspaces declared in the current workspace's `dependencies` or `devDependencies`: `*:build` skips the other workspaces, and `utils:build` is an error if `utils` isn't one of them. Turbo's explicit `package#task` references can point outside those dependency relationships, so check those references during migration.
 
 Yarn uses `*:build` for dependency workspace builds. The `^build` syntax belongs in `turbo.json` and isn't accepted in a taskfile.
 

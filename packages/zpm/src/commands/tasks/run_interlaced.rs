@@ -107,7 +107,7 @@ impl TaskRunHandler for InterlacedHandler {
 
     async fn on_task_cancelled(
         &mut self,
-        _ctx: &mut TaskRunContext,
+        ctx: &mut TaskRunContext,
         task_id: &ContextualTaskId,
         _is_target: bool,
     ) {
@@ -119,8 +119,28 @@ impl TaskRunHandler for InterlacedHandler {
                 "type": "task-cancelled",
                 "taskId": format_task_id(task_id),
             })).ok();
+            return;
+        }
+
+        // Closes the "Process started" line of a task that was running
+        if ctx.verbose_level >= 2 && ctx.outcome.was_started(task_id) {
+            let mut stdout
+                = std::io::stdout().lock();
+
+            if self.timestamps {
+                writeln!(stdout, "[{}] [{}]: Process cancelled", format_timestamp(), format_task_id(task_id)).ok();
+            } else {
+                writeln!(stdout, "[{}]: Process cancelled", format_task_id(task_id)).ok();
+            }
         }
     }
 
     fn on_ctrl_c(&mut self) {}
+
+    fn on_finished(&mut self, ctx: &TaskRunContext) {
+        // The JSON stream already has an event for each task
+        if !self.json {
+            ctx.print_failure_summary();
+        }
+    }
 }
