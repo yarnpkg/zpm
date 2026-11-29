@@ -416,7 +416,15 @@ describe(`Commands`, () => {
         await run(`install`);
 
         await expect(runSwitch(`tasks`, `run`, `--standalone`, `--silent-dependencies`, `build`)).rejects.toMatchObject({
-          stdout: `[test-package:setup]: Process started\n[test-package:setup]: setup-failure-output\n[test-package:setup]: Process exited (exit code 1)\n`,
+          stdout: [
+            `[test-package:setup]: Process started`,
+            `[test-package:setup]: setup-failure-output`,
+            `[test-package:setup]: Process exited (exit code 1)`,
+            `0 tasks succeeded, 1 failed, 1 cancelled`,
+            `  failed: test-package:setup (exit code 1)`,
+            `  not started: test-package:build`,
+            ``,
+          ].join(`\n`),
           code: 1,
         });
       }),
@@ -480,7 +488,15 @@ describe(`Commands`, () => {
         await run(`install`);
 
         await expect(runSwitch(`run`, `build`)).rejects.toMatchObject({
-          stdout: `[test-package:setup]: Process started\n[test-package:setup]: setup-failure-output\n[test-package:setup]: Process exited (exit code 1)\n`,
+          stdout: [
+            `[test-package:setup]: Process started`,
+            `[test-package:setup]: setup-failure-output`,
+            `[test-package:setup]: Process exited (exit code 1)`,
+            `0 tasks succeeded, 1 failed, 1 cancelled`,
+            `  failed: test-package:setup (exit code 1)`,
+            `  not started: test-package:build`,
+            ``,
+          ].join(`\n`),
           code: 1,
         });
       })),
@@ -3104,6 +3120,152 @@ describe(`Commands`, () => {
           // we should not print any framing for it
           expect(result.stdout).not.toContain(`Process started`);
           expect(result.stdout).not.toContain(`Process exited`);
+        }),
+      );
+    });
+
+    describe(`failure summary`, () => {
+      const summary = [
+        `0 tasks succeeded, 1 failed, 2 cancelled`,
+        `  failed: test-package:failing-dep (exit code 3)`,
+        `  not started: test-package:middle, test-package:target`,
+        ``,
+      ];
+
+      for (const {mode, flags, output} of [
+        {mode: `the default mode`, flags: [], output: [`failing-output`]},
+        {mode: `--buffered`, flags: [`--buffered`], output: [`failing-output`]},
+        {mode: `--silent-dependencies`, flags: [`--silent-dependencies`], output: [
+          `[test-package:failing-dep]: Process started`,
+          `[test-package:failing-dep]: failing-output`,
+          `[test-package:failing-dep]: Process exited (exit code 3)`,
+        ]},
+        {mode: `--errors-only`, flags: [`--errors-only`], output: [
+          `[test-package:failing-dep]: failing-output`,
+          `[test-package:failing-dep]: Process exited (exit code 3)`,
+        ]},
+      ]) {
+        test(
+          `it should tell which tasks failed and which were cancelled in ${mode}`,
+          makeTemporaryEnv({
+            name: `test-package`,
+          }, async ({path, run, runSwitch}) => {
+            await xfs.writeFilePromise(ppath.join(path, `taskfile`), [
+              `failing-dep:`,
+              `  echo "failing-output"`,
+              `  exit 3`,
+              ``,
+              `middle: failing-dep`,
+              `  echo "middle-should-not-run"`,
+              ``,
+              `target: middle`,
+              `  echo "target-should-not-run"`,
+            ].join(`\n`));
+
+            await run(`install`);
+
+            const result = await runSwitch(`tasks`, `run`, `--standalone`, ...flags, `target`).catch(e => e);
+
+            expect(result.code).toBe(1);
+            expect(result.stdout).toEqual([...output, ...summary].join(`\n`));
+          }),
+        );
+      }
+
+      for (const {mode, flags, output} of [
+        {mode: `the default mode`, flags: [], output: [
+          `[test-package:slow]: slow-started`,
+        ]},
+        {mode: `the default mode when verbose`, flags: [`-vv`], output: [
+          `[test-package:slow]: Process started`,
+          `[test-package:slow]: slow-started`,
+          `[test-package:slow]: Process cancelled`,
+        ]},
+        {mode: `--buffered`, flags: [`--buffered`], output: [
+          `[test-package:slow]: slow-started`,
+        ]},
+        {mode: `--errors-only`, flags: [`--errors-only`], output: []},
+      ]) {
+        test(
+          `it should tell which running tasks were cancelled in ${mode}`,
+          makeTemporaryEnv({
+            name: `test-package`,
+          }, async ({path, run, runSwitch}) => {
+            // The "failing" task only fails once "slow" is running
+            await xfs.writeFilePromise(ppath.join(path, `taskfile`), [
+              `slow:`,
+              `  echo "slow-started"`,
+              `  touch started`,
+              `  sleep 30`,
+              `  echo "slow-should-not-finish"`,
+              ``,
+              `failing:`,
+              `  while [ ! -f started ]; do sleep 0.05; done`,
+              `  sleep 0.3`,
+              `  exit 2`,
+            ].join(`\n`));
+
+            await run(`install`);
+
+            const result = await runSwitch(`tasks`, `run`, `--standalone`, ...flags, `slow,failing`, {
+              env: {YARN_TASK_CONCURRENCY: `2`},
+            }).catch(e => e);
+
+            expect(result.code).toBe(2);
+
+            // What the failing task prints depends on the mode; it isn't the point here
+            const lines = result.stdout.split(`\n`).filter((line: string) => !line.startsWith(`[test-package:failing]`));
+
+            expect(lines).toEqual([
+              ...output,
+              `0 tasks succeeded, 1 failed, 1 cancelled`,
+              `  failed: test-package:failing (exit code 2)`,
+              `  cancelled while running: test-package:slow`,
+              ``,
+            ]);
+          }),
+        );
+      }
+
+      test(
+        `it should stay quiet when the run is a single task that fails`,
+        makeTemporaryEnv({
+          name: `test-package`,
+        }, async ({path, run, runSwitch}) => {
+          await xfs.writeFilePromise(ppath.join(path, `taskfile`), [
+            `build:`,
+            `  echo "build-output"`,
+            `  exit 2`,
+          ].join(`\n`));
+
+          await run(`install`);
+
+          await expect(runSwitch(`tasks`, `run`, `--standalone`, `build`)).rejects.toMatchObject({
+            code: 2,
+            stdout: `build-output\n`,
+          });
+        }),
+      );
+
+      test(
+        `it should stay quiet when every task succeeds`,
+        makeTemporaryEnv({
+          name: `test-package`,
+        }, async ({path, run, runSwitch}) => {
+          await xfs.writeFilePromise(ppath.join(path, `taskfile`), [
+            `setup:`,
+            `  echo "setup-output"`,
+            ``,
+            `build: setup`,
+            `  echo "build-output"`,
+          ].join(`\n`));
+
+          await run(`install`);
+
+          for (const flags of [[], [`--buffered`], [`--silent-dependencies`]]) {
+            const {stdout} = await runSwitch(`tasks`, `run`, `--standalone`, ...flags, `build`);
+            expect(stdout).not.toContain(`succeeded`);
+          }
         }),
       );
     });
