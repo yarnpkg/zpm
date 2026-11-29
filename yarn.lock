@@ -1187,6 +1187,13 @@
         "version": "0.0.0"
       }
     },
+    "@dimforge/rapier3d-compat@npm:~0.12.0": {
+      "checksum": "681a1bd62643fe9187890a8ce86382f21f6b86e466ea8093cafc9c795076a6c0a91f9e5dfeb1b1766964e93ae3bc6e3c62bab1576fda62f63701399e72933af8",
+      "resolution": {
+        "resolution": "@dimforge/rapier3d-compat@npm:0.12.0",
+        "version": "0.12.0"
+      }
+    },
     "@emnapi/core@npm:1.10.0, @emnapi/core@npm:^1.10.0": {
       "checksum": "b9272b7cd719cc1996e3e152e454602fc268638b526978e1bb82b15a084c65388bda03ab6b577b1cf71905536da96178e851e4729dc2818249c4324b6430617a",
       "resolution": {
@@ -5540,6 +5547,13 @@
         }
       }
     },
+    "@tweenjs/tween.js@npm:~23.1.3": {
+      "checksum": "fa368c429144bb798362798397415d8aca73ec93040a53e1beb4d4fd493eb598595332e958ecf054975f25115ed308680dc5c2261e3e9fea8b7af9bba1ed9535",
+      "resolution": {
+        "resolution": "@tweenjs/tween.js@npm:23.1.3",
+        "version": "23.1.3"
+      }
+    },
     "@tybys/wasm-util@npm:^0.10.1": {
       "checksum": "5de096b9000a72be6090b0badc4b6db1b6d1160973be4892441715f31e1c9c81fb676be070919ec2f8ac87a975923b03f8943a51046f21c60ad7f254339ab8cf",
       "resolution": {
@@ -6229,6 +6243,13 @@
         "version": "2.0.3"
       }
     },
+    "@types/stats.js@npm:*": {
+      "checksum": "b93d5bb2459d25ba7871af9bec82056460b9ee0244fa8d3da81aaf2c416945924553dfe5e1c54426452586451d60f7849d69fbde35a413b3c5eb38c2ae0c088d",
+      "resolution": {
+        "resolution": "@types/stats.js@npm:0.17.4",
+        "version": "0.17.4"
+      }
+    },
     "@types/tar@npm:^4.0.4": {
       "checksum": "d3262da8141e8fb833a97829f78e1d2c5b6fe5fb3a55f14309c7a4328ace7178b0f7c5092707dc1b567dd3ddbfba0ca15df67f16818d5289e158ccb98b225851",
       "resolution": {
@@ -6258,6 +6279,21 @@
         "version": "3.1.4",
         "dependencies": {
           "@types/node": "*"
+        }
+      }
+    },
+    "@types/three@npm:^0.187.0": {
+      "checksum": "a1a4b6293dcfaab58ac6ac22d3f0cef9820b0368a8f14c69823b37d2131972b4a78f4c2b025fa4348f0bbd7d14af97c7eccf6f39242676b7fe74d5f2c2f4c7b0",
+      "resolution": {
+        "resolution": "@types/three@npm:0.187.0",
+        "version": "0.187.0",
+        "dependencies": {
+          "@dimforge/rapier3d-compat": "~0.12.0",
+          "@tweenjs/tween.js": "~23.1.3",
+          "@types/stats.js": "*",
+          "@types/webxr": ">=0.5.17",
+          "fflate": "~0.8.3",
+          "meshoptimizer": "~1.1.1"
         }
       }
     },
@@ -6301,6 +6337,13 @@
       "resolution": {
         "resolution": "@types/uuid@npm:8.3.4",
         "version": "8.3.4"
+      }
+    },
+    "@types/webxr@npm:>=0.5.17": {
+      "checksum": "604382b57d74898d513a79673bea560733c80e5645c7cc1ccc15f9925919cc0e4b13ba621815ae2ddb48a9075684d3482b8df7a045628ba5aac797c83cf07e28",
+      "resolution": {
+        "resolution": "@types/webxr@npm:0.5.24",
+        "version": "0.5.24"
       }
     },
     "@types/yargs@npm:^17.0.8": {
@@ -7431,6 +7474,7 @@
           "@tanstack/react-router": "^1.169.1",
           "@types/react": "^19.2.14",
           "@types/react-dom": "^19.2.3",
+          "@types/three": "^0.187.0",
           "@xterm/addon-fit": "^0.11.0",
           "@xterm/xterm": "^6.0.0",
           "@yarnpkg/node": "builtin:^24.12.0",
@@ -7449,6 +7493,7 @@
           "remark-rehype": "^11.1.2",
           "shiki": "^4.0.2",
           "tailwindcss": "^4.2.4",
+          "three": "^0.187.0",
           "unified": "^11.0.5",
           "unist-util-visit": "^5.1.0",
           "vite": "^8.0.9"
@@ -10916,6 +10961,13 @@
         ]
       }
     },
+    "fflate@npm:~0.8.3": {
+      "checksum": "84a2eba162379ec73e21fbfcda0ffb1077d98441a12cd4ea94b78d8a759c1441b1e00bd30b210a38aef586823d5cb494a186a8f995f9a376b267ecbbbcdb1231",
+      "resolution": {
+        "resolution": "fflate@npm:0.8.3",
+        "version": "0.8.3"
+      }
+    },
     "file-entry-cache@npm:^8.0.0": {
       "checksum": "fb095f56fa64fe42decde43ce90460c5f5a9334df66ce124341046cd0ddb57d18708a9c96742bd8999bd48b876f21e363c0b653ba9c39a194fba17b48fa63d7f",
       "resolution": {
@@ -14155,6 +14207,13 @@
           "ts-dedent": "^2.2.0",
           "uuid": "^11.1.0 || ^12 || ^13 || ^14.0.0"
         }
+      }
+    },
+    "meshoptimizer@npm:~1.1.1": {
+      "checksum": "6015de37e40dcca4ee37a9ab20decb4a815a1489db44f076290ebcd1c63538c6513de859a556f135d90eea343173f55e71d3c5ea178f79f140d17f81d975f2c6",
+      "resolution": {
+        "resolution": "meshoptimizer@npm:1.1.1",
+        "version": "1.1.1"
       }
     },
     "micromark@npm:^4.0.0": {
@@ -17739,6 +17798,13 @@
         "dependencies": {
           "b4a": "^1.6.4"
         }
+      }
+    },
+    "three@npm:^0.187.0": {
+      "checksum": "cf57f5a855ebb96726204c9ba9bbe84b6f90abc5a90d72fb197f08f3573d4fd72009d0fab3a49e5bc07d9ebb193800c8e42596e2a7c0b55d59ff2d084bf5dfee",
+      "resolution": {
+        "resolution": "three@npm:0.187.0",
+        "version": "0.187.0"
       }
     },
     "tiny-glob@npm:0.2.9": {

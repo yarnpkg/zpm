@@ -174,6 +174,29 @@ const socialLinkClass = `text-[var(--fg-dim)] inline-flex items-center justify-c
   .mobile-menu.open .mobile-menu-panel {
     transform: translateX(0);
   }
+
+  /* Theme switch: the new theme is revealed through a growing circle (see
+     `revealTheme` below), so the default cross-fade is turned off, along
+     with the regular transitions that would blur what the circle uncovers */
+  html.theme-transition *,
+  html.theme-transition *::before,
+  html.theme-transition *::after {
+    transition: none !important;
+  }
+
+  html.theme-transition::view-transition-old(root),
+  html.theme-transition::view-transition-new(root) {
+    animation: none;
+    mix-blend-mode: normal;
+  }
+
+  html.theme-transition::view-transition-old(root) {
+    z-index: 0;
+  }
+
+  html.theme-transition::view-transition-new(root) {
+    z-index: 1;
+  }
 </style>
 
 <script is:inline>
@@ -183,11 +206,51 @@ const socialLinkClass = `text-[var(--fg-dim)] inline-flex items-center justify-c
   for the `themechange` event or call `window.__setTheme`.
 */
 (function() {
+  var root = document.documentElement;
+
   function setTheme(t) {
-    document.documentElement.setAttribute(`data-theme`, t);
+    root.setAttribute(`data-theme`, t);
     localStorage.setItem(`yarn-theme`, t);
     window.__theme = t;
     window.dispatchEvent(new CustomEvent(`themechange`, {detail: t}));
+  }
+
+  /*
+    Reveals the new theme through a circle growing from the toggle. Where
+    view transitions aren't available (or motion isn't welcome), the theme
+    simply switches like it always did.
+  */
+  function revealTheme(t, origin) {
+    var reduced = window.matchMedia(`(prefers-reduced-motion: reduce)`).matches;
+    if (!document.startViewTransition || reduced)
+      return setTheme(t);
+
+    var rect = origin.getBoundingClientRect();
+    var x = rect.left + rect.width / 2;
+    var y = rect.top + rect.height / 2;
+    var radius = Math.hypot(Math.max(x, window.innerWidth - x), Math.max(y, window.innerHeight - y));
+
+    // Lets the page know that the switch must be instant: the transition
+    // captures the new state as soon as `setTheme` returns
+    root.classList.add(`theme-transition`);
+
+    var transition = document.startViewTransition(function() {
+      setTheme(t);
+    });
+
+    transition.ready.then(function() {
+      root.animate({
+        clipPath: [`circle(0px at ${x}px ${y}px)`, `circle(${radius}px at ${x}px ${y}px)`],
+      }, {
+        duration: 650,
+        easing: `cubic-bezier(0.45, 0, 0.2, 1)`,
+        pseudoElement: `::view-transition-new(root)`,
+      });
+    }).catch(function() {});
+
+    transition.finished.finally(function() {
+      root.classList.remove(`theme-transition`);
+    });
   }
 
   window.__setTheme = setTheme;
@@ -196,7 +259,7 @@ const socialLinkClass = `text-[var(--fg-dim)] inline-flex items-center justify-c
   var btn = document.getElementById(`theme-toggle`);
   if (btn)
     btn.addEventListener(`click`, function() {
-      setTheme(window.__theme === `dark` ? `light` : `dark`);
+      revealTheme(window.__theme === `dark` ? `light` : `dark`, btn);
     });
 })();
 

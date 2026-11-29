@@ -97,6 +97,10 @@ async function run() {
     const page = await browser.newPage();
     await page.setViewport({width: WIDTH, height: HEIGHT});
 
+    // Pages skip their entrance animations when asked to, which guarantees
+    // that the screenshot shows them settled rather than halfway through
+    await page.emulateMediaFeatures([{name: `prefers-reduced-motion`, value: `reduce`}]);
+
     const url = `${server.url}/${htmlFile}`;
     await page.goto(url, {waitUntil: `networkidle2`, timeout: 30_000});
 

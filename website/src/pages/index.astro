@@ -4,6 +4,7 @@ import SectionHeader from '../components/index/SectionHeader.astro';
 import FeatureCard from '../components/index/FeatureCard.astro';
 import FooterColumn from '../components/index/FooterColumn.astro';
 import VersionPill from '../components/index/VersionPill.astro';
+import '../styles/home-motion.css';
 
 const [stableVersion, canaryVersion, benchmarkSummary] = await Promise.all([
   fetch(`https://repo.yarnpkg.com/channels/berry/stable`).then(r => r.text()).then(v => v.trim()),
@@ -134,10 +135,6 @@ html[data-theme="light"] .install-glow::before {
 /* Cat light-mode filter */
 html[data-theme="light"] img.cat { filter: brightness(0.15); }
 
-/* Tip body crossfade */
-#tip-body { transition: opacity 0.22s ease; }
-#tip-body.fading { opacity: 0; }
-
 /* Perf bar animation */
 @keyframes grow { to { transform: scaleX(1); } }
 .bar-fill {
@@ -162,8 +159,8 @@ html[data-theme="light"] img.cat { filter: brightness(0.15); }
   <section class="relative min-h-[calc(100vh-67px)] px-5 sm:px-8 pb-24 md:pb-0 py-[clamp(48px,8vh,120px)] flex items-center justify-center">
     <div class="max-w-[1240px] w-full mx-auto relative">
       <div class="grid grid-cols-1 md:grid-cols-[1.1fr_0.9fr] gap-10 md:gap-20 items-center">
-        <div>
-          <div class="flex gap-2 flex-wrap mb-7">
+        <div class="hero-copy">
+          <div class="flex gap-2 flex-wrap mb-7" data-intro style="--intro-order: 0">
             <VersionPill label="stable" title="Stable" version={`v${stableVersion}`} accent />
             {stableVersion !== canaryVersion && (
               <div class="relative">
@@ -180,20 +177,22 @@ html[data-theme="light"] img.cat { filter: brightness(0.15); }
               </div>
             )}
           </div>
-          <h1 class="text-[clamp(48px,6.4vw,92px)] leading-[0.96] tracking-[-0.035em] font-medium m-0 mb-7 text-balance">
-            Ship with<br/>
-            <em class="not-italic text-[var(--fg-dim)] font-light">
-              confidence.
-            </em>
+          <h1 class="flex flex-col text-[clamp(48px,6.4vw,92px)] leading-[0.96] tracking-[-0.035em] font-medium m-0 mb-7 text-balance">
+            <span class="headline-line">
+              <span data-intro="line" style="--intro-order: 1">Ship with</span>
+            </span>
+            <span class="headline-line">
+              <em class="headline-sheen not-italic text-[var(--fg-dim)] font-light" data-intro="line" style="--intro-order: 2">confidence.</em>
+            </span>
           </h1>
 
-          <p class="text-[19px] leading-[1.55] text-[var(--fg-dim)] max-w-[540px] m-0 mb-10 text-pretty">
+          <p class="text-[19px] leading-[1.55] text-[var(--fg-dim)] max-w-[540px] m-0 mb-10 text-pretty" data-intro style="--intro-order: 4">
             Deterministic, offline-first package management for JavaScript.
             Built for monorepos.
           </p>
 
-          <div class="flex gap-3 items-center flex-wrap mb-12">
-            <a class="inline-flex items-center gap-2 px-[22px] py-[13px] rounded-[10px] text-[14.5px] font-medium no-underline border border-transparent cursor-pointer transition-all bg-[var(--fg)] text-[var(--bg-0)] hover:-translate-y-px" href="/getting-started/">
+          <div class="flex gap-3 items-center flex-wrap mb-12" data-intro style="--intro-order: 5">
+            <a class="cta-primary inline-flex items-center gap-2 px-[22px] py-[13px] rounded-[10px] text-[14.5px] font-medium no-underline border border-transparent cursor-pointer transition-all bg-[var(--fg)] text-[var(--bg-0)] hover:-translate-y-px" href="/getting-started/">
               Install
               <svg width="14" height="14" viewBox="0 0 14 14" fill="none" stroke="currentColor" stroke-width="1.6">
                 <path d="M3 7h8M8 4l3 3-3 3"/>
@@ -204,13 +203,16 @@ html[data-theme="light"] img.cat { filter: brightness(0.15); }
             </a>
           </div>
 
-          <div id="install-box" role="group" aria-label="Install command" class="install-glow relative bg-[var(--card)] border border-[var(--card-border)] rounded-[14px] pl-[18px] pr-1.5 py-1.5 flex items-center gap-3.5 font-mono text-xs sm:text-sm max-w-[480px] backdrop-blur-md transition-colors hover:border-[var(--line-strong)] cursor-pointer">
+          <div id="install-box" role="group" aria-label="Install command" data-intro style="--intro-order: 6" class="install-glow relative bg-[var(--card)] border border-[var(--card-border)] rounded-[14px] pl-[18px] pr-1.5 py-1.5 flex items-center gap-3.5 font-mono text-xs sm:text-sm max-w-[480px] backdrop-blur-md transition-colors hover:border-[var(--line-strong)] cursor-pointer">
             <span class="text-[var(--fg-mute)] select-none">$</span>
             <span class="text-[var(--fg)] flex-1 whitespace-nowrap overflow-hidden text-ellipsis"><span class="text-[var(--accent)]">curl</span> repo.yarnpkg.com/install | <span class="text-[var(--accent)]">bash</span></span>
-            <button id="copy-btn" aria-label="Copy install command" class="bg-transparent text-[var(--fg-dim)] border border-[var(--line)] rounded-lg px-3 py-2 font-[inherit] text-xs cursor-pointer inline-flex items-center gap-1.5 transition-all hover:text-[var(--fg)] hover:border-[var(--line-strong)]">
-              <svg width="12" height="12" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.4">
+            <button id="copy-btn" aria-label="Copy install command" class="relative bg-transparent text-[var(--fg-dim)] border border-[var(--line)] rounded-lg px-3 py-2 font-[inherit] text-xs cursor-pointer inline-flex items-center gap-1.5 transition-all hover:text-[var(--fg)] hover:border-[var(--line-strong)]">
+              <svg class="copy-icon" width="12" height="12" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.4">
                 <rect x="3" y="3" width="7" height="7" rx="1"/>
                 <path d="M2 8V2h6" opacity="0.6"/>
+              </svg>
+              <svg class="copied-icon" width="12" height="12" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true">
+                <path d="M2.5 6.5l2.5 2.5 4.5-5.5"/>
               </svg>
               <span id="copy-label">
                 Copy
@@ -219,23 +221,37 @@ html[data-theme="light"] img.cat { filter: brightness(0.15); }
           </div>
         </div>
 
-        <div class="relative aspect-square w-full max-w-[280px] mx-auto md:max-w-[520px] md:mx-0 md:justify-self-end">
-          <div class="absolute inset-0 border border-[var(--line)] rounded-full pointer-events-none"></div>
+        <div class="hero-visual relative aspect-square w-full max-w-[280px] mx-auto md:max-w-[520px] md:mx-0 md:justify-self-end">
+          <div class="absolute inset-0" data-intro="visual" style="--intro-order: 3">
+            <div id="moon-anchor" class="absolute inset-0 border border-[var(--line)] rounded-full pointer-events-none"></div>
 
-          <div class="hidden md:block absolute -inset-10 border border-[var(--line)] rounded-full pointer-events-none opacity-50"></div>
+            <div class="hidden md:block absolute -inset-10 border border-[var(--line)] rounded-full pointer-events-none opacity-50"></div>
 
-          <div class="hidden md:block absolute -inset-20 border border-[var(--line)] rounded-full pointer-events-none opacity-25"></div>
+            <div class="hidden md:block absolute -inset-20 border border-[var(--line)] rounded-full pointer-events-none opacity-25"></div>
 
-          <img
-            id="cat-img"
-            class="cat w-full h-full block object-contain"
-            src="cat.png"
-            alt=""
-            aria-hidden="true"
-            crossorigin="anonymous"
-          />
+            <div class="orbit hidden md:block -inset-10" style="--orbit-period: 46s; --orbit-delay: -9s">
+              <span class="orbit-dot"></span>
+            </div>
 
-          <div id="tip-card" aria-live="polite" class="absolute -bottom-6 left-0 right-0 md:left-auto md:right-[-12px] w-full md:w-80 max-w-full px-[18px] py-3.5 bg-[var(--card)] border border-[var(--card-border)] rounded-xl backdrop-blur-xl backdrop-saturate-150 shadow-[0_10px_40px_-20px_rgba(0,0,0,0.6)] z-[2] font-sans">
+            <div class="orbit hidden md:block -inset-20" style="--orbit-period: 74s; --orbit-delay: -31s">
+              <span class="orbit-dot is-small"></span>
+            </div>
+
+            <div class="orbit hidden md:block -inset-20" style="--orbit-period: 74s; --orbit-delay: -58s">
+              <span class="orbit-dot is-small"></span>
+            </div>
+
+            <img
+              id="cat-img"
+              class="cat w-full h-full block object-contain"
+              src="cat.png"
+              alt=""
+              aria-hidden="true"
+              crossorigin="anonymous"
+            />
+          </div>
+
+          <div id="tip-card" aria-live="polite" data-intro style="--intro-order: 9" class="absolute -bottom-6 left-0 right-0 md:left-auto md:right-[-12px] w-full md:w-80 max-w-full px-[18px] py-3.5 bg-[var(--card)] border border-[var(--card-border)] rounded-xl backdrop-blur-xl backdrop-saturate-150 shadow-[0_10px_40px_-20px_rgba(0,0,0,0.6)] z-[2] font-sans">
             <div class="flex items-center justify-between gap-3 mb-1.5">
               <span class="mono text-[10.5px] tracking-[0.1em] text-[var(--fg-mute)] uppercase whitespace-nowrap">
                 // did you know
@@ -256,6 +272,8 @@ html[data-theme="light"] img.cat { filter: brightness(0.15); }
                 <svg width="10" height="10" viewBox="0 0 10 10" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M3.5 2L7 5l-3.5 3"/></svg>
               </button>
             </div>
+
+            <div class="tip-progress" aria-hidden="true"><span id="tip-progress"></span></div>
           </div>
         </div>
       </div>
@@ -269,28 +287,28 @@ html[data-theme="light"] img.cat { filter: brightness(0.15); }
         Principled
       </SectionHeader>
 
-      <div class="grid grid-cols-1 md:grid-cols-3 border-t border-l border-[var(--line)]">
-        <FeatureCard number="01" title="Deterministic by default">
+      <div class="feature-grid grid grid-cols-1 md:grid-cols-3 border-t border-l border-[var(--line)]">
+        <FeatureCard number="01" order={0} title="Deterministic by default">
           <svg slot="icon" width="18" height="18" viewBox="0 0 18 18" fill="none" stroke="currentColor" stroke-width="1.4"><rect x="3" y="3" width="12" height="12" rx="1"/><path d="M3 7h12M7 3v12"/></svg>
           A single <span class="mono">yarn.lock</span> produces byte-identical <span class="mono">node_modules</span> across machines, OSes, and CI providers. If it installs for you, it installs for them.
         </FeatureCard>
-        <FeatureCard number="02" title="Plug'n'Play resolution">
+        <FeatureCard number="02" order={1} title="Plug'n'Play resolution">
           <svg slot="icon" width="18" height="18" viewBox="0 0 18 18" fill="none" stroke="currentColor" stroke-width="1.4"><path d="M9 2v14M2 9h14" opacity="0.5"/><path d="M4 4l10 10M14 4L4 14"/></svg>
           Skip <span class="mono">node_modules</span> entirely. PnP maps imports directly to the content-addressable cache — one install instead of thousands of file copies.
         </FeatureCard>
-        <FeatureCard number="03" title="Offline-first cache">
+        <FeatureCard number="03" order={2} title="Offline-first cache">
           <svg slot="icon" width="18" height="18" viewBox="0 0 18 18" fill="none" stroke="currentColor" stroke-width="1.4"><circle cx="9" cy="9" r="6"/><path d="M9 5v4l3 2"/></svg>
           Every package you've ever resolved lives in the global cache. Subsequent installs — even in fresh clones — never hit the registry.
         </FeatureCard>
-        <FeatureCard number="04" title="Workspaces, first-class">
+        <FeatureCard number="04" order={0} title="Workspaces, first-class">
           <svg slot="icon" width="18" height="18" viewBox="0 0 18 18" fill="none" stroke="currentColor" stroke-width="1.4"><rect x="3" y="3" width="5" height="5"/><rect x="10" y="3" width="5" height="5"/><rect x="3" y="10" width="5" height="5"/><rect x="10" y="10" width="5" height="5"/></svg>
           Monorepo primitives are native, not bolted on: topological builds, shared ranges, and constraint-based version policies across hundreds of packages.
         </FeatureCard>
-        <FeatureCard number="05" title="Parallel everything">
+        <FeatureCard number="05" order={1} title="Parallel everything">
           <svg slot="icon" width="18" height="18" viewBox="0 0 18 18" fill="none" stroke="currentColor" stroke-width="1.4"><path d="M2 14l5-8 3 5 2-3 4 6"/><path d="M2 14h14" opacity="0.5"/></svg>
           Fetch, link, and build stages run concurrently with bounded worker pools. <span class="mono">yarn install</span> saturates your CPU, not your patience.
         </FeatureCard>
-        <FeatureCard number="06" title="Constraints engine">
+        <FeatureCard number="06" order={2} title="Constraints engine">
           <svg slot="icon" width="18" height="18" viewBox="0 0 18 18" fill="none" stroke="currentColor" stroke-width="1.4"><rect x="3" y="4" width="12" height="10" rx="1"/><path d="M6 8h6M6 11h4"/></svg>
           Enforce version policy declaratively across a monorepo. Prolog-style rules catch drift before it lands in <span class="mono">main</span>.
         </FeatureCard>
@@ -306,7 +324,7 @@ html[data-theme="light"] img.cat { filter: brightness(0.15); }
       </SectionHeader>
 
       <div class="grid grid-cols-1 md:grid-cols-[1fr_1.3fr] gap-10 md:gap-20 items-center">
-        <div class="text-sm text-[var(--fg-dim)] leading-[1.6]">
+        <div class="text-sm text-[var(--fg-dim)] leading-[1.6]" data-reveal>
           <div class="mb-3.5">
             <span class="inline-flex items-center gap-2 mr-5 mono text-xs text-[var(--fg)]">
               <span class="w-2.5 h-2.5 rounded-sm bg-[var(--accent)]"></span>
@@ -335,8 +353,8 @@ html[data-theme="light"] img.cat { filter: brightness(0.15); }
         Trusted
       </SectionHeader>
       <div class="flex flex-wrap gap-x-16 gap-y-12 items-center justify-center py-5 opacity-80">
-        {['fintech co.', 'social network', 'video platform', 'e-commerce', 'dev tools', 'cloud provider', 'ride-hailing', 'streaming'].map(name => (
-          <div class="text-[22px] font-medium tracking-[-0.02em] text-[var(--fg-dim)] flex items-center gap-2.5">
+        {['fintech co.', 'social network', 'video platform', 'e-commerce', 'dev tools', 'cloud provider', 'ride-hailing', 'streaming'].map((name, index) => (
+          <div class="text-[22px] font-medium tracking-[-0.02em] text-[var(--fg-dim)] flex items-center gap-2.5" data-reveal style={`--reveal-order: ${index}`}>
             <span class="w-2.5 h-2.5 rounded-sm bg-[var(--fg-mute)] opacity-60"></span>
             {name}
           </div>
@@ -393,7 +411,8 @@ html[data-theme="light"] img.cat { filter: brightness(0.15); }
 </div>
 
 <script>
-import { createStarfield } from '../scripts/starfield';
+import { countUp, createTicker, initParallax, initReveals, initSpotlight } from '../scripts/home-motion';
+import { mountSky } from '../scripts/sky';
 import TIPS from '../../config/tips.json';
 
 const state = {
@@ -411,18 +430,11 @@ if (_savedTheme) state.theme = _savedTheme;
 function motionToRad(m) { return (m / 100) * 0.08; }
 state.starSpeed = motionToRad(state.starMotion);
 
-let reinitStars;
-
-// The #theme-toggle button is wired by Nav.astro; this page only reacts to
-// theme changes so the interactive starfield picks up the new palette.
+// The #theme-toggle button is wired by Nav.astro; the sky listens for the
+// `themechange` event it emits to pick up the new palette.
 function applyTheme(t) {
   window.__setTheme(t);
 }
-
-window.addEventListener(`themechange`, event => {
-  state.theme = event.detail;
-  reinitStars?.();
-});
 
 function applyAccent(h) {
   document.documentElement.style.setProperty(`--accent-h`, h);
@@ -462,7 +474,6 @@ TIPS.forEach((_, i) => {
 });
 
 let tipIdx = 0;
-let tipTimer = null;
 
 function pad(n) { return n < 10 ? `0` + n : `` + n; }
 
@@ -476,16 +487,30 @@ function renderTip() {
   }, 180);
 }
 
+// The progress bar at the bottom of the card doubles as the timer: tips
+// advance when it fills up, and it waits for as long as the card has the
+// reader's attention.
+const tipCard = document.getElementById(`tip-card`);
+const tipTicker = createTicker(document.getElementById(`tip-progress`), 7000, () => setTip(tipIdx + 1));
+
+let tipHeld = false;
+
 function setTip(i) {
   tipIdx = ((i % TIPS.length) + TIPS.length) % TIPS.length;
   renderTip();
-  restartTimer();
+  tipTicker.restart();
+  if (tipHeld) tipTicker.pause();
 }
 
-function restartTimer() {
-  if (tipTimer) clearInterval(tipTimer);
-  tipTimer = setInterval(() => setTip(tipIdx + 1), 7000);
+function holdTip(held) {
+  tipHeld = held;
+  if (held) tipTicker.pause(); else tipTicker.resume();
 }
+
+tipCard.addEventListener(`pointerenter`, () => holdTip(true));
+tipCard.addEventListener(`pointerleave`, () => holdTip(false));
+tipCard.addEventListener(`focusin`, () => holdTip(true));
+tipCard.addEventListener(`focusout`, () => holdTip(false));
 
 document.getElementById(`tip-prev`).addEventListener(`click`, () => setTip(tipIdx - 1));
 document.getElementById(`tip-next`).addEventListener(`click`, () => setTip(tipIdx + 1));
@@ -493,13 +518,13 @@ document.getElementById(`tip-next`).addEventListener(`click`, () => setTip(tipId
 tipBody.innerHTML = TIPS[0];
 tipCount.textContent = `01 / ${pad(TIPS.length)}`;
 
-restartTimer();
+/* ─────────────────── Sky ─────────────────── */
 
-/* ─────────────────── Starfield ─────────────────── */
-
-const canvas = document.getElementById(`stars`);
-const { initStars } = createStarfield(canvas, state);
-reinitStars = initStars;
+mountSky({
+  fallbackCanvas: document.getElementById(`stars`),
+  fallbackState: state,
+  moonAnchor: document.getElementById(`moon-anchor`),
+});
 
 /* ─────────────────── Perf chart bars ─────────────────── */
 
@@ -511,25 +536,48 @@ const chartData = JSON.parse(chart.dataset.benchmarks).map((d) => ({
   self: d.pm === `zpm`,
 }));
 const maxVal = Math.max(...chartData.map(d => d.value));
+const formatSeconds = (value) => `${value.toFixed(1)}s`;
+const counters = [];
+
 chartData.forEach((d, i) => {
   const pct = (d.value / maxVal) * 100;
+  const growDuration = pct / 100 * 1.2;
   const row = document.createElement(`div`);
 
   row.className = `grid grid-cols-[120px_1fr_70px] gap-5 items-center`;
+  row.dataset.reveal = `fade`;
+  row.style.setProperty(`--reveal-order`, i);
   row.innerHTML = `
     <div class="bar-label ${d.self ? 'self' : ''} text-[13px] text-[var(--fg-dim)] mono">${d.name}</div>
     <div class="h-7 bg-[var(--card)] border border-[var(--card-border)] rounded-md overflow-hidden relative">
-      <div class="bar-fill ${d.self ? 'self' : ''} h-full rounded-[5px] bg-[var(--fg-dim)]" style="width:${pct.toFixed(1)}%; --grow-duration: ${(pct / 100 * 1.2).toFixed(2)}s;"></div>
+      <div class="bar-fill ${d.self ? 'self' : ''} h-full rounded-[5px] bg-[var(--fg-dim)]" style="width:${pct.toFixed(1)}%; --grow-duration: ${growDuration.toFixed(2)}s;"></div>
     </div>
-    <div class="bar-value ${d.self ? 'self' : ''} mono text-[13px] text-[var(--fg-dim)] text-right tabular-nums">${d.value.toFixed(1)}s</div>
+    <div class="bar-value ${d.self ? 'self' : ''} mono text-[13px] text-[var(--fg-dim)] text-right tabular-nums">${formatSeconds(d.value)}</div>
   `;
 
   chart.appendChild(row);
+
+  // Each value counts up for as long as its bar grows
+  counters.push(() => countUp(row.querySelector(`.bar-value`), d.value, growDuration * 1000, formatSeconds));
 });
 
-new IntersectionObserver(([e]) => {
-  if (e.isIntersecting) chart.classList.add(`in-view`);
-}, { threshold: 0.3 }).observe(chart);
+const chartObserver = new IntersectionObserver(([e]) => {
+  if (!e.isIntersecting) return;
+
+  chartObserver.disconnect();
+  chart.classList.add(`in-view`);
+
+  for (const counter of counters) counter();
+}, { threshold: 0.3 });
+
+chartObserver.observe(chart);
+
+/* ─────────────────── Motion ─────────────────── */
+
+// Has to come after the chart is built, so that its rows are revealed too
+initReveals();
+initSpotlight();
+initParallax();
 
 </script>
 

@@ -1,0 +1,444 @@
+/*
+  Motion for the homepage.
+
+  Three rules keep this layer safe on slow devices and for people who'd
+  rather not see things move:
+
+  - Everything that moves only animates `opacity` and `transform`, which the
+    compositor handles without repainting. The two exceptions (a gradient
+    border and a text sheen) cover a few thousand pixels at most.
+
+  - Nothing is hidden unless something is guaranteed to reveal it: the hero
+    intro is pure CSS, and scroll reveals only kick in once the script that
+    drives them has set `data-reveal-ready` on the root element.
+
+  - All of it sits behind `prefers-reduced-motion: no-preference`.
+*/
+
+/* ─────────────────────────── WebGL sky ─────────────────────────── */
+
+.sky-gl {
+  position: fixed;
+  inset: 0;
+  z-index: 1;
+  width: 100%;
+  height: 100vh;
+  /* Tall enough to still cover the screen once mobile browsers have tucked
+     their toolbars away, so that the canvas never needs to be resized
+     halfway through a scroll */
+  height: 100lvh;
+  pointer-events: none;
+  opacity: 0;
+  transition: opacity 1.2s ease;
+}
+
+.sky-gl.is-ready {
+  opacity: 1;
+}
+
+/* ─────────────────────────── Headline ─────────────────────────── */
+
+/* Each line of the headline slides up from behind its own baseline. The
+   padding leaves room for descenders that the mask would otherwise clip,
+   and is cancelled by the margins (which is why headlines are flex columns:
+   their margins would collapse into each other in a regular block) */
+.headline-line {
+  display: block;
+  overflow: hidden;
+  padding: 0.08em 0.06em 0.17em;
+  margin: -0.08em -0.06em -0.17em;
+}
+
+.headline-line > * {
+  display: block;
+}
+
+/* ─────────────────────────── Orbits ─────────────────────────── */
+
+.orbit {
+  position: absolute;
+  border-radius: 50%;
+  pointer-events: none;
+}
+
+.orbit-dot {
+  position: absolute;
+  top: 0;
+  left: 50%;
+  width: 5px;
+  height: 5px;
+  margin: -3px 0 0 -2.5px;
+  border-radius: 50%;
+  background: var(--accent);
+  box-shadow: 0 0 10px 1px var(--accent-line);
+}
+
+.orbit-dot.is-small {
+  width: 3px;
+  height: 3px;
+  margin: -2px 0 0 -1.5px;
+  opacity: 0.7;
+}
+
+/* ─────────────────────────── Buttons ─────────────────────────── */
+
+.cta-primary {
+  position: relative;
+  overflow: hidden;
+}
+
+.cta-primary svg {
+  transition: transform 0.3s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.cta-primary:hover svg {
+  transform: translateX(3px);
+}
+
+/* ─────────────────────────── Install box ─────────────────────────── */
+
+#copy-btn .copy-icon,
+#copy-btn .copied-icon {
+  transition: opacity 0.2s ease, transform 0.3s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+#copy-btn .copied-icon {
+  position: absolute;
+  opacity: 0;
+  transform: scale(0.4);
+}
+
+#install-box.copied #copy-btn .copy-icon {
+  opacity: 0;
+  transform: scale(0.4);
+}
+
+#install-box.copied #copy-btn .copied-icon {
+  opacity: 1;
+  transform: scale(1);
+}
+
+/* ─────────────────────────── Tip card ─────────────────────────── */
+
+/* The card now sits in front of a lit moon rather than an empty sky, and
+   needs a denser backdrop to stay readable */
+html:not([data-theme="light"]) #tip-card {
+  background: rgb(9 12 34 / 0.74);
+}
+
+#tip-body {
+  transition: opacity 0.22s ease, transform 0.22s ease;
+}
+
+#tip-body.fading {
+  opacity: 0;
+  transform: translateY(4px);
+}
+
+.tip-progress {
+  position: absolute;
+  left: 14px;
+  right: 14px;
+  bottom: 0;
+  height: 1px;
+  overflow: hidden;
+  pointer-events: none;
+}
+
+.tip-progress > span {
+  display: block;
+  height: 100%;
+  background: var(--accent);
+  opacity: 0.7;
+  transform: scaleX(0);
+  transform-origin: left;
+}
+
+/* ─────────────────────────── Feature cards ─────────────────────────── */
+
+.feature-card {
+  isolation: isolate;
+}
+
+/* A pool of light follows the pointer underneath the card... */
+.feature-card::before,
+.feature-card::after {
+  content: '';
+  position: absolute;
+  pointer-events: none;
+  opacity: 0;
+  transition: opacity 0.4s ease;
+}
+
+.feature-card::before {
+  inset: 0;
+  z-index: -1;
+  background: radial-gradient(
+    420px circle at var(--pointer-x, 50%) var(--pointer-y, 50%),
+    color-mix(in oklch, var(--accent) 13%, transparent),
+    transparent 65%
+  );
+}
+
+/* ...and catches the edges of the card, which is drawn by keeping only the
+   border ring of a second gradient */
+.feature-card::after {
+  inset: -1px;
+  padding: 1px;
+  background: radial-gradient(
+    260px circle at var(--pointer-x, 50%) var(--pointer-y, 50%),
+    var(--accent),
+    transparent 70%
+  );
+  -webkit-mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0);
+  -webkit-mask-composite: xor;
+  mask: linear-gradient(#000 0 0) content-box exclude, linear-gradient(#000 0 0);
+}
+
+.feature-grid.is-lit .feature-card::before {
+  opacity: 1;
+}
+
+.feature-grid.is-lit .feature-card::after {
+  opacity: 0.55;
+}
+
+.feature-icon {
+  transition: border-color 0.3s ease, background-color 0.3s ease, transform 0.4s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.feature-card:hover .feature-icon {
+  border-color: var(--accent-line);
+  background-color: var(--accent-soft);
+  transform: translateY(-2px);
+}
+
+/* ─────────────────────────── Benchmarks ─────────────────────────── */
+
+.bar-fill.self {
+  position: relative;
+  overflow: hidden;
+}
+
+.bar-fill.self::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(100deg, transparent 30%, rgb(255 255 255 / 0.45) 50%, transparent 70%);
+  transform: translateX(-100%);
+}
+
+/* ─────────────────────────── Motion ─────────────────────────── */
+
+@media (prefers-reduced-motion: no-preference) {
+  /* Hero intro: plays with the first paint, no script involved */
+
+  [data-intro] {
+    animation: intro-rise 0.9s cubic-bezier(0.22, 1, 0.36, 1) both;
+    animation-delay: calc(var(--intro-order, 0) * 85ms + 80ms);
+  }
+
+  [data-intro="line"] {
+    animation-name: intro-line;
+    animation-duration: 1s;
+  }
+
+  [data-intro="visual"] {
+    animation-name: intro-visual;
+    animation-duration: 1.4s;
+  }
+
+  [data-intro="fade"] {
+    animation-name: intro-fade;
+    animation-duration: 1.2s;
+  }
+
+  @keyframes intro-rise {
+    from { opacity: 0; transform: translateY(16px); }
+  }
+
+  @keyframes intro-line {
+    from { transform: translateY(108%); }
+  }
+
+  @keyframes intro-visual {
+    from { opacity: 0; transform: scale(0.955); }
+  }
+
+  @keyframes intro-fade {
+    from { opacity: 0; }
+  }
+
+  /* A single glint runs through the second line once it has settled */
+  .headline-sheen {
+    background: linear-gradient(100deg, var(--fg-dim) 42%, var(--fg) 50%, var(--fg-dim) 58%) 100% 0 / 300% 100%;
+    -webkit-background-clip: text;
+    background-clip: text;
+    -webkit-text-fill-color: transparent;
+    animation:
+      intro-line 1s cubic-bezier(0.22, 1, 0.36, 1) both,
+      headline-sheen 1.8s cubic-bezier(0.4, 0, 0.2, 1) 1.1s both;
+    animation-delay: calc(var(--intro-order, 0) * 85ms + 80ms), 1.1s;
+  }
+
+  @keyframes headline-sheen {
+    to { background-position: 0 0; }
+  }
+
+  /* Orbits */
+
+  .orbit {
+    animation: orbit-spin var(--orbit-period, 40s) linear infinite;
+    animation-delay: var(--orbit-delay, 0s);
+    will-change: transform;
+  }
+
+  @keyframes orbit-spin {
+    to { transform: rotate(360deg); }
+  }
+
+  /* Install box: a faint comet travels along the border */
+
+  @supports (background: conic-gradient(from var(--comet-angle), red, blue)) {
+    #install-box::after {
+      content: '';
+      position: absolute;
+      inset: -1px;
+      padding: 1px;
+      border-radius: inherit;
+      pointer-events: none;
+      background: conic-gradient(
+        from var(--comet-angle),
+        transparent 0 68%,
+        var(--accent-line) 86%,
+        var(--accent) 96%,
+        transparent 100%
+      );
+      -webkit-mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0);
+      -webkit-mask-composite: xor;
+      mask: linear-gradient(#000 0 0) content-box exclude, linear-gradient(#000 0 0);
+      animation: comet-orbit 7s linear infinite;
+    }
+  }
+
+  @keyframes comet-orbit {
+    to { --comet-angle: 360deg; }
+  }
+
+  /* Primary button: light sweeps across on hover */
+
+  .cta-primary::after {
+    content: '';
+    position: absolute;
+    inset: 0;
+    pointer-events: none;
+    background: linear-gradient(105deg, transparent 35%, color-mix(in oklch, var(--accent) 35%, transparent) 50%, transparent 65%);
+    transform: translateX(-110%);
+  }
+
+  .cta-primary:hover::after {
+    transform: translateX(110%);
+    transition: transform 0.75s cubic-bezier(0.22, 1, 0.36, 1);
+  }
+
+  /* Pointer parallax: the cat sits a little closer to us than the moon */
+
+  .cat {
+    transform: translate3d(calc(var(--parallax-x, 0) * -7px), calc(var(--parallax-y, 0) * -5px), 0);
+    transition: transform 0.6s cubic-bezier(0.22, 1, 0.36, 1);
+  }
+
+  /* Scroll reveals: armed by the script, so that nothing stays hidden if
+     it never runs */
+
+  html[data-reveal-ready] [data-reveal] {
+    opacity: 0;
+    transform: translateY(22px);
+    transition:
+      opacity 0.85s cubic-bezier(0.22, 1, 0.36, 1),
+      transform 0.85s cubic-bezier(0.22, 1, 0.36, 1);
+    transition-delay: calc(var(--reveal-order, 0) * 75ms);
+  }
+
+  html[data-reveal-ready] [data-reveal="line"] {
+    opacity: 1;
+    transform: translateY(108%);
+  }
+
+  html[data-reveal-ready] [data-reveal="fade"] {
+    transform: none;
+  }
+
+  html[data-reveal-ready] [data-reveal].is-revealed {
+    opacity: 1;
+    transform: none;
+  }
+
+  /* Feature icons draw themselves as their card comes into view */
+
+  html[data-reveal-ready] .feature-icon svg > * {
+    stroke-dasharray: 1;
+    stroke-dashoffset: 1;
+    transition: stroke-dashoffset 1.1s cubic-bezier(0.65, 0, 0.35, 1);
+    transition-delay: calc(var(--reveal-order, 0) * 75ms + 250ms);
+  }
+
+  html[data-reveal-ready] .is-revealed .feature-icon svg > * {
+    stroke-dashoffset: 0;
+  }
+
+  /* Benchmarks */
+
+  #chart.in-view .bar-fill.self::after {
+    animation: bar-sheen 1.4s cubic-bezier(0.4, 0, 0.2, 1) 0.9s both;
+  }
+
+  @keyframes bar-sheen {
+    to { transform: translateX(100%); }
+  }
+
+  /* Scroll-linked: the hero recedes as the page scrolls away from it. This
+     runs off the main thread where scroll timelines are supported, and is
+     simply skipped elsewhere */
+
+  @supports (animation-timeline: scroll()) {
+    .hero-copy,
+    .hero-visual {
+      animation: linear both;
+      animation-timeline: scroll(root block);
+      animation-range: 0 90vh;
+    }
+
+    .hero-copy {
+      animation-name: hero-copy-recede;
+    }
+
+    .hero-visual {
+      animation-name: hero-visual-recede;
+    }
+
+    @keyframes hero-copy-recede {
+      to { opacity: 0; transform: translateY(-56px); }
+    }
+
+    /* The illustration stays opaque: the cat is what hides the moon behind
+       it, and would let it show through if it faded */
+    @keyframes hero-visual-recede {
+      to { transform: translateY(48px) scale(0.965); }
+    }
+  }
+}
+
+@property --comet-angle {
+  syntax: '<angle>';
+  inherits: false;
+  initial-value: 0deg;
+}
+
+/* Without animations, bars and counters land directly on their final state */
+@media (prefers-reduced-motion: reduce) {
+  #chart .bar-fill {
+    transform: none;
+    animation: none !important;
+  }
+}
