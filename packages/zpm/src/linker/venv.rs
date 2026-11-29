@@ -670,7 +670,7 @@ pub async fn link_island_venv(project: &Project, install: &Install, island: &cra
                 .collect::<Vec<_>>();
 
         for (locator, _) in &package_entries {
-            packages_by_location.insert(site_packages.relative_to(&project.project_cwd).with_join_str(locator.ident.as_str()), locator.clone());
+            packages_by_location.insert(site_packages.relative_to(&project.project_cwd)?.with_join_str(locator.ident.as_str()), locator.clone());
         }
 
         let state

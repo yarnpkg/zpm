@@ -3,7 +3,7 @@ use std::{collections::{BTreeMap, BTreeSet}, str::FromStr};
 use zpm_config::PnpFallbackMode;
 use zpm_parsers::JsonDocument;
 use zpm_primitives::{Ident, Locator, Reference};
-use zpm_utils::{IoResultExt, Path, SyncEntryKind, ToHumanString};
+use zpm_utils::{CrossVolumeError, IoResultExt, Path, SyncEntryKind, ToHumanString};
 use sha2::{Sha512, Digest};
 use hex;
 use itertools::Itertools;
@@ -29,8 +29,11 @@ fn make_virtual_path(base: &Path, component: &str, to: &Path) -> Path {
         panic!("Assertion failed: Virtual folders must be named '__virtual__'");
     }
 
+    // Virtual paths are resolved by the PnP runtime within the portable
+    // namespace, where a relative path may lead to another volume
     let rel_to = to
-       .relative_to(base);
+       .relative_to(base)
+       .unwrap_or_else(CrossVolumeError::into_portable_relative);
 
     let components = rel_to
         .components()
@@ -306,8 +309,8 @@ pub async fn link_project_pnp<'a>(project: &'a Project, install: &'a Install) ->
 
         package_peers.sort();
 
-        let rel_path = physical_package_data.package_directory()
-            .relative_to(physical_package_data.data_root());
+        let rel_path
+            = physical_package_data.package_subpath();
 
         let mut package_location_abs = physical_package_data.data_root()
             .with_join(&rel_path);
@@ -366,15 +369,23 @@ pub async fn link_project_pnp<'a>(project: &'a Project, install: &'a Install) ->
         let package_location_rel = package_location_abs
             .relative_to(&project.project_cwd);
 
+        // The PnP runtime joins the locations onto the folder of its
+        // manifest and can't be given absolute ones; since it does so
+        // within the portable namespace, a relative path can lead to
+        // another volume there (`../../D:/foo/`).
+        let mut package_location = package_location_rel.clone()
+            .unwrap_or_else(CrossVolumeError::into_portable_relative)
+            .to_file_string();
+
+        let package_location_rel = package_location_rel
+            .unwrap_or_else(CrossVolumeError::into_absolute);
+
         if !matches!(physical_package_data, PackageData::MissingZip {..}) {
             packages_by_location.insert(
                 package_location_rel.clone(),
                 locator.clone(),
             );
         }
-
-        let mut package_location = package_location_rel
-            .to_file_string();
 
         if package_location.is_empty() {
             package_location = "./".to_string();
@@ -418,6 +429,7 @@ pub async fn link_project_pnp<'a>(project: &'a Project, install: &'a Install) ->
                         .fs_create_dir_all()?;
 
                     build_dir.relative_to(&project.project_cwd)
+                        .unwrap_or_else(CrossVolumeError::into_absolute)
                 },
 
                 _ => {

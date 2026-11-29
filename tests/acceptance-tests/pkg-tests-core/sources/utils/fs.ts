@@ -113,31 +113,28 @@ const realpathNative = (nativePath: string): string => {
 };
 
 /**
- * Same as `toYarnPath`, but for paths Yarn canonicalizes first: symlinks and
- * Windows 8.3 short names (`RUNNER~1`) are resolved. The path must exist.
+ * The canonical location of an existing path, with symlinks and Windows 8.3
+ * short names (`RUNNER~1`) resolved, in the portable form Yarn stores in
+ * manifests (`/C:/foo/bar` on Windows).
  */
-export const toCanonicalYarnPath = (path: string): string => {
-  return toYarnPath(realpathNative(npath.fromPortablePath(path)));
+export const toCanonicalPortablePath = (path: string): PortablePath => {
+  return npath.toPortablePath(realpathNative(npath.fromPortablePath(path)));
 };
 
 /**
- * What `pwd` is expected to print (followed by the optional suffix) when a
- * script runs in the given temporary folder.
+ * A shell command printing the native path of the folder it runs in, without
+ * resolving the symlinks it was reached through.
  *
- * Scripts run through the MSYS bash on Windows, whose `pwd` prints POSIX
- * paths that depend on its mount table (`/tmp/xfs-1234/test`,
- * `/c/Users/foo/AppData/Local/Temp/xfs-1234/test`, ...), so we only check
- * the segments following the unique `xfs-*` temporary folder there.
+ * That's what `pwd` does on POSIX systems. On Windows the scripts run
+ * through the MSYS bash, whose `pwd` prints paths from its own namespace
+ * (`/tmp/xfs-1234/test` or `C:/Users/foo/...` depending on its mount table
+ * and on whether it trusts the `PWD` it inherited), so we ask a native
+ * program for the folder it was started in instead; Windows keeps working
+ * directories as they were given, links and short names included.
  */
-export const pwdOutput = (path: PortablePath, suffix: string = ``): any => {
-  if (!IS_WIN32)
-    return `${npath.fromPortablePath(path)}${suffix}\n`;
-
-  const tailIndex = path.lastIndexOf(`/xfs-`);
-  const tail = `${path.slice(tailIndex !== -1 ? tailIndex : path.lastIndexOf(`/`))}${suffix}`;
-
-  return expect.stringMatching(new RegExp(`${tail.replace(/[.*+?^${}()|[\]\\]/g, `\\$&`)}\n$`));
-};
+export const PRINT_CWD = IS_WIN32
+  ? `node -p "process.cwd()"`
+  : `pwd`;
 
 /**
  * Bins are symlinks on POSIX systems, but shell shims on Windows. Either way,

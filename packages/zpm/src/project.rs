@@ -270,8 +270,8 @@ impl Project {
             = HttpClient::new(&config)?;
 
         Ok(Project {
-            shell_cwd: shell_cwd.relative_to(&project_cwd),
-            package_cwd: package_cwd.relative_to(&project_cwd),
+            shell_cwd: shell_cwd.relative_to(&project_cwd)?,
+            package_cwd: package_cwd.relative_to(&project_cwd)?,
             project_cwd,
 
             config,
