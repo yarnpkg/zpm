@@ -1,4 +1,5 @@
-import {yarn} from 'pkg-tests-core';
+import {PortablePath} from '@yarnpkg/fslib';
+import {yarn}         from 'pkg-tests-core';
 
 describe(`Features`, () => {
   describe(`Workspace Profiles`, () => {
@@ -623,11 +624,11 @@ describe(`Features`, () => {
 
             await run(`install`, {env});
 
-            await expect(run(`node`, `--version`, {cwd: `${path}/packages/workspace-a`, env})).resolves.toMatchObject({
+            await expect(run(`node`, `--version`, {cwd: `${path}/packages/workspace-a` as PortablePath, env})).resolves.toMatchObject({
               stdout: `node-v20.0.0-linux-x64\n`,
             });
 
-            await expect(run(`node`, `--version`, {cwd: `${path}/packages/workspace-b`, env})).resolves.toMatchObject({
+            await expect(run(`node`, `--version`, {cwd: `${path}/packages/workspace-b` as PortablePath, env})).resolves.toMatchObject({
               stdout: `node-v22.0.0-linux-x64\n`,
             });
           },
