@@ -219,6 +219,186 @@ describe(`Commands`, () => {
     );
 
     test(
+      `it should fail when a sequential list contradicts the dependencies of its tasks`,
+      makeTemporaryEnv({
+        name: `test-package`,
+      }, async ({path, run}) => {
+        // The list asks for b then a, but b can only run after a
+        await xfs.writeFilePromise(ppath.join(path, `taskfile`), [
+          `a:`,
+          `  echo A`,
+          ``,
+          `b: a`,
+          `  echo B`,
+          ``,
+          `build: b a`,
+          `  echo building`,
+        ].join(`\n`));
+
+        await run(`install`);
+
+        await expect(run(`debug`, `resolve-task`, `build`)).rejects.toMatchObject({
+          code: 1,
+          stdout: expect.stringContaining(`Task 'test-package:build' lists 'test-package:b' before 'test-package:a', but 'test-package:b' depends on 'test-package:a'`),
+        });
+      }),
+    );
+
+    test(
+      `it should fail when a sequential list contradicts dependencies across workspaces`,
+      makeTemporaryMonorepoEnv({
+        name: `root`,
+        workspaces: [`packages/*`],
+      }, {
+        [`packages/pkg-a`]: {name: `pkg-a`},
+        [`packages/pkg-b`]: {name: `pkg-b`, dependencies: {[`pkg-a`]: `workspace:*`}},
+        [`packages/pkg-c`]: {name: `pkg-c`, dependencies: {[`pkg-b`]: `workspace:*`}},
+        [`packages/pkg-d`]: {name: `pkg-d`, dependencies: {[`pkg-a`]: `workspace:*`, [`pkg-c`]: `workspace:*`}},
+      }, async ({path, run}) => {
+        await xfs.writeFilePromise(ppath.join(path, `packages/pkg-a/taskfile` as any), [
+          `build:`,
+          `  echo building pkg-a`,
+        ].join(`\n`));
+
+        await xfs.writeFilePromise(ppath.join(path, `packages/pkg-b/taskfile` as any), [
+          `build: pkg-a:build`,
+          `  echo building pkg-b`,
+        ].join(`\n`));
+
+        await xfs.writeFilePromise(ppath.join(path, `packages/pkg-c/taskfile` as any), [
+          `build: pkg-b:build`,
+          `  echo building pkg-c`,
+        ].join(`\n`));
+
+        // pkg-c:build needs pkg-a:build (through pkg-b:build), so it can't run before it
+        await xfs.writeFilePromise(ppath.join(path, `packages/pkg-d/taskfile` as any), [
+          `build: pkg-c:build pkg-a:build`,
+          `  echo building pkg-d`,
+        ].join(`\n`));
+
+        await run(`install`);
+
+        await expect(run(`debug`, `resolve-task`, `build`, {cwd: ppath.join(path, `packages/pkg-d` as any)})).rejects.toMatchObject({
+          code: 1,
+          stdout: expect.stringContaining(`Task 'pkg-d:build' lists 'pkg-c:build' before 'pkg-a:build', but 'pkg-c:build' depends on 'pkg-b:build' and 'pkg-b:build' depends on 'pkg-a:build'`),
+        });
+      }),
+    );
+
+    test(
+      `it should fail when two sequential lists contradict each other`,
+      makeTemporaryEnv({
+        name: `test-package`,
+      }, async ({path, run}) => {
+        await xfs.writeFilePromise(ppath.join(path, `taskfile`), [
+          `a:`,
+          `  echo A`,
+          ``,
+          `b:`,
+          `  echo B`,
+          ``,
+          `x: a b`,
+          `  echo X`,
+          ``,
+          `y: b a`,
+          `  echo Y`,
+          ``,
+          `build: x& y&`,
+          `  echo building`,
+        ].join(`\n`));
+
+        await run(`install`);
+
+        await expect(run(`debug`, `resolve-task`, `build`)).rejects.toMatchObject({
+          code: 1,
+          stdout: expect.stringContaining(`Task 'test-package:x' lists 'test-package:a' before 'test-package:b', but 'test-package:y' lists 'test-package:b' before 'test-package:a'`),
+        });
+
+        // Each list can be followed on its own
+        await expect(run(`debug`, `resolve-task`, `x`)).resolves.toMatchObject({code: 0});
+        await expect(run(`debug`, `resolve-task`, `y`)).resolves.toMatchObject({code: 0});
+      }),
+    );
+
+    test(
+      `it should accept a sequential list that repeats the order of the dependencies`,
+      makeTemporaryMonorepoEnv({
+        name: `root`,
+        workspaces: [`packages/*`],
+      }, {
+        [`packages/pkg-a`]: {name: `pkg-a`},
+        [`packages/pkg-b`]: {name: `pkg-b`, dependencies: {[`pkg-a`]: `workspace:*`}},
+        [`packages/pkg-c`]: {name: `pkg-c`, dependencies: {[`pkg-a`]: `workspace:*`, [`pkg-b`]: `workspace:*`}},
+      }, async ({path, run}) => {
+        await xfs.writeFilePromise(ppath.join(path, `packages/pkg-a/taskfile` as any), [
+          `build:`,
+          `  echo building pkg-a`,
+        ].join(`\n`));
+
+        await xfs.writeFilePromise(ppath.join(path, `packages/pkg-b/taskfile` as any), [
+          `build: pkg-a:build`,
+          `  echo building pkg-b`,
+        ].join(`\n`));
+
+        // pkg-b:build needs pkg-a:build anyway
+        await xfs.writeFilePromise(ppath.join(path, `packages/pkg-c/taskfile` as any), [
+          `build: pkg-a:build pkg-b:build`,
+          `  echo building pkg-c`,
+        ].join(`\n`));
+
+        await run(`install`);
+
+        const {stdout} = await run(`debug`, `resolve-task`, `build`, {cwd: ppath.join(path, `packages/pkg-c` as any)});
+        const result = JSON.parse(stdout);
+
+        expect(result).toEqual({
+          "pkg-a:build": [],
+          "pkg-b:build": [`pkg-a:build`],
+          "pkg-c:build": [`pkg-a:build`, `pkg-b:build`],
+        });
+      }),
+    );
+
+    test(
+      `it should keep the position of a dependency that a later glob pattern also matches`,
+      makeTemporaryMonorepoEnv({
+        name: `root`,
+        workspaces: [`packages/*`],
+      }, {
+        [`packages/pkg-a`]: {name: `pkg-a`},
+        [`packages/pkg-b`]: {name: `pkg-b`},
+        [`packages/pkg-c`]: {name: `pkg-c`, dependencies: {[`pkg-a`]: `workspace:*`, [`pkg-b`]: `workspace:*`}},
+      }, async ({path, run}) => {
+        await xfs.writeFilePromise(ppath.join(path, `packages/pkg-a/taskfile` as any), [
+          `build:`,
+          `  echo building pkg-a`,
+        ].join(`\n`));
+
+        await xfs.writeFilePromise(ppath.join(path, `packages/pkg-b/taskfile` as any), [
+          `build:`,
+          `  echo building pkg-b`,
+        ].join(`\n`));
+
+        // pkg-a:build first, then the builds of the other dependencies
+        await xfs.writeFilePromise(ppath.join(path, `packages/pkg-c/taskfile` as any), [
+          `build: pkg-a:build *:build`,
+          `  echo building pkg-c`,
+        ].join(`\n`));
+
+        await run(`install`);
+
+        const {stdout} = await run(`debug`, `resolve-task`, `build`, {cwd: ppath.join(path, `packages/pkg-c` as any)});
+        const result = JSON.parse(stdout);
+
+        expect(result).toEqual({
+          "pkg-a:build": [],
+          "pkg-b:build": [`pkg-a:build`],
+          "pkg-c:build": [`pkg-a:build`, `pkg-b:build`],
+        });
+      }),
+    );
+
+    test(
       `it should resolve tasks mixing both parallel and sequential dependencies from other workspaces`,
       makeTemporaryMonorepoEnv({
         name: `root`,
