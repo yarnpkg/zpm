@@ -20,7 +20,7 @@ pub fn resolve<F, G, D>(
     is_dependency: D,
 ) -> Result<ResolvedTasks, Error>
 where
-    F: Fn(&Ident, Option<&str>) -> Option<TaskFile>,
+    F: Fn(&Ident, Option<&str>) -> Result<Option<TaskFile>, Error>,
     G: Fn(&IdentGlob, &Ident) -> Vec<Ident>,
     D: Fn(&Ident, &Ident) -> bool,
 {
@@ -29,6 +29,10 @@ where
 
 /// Resolve multiple root tasks at once into a single deduplicated graph
 /// (used when running a task across many workspaces).
+///
+/// `get_task_file` returns `Ok(None)` for a workspace that has no taskfile
+/// (at the given path, when there is one), and fails for a workspace that
+/// doesn't exist: the former only means that the workspace has no tasks.
 pub fn resolve_many<F, G, D>(
     root_tasks: &[TaskId],
     get_task_file: F,
@@ -36,7 +40,7 @@ pub fn resolve_many<F, G, D>(
     is_dependency: D,
 ) -> Result<ResolvedTasks, Error>
 where
-    F: Fn(&Ident, Option<&str>) -> Option<TaskFile>,
+    F: Fn(&Ident, Option<&str>) -> Result<Option<TaskFile>, Error>,
     G: Fn(&IdentGlob, &Ident) -> Vec<Ident>,
     D: Fn(&Ident, &Ident) -> bool,
 {
@@ -45,9 +49,9 @@ where
             return Ok(());
         }
 
-        let mut tf
-            = get_task_file(workspace, None)
-                .ok_or_else(|| Error::WorkspaceNotFound(workspace.clone()))?;
+        let Some(mut tf) = get_task_file(workspace, None)? else {
+            return Ok(());
+        };
 
         for include in &tf.includes.clone() {
             if !is_dependency(workspace, &include.ident) {
@@ -58,7 +62,7 @@ where
             }
 
             let included_tf
-                = get_task_file(&include.ident, include.path.as_deref())
+                = get_task_file(&include.ident, include.path.as_deref())?
                     .ok_or_else(|| Error::IncludeLoadError {
                     workspace: include.ident.clone(),
                     path: include.path.clone().unwrap_or_else(|| "taskfile".to_string()),
@@ -98,13 +102,11 @@ where
 
         load_task_file_with_includes(&task_id.workspace, &mut task_files)?;
 
-        let task_file
-            = task_files.get(&task_id.workspace).unwrap();
-
+        // A workspace without taskfile has no entry: it has no tasks
         let task
-            = task_file
-            .tasks
-            .get(task_id.task_name.as_str())
+            = task_files
+            .get(&task_id.workspace)
+            .and_then(|task_file| task_file.tasks.get(task_id.task_name.as_str()))
             .ok_or_else(|| Error::TaskNotFound {
                 workspace: task_id.workspace.clone(),
                 task_name: task_id.task_name.clone(),
@@ -294,7 +296,7 @@ fn build_dependency_phases(deps: Vec<(TaskId, bool, usize)>) -> Vec<Vec<TaskId>>
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::ast::{Task, TaskName};
+    use crate::ast::{Include, Task, TaskName};
 
     fn task_name(name: &str) -> TaskName {
         TaskName::new(name).unwrap()
@@ -328,12 +330,12 @@ mod tests {
     fn single_workspace_getter(
         ws: Ident,
         task_file: TaskFile,
-    ) -> impl Fn(&Ident, Option<&str>) -> Option<TaskFile> {
+    ) -> impl Fn(&Ident, Option<&str>) -> Result<Option<TaskFile>, Error> {
         move |ident, _path| {
             if *ident == ws {
-                Some(task_file.clone())
+                Ok(Some(task_file.clone()))
             } else {
-                None
+                Err(Error::WorkspaceNotFound(ident.clone()))
             }
         }
     }
@@ -577,9 +579,53 @@ mod tests {
     #[test]
     fn test_workspace_not_found() {
         let ws = Ident::new("my-package");
-        let result = resolve(&task_id(&ws, "build"), |_, _| None, no_external_deps, no_includes);
+        let result = resolve(
+            &task_id(&ws, "build"),
+            |ident, _| Err(Error::WorkspaceNotFound(ident.clone())),
+            no_external_deps,
+            no_includes,
+        );
 
         assert!(matches!(result, Err(Error::WorkspaceNotFound(_))));
+    }
+
+    #[test]
+    fn test_workspace_without_taskfile() {
+        // The workspace exists but has no taskfile: the task is what's missing
+        let ws = Ident::new("my-package");
+        let result = resolve(&task_id(&ws, "build"), |_, _| Ok(None), no_external_deps, no_includes);
+
+        match result {
+            Err(Error::TaskNotFound { workspace, task_name }) => {
+                assert_eq!(workspace, ws);
+                assert_eq!(task_name, "build");
+            }
+            _ => panic!("Expected TaskNotFound error"),
+        }
+    }
+
+    #[test]
+    fn test_include_without_taskfile() {
+        // Including a workspace that has nothing to include stays an error
+        let ws = Ident::new("my-package");
+        let lib = Ident::new("my-lib");
+
+        let mut tasks = BTreeMap::new();
+        tasks.insert(task_name("build"), make_simple_task(vec![]));
+
+        let task_file = TaskFile {
+            includes: vec![Include { ident: lib.clone(), path: None }],
+            tasks,
+        };
+
+        let result = resolve(
+            &task_id(&ws, "build"),
+            |ident, _| Ok((*ident == ws).then(|| task_file.clone())),
+            no_external_deps,
+            |_, _| true,
+        );
+
+        assert!(matches!(result, Err(Error::IncludeLoadError { .. })));
     }
 
     #[test]
