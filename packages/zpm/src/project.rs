@@ -1454,9 +1454,10 @@ impl Project {
             return Ok(false);
         };
 
-        // A focused install may have skipped part of the project; an
-        // explicit `yarn install` must bring everything up to date.
-        if install_state.installed_workspaces.is_some() {
+        // The last install may have left part of the project out (a focused
+        // install, a production one, or a lazy install that extended them);
+        // an explicit `yarn install` must bring everything up to date.
+        if !install_state.covers(None, true) {
             return Ok(false);
         }
 
@@ -1710,20 +1711,19 @@ impl Project {
             if let Some(install_state) = &self.install_state {
                 if !self.last_modified_at.has_changed_since(install_state.last_installed_at) {
                     if install_state.install_config_hash.as_ref() == Some(&self.install_config_hash()) {
-                        match &required_workspaces {
-                            None => return Ok(()),
-                            Some(required_workspaces) => {
-                                match &install_state.installed_workspaces {
-                                    None => return Ok(()),
-                                    Some(installed_workspaces) => {
-                                        if self.config.settings.lazy_install_mode.value == zpm_config::LazyInstallMode::All {
-                                            // When mode is All, only skip if all workspaces were installed
-                                        } else if required_workspaces.is_subset(installed_workspaces) {
-                                            return Ok(());
-                                        }
-                                    },
-                                }
-                            },
+                        // Outside of the workspaces there's nothing we could
+                        // need that the last install didn't provide
+                        let Some(required_workspaces) = &required_workspaces else {
+                            return Ok(());
+                        };
+
+                        let requested_workspaces = match self.config.settings.lazy_install_mode.value {
+                            zpm_config::LazyInstallMode::All => None,
+                            zpm_config::LazyInstallMode::Focused => Some(required_workspaces),
+                        };
+
+                        if install_state.covers(requested_workspaces, include_dev_dependencies) {
+                            return Ok(());
                         }
                     }
                 }

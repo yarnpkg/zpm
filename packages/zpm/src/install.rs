@@ -968,6 +968,27 @@ impl Default for InstallState {
     }
 }
 
+impl InstallState {
+    /// Whether what this install put on disk includes what's being asked
+    /// for: the given workspaces (`None` being the whole project), with
+    /// or without their devDependencies.
+    ///
+    /// Everything that decides whether an install can be skipped goes
+    /// through this function, so that an install that left something out
+    /// (workspaces, devDependencies) never passes for a larger one.
+    pub fn covers(&self, workspaces: Option<&BTreeSet<Ident>>, dev_dependencies: bool) -> bool {
+        if dev_dependencies && self.production {
+            return false;
+        }
+
+        match (&self.installed_workspaces, workspaces) {
+            (None, _) => true,
+            (Some(_), None) => false,
+            (Some(installed_workspaces), Some(workspaces)) => workspaces.is_subset(installed_workspaces),
+        }
+    }
+}
+
 #[derive(Clone, Default)]
 pub struct Install {
     pub lockfile: Lockfile,
@@ -2254,4 +2275,71 @@ pub fn normalize_resolutions_with(normalizer: &DependencyNormalizer<'_>, resolut
     peer_dependencies.retain(&mut retain_peer);
 
     Ok((dependencies, peer_dependencies))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn install_state(installed_workspaces: Option<&[&str]>, production: bool) -> InstallState {
+        InstallState {
+            installed_workspaces: installed_workspaces.map(idents),
+            production,
+            ..Default::default()
+        }
+    }
+
+    fn idents(names: &[&str]) -> BTreeSet<Ident> {
+        names.iter()
+            .map(|name| Ident::new(*name))
+            .collect()
+    }
+
+    #[test]
+    fn full_install_covers_everything() {
+        let state
+            = install_state(None, false);
+
+        assert!(state.covers(None, true));
+        assert!(state.covers(None, false));
+        assert!(state.covers(Some(&idents(&["foo"])), true));
+    }
+
+    #[test]
+    fn production_install_does_not_cover_dev_dependencies() {
+        let state
+            = install_state(None, true);
+
+        assert!(!state.covers(None, true));
+        assert!(!state.covers(Some(&idents(&["foo"])), true));
+
+        assert!(state.covers(None, false));
+        assert!(state.covers(Some(&idents(&["foo"])), false));
+    }
+
+    #[test]
+    fn focused_install_only_covers_its_workspaces() {
+        let state
+            = install_state(Some(&["foo", "bar"]), false);
+
+        assert!(!state.covers(None, true));
+        assert!(!state.covers(None, false));
+        assert!(!state.covers(Some(&idents(&["foo", "baz"])), true));
+
+        assert!(state.covers(Some(&idents(&["foo"])), true));
+        assert!(state.covers(Some(&idents(&["foo", "bar"])), false));
+        assert!(state.covers(Some(&idents(&[])), true));
+    }
+
+    #[test]
+    fn focused_production_install_covers_neither() {
+        let state
+            = install_state(Some(&["foo"]), true);
+
+        assert!(!state.covers(None, false));
+        assert!(!state.covers(Some(&idents(&["foo"])), true));
+        assert!(!state.covers(Some(&idents(&["bar"])), false));
+
+        assert!(state.covers(Some(&idents(&["foo"])), false));
+    }
 }
