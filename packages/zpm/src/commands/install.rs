@@ -26,9 +26,9 @@ use crate::{error::Error, immutable, project::{self, InstallCheck, InstallMode, 
 ///
 /// If the `--immutable-cache` option is set, Yarn will abort with an error exit code if the cache folder was to be modified (either because files would be added, or because they'd be removed).
 ///
-/// Installs also sort the dependency fields of the workspaces' `package.json` files alphabetically. Under `--immutable` they don't modify them: if
-/// the install would otherwise have succeeded, it fails and lists the manifests and fields to sort, which running `yarn install` without
-/// `--immutable` does.
+/// Installs also sort the dependency fields of the workspaces' `package.json` files alphabetically. Under `--immutable` they don't modify them:
+/// once the lockfile is checked, and before the link step, the install fails and lists the manifests and fields to sort, which running
+/// `yarn install` without `--immutable` does.
 ///
 /// If `--refresh-lockfile` is set, Yarn keeps the same resolutions but refreshes their metadata. Combined with `--immutable`, it validates that the
 /// lockfile metadata is still consistent. Hardened mode enables this behavior automatically in public pull-request contexts.
@@ -152,20 +152,8 @@ impl Install {
         let refresh_lockfile = self.refresh_lockfile
             || project.config.settings.enable_hardened_mode.value;
 
-        // Installs sort the dependencies of the manifests, which immutable
-        // installs can't do. They fail instead, but only once the install
-        // itself went through: when the lockfile is out of sync as well
-        // (say, after adding a dependency by hand), that's what we want to
-        // report, and fixing it fixes the manifests too.
         let unsorted_manifests
             = find_unsorted_manifests(&project)?;
-
-        let immutable_manifest_error = if project.config.settings.enable_immutable_installs.value {
-            (!unsorted_manifests.is_empty())
-                .then(|| Error::ImmutablePackageManifest(describe_unsorted_manifests(&unsorted_manifests)))
-        } else {
-            None
-        };
 
         // A plain `yarn install` can stop right away when the previous
         // install is provably still current. Interactive runs skip this
@@ -176,9 +164,9 @@ impl Install {
             && !self.check_checksums
             && !refresh_lockfile
             && self.mode.is_none()
-            // The install state doesn't know about manifests left unsorted
-            // (lazy installs don't sort them, immutable installs refuse to),
-            // and a project that still needs them sorted isn't up-to-date
+            // Installs other than this one (lazy installs, `yarn dedupe`, ...)
+            // don't sort the manifests, so the project they leave behind can
+            // be up-to-date and still have some to sort
             && unsorted_manifests.is_empty();
 
         // An explicit install is the one that brings everything up to date:
@@ -214,13 +202,23 @@ impl Install {
             return Ok(());
         }
 
-        if !project.config.settings.enable_immutable_installs.value {
+        // Installs sort the dependencies of the manifests, which immutable
+        // installs can't do. They fail instead, but only once the lockfile
+        // was checked: when it's out of sync as well (say, after adding a
+        // dependency by hand), that's what we want to report, and fixing it
+        // fixes the manifests too.
+        let refused_manifest_changes = if project.config.settings.enable_immutable_installs.value {
+            (!unsorted_manifests.is_empty())
+                .then(|| describe_unsorted_manifests(&unsorted_manifests))
+        } else {
             for manifest in &unsorted_manifests {
                 project.project_cwd
                     .with_join(&manifest.rel_path)
                     .fs_change(&manifest.sorted_content, false)?;
             }
-        }
+
+            None
+        };
 
         // Snapshot each `immutablePatterns` glob so we can fail loudly
         // if --immutable later changes a pinned path.
@@ -250,6 +248,7 @@ impl Install {
             json: self.json,
             inline_builds: self.inline_builds,
             force: self.force,
+            refused_manifest_changes,
             ..Default::default()
         }).await?;
 
@@ -264,10 +263,6 @@ impl Install {
                     return Err(Error::ImmutablePatternViolation(pattern_raw));
                 }
             }
-        }
-
-        if let Some(immutable_manifest_error) = immutable_manifest_error {
-            return Err(immutable_manifest_error);
         }
 
         Ok(())

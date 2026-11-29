@@ -379,6 +379,74 @@ describe(`Commands`, () => {
       }),
     );
 
+    for (const nodeLinker of [`pnp`, `node-modules`, `pnpm`]) {
+      test(
+        `it should leave the project alone when refusing to sort the manifests when using --immutable (${nodeLinker})`,
+        makeTemporaryEnv({
+          dependencies: {
+            [`no-deps`]: `1.0.0`,
+            [`one-fixed-dep`]: `1.0.0`,
+          },
+        }, {
+          nodeLinker,
+        }, async ({path, run, source}) => {
+          await run(`install`);
+
+          const installStatePath = ppath.join(path, `.yarn/ignore/install` as PortablePath);
+          const installState = await xfs.readFilePromise(installStatePath);
+
+          // Any install that gets to the link step puts it back
+          const linkerOutputPath = ppath.join(path, nodeLinker === `pnp` ? Filename.pnpCjs : `node_modules` as PortablePath);
+          await xfs.removePromise(linkerOutputPath);
+
+          const manifestPath = ppath.join(path, Filename.manifest);
+          await xfs.writeJsonPromise(manifestPath, {
+            dependencies: {
+              [`one-fixed-dep`]: `1.0.0`,
+              [`no-deps`]: `1.0.0`,
+            },
+          });
+
+          await expect(run(`install`, `--immutable`)).rejects.toMatchObject({
+            code: 1,
+            stdout: expect.stringContaining(`sorted alphabetically`),
+          });
+
+          await expect(xfs.existsPromise(linkerOutputPath)).resolves.toEqual(false);
+          await expect(xfs.readFilePromise(installStatePath)).resolves.toEqual(installState);
+        }),
+      );
+    }
+
+    test(
+      `it should sort the manifests left unsorted by a lazy install`,
+      makeTemporaryEnv({
+        dependencies: {
+          [`no-deps`]: `1.0.0`,
+          [`one-fixed-dep`]: `1.0.0`,
+        },
+      }, async ({path, run, source}) => {
+        await run(`install`);
+
+        const manifestPath = ppath.join(path, Filename.manifest);
+        await xfs.writeJsonPromise(manifestPath, {
+          dependencies: {
+            [`one-fixed-dep`]: `1.0.0`,
+            [`no-deps`]: `1.0.0`,
+          },
+        });
+
+        // Lazy installs don't sort the manifests, but they do install
+        // what they describe
+        await run(`node`, `-e`, `require('no-deps')`);
+
+        const {stdout} = await run(`install`);
+        expect(stdout).not.toContain(`All dependencies are up-to-date`);
+
+        await expect(xfs.readJsonPromise(manifestPath).then(manifest => Object.keys(manifest.dependencies))).resolves.toEqual([`no-deps`, `one-fixed-dep`]);
+      }),
+    );
+
     test(
       `it should update the lockfile when using --refresh-lockfile`,
       makeTemporaryEnv({

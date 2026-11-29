@@ -136,6 +136,10 @@ pub struct RunInstallOptions {
     pub json: bool,
     pub inline_builds: bool,
     pub force: bool,
+    /// Changes to the manifests that the install would have made but
+    /// isn't allowed to (immutable installs), as listed in the error the
+    /// install fails with once it checked the lockfile.
+    pub refused_manifest_changes: Option<String>,
 }
 
 /// What has to be written for the lockfile on disk to match the one an
@@ -1965,6 +1969,7 @@ impl Project {
                     .with_skip_link_step(options.mode == Some(InstallMode::UpdateLockfile))
                     .with_skip_lockfile_update(options.roots.is_some())
                     .with_force(options.force)
+                    .with_refused_manifest_changes(options.refused_manifest_changes.clone())
             };
 
             let mut install = make_manager(install_context.clone(), lockfile?)
