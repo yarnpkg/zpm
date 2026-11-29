@@ -10,6 +10,7 @@ use crate::{
     descriptor_loose::{self, LooseDescriptor},
     error::Error,
     install::InstallContext,
+    manifest_update::ManifestUpdate,
     project::{InstallMode, Project, RunInstallOptions, Workspace}
 };
 
@@ -17,6 +18,9 @@ use crate::{
 ///
 /// This command upgrades packages matching the specified descriptors across the whole project. It updates `dependencies` and `devDependencies`;
 /// `peerDependencies` are left unchanged.
+///
+/// The manifests are updated before running the install. If the install fails before the lockfile is updated (for example because a package can't be
+/// resolved), they are restored to what they were before the command.
 ///
 /// If `-R,--recursive` is set, Yarn refreshes all lockfile resolutions matching the selected packages without editing manifests. Depending on the
 /// goal, you may want to run both `yarn up` and `yarn up -R`.
@@ -150,6 +154,9 @@ impl Up {
         let loose_resolutions
             = LooseDescriptor::resolve_all(&install_context, &resolve_options, &expanded_descriptors).await?;
 
+        let mut manifest_update
+            = ManifestUpdate::new();
+
         for workspace in &project.workspaces {
             let manifest_path = workspace.path
                 .with_join_str("package.json");
@@ -177,8 +184,8 @@ impl Up {
                 )?;
             }
 
-            manifest_path
-                .fs_change(&document.input, false)?;
+            manifest_update
+                .write(&manifest_path, &document.input)?;
         }
 
         let mut project
@@ -193,7 +200,7 @@ impl Up {
                 .filter_map(|resolution| resolution.locator.map(|locator| (resolution.descriptor, Some(locator))))
                 .collect();
 
-        project.run_install(RunInstallOptions {
+        manifest_update.install(&mut project, RunInstallOptions {
             mode: self.mode,
             enforced_resolutions,
             ..Default::default()

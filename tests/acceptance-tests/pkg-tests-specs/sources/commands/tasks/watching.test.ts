@@ -13,14 +13,14 @@ function cleanupDaemon(cb: RunFunction): RunFunction {
 }
 
 /**
- * The daemon follows the taskfiles asynchronously; give it the time to
- * notice a change before the next command reaches it.
+ * Runs read the taskfiles from disk, but the daemon follows them on its own
+ * as well, asynchronously; give it the time to notice a change when what is
+ * checked is that the change left something alone.
  */
 const letDaemonNotice = () => new Promise(resolve => setTimeout(resolve, 200));
 
 const writeTaskfile = async (path: PortablePath, rel: string, lines: Array<string>) => {
   await xfs.writeFilePromise(ppath.join(path, rel as PortablePath), lines.join(`\n`));
-  await letDaemonNotice();
 };
 
 /**
@@ -33,7 +33,6 @@ const replaceTaskfile = async (path: PortablePath, rel: string, lines: Array<str
 
   await xfs.writeFilePromise(temporary, lines.join(`\n`));
   await xfs.renamePromise(temporary, target);
-  await letDaemonNotice();
 };
 
 async function waitUntil(predicate: () => Promise<boolean>, timeout = 10000) {
@@ -153,8 +152,8 @@ describe(`Commands`, () => {
 
         expect(await runTasks(runSwitch, [`first`])).toEqual({code: 0, stdout: `first-done\n`});
 
-        // The first replacement removes the file the daemon knew; the second
-        // one must be noticed all the same
+        // The first replacement removes the file the daemon knew; the runs
+        // that follow see the second one all the same
         tasks.push(``, `second:`, `  echo second-done`);
         await replaceTaskfile(path, `taskfile`, tasks);
 
@@ -249,6 +248,8 @@ describe(`Commands`, () => {
           `other:`,
           `  echo other-done`,
         ]);
+
+        await letDaemonNotice();
 
         expect(() => process.kill(pid, 0)).not.toThrow();
 

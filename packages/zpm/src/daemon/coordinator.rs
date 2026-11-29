@@ -12,7 +12,7 @@ use super::{
         PushTasksResult, StatsResult, StopTaskResult, TaskCompletionResult,
     },
     coordinator_state::{
-        now_ms, ContextualTaskId, CoordinatorState, TaskGraph, TaskfileWatcher, TransitionEffects, LONG_LIVED_ATTRIBUTE,
+        now_ms, ContextualTaskId, CoordinatorState, TaskfileWatcher, TransitionEffects, LONG_LIVED_ATTRIBUTE,
     },
     executor::ExecutorPool,
     ipc::{daemon_url, AttachedLongLivedTask, BufferedOutputLine, DaemonNotification, DeclaredTaskInfo, TaskEvent, TaskEventState, TaskSubscription, LONG_LIVED_CONTEXT_ID},
@@ -769,11 +769,10 @@ fn execute_push_tasks(
             };
         }
 
-        // Check if this is a long-lived task. Use filesystem fallback on first
-        // push when the graph cache hasn't been populated yet.
+        // Check if this is a long-lived task, as currently declared on disk
         let is_long_lived = task_id
             .as_ref()
-            .map(|tid| resolve_is_long_lived(&state.graph, project, tid, &defaults))
+            .map(|tid| resolve_is_long_lived(project, tid, &defaults))
             .unwrap_or(false);
 
         // For long-lived tasks, try to attach to an already-running instance
@@ -907,14 +906,21 @@ fn try_attach_long_lived(
     })
 }
 
-/// Clear stale graph state for a long-lived task restart.
+/// Clear stale graph state for a long-lived task restart. An instance that
+/// finished is forgotten altogether, so that the task gets scheduled anew
+/// with what the push resolves rather than with what it last ran with.
 fn prepare_long_lived_restart(task_id: &Option<TaskId>, state: &mut CoordinatorState) {
     if let Some(tid) = task_id {
         let ctx_tid = ContextualTaskId::new(
             tid.clone(),
             LONG_LIVED_CONTEXT_ID.to_string(),
         );
-        state.graph.clear_task_state(&ctx_tid);
+
+        if state.graph.is_terminal(&ctx_tid) {
+            state.graph.evict_closed_task(&ctx_tid);
+        } else {
+            state.graph.clear_task_state(&ctx_tid);
+        }
     }
 }
 
@@ -986,15 +992,9 @@ fn build_task_id(task_name: &str, workspace: Option<&str>, project: &Project) ->
     Some(TaskId { workspace, task_name })
 }
 
-/// Check if a task is long-lived, with filesystem fallback for first push.
-fn resolve_is_long_lived(graph: &TaskGraph, project: &Project, task_id: &TaskId, defaults: &BTreeMap<TaskName, Task>) -> bool {
-    // Fast path: check graph cache (populated after first add_task)
-    if check_if_long_lived_from_graph(graph, task_id) {
-        return true;
-    }
-
-    // Slow path: read the task definition from disk (only needed on first
-    // push per task). No need to resolve the whole dependency graph here.
+/// Check if a task is long-lived, reading its definition from disk like the
+/// push that follows will. No need to resolve the whole dependency graph here.
+fn resolve_is_long_lived(project: &Project, task_id: &TaskId, defaults: &BTreeMap<TaskName, Task>) -> bool {
     let Ok(workspace) = project.workspace_by_ident(&task_id.workspace) else {
         return false;
     };
@@ -1002,16 +1002,6 @@ fn resolve_is_long_lived(graph: &TaskGraph, project: &Project, task_id: &TaskId,
     project.find_workspace_task(workspace, &task_id.task_name, defaults)
         .map(|task| task.attributes.iter().any(|a| a.name == LONG_LIVED_ATTRIBUTE))
         .unwrap_or(false)
-}
-
-/// Check if a task is long-lived by examining already-resolved task files in the graph.
-fn check_if_long_lived_from_graph(graph: &TaskGraph, task_id: &TaskId) -> bool {
-    if let Some(task_file) = graph.resolved.task_files.get(&task_id.workspace) {
-        if let Some(task) = task_file.tasks.get(task_id.task_name.as_str()) {
-            return task.attributes.iter().any(|attr| attr.name == LONG_LIVED_ATTRIBUTE);
-        }
-    }
-    false
 }
 
 /// Initialize the taskfile watcher with all workspace taskfiles at daemon startup.
@@ -1097,13 +1087,15 @@ fn read_file_content(path: &Path) -> Option<(String, String)> {
     }
 }
 
-/// Reload a workspace's taskfile after a change is detected.
+/// Follow the sources of a workspace again after one of them changed, since
+/// its includes may have changed with it.
 ///
-/// Only what the next runs use gets refreshed. The tasks already scheduled or
-/// running keep the definition they were pushed with, including when it was
-/// since removed from the taskfile: the file may be read halfway through a
-/// rewrite, when it looks empty, and an edit isn't a request to stop what is
-/// running anyway (`yarn tasks stop` is).
+/// Nothing else is refreshed: each run reads the taskfiles from disk when it
+/// starts. The tasks already scheduled or running keep the definition they
+/// were pushed with, including when it was since removed from the taskfile:
+/// the file may be read halfway through a rewrite, when it looks empty, and
+/// an edit isn't a request to stop what is running anyway (`yarn tasks stop`
+/// is).
 fn reload_taskfile(
     workspace_ident: &Ident,
     state: &mut CoordinatorState,
@@ -1116,7 +1108,7 @@ fn reload_taskfile(
 
     let new_taskfile = match project.try_get_workspace_taskfile(workspace) {
         // Parse error in the workspace taskfile or in the root one providing
-        // its defaults: keep the old version
+        // its defaults: keep following the previous sources
         Err(()) => return,
 
         // No taskfile (and no root defaults) is `None`
@@ -1128,16 +1120,6 @@ fn reload_taskfile(
         workspace_ident.clone(),
         taskfile_sources(project, workspace, new_taskfile.as_ref()),
     );
-
-    match new_taskfile {
-        Some(task_file) => {
-            state.graph.resolved.task_files.insert(workspace_ident.clone(), task_file);
-        },
-
-        None => {
-            state.graph.resolved.task_files.remove(workspace_ident);
-        },
-    }
 }
 
 /// Build the declared tasks list by reading taskfiles from disk.
