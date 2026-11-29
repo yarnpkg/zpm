@@ -1712,7 +1712,7 @@
     "workspaceProfiles": {
       "_package": "@yarnpkg/core",
       "title": "Per-profile dependencies that can be applied to workspaces.",
-      "description": "Workspace profiles let you define reusable dev dependency sets. Workspaces can inherit them through their manifest `extends` field, and the `default` profile is applied automatically. Each profile accepts `devDependencies`, which are added to the workspace unless it already declares them, and `extends`, a list of other profiles to apply as well.",
+      "description": "Workspace profiles let you define reusable dev dependency sets. Workspaces can inherit them through their manifest `extends` field, and the `default` profile is applied automatically. Each profile accepts `devDependencies`, which are added to the workspace unless it already declares them, and `extends`, a list of other profiles to apply as well. When several profiles define the same dependency, the profiles the workspace lists win over the profiles those extend, a profile wins over the ones listed before it, and the `default` profile comes last.",
       "type": "object",
       "patternProperties": {
         "^(.+)$": {
