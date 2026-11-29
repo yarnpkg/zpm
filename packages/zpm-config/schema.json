@@ -123,7 +123,7 @@
       "type": "boolean",
       "description": "Whether to report errors when an install would modify the lockfile or files matched by immutablePatterns",
       "affectsInstall": false,
-      "default": false
+      "default": "crate::is_ci(context)"
     },
     "immutablePatterns": {
       "type": "array",

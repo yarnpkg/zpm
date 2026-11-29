@@ -21,8 +21,9 @@ use crate::{error::Error, immutable, project::{self, InstallCheck, InstallMode, 
 /// checked into the repository.
 ///
 /// If `--immutable` is set, Yarn aborts if the lockfile or any configured immutable pattern would be modified. `--frozen-lockfile` is accepted as
-/// an alias for compatibility. The lockfile is checked before the link step, so an install that would have modified it leaves the install
-/// artifacts untouched (the packages it had to fetch to compute the new lockfile stay in the cache).
+/// an alias for compatibility. This is enabled by default in CI environments (pass `--no-immutable` to opt out). The lockfile is checked before
+/// the link step, so an install that would have modified it leaves the install artifacts untouched (the packages it had to fetch to compute the
+/// new lockfile stay in the cache).
 ///
 /// If the `--immutable-cache` option is set, Yarn will abort with an error exit code if the cache folder was to be modified (either because files would be added, or because they'd be removed).
 ///
@@ -135,7 +136,7 @@ impl Install {
         }
 
         // Honour both `--immutable` and `--no-immutable` so users can
-        // opt out of the hardened-mode default.
+        // opt out of the CI or hardened-mode default.
         match self.immutable {
             Some(value) => project.config.settings.enable_immutable_installs.force(value, Source::Cli),
             None => {},
