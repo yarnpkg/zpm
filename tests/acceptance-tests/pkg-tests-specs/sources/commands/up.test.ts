@@ -1,5 +1,34 @@
 import {Filename, ppath, xfs} from '@yarnpkg/fslib';
 
+const NO_DEPS_PATCH = `diff --git a/index.js b/index.js
+index bb9c6f687..5b141d3df 100644
+--- a/index.js
++++ b/index.js
+@@ -1,5 +1,7 @@
+ module.exports = require(\`./package.json\`);
+
++module.exports.hello = \`world\`;
++
+ for (const key of [\`dependencies\`, \`devDependencies\`, \`peerDependencies\`]) {
+   for (const dep of Object.keys(module.exports[key] || {})) {
+     module.exports[key][dep] = require(dep);
+`;
+
+// Only applies to the 1.x releases
+const NO_DEPS_V1_PATCH = `diff --git a/package.json b/package.json
+--- a/package.json
++++ b/package.json
+@@ -1,4 +1,5 @@
+ {
+     "name": "no-deps",
+-    "version": "1.0.0"
++    "version": "1.0.0",
++    "hello": "world"
+ }
+`;
+
+const PATCH_NAME = `my-patch.patch` as Filename;
+
 describe(`Commands`, () => {
   describe(`up`, () => {
     test(
@@ -206,6 +235,141 @@ describe(`Commands`, () => {
 
         expect(stdout).not.toContain(`no-deps-scripted@npm:1.0.0 must be built because it never has been before`);
         expect(stdout).not.toContain(`STDOUT preinstall out`);
+      }),
+    );
+
+    test(
+      `it should keep the patch of a patched dependency`,
+      makeTemporaryEnv({
+        dependencies: {
+          [`no-deps`]: `patch:no-deps@^1.0.0#${PATCH_NAME}`,
+        },
+      }, async ({path, run, source}) => {
+        await xfs.writeFilePromise(ppath.join(path, PATCH_NAME), NO_DEPS_PATCH);
+
+        await run(`install`);
+        await run(`up`, `no-deps`);
+
+        await expect(xfs.readJsonPromise(ppath.join(path, Filename.manifest))).resolves.toStrictEqual({
+          dependencies: {
+            [`no-deps`]: `patch:no-deps%40%5E2.0.0#${PATCH_NAME}`,
+          },
+        });
+
+        await expect(source(`require('no-deps')`)).resolves.toMatchObject({
+          version: `2.0.0`,
+          hello: `world`,
+        });
+      }),
+    );
+
+    test(
+      `it should keep the patch of a patched dependency (explicit range)`,
+      makeTemporaryEnv({
+        devDependencies: {
+          [`no-deps`]: `patch:no-deps@1.0.0#~/patches/${PATCH_NAME}`,
+        },
+      }, async ({path, run, source}) => {
+        await xfs.mkdirPromise(ppath.join(path, `patches`));
+        await xfs.writeFilePromise(ppath.join(path, `patches`, PATCH_NAME), NO_DEPS_PATCH);
+
+        await run(`install`);
+        await run(`up`, `no-deps@~1.1.0`);
+
+        await expect(xfs.readJsonPromise(ppath.join(path, Filename.manifest))).resolves.toStrictEqual({
+          devDependencies: {
+            [`no-deps`]: `patch:no-deps%40~1.1.0#~/patches/${PATCH_NAME}`,
+          },
+        });
+
+        await expect(source(`require('no-deps')`)).resolves.toMatchObject({
+          version: `1.1.0`,
+          hello: `world`,
+        });
+      }),
+    );
+
+    test(
+      `it should refresh the resolution of a patched dependency whose range doesn't change`,
+      makeTemporaryEnv({
+        dependencies: {
+          [`no-deps`]: `patch:no-deps@^1.0.0#${PATCH_NAME}`,
+        },
+      }, async ({path, run, source}) => {
+        await xfs.writeFilePromise(ppath.join(path, PATCH_NAME), NO_DEPS_PATCH);
+
+        await run(`install`);
+        await run(`set`, `resolution`, `no-deps@npm:^1.0.0`, `npm:1.0.0`);
+
+        await expect(source(`require('no-deps')`)).resolves.toMatchObject({
+          version: `1.0.0`,
+          hello: `world`,
+        });
+
+        await run(`up`, `no-deps@^1.0.0`);
+
+        await expect(source(`require('no-deps')`)).resolves.toMatchObject({
+          version: `1.1.0`,
+          hello: `world`,
+        });
+      }),
+    );
+
+    test(
+      `it should only keep the patch of the workspaces that have one`,
+      makeTemporaryMonorepoEnv({
+        workspaces: [`packages/*`],
+      }, {
+        [`packages/patched`]: {
+          dependencies: {
+            [`no-deps`]: `patch:no-deps@^1.0.0#${PATCH_NAME}`,
+          },
+        },
+        [`packages/regular`]: {
+          dependencies: {
+            [`no-deps`]: `^1.0.0`,
+          },
+        },
+      }, async ({path, run, source}) => {
+        await xfs.writeFilePromise(ppath.join(path, `packages/patched`, PATCH_NAME), NO_DEPS_PATCH);
+
+        await run(`install`);
+        await run(`up`, `no-deps`);
+
+        await expect(xfs.readJsonPromise(ppath.join(path, `packages/patched`, Filename.manifest))).resolves.toMatchObject({
+          dependencies: {
+            [`no-deps`]: `patch:no-deps%40%5E2.0.0#${PATCH_NAME}`,
+          },
+        });
+
+        await expect(xfs.readJsonPromise(ppath.join(path, `packages/regular`, Filename.manifest))).resolves.toMatchObject({
+          dependencies: {
+            [`no-deps`]: `^2.0.0`,
+          },
+        });
+      }),
+    );
+
+    test(
+      `it should fail the install when the patch doesn't apply to the new version`,
+      makeTemporaryEnv({
+        dependencies: {
+          [`no-deps`]: `patch:no-deps@1.0.0#${PATCH_NAME}`,
+        },
+      }, async ({path, run, source}) => {
+        await xfs.writeFilePromise(ppath.join(path, PATCH_NAME), NO_DEPS_V1_PATCH);
+
+        await run(`install`);
+
+        await expect(source(`require('no-deps')`)).resolves.toMatchObject({
+          version: `1.0.0`,
+          hello: `world`,
+        });
+
+        await expect(run(`up`, `no-deps`)).rejects.toMatchObject({
+          code: 1,
+          stdout: expect.stringContaining(`no-deps@patch:no-deps%40npm%3A%5E2.0.0#${PATCH_NAME}: Unmatched hunk`),
+        });
       }),
     );
   });

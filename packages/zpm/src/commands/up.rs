@@ -18,6 +18,9 @@ use crate::{
 /// This command upgrades packages matching the specified descriptors across the whole project. It updates `dependencies` and `devDependencies`;
 /// `peerDependencies` are left unchanged.
 ///
+/// Dependencies declared through the `patch:` protocol keep their patch: only the range of the patched package is replaced. If the patch doesn't apply
+/// to the new version, the install fails just like it does for any patch that doesn't apply.
+///
 /// If `-R,--recursive` is set, Yarn refreshes all lockfile resolutions matching the selected packages without editing manifests. Depending on the
 /// goal, you may want to run both `yarn up` and `yarn up -R`.
 ///
@@ -160,21 +163,19 @@ impl Up {
             let mut document
                 = JsonDocument::new(manifest_content)?;
 
-            for resolution in loose_resolutions.iter() {
-                document.update_path(
-                    &zpm_parsers::Path::from_segments(vec!["dependencies".to_string(), resolution.descriptor.ident.to_file_string()]),
-                    Value::String(resolution.descriptor.range.to_anonymous_range().to_file_string()),
-                )?;
+            for dependency in workspace.manifest.iter_hard_dependencies() {
+                for resolution in loose_resolutions.iter().filter(|resolution| &resolution.descriptor.ident == dependency.ident) {
+                    // The new range replaces the one the workspace declares,
+                    // which may come with a patch that must keep being applied
+                    let range = resolution.descriptor.range
+                        .to_anonymous_range()
+                        .replacing(&dependency.descriptor.range);
 
-                document.update_path(
-                    &zpm_parsers::Path::from_segments(vec!["devDependencies".to_string(), resolution.descriptor.ident.to_file_string()]),
-                    Value::String(resolution.descriptor.range.to_anonymous_range().to_file_string()),
-                )?;
-
-                document.update_path(
-                    &zpm_parsers::Path::from_segments(vec!["optionalDependencies".to_string(), resolution.descriptor.ident.to_file_string()]),
-                    Value::String(resolution.descriptor.range.to_anonymous_range().to_file_string()),
-                )?;
+                    document.update_path(
+                        &zpm_parsers::Path::from_segments(vec![dependency.kind.to_str().to_string(), dependency.ident.to_file_string()]),
+                        Value::String(range.to_file_string()),
+                    )?;
+                }
             }
 
             manifest_path

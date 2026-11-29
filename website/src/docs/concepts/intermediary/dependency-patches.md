@@ -25,6 +25,8 @@ Once you're done with your changes, all that remains is to run `yarn patch-commi
 
 By default, `yarn patch` will always reset the patch. If you wish to add new changes, use the `yarn patch ! --update` flag and follow the same procedure as before - your patch will be regenerated.
 
+Upgrading a patched dependency through `yarn up` or `yarn add` keeps its patch: the new range is wrapped in the same `patch:` reference. If the patch doesn't apply to the new version anymore, the install fails and reports the dependency whose patch couldn't be applied. You can then either generate the patch again from the new version, or remove the `patch:` reference from your `package.json` if the new version makes it unnecessary.
+
 ## Limitations
 
 - Patches are computed at fetch time rather than resolution time, so package dependencies have already been extracted by the time Yarn reads your patched files. Prefer the `packageExtensions` mechanism to add new dependencies to a package.

@@ -817,5 +817,43 @@ describe(`Commands`, () => {
       expect(cacheContent.find(entry => entry.includes(`no-deps-npm-1.0.0`))).toBeDefined();
       expect(cacheContent.find(entry => entry.includes(`no-deps-npm-2.0.0`))).toBeDefined();
     }));
+
+    test(
+      `it should keep the patch of a dependency that's already patched`,
+      makeTemporaryEnv({
+        dependencies: {
+          [`no-deps`]: `patch:no-deps@1.0.0#my-patch.patch`,
+        },
+      }, async ({path, run, source}) => {
+        await xfs.writeFilePromise(ppath.join(path, `my-patch.patch`), [
+          `diff --git a/index.js b/index.js`,
+          `--- a/index.js`,
+          `+++ b/index.js`,
+          `@@ -1,5 +1,7 @@`,
+          ` module.exports = require(\`./package.json\`);`,
+          ` `,
+          `+module.exports.hello = \`world\`;`,
+          `+`,
+          ` for (const key of [\`dependencies\`, \`devDependencies\`, \`peerDependencies\`]) {`,
+          `   for (const dep of Object.keys(module.exports[key] || {})) {`,
+          `     module.exports[key][dep] = require(dep);`,
+          ``,
+        ].join(`\n`));
+
+        await run(`install`);
+        await run(`add`, `no-deps@^2.0.0`);
+
+        await expect(xfs.readJsonPromise(ppath.join(path, Filename.manifest))).resolves.toStrictEqual({
+          dependencies: {
+            [`no-deps`]: `patch:no-deps%40%5E2.0.0#my-patch.patch`,
+          },
+        });
+
+        await expect(source(`require('no-deps')`)).resolves.toMatchObject({
+          version: `2.0.0`,
+          hello: `world`,
+        });
+      }),
+    );
   });
 });
