@@ -111,8 +111,8 @@ pub enum Error {
     #[error("Cannot autofix a lockfile when running an immutable install.")]
     ImmutableLockfileAutofix,
 
-    #[error("Found an incorrectly formatted package manifest when running an immutable install ({})", .0.to_print_string())]
-    ImmutablePackageManifest(Path),
+    #[error("Some dependencies aren't sorted alphabetically in {}. Installs sort them, which is explicitly forbidden here; run {} without {} and commit the result.", .0, DataType::Code.colorize("yarn install"), DataType::Code.colorize("--immutable"))]
+    ImmutablePackageManifest(String),
 
     #[error("Git returned an error when attempting to autofix the lockfile: {0}")]
     LockfileAutofixGitError(String),

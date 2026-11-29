@@ -997,6 +997,7 @@ pub struct Install {
     pub constraints_check: bool,
     pub inline_builds: bool,
     pub force: bool,
+    pub refused_manifest_changes: Option<String>,
     pub rule_usage: Arc<Mutex<RuleUsage>>,
 }
 
@@ -1157,6 +1158,12 @@ impl Install {
         } else {
             Some(project.prepare_lockfile(&self.lockfile)?)
         };
+
+        // Same for the manifests, which the lockfile error takes precedence
+        // over: fixing the lockfile sorts them too
+        if let Some(refused_manifest_changes) = self.refused_manifest_changes.take() {
+            return Err(Error::ImmutablePackageManifest(refused_manifest_changes));
+        }
 
         if self.skip_link_step {
             if let Some(lockfile_update) = lockfile_update {
@@ -1322,6 +1329,11 @@ impl<'a> InstallManager<'a> {
 
     pub fn with_constraints_check(mut self, constraints_check: bool) -> Self {
         self.result.constraints_check = constraints_check;
+        self
+    }
+
+    pub fn with_refused_manifest_changes(mut self, refused_manifest_changes: Option<String>) -> Self {
+        self.result.refused_manifest_changes = refused_manifest_changes;
         self
     }
 
