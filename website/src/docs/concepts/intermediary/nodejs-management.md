@@ -75,6 +75,21 @@ workspaceProfiles:
 
 Since the `default` profile is automatically applied to all workspaces, every package in your monorepo will use the same Node.js version without any additional configuration. This keeps your Node.js version centralized and easy to update.
 
+To use another Node.js version in some of the workspaces, declare it in a profile of its own:
+
+```yaml
+workspaceProfiles:
+  default:
+    devDependencies:
+      "@yarnpkg/node": "builtin:^22.0.0"
+
+  legacy:
+    devDependencies:
+      "@yarnpkg/node": "builtin:^20.0.0"
+```
+
+The workspaces that list this profile in the `extends` field of their `package.json` (`"extends": ["legacy"]`) use its version, since the profiles a workspace extends [take precedence](/concepts/profiles#precedence) over the `default` one; the other workspaces keep the version of the `default` profile. A single workspace can also list `@yarnpkg/node` in its own `devDependencies`, which wins over every profile.
+
 ## Platform support
 
 The `@yarnpkg/node` package automatically downloads the correct binary for your operating system and architecture. Currently supported platforms include:

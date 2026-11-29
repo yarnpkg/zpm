@@ -1,4 +1,4 @@
-use std::{collections::{BTreeMap, BTreeSet, HashSet}, sync::{Arc, LazyLock, Mutex}};
+use std::{collections::{BTreeMap, BTreeSet, HashSet, btree_map}, sync::{Arc, LazyLock, Mutex}};
 
 use chrono::{DateTime, Utc};
 use colored::Colorize;
@@ -248,11 +248,12 @@ impl IntoResolutionResult for FetchResult {
 
         let original_resolution = resolution.clone();
 
-        let (dependencies, peer_dependencies)
+        let (dependencies, peer_dependencies, optional_peer_dependencies)
             = normalize_resolutions(context, &resolution)?;
 
         resolution.dependencies = dependencies;
         resolution.peer_dependencies = peer_dependencies;
+        resolution.optional_peer_dependencies = optional_peer_dependencies;
 
         Ok(ResolutionResult {
             resolution,
@@ -1148,9 +1149,18 @@ impl Install {
                 = LockfileProject::from_project(project, resolutions)?;
         }
 
+        // The lockfile won't change anymore, so this is where we find out
+        // whether the install is allowed to write it: an install that isn't
+        // (see `--immutable`) must fail before it changes the project
+        let lockfile_update = if self.skip_lockfile_update {
+            None
+        } else {
+            Some(project.prepare_lockfile(&self.lockfile)?)
+        };
+
         if self.skip_link_step {
-            if !self.skip_lockfile_update {
-                project.write_lockfile(&self.lockfile)?;
+            if let Some(lockfile_update) = lockfile_update {
+                project.write_lockfile(lockfile_update)?;
             }
         } else {
             self.install_state.last_installed_at
@@ -1188,8 +1198,8 @@ impl Install {
             // The lockfile must hit the disk before we record its mtime
             // in the install state, so the state is only persisted once
             // everything it vouches for actually exists.
-            if !self.skip_lockfile_update {
-                project.write_lockfile(&self.lockfile)?;
+            if let Some(lockfile_update) = lockfile_update {
+                project.write_lockfile(lockfile_update)?;
             }
 
             self.install_state.lockfile_changed_at
@@ -2074,7 +2084,12 @@ static BUILTIN_EXTENSIONS: LazyLock<BTreeMap<SemverDescriptor, PackageExtension>
     extension_map
 });
 
-pub fn normalize_resolutions(context: &InstallContext<'_>, resolution: &Resolution) -> Result<(BTreeMap<Ident, Descriptor>, BTreeMap<Ident, PeerRange>), Error> {
+/// The dependencies of a package once the project's rules are applied to
+/// them, along with its peer dependencies and those of them that are
+/// optional.
+pub type NormalizedDependencies = (BTreeMap<Ident, Descriptor>, BTreeMap<Ident, PeerRange>, BTreeSet<Ident>);
+
+pub fn normalize_resolutions(context: &InstallContext<'_>, resolution: &Resolution) -> Result<NormalizedDependencies, Error> {
     normalize_resolutions_with(&DependencyNormalizer::from_context(context), resolution)
 }
 
@@ -2090,12 +2105,18 @@ fn is_removed_dependency(normalizer: &DependencyNormalizer<'_>, resolution: &Res
     true
 }
 
-pub fn normalize_resolutions_with(normalizer: &DependencyNormalizer<'_>, resolution: &Resolution) -> Result<(BTreeMap<Ident, Descriptor>, BTreeMap<Ident, PeerRange>), Error> {
+pub fn normalize_resolutions_with(normalizer: &DependencyNormalizer<'_>, resolution: &Resolution) -> Result<NormalizedDependencies, Error> {
     let mut dependencies
         = resolution.dependencies.clone();
 
     let mut peer_dependencies
         = resolution.peer_dependencies.clone();
+
+    // Peers get added below, and some are made optional; whoever asks
+    // whether a peer is required must get the answer from here rather than
+    // from what the package declared.
+    let mut optional_peer_dependencies
+        = resolution.optional_peer_dependencies.clone();
 
     if let Reference::Git(params) = &resolution.locator.reference {
         for descriptor in resolution.dependencies.values() {
@@ -2174,8 +2195,7 @@ pub fn normalize_resolutions_with(normalizer: &DependencyNormalizer<'_>, resolut
                     if resolution.optional_peer_dependencies.contains(peer_dependency) {
                         usage.record_extension(descriptor, key, RuleEffect::Redundant);
                     } else {
-                        // Flag-only: `optional_peer_dependencies` comes
-                        // from the original manifest and isn't mutated here.
+                        optional_peer_dependencies.insert(peer_dependency.clone());
                         usage.record_extension(descriptor, key, RuleEffect::Used);
                     }
                 }
@@ -2194,6 +2214,12 @@ pub fn normalize_resolutions_with(normalizer: &DependencyNormalizer<'_>, resolut
             for (peer_dependency, range) in extension.peer_dependencies.iter() {
                 if !peer_dependencies.contains_key(peer_dependency) {
                     peer_dependencies.insert(peer_dependency.clone(), range.value.clone());
+                }
+            }
+
+            for (peer_dependency, meta) in extension.peer_dependencies_meta.iter() {
+                if meta.optional.value == Some(true) {
+                    optional_peer_dependencies.insert(peer_dependency.clone());
                 }
             }
         }
@@ -2251,11 +2277,19 @@ pub fn normalize_resolutions_with(normalizer: &DependencyNormalizer<'_>, resolut
             continue;
         }
 
-        peer_dependencies.entry(types_ident)
-            .or_insert(SemverPeerRange {range: zpm_semver::Range::from_file_string("*").unwrap()}.into());
+        // The types of a peer dependency are there for the packages that
+        // need them to type-check; nothing requires them, unless the
+        // package asks for them itself.
+        if let btree_map::Entry::Vacant(entry) = peer_dependencies.entry(types_ident.clone()) {
+            entry.insert(SemverPeerRange {range: zpm_semver::Range::from_file_string("*").unwrap()}.into());
+            optional_peer_dependencies.insert(types_ident);
+        }
     }
 
     peer_dependencies.retain(&mut retain_peer);
 
-    Ok((dependencies, peer_dependencies))
+    optional_peer_dependencies
+        .retain(|ident| peer_dependencies.contains_key(ident));
+
+    Ok((dependencies, peer_dependencies, optional_peer_dependencies))
 }
