@@ -85,18 +85,17 @@ describe(`Commands`, () => {
         );
 
         it(
-          `should not throw on resolutions by npm-tag-resolver with __archiveUrl`,
+          `should not throw on resolutions by npm-tag-resolver with an archive url`,
           makeTemporaryEnv({
-            dependencies: {[`no-deps`]: `latest`},
+            dependencies: {[`unconventional-tarball`]: `latest`},
           }, async ({path, run, source}) => {
             await run(`install`);
             await run(`add`, `one-range-dep`);
 
-            const lockFilePath = ppath.join(path, Filename.lockfile);
-            let lockContent = await xfs.readFilePromise(lockFilePath, `utf8`);
-
-            lockContent = lockContent.replace(`"no-deps@npm:2.0.0"`, `"no-deps@npm:2.0.0::__archiveUrl=https%3A%2F%2Fregistry.com%2Fno-deps-2.0.0.tgz"`);
-            await xfs.writeFilePromise(lockFilePath, lockContent);
+            // The registry serves this package from a url that can't be
+            // derived from its name, so its resolution has to carry it
+            const lockfile = await xfs.readJsonPromise(ppath.join(path, Filename.lockfile));
+            expect(lockfile.entries[`unconventional-tarball@npm:latest`].resolution.resolution).toMatch(/^unconventional-tarball@npm:unconventional-tarball@2\.0\.0#http/);
 
             await expect(run(`dedupe`, `--check`)).resolves.toMatchObject({
               code: 0,
