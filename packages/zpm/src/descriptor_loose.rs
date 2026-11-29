@@ -234,6 +234,19 @@ impl LooseDescriptor {
                 }
             },
 
+            // Builtin packages aren't published on the registry: asked for
+            // without a protocol, they get their own.
+            LooseDescriptor::Descriptor(DescriptorLooseDescriptor {descriptor: Descriptor {ident, range: Range::AnonymousSemver(AnonymousSemverRange {range}), ..}}) if resolvers::builtin::is_builtin_package(ident) => {
+                Ok(LooseResolution {
+                    descriptor: Descriptor::new(ident.clone(), BuiltinRange {range: range.clone()}.into()),
+                    locator: None,
+                })
+            },
+
+            LooseDescriptor::Descriptor(DescriptorLooseDescriptor {descriptor: Descriptor {ident, range: Range::AnonymousTag(AnonymousTagRange {tag}), ..}}) if tag.as_str() == "latest" && resolvers::builtin::is_builtin_package(ident) => {
+                LooseDescriptor::resolve_builtin_latest(context, options, ident).await
+            },
+
             LooseDescriptor::Descriptor(DescriptorLooseDescriptor {descriptor: Descriptor {ident, range: Range::AnonymousSemver(AnonymousSemverRange {range}), ..}}) => {
                 LooseDescriptor::resolve_registry_semver(context, ident, None, range).await
             },
@@ -286,6 +299,10 @@ impl LooseDescriptor {
                             locator: None,
                         });
                     }
+                }
+
+                if resolvers::builtin::is_builtin_package(ident) {
+                    return LooseDescriptor::resolve_builtin_latest(context, options, ident).await;
                 }
 
                 LooseDescriptor::resolve_registry_tag(context, options, ident, None, "latest").await

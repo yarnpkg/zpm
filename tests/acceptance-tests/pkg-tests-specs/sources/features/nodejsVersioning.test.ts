@@ -479,6 +479,73 @@ describe(`Features`, () => {
       );
     });
 
+    describe(`Adding Node.js`, () => {
+      const env = {
+        YARN_CPU_OVERRIDE: `x64`,
+        YARN_OS_OVERRIDE: `linux`,
+      };
+
+      test(
+        `it should add the latest release through the builtin protocol when running 'yarn add' with the package name only`,
+        makeTemporaryEnv({}, async ({path, run, source}) => {
+          await run(`add`, `@yarnpkg/node`, {env});
+
+          await expect(yarn.readManifest(path)).resolves.toMatchObject({
+            dependencies: {
+              [`@yarnpkg/node`]: `builtin:^22.0.0`,
+            },
+          });
+
+          await expect(run(`node`, `--version`)).resolves.toMatchObject({
+            stdout: `node-v22.0.0-linux-x64\n`,
+          });
+        }),
+      );
+
+      test(
+        `it should honor the range modifiers and the target field when running 'yarn add' with the package name only`,
+        makeTemporaryEnv({}, async ({path, run, source}) => {
+          await run(`add`, `--dev`, `--exact`, `@yarnpkg/node`, {env});
+
+          await expect(yarn.readManifest(path)).resolves.toMatchObject({
+            devDependencies: {
+              [`@yarnpkg/node`]: `builtin:22.0.0`,
+            },
+          });
+        }),
+      );
+
+      test(
+        `it should use the builtin protocol when running 'yarn add' with a bare semver range`,
+        makeTemporaryEnv({}, async ({path, run, source}) => {
+          await run(`add`, `@yarnpkg/node@^20.0.0`, {env});
+
+          await expect(yarn.readManifest(path)).resolves.toMatchObject({
+            dependencies: {
+              [`@yarnpkg/node`]: `builtin:^20.0.0`,
+            },
+          });
+
+          await expect(run(`node`, `--version`)).resolves.toMatchObject({
+            stdout: `node-v20.0.0-linux-x64\n`,
+          });
+        }),
+      );
+
+      test(
+        `it should use the builtin protocol when running 'yarn add' with the latest tag`,
+        makeTemporaryEnv({}, async ({path, run, source}) => {
+          await run(`add`, `@yarnpkg/node@latest`, {env});
+
+          await expect(yarn.readManifest(path)).resolves.toMatchObject({
+            dependencies: {
+              [`@yarnpkg/node`]: `builtin:^22.0.0`,
+            },
+          });
+        }),
+      );
+    });
+
     describe(`Platform support`, () => {
       test(
         `it should by default only fetch the @yarnpkg/node package for the current platform`,

@@ -1,8 +1,14 @@
-use zpm_primitives::{BuiltinRange, Descriptor, Locator};
+use zpm_primitives::{BuiltinRange, Descriptor, Ident, Locator};
 
 use crate::{
     builtins, error::Error, install::{InstallContext, ResolutionResult}
 };
+
+/// Whether the package only exists through the `builtin:` protocol. A
+/// request for it that doesn't name a protocol can't mean anything else.
+pub fn is_builtin_package(ident: &Ident) -> bool {
+    ident.as_str() == "@yarnpkg/node"
+}
 
 pub async fn resolve_builtin_descriptor(context: &InstallContext<'_>, descriptor: &Descriptor, params: &BuiltinRange) -> Result<ResolutionResult, Error> {
     if descriptor.ident.as_str().starts_with("@yarnpkg/node-") {
