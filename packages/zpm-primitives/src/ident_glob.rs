@@ -29,6 +29,18 @@ impl IdentGlob {
     pub fn check(&self, ident: &Ident) -> bool {
         self.matcher.is_match(ident.as_str())
     }
+
+    /// Return the only ident a pattern without wildcard can match, or
+    /// `None` when the pattern has wildcards.
+    pub fn as_ident(&self) -> Option<Ident> {
+        let raw
+            = self.glob.glob();
+
+        match raw.contains(['*', '?', '[', ']', '{', '}', '\\']) {
+            true => None,
+            false => Some(Ident::new(raw)),
+        }
+    }
 }
 
 impl FromFileString for IdentGlob {
@@ -53,3 +65,20 @@ impl ToHumanString for IdentGlob {
 
 impl_file_string_from_str!(IdentGlob);
 impl_file_string_serialization!(IdentGlob);
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_as_ident() {
+        assert_eq!(IdentGlob::new("pkg-utils").unwrap().as_ident(), Some(Ident::new("pkg-utils")));
+        assert_eq!(IdentGlob::new("@scope/pkg.utils").unwrap().as_ident(), Some(Ident::new("@scope/pkg.utils")));
+
+        assert_eq!(IdentGlob::new("*").unwrap().as_ident(), None);
+        assert_eq!(IdentGlob::new("@scope/*").unwrap().as_ident(), None);
+        assert_eq!(IdentGlob::new("pkg-?").unwrap().as_ident(), None);
+        assert_eq!(IdentGlob::new("pkg-{a,b}").unwrap().as_ident(), None);
+        assert_eq!(IdentGlob::new("pkg-[ab]").unwrap().as_ident(), None);
+    }
+}

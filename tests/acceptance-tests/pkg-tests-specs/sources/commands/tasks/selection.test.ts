@@ -145,6 +145,25 @@ describe(`Commands`, () => {
     );
 
     test(
+      `--only should skip dependencies naming a workspace outside of the selection`,
+      monorepo()(async ({path, run, runSwitch}) => {
+        await setup(path, run);
+
+        await xfs.writeFilePromise(ppath.join(path, `packages/pkg-b/taskfile` as PortablePath), [
+          `build: pkg-a:build`,
+          `  echo custom-build-b`,
+        ].join(`\n`));
+
+        const {code, events} = await runJson(runSwitch, [`--from`, `pkg-b`, `--only`, `build`]);
+        expect(code).toEqual(0);
+        expect(eventsOf(events, `task-started`)).toEqual([`pkg-b:build`]);
+
+        const {events: full} = await runJson(runSwitch, [`--from`, `pkg-b`, `build`]);
+        expect(eventsOf(full, `task-started`)).toEqual([`pkg-a:build`, `pkg-b:build`]);
+      }),
+    );
+
+    test(
       `--include and --exclude should filter the selection`,
       monorepo()(async ({path, run, runSwitch}) => {
         await setup(path, run);
