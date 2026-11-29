@@ -42,7 +42,7 @@ Annotate a task in the **root taskfile** with `@defaultTask` to supply its defin
 build: *:build
 ```
 
-Each child workspace gets a `build` task, even if it has no taskfile. The `*:build` dependency waits for the `build` tasks of its dependency workspaces. Use `*:build&` to allow those dependency tasks to run in parallel.
+Each child workspace gets a `build` task, even if it has no taskfile. The `*:build` dependency waits for the `build` tasks of its dependency workspaces. Those tasks aren't ordered against each other: they run in parallel, each one after its own dependencies.
 
 An inherited task without commands runs the workspace's matching `package.json` script, when present, forwarding arguments to it. Otherwise, it only waits for its task dependencies.
 
@@ -121,6 +121,8 @@ Now when you run `yarn build`:
 
 Parallel execution can significantly speed up your build pipeline when tasks are independent of each other.
 
+The number of tasks that actually run at the same time is capped by the [`taskConcurrency`](/configuration/yarnrc#field-taskconcurrency) setting, which defaults to the number of CPUs available. On a machine (or in a container) with a single CPU, parallel dependencies therefore run one at a time unless you raise it; `&` only means that they don't have to wait for each other.
+
 ## Mixing sequential and parallel dependencies
 
 You can combine sequential and parallel dependencies in a single task definition. Tasks with `&` form parallel groups, while tasks without `&` create sequential barriers:
@@ -184,6 +186,8 @@ The glob pattern only matches workspaces that are both:
 
 Among those, the workspaces that don't have the task are skipped, and a pattern that ends up matching nothing isn't an error: the task just has no dependency for it.
 
+The tasks matched by one pattern run in parallel with each other (each one after its own dependencies), whether the pattern is followed by `&` or not.
+
 This ensures that task dependencies follow the same dependency graph as your packages, preventing accidental coupling between unrelated workspaces.
 
 ## Parallel cross-workspace dependencies
@@ -197,6 +201,8 @@ build: pkg-utils:build& pkg-core:build&
 ```
 
 Now `pkg-utils:build` and `pkg-core:build` run in parallel before `app:build`.
+
+On a glob pattern, `&` tells how the tasks it matches are ordered with the other dependencies of the list, not with each other: `build: setup *:build` runs `setup` before the matched builds, and `build: setup& *:build&` runs it along with them.
 
 You can mix local and cross-workspace dependencies with any combination of sequential and parallel:
 
