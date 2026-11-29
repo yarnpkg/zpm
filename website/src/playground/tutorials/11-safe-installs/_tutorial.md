@@ -100,9 +100,19 @@ yarn why lodash
 
 > A real project would keep the default, or stretch it to a few days: the longer the delay, the more time others have to catch a bad release before you get it.
 
+## Audit what was picked
+
+Old doesn't mean safe, though. [`yarn npm audit`](/cli/npm/audit) asks the registry which advisories are known for the versions the project depends on.
+
+```sh fails
+yarn npm audit
+```
+
+The entries about lodash are vulnerabilities found in 4.17.21 since it came out; `Vulnerable Versions` shows that later releases fixed them, the very ones the gate keeps away. The other entries aren't vulnerabilities: these releases of core-js and left-pad were marked as deprecated by their authors, which the audit reports as well (`--no-deprecations` leaves them out).
+
 ## Ask for a recent release
 
-Old doesn't mean safe, though. Vulnerabilities have been found in lodash 4.17.21 since it came out, and fixed in later releases. Ask for one of those, 4.18.1.
+Ask for one of the releases that have the fixes, 4.18.1.
 
 ```sh fails
 yarn add lodash@4.18.1
@@ -129,5 +139,3 @@ yarn add lodash@4.18.1
 It goes through, for that release only: every other one still has to wait. Entries can also be ranges or name patterns, such as `@my-company/*` for packages you publish yourself.
 
 The gate only matters when Yarn picks a version. What's recorded in [yarn.lock](file:yarn.lock) gets installed without being checked against it again: your teammates and your CI get 4.18.1 from the lockfile, whatever its age.
-
-> None of this tells you about vulnerabilities found in the releases you already use. That's the job of [`yarn npm audit`](/cli/npm/audit), which you'll have to try on your own machine: it queries a part of the registry that this sandbox can't reach.

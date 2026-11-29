@@ -2,15 +2,25 @@ Sooner or later, a security advisory lands on a package you never asked for: a d
 
 Here, the advisory is about `minimist`, a small library that parses command-line arguments: versions before 1.2.6 are affected, and the fix also exists as 0.2.4 for the packages that still rely on the older versions.
 
+## List the advisories
+
+This project is an old command-line tool. [`yarn npm audit`](/cli/npm/audit) asks the registry which advisories are known for the versions a project installs. By itself it only looks at the dependencies the project lists; `--recursive` (or `-R`) covers the whole tree.
+
+```sh fails
+yarn npm audit --recursive
+```
+
+Every entry is about `minimist`, and `Tree Versions` shows that the project has two copies of it: the advisory from the introduction is reported for both 0.0.10 and 1.2.5, and an older one for 0.0.10 alone. The command exits with an error whenever it has something to report, which is what lets a CI job fail on it.
+
 ## Find who asks for it
 
-This project is an old command-line tool, and `minimist` isn't in its [package.json](file:package.json): something else brings it in. Ask Yarn what.
+`minimist` isn't in [package.json](file:package.json): something else brings it in. The audit named the `Dependents`; `yarn why` also tells what they ask for.
 
 ```sh
 yarn why minimist
 ```
 
-The project has two copies, both affected: 0.0.10 comes with `optimist`, 1.2.5 with `rc`. What follows `via` is the range each of them asks for, and it makes the two cases very different:
+0.0.10 comes with `optimist`, 1.2.5 with `rc`. What follows `via` is the range each of them asks for, and it makes the two cases very different:
 
 - `rc` asks for `^1.2.0`, which accepts the fixed 1.2.6 and every 1.x release after it. Only the lockfile keeps it on 1.2.5, the latest release when this project was last locked.
 - `optimist` asks for `~0.0.1`: a 0.0.x release and nothing else, so the fix is out of its reach. Its own last release dates back to 2014; that range isn't going to change.
@@ -78,6 +88,14 @@ Both copies are past their fix, by different means, and `via` shows it: `rc` get
 
 That's also the risk: `optimist` now runs with a `minimist` its authors never tested it with, and Yarn won't warn you if the two don't get along. Pick the closest version that has the fix (0.2.4 here, rather than 1.x), keep the key as narrow as the problem, and run your tests.
 
-An override never expires by itself. Once the package in between asks for a fixed version, or once you've dropped it, delete the line and run `yarn install`: the tree goes back to what the packages ask for.
+## Audit again
 
-> In your own projects, `yarn npm audit --recursive` lists the advisories that affect the whole tree. It relies on a registry service that this sandbox can't reach.
+Ask the registry once more.
+
+```sh
+yarn npm audit --recursive
+```
+
+`No audit suggestions`: nothing in the tree matches a known advisory anymore.
+
+An override never expires by itself. Once the package in between asks for a fixed version, or once you've dropped it, delete the line and run `yarn install`: the tree goes back to what the packages ask for.
