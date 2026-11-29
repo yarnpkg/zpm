@@ -34,9 +34,9 @@ export function getEditPath(edit: PlaygroundEdit) {
 
 /** Tells what's wrong with the definition of an edit, if anything. */
 export function validateEdit(edit: PlaygroundEdit): string | null {
-  const data = `set` in edit ? edit.set : `unset` in edit ? edit.unset : null;
+  if (`set` in edit || `unset` in edit) {
+    const data = `set` in edit ? edit.set : edit.unset;
 
-  if (data !== null) {
     if (dataFormatOf(data.path) === null)
       return `"set" and "unset" only work on .json, .yml and .yaml files`;
 
