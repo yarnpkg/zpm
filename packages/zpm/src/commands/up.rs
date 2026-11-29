@@ -1,22 +1,46 @@
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use clipanion::cli;
-use zpm_parsers::{Document, JsonDocument, Value};
-use zpm_primitives::{Ident, IdentGlob};
+use zpm_primitives::{Ident, IdentGlob, Range};
 use zpm_semver::RangeKind;
 use zpm_utils::ToFileString;
 
 use crate::{
-    descriptor_loose::{self, LooseDescriptor},
+    declarations::{Declaration, DeclarationSource},
+    descriptor_loose::{self, LooseDescriptor, LooseResolution, UpgradeRequest},
     error::Error,
     install::InstallContext,
-    project::{InstallMode, Project, RunInstallOptions, Workspace}
+    project::{InstallMode, Project, RunInstallOptions}
 };
 
 /// Update dependencies to the latest versions
 ///
-/// This command upgrades packages matching the specified descriptors across the whole project. It updates `dependencies` and `devDependencies`;
-/// `peerDependencies` are left unchanged.
+/// This command upgrades the dependencies matching the specified descriptors, wherever the project declares them: in the `dependencies`,
+/// `devDependencies` and `optionalDependencies` of its workspaces, and in the workspace profiles (`workspaceProfiles`) and the catalogs (`catalog`,
+/// `catalogs`) of its `.yarnrc.yml`. `peerDependencies` are left unchanged. The command fails if one of the descriptors doesn't match any of those
+/// declarations.
+///
+/// What a declaration becomes depends on the range it's currently declared with:
+///
+/// - A descriptor that is only a package name (`yarn up lodash`) moves the declaration to the latest release of the package it points to: on the npm
+///   registry for semver ranges and tags (including `npm:` aliases, which keep pointing to the same package), on JSR for `jsr:` ranges, and among the
+///   Node.js distributions for `builtin:` ranges. Declarations that don't have a latest release to go to (`workspace:`, git repositories, URLs,
+///   `file:`, `link:`, `portal:`, `exec:`) keep their range and are resolved again.
+///
+/// - A descriptor with a bare semver range or tag (`yarn up lodash@^4.17.0`) selects other versions of the package the declaration points to: an
+///   alias keeps its target (`npm:other@^4.17.0`), and `jsr:`, `builtin:` and `workspace:` ranges keep their protocol (`workspace:^4.17.0`).
+///   Declarations that don't have versions to select from (git repositories, URLs, `file:`, `link:`, `portal:`, `exec:`) are replaced by the range.
+///
+/// - A descriptor whose range names its protocol (`npm:`, `jsr:`, `workspace:`, a git repository, a path, ...) says where the package must come
+///   from, and replaces the declared range whatever it was.
+///
+/// - `patch:` ranges keep their patch in all those cases: the rules above apply to the package the patch is applied to. Only a `patch:` range
+///   replaces them. If the patch doesn't apply to the new version, the install fails just like it does for any patch that doesn't apply.
+///
+/// - `catalog:` references are left untouched: the range they stand for is the entry of the catalog, which is upgraded like any other declaration.
+///   Only another `catalog:` reference replaces them, and it leaves the entries of the catalogs alone.
+///
+/// The lockfile always ends up on the best match for the resulting ranges, including when they're the same as before.
 ///
 /// If `-R,--recursive` is set, Yarn refreshes all lockfile resolutions matching the selected packages without editing manifests. Depending on the
 /// goal, you may want to run both `yarn up` and `yarn up -R`.
@@ -113,14 +137,6 @@ impl Up {
             project.config.settings.disable_age_gate();
         }
 
-        let all_idents = project.workspaces.iter()
-            .flat_map(|workspace| self.list_workspace_idents(workspace))
-            .collect::<BTreeSet<_>>();
-
-        let expanded_descriptors = self.descriptors.iter()
-            .flat_map(|descriptor| descriptor.expand(&all_idents))
-            .collect::<Vec<_>>();
-
         let range_kind = if self.fixed {
             RangeKind::Exact
         } else if self.exact {
@@ -147,39 +163,57 @@ impl Up {
             .with_package_cache(Some(&package_cache))
             .with_project(Some(&project));
 
-        let loose_resolutions
-            = LooseDescriptor::resolve_all(&install_context, &resolve_options, &expanded_descriptors).await?;
+        // Everything below works on what the project declares, wherever it
+        // declares it; the manifests are only one of those places.
+        let declarations
+            = Declaration::list(&project)?;
 
-        for workspace in &project.workspaces {
-            let manifest_path = workspace.path
-                .with_join_str("package.json");
+        let declared_idents = declarations.iter()
+            .map(|declaration| declaration.ident.clone())
+            .collect::<BTreeSet<_>>();
 
-            let manifest_content = manifest_path
-                .fs_read_prealloc()?;
+        let requests
+            = self.list_requests(&install_context, &resolve_options, &declared_idents).await?;
 
-            let mut document
-                = JsonDocument::new(manifest_content)?;
+        // What a declaration becomes is resolved from the package it stands
+        // for, patches set aside, and from what's requested for it
+        let upgraded_declarations = declarations.iter()
+            .filter_map(|declaration| Some((declaration, Self::find_request(&requests, declaration)?)))
+            .map(|(declaration, request)| (declaration, (declaration.descriptor().unpatched().clone(), request.clone())))
+            .collect::<Vec<_>>();
 
-            for resolution in loose_resolutions.iter() {
-                document.update_path(
-                    &zpm_parsers::Path::from_segments(vec!["dependencies".to_string(), resolution.descriptor.ident.to_file_string()]),
-                    Value::String(resolution.descriptor.range.to_anonymous_range().to_file_string()),
-                )?;
+        let upgrades = upgraded_declarations.iter()
+            .map(|(_, upgrade)| upgrade.clone())
+            .collect::<BTreeSet<_>>()
+            .into_iter()
+            .collect::<Vec<_>>();
 
-                document.update_path(
-                    &zpm_parsers::Path::from_segments(vec!["devDependencies".to_string(), resolution.descriptor.ident.to_file_string()]),
-                    Value::String(resolution.descriptor.range.to_anonymous_range().to_file_string()),
-                )?;
+        let resolutions
+            = LooseDescriptor::resolve_all_upgrades(&install_context, &resolve_options, &upgrades).await?;
 
-                document.update_path(
-                    &zpm_parsers::Path::from_segments(vec!["optionalDependencies".to_string(), resolution.descriptor.ident.to_file_string()]),
-                    Value::String(resolution.descriptor.range.to_anonymous_range().to_file_string()),
-                )?;
+        let resolutions_by_upgrade = upgrades.into_iter()
+            .zip(resolutions)
+            .collect::<BTreeMap<_, _>>();
+
+        let mut changes
+            = Vec::new();
+
+        for (declaration, upgrade) in &upgraded_declarations {
+            let resolution
+                = &resolutions_by_upgrade[upgrade];
+
+            // The patches that wrap the declared range keep being applied
+            let range = resolution.descriptor.range
+                .to_anonymous_range()
+                .replacing(&declaration.range);
+
+            // Ranges that don't change keep the way they're written
+            if range != declaration.range.to_anonymous_range() {
+                changes.push((*declaration, range));
             }
-
-            manifest_path
-                .fs_change(&document.input, false)?;
         }
+
+        Declaration::write_ranges(&changes)?;
 
         let mut project
             = Project::new(None).await?;
@@ -188,10 +222,37 @@ impl Up {
             project.config.settings.disable_age_gate();
         }
 
-        let enforced_resolutions
-            = loose_resolutions.into_iter()
-                .filter_map(|resolution| resolution.locator.map(|locator| (resolution.descriptor, Some(locator))))
-                .collect();
+        let lockfile
+            = project.lockfile()?;
+
+        let mut enforced_resolutions
+            = BTreeMap::new();
+
+        for LooseResolution {descriptor, locator} in resolutions_by_upgrade.into_values() {
+            // The lockfile records the package an alias points to rather
+            // than the alias itself
+            let aliased_descriptor
+                = descriptor.range.inner_descriptor();
+
+            if let (Some(locator), None) = (&locator, &aliased_descriptor) {
+                enforced_resolutions.insert(descriptor, Some(locator.clone()));
+                continue;
+            }
+
+            // Ranges that weren't resolved upfront are left to the install,
+            // which must resolve them again rather than reuse what the
+            // lockfile recorded for them (once per dependent for the ranges
+            // that are relative to the package declaring them).
+            let recorded_descriptor
+                = aliased_descriptor.unwrap_or(descriptor);
+
+            let locked_descriptors = lockfile.resolutions.keys()
+                .filter(|locked| locked.ident == recorded_descriptor.ident && locked.range == recorded_descriptor.range);
+
+            for locked_descriptor in locked_descriptors {
+                enforced_resolutions.insert(locked_descriptor.clone(), None);
+            }
+        }
 
         project.run_install(RunInstallOptions {
             mode: self.mode,
@@ -200,6 +261,83 @@ impl Up {
         }).await?;
 
         Ok(())
+    }
+
+    /**
+     * Turn the descriptors of the command line into what's requested for
+     * each package name. A descriptor that doesn't match any declaration is
+     * most likely a typo; succeeding would let it go unnoticed.
+     */
+    async fn list_requests<'a>(&self, install_context: &'a InstallContext<'a>, resolve_options: &'a descriptor_loose::ResolveOptions, declared_idents: &BTreeSet<Ident>) -> Result<Vec<(Ident, UpgradeRequest)>, Error> {
+        let mut requests
+            = Vec::new();
+        let mut unmatched_descriptors
+            = Vec::new();
+
+        for descriptor in &self.descriptors {
+            match descriptor {
+                LooseDescriptor::Ident(params) => {
+                    let idents
+                        = LooseDescriptor::expand_ident(&params.ident, declared_idents);
+
+                    if idents.is_empty() {
+                        unmatched_descriptors.push(params.ident.to_file_string());
+                    }
+
+                    requests.extend(idents.into_iter().map(|ident| (ident, UpgradeRequest::Latest)));
+                },
+
+                LooseDescriptor::Descriptor(params) => {
+                    let idents
+                        = LooseDescriptor::expand_ident(&params.descriptor.ident, declared_idents);
+
+                    if idents.is_empty() {
+                        unmatched_descriptors.push(params.descriptor.ident.to_file_string());
+                    }
+
+                    requests.extend(idents.into_iter().map(|ident| (ident, UpgradeRequest::Range(params.descriptor.range.clone()))));
+                },
+
+                // Those only tell which package they're about once resolved
+                // (it's the one the tarball contains, for instance)
+                LooseDescriptor::Jsr(_) |
+                LooseDescriptor::Range(_) => {
+                    let resolution
+                        = LooseDescriptor::resolve_all(install_context, resolve_options, std::slice::from_ref(descriptor)).await?
+                            .remove(0);
+
+                    if !declared_idents.contains(&resolution.descriptor.ident) {
+                        unmatched_descriptors.push(descriptor.to_file_string());
+                    }
+
+                    requests.push((resolution.descriptor.ident, UpgradeRequest::Range(resolution.descriptor.range)));
+                },
+            }
+        }
+
+        if !unmatched_descriptors.is_empty() {
+            return Err(Error::UnmatchedDependencyPatterns(unmatched_descriptors));
+        }
+
+        Ok(requests)
+    }
+
+    /**
+     * Return what's requested for a declaration, if anything. The last
+     * matching descriptor of the command line wins.
+     */
+    fn find_request<'a>(requests: &'a [(Ident, UpgradeRequest)], declaration: &Declaration) -> Option<&'a UpgradeRequest> {
+        let (_, request) = requests.iter()
+            .rev()
+            .find(|(ident, _)| ident == &declaration.ident)?;
+
+        // Catalog entries are what the references to a catalog stand for;
+        // they can't become references themselves
+        if matches!((&declaration.source, request), (DeclarationSource::Catalog(_), UpgradeRequest::Range(Range::Catalog(_)))) {
+            return None;
+        }
+
+        Some(request)
     }
 
     async fn execute_recursive(&self) -> Result<(), Error> {
@@ -231,23 +369,5 @@ impl Up {
         }).await?;
 
         Ok(())
-    }
-
-    fn list_workspace_idents(&self, workspace: &Workspace) -> Vec<Ident> {
-        let mut idents = Vec::new();
-
-        for dependency in workspace.manifest.remote.dependencies.values() {
-            idents.push(dependency.ident.clone());
-        }
-
-        for dependency in workspace.manifest.remote.optional_dependencies.values() {
-            idents.push(dependency.ident.clone());
-        }
-
-        for dependency in workspace.manifest.dev_dependencies.values() {
-            idents.push(dependency.ident.clone());
-        }
-
-        idents
     }
 }

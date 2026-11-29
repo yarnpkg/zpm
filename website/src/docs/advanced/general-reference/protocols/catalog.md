@@ -29,6 +29,18 @@ catalogs:
 
 Catalog entries are resolved during install to the range configured for the dependency ident. If the named catalog or dependency entry doesn't exist, Yarn reports an error rather than falling back to another range.
 
+## Upgrading catalog entries
+
+`yarn up` treats the entries of your catalogs like the ranges declared in your manifests: the range of each catalog entry matching the requested packages is updated in `.yarnrc.yml`, and the `catalog:` references are left untouched.
+
+```bash
+# Updates the `react` entry of every catalog that has one
+yarn up react
+
+# Makes a dependency use another catalog
+yarn up react@catalog:next
+```
+
 ## Peer dependencies
 
 Workspaces can also use `catalog:` and `catalog:name` in their `peerDependencies`. The peer range is then the range stored in the catalog for that dependency; it must be a semver range (such as `^19.0.0` or `npm:^19.0.0`), and Yarn reports an error if the catalog or the entry doesn't exist.

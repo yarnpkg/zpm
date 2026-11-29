@@ -50,6 +50,15 @@ You can extend multiple profiles, and they will all be merged together. The `def
 
 Profiles can extend other profiles, allowing you to build up complex configurations from simpler building blocks. When a profile extends another, all of its dev dependencies are inherited. If multiple profiles define the same dependency, the workspace's own `devDependencies` take precedence, followed by profiles applied later in the resolution order.
 
+## Upgrading the dependencies of a profile
+
+`yarn up` treats the dependencies declared by the profiles of your `.yarnrc.yml` like those declared by your workspaces: the range of each profile entry matching the requested packages is updated in place, along with the `package.json` files that declare the same dependency. Whatever wraps the range of an entry (a patch, an alias) is kept, as it is in a manifest.
+
+```bash
+# Updates `typescript` in every profile and workspace that declares it
+yarn up typescript
+```
+
 ## Limitations
 
 - Profiles only apply to dev dependencies. Regular dependencies must still be declared in each workspace's `package.json`.

@@ -320,6 +320,34 @@ impl Range {
         }
     }
 
+    /**
+     * Return the range to store when this range replaces the one a
+     * dependency is currently declared with.
+     *
+     * A `patch:` range tells both which package to use and which changes to
+     * apply to it. Upgrading the dependency only changes the former: unless
+     * the new range comes with its own patch, the patch of the previous one
+     * keeps being applied.
+     */
+    pub fn replacing(self, previous_range: &Range) -> Range {
+        match previous_range {
+            Range::Patch(previous_params) if !matches!(self, Range::Patch(_)) => {
+                let previous_inner
+                    = &previous_params.inner.0;
+
+                let inner
+                    = Descriptor::new_bound(previous_inner.ident.clone(), self.replacing(&previous_inner.range), previous_inner.parent.clone());
+
+                Range::Patch(PatchRange {
+                    inner: Box::new(UrlEncoded::new(inner)),
+                    path: previous_params.path.clone(),
+                })
+            },
+
+            _ => self,
+        }
+    }
+
     pub fn physical_range(&self) -> &Range {
         if let Range::Virtual(params) = self {
             params.inner.physical_range()
@@ -487,5 +515,43 @@ mod tests {
 
         assert!(matches!(range, Range::Folder(_)), "{str} parsed as {range:?}");
         assert!(matches!(Range::from_file_string(&range.to_file_string()).unwrap(), Range::Folder(_)));
+    }
+
+    #[rstest]
+    // Regular ranges are simply replaced
+    #[case("^2.0.0", "^1.0.0", "^2.0.0")]
+    #[case("^2.0.0", "npm:foo@^1.0.0", "^2.0.0")]
+    // Patched ranges keep their patch
+    #[case("^2.0.0", "patch:foo@^1.0.0#./foo.patch", "patch:foo@^2.0.0#./foo.patch")]
+    #[case("npm:^2.0.0", "patch:foo@npm%3A1.0.0#~/.yarn/patches/foo.patch", "patch:foo@npm%3A^2.0.0#~/.yarn/patches/foo.patch")]
+    #[case("latest", "patch:foo@^1.0.0#./foo.patch", "patch:foo@latest#./foo.patch")]
+    // ... including when a patch is applied on top of another one
+    #[case("^2.0.0", "patch:foo@patch%3Afoo%40%5E1.0.0%23./a.patch#./b.patch", "patch:foo@patch%3Afoo%40%5E2.0.0%23./a.patch#./b.patch")]
+    // A range that comes with its own patch replaces the previous one
+    #[case("patch:foo@^2.0.0#./new.patch", "patch:foo@^1.0.0#./old.patch", "patch:foo@^2.0.0#./new.patch")]
+    fn test_range_replacing(#[case] new_range: &str, #[case] previous_range: &str, #[case] expected: &str) {
+        let new_range
+            = Range::from_file_string(new_range).unwrap();
+        let previous_range
+            = Range::from_file_string(previous_range).unwrap();
+        let expected
+            = Range::from_file_string(expected).unwrap();
+
+        assert_eq!(new_range.replacing(&previous_range), expected);
+    }
+
+    #[rstest]
+    #[case("^1.0.0", "foo@^1.0.0")]
+    #[case("npm:bar@^1.0.0", "foo@npm:bar@^1.0.0")]
+    #[case("patch:foo@^1.0.0#./foo.patch", "foo@^1.0.0")]
+    #[case("patch:foo@npm%3Abar@^1.0.0#./foo.patch", "foo@npm:bar@^1.0.0")]
+    #[case("patch:foo@patch%3Afoo%40%5E1.0.0%23./a.patch#./b.patch", "foo@^1.0.0")]
+    fn test_descriptor_unpatched(#[case] range: &str, #[case] expected: &str) {
+        let descriptor
+            = Descriptor::new(Ident::new("foo"), Range::from_file_string(range).unwrap());
+        let expected
+            = Descriptor::from_file_string(expected).unwrap();
+
+        assert_eq!(descriptor.unpatched(), &expected);
     }
 }

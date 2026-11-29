@@ -24,6 +24,19 @@ Yarn provides a special `@yarnpkg/node` package that you can add to your depende
 
 The range here works similarly to semver ranges - Yarn will resolve it to the highest available Node.js version that satisfies your constraint. Once resolved, this version gets locked in your `yarn.lock` file, guaranteeing that every developer and CI environment uses the exact same Node.js release.
 
+Since the version is locked, new Node.js releases are only picked up when you ask for them:
+
+```bash
+# Move the lockfile to the latest release matching the range you declared
+yarn up -R @yarnpkg/node
+
+# Replace the range by the latest Node.js release
+yarn up @yarnpkg/node
+
+# Replace the range by a specific one
+yarn up @yarnpkg/node@builtin:^24.0.0
+```
+
 ## Why manage Node.js through Yarn?
 
 There are several advantages to managing Node.js as a dependency:

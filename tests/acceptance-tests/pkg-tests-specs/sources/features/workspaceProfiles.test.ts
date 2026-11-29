@@ -1,4 +1,5 @@
-import {yarn} from 'pkg-tests-core';
+import {Filename, ppath, xfs} from '@yarnpkg/fslib';
+import {yarn}                 from 'pkg-tests-core';
 
 describe(`Features`, () => {
   describe(`Workspace Profiles`, () => {
@@ -460,5 +461,343 @@ describe(`Features`, () => {
         },
       ),
     );
+
+    describe(`yarn up`, () => {
+      test(
+        `it should upgrade the dependencies provided by a profile`,
+        makeTemporaryMonorepoEnv(
+          {
+            workspaces: [`packages/*`],
+          },
+          {
+            [`packages/workspace-a`]: {
+              name: `workspace-a`,
+              version: `1.0.0`,
+              extends: [`testing`],
+            },
+          },
+          async ({path, run, source}) => {
+            await xfs.writeFilePromise(ppath.join(path, Filename.rc), [
+              `# The profiles used by our workspaces`,
+              `workspaceProfiles:`,
+              `  testing:`,
+              `    devDependencies:`,
+              `      # Our test runner`,
+              `      no-deps: ^1.0.0`,
+              `      one-fixed-dep: 1.0.0`,
+              ``,
+            ].join(`\n`));
+
+            await run(`install`);
+            await run(`up`, `no-deps`);
+
+            await expect(xfs.readFilePromise(ppath.join(path, Filename.rc), `utf8`)).resolves.toEqual([
+              `# The profiles used by our workspaces`,
+              `workspaceProfiles:`,
+              `  testing:`,
+              `    devDependencies:`,
+              `      # Our test runner`,
+              `      no-deps: ^2.0.0`,
+              `      one-fixed-dep: 1.0.0`,
+              ``,
+            ].join(`\n`));
+
+            await expect(
+              source(`require('no-deps')`, {cwd: `${path}/packages/workspace-a`}),
+            ).resolves.toMatchObject({
+              name: `no-deps`,
+              version: `2.0.0`,
+            });
+          },
+        ),
+      );
+
+      test(
+        `it should upgrade both the profile and the workspaces declaring the dependency themselves`,
+        makeTemporaryMonorepoEnv(
+          {
+            workspaces: [`packages/*`],
+          },
+          {
+            [`packages/workspace-a`]: {
+              name: `workspace-a`,
+              version: `1.0.0`,
+              extends: [`testing`],
+            },
+            [`packages/workspace-b`]: {
+              name: `workspace-b`,
+              version: `1.0.0`,
+              extends: [`testing`],
+              devDependencies: {
+                [`no-deps`]: `1.0.0`,
+              },
+            },
+          },
+          async ({path, run, source}) => {
+            await xfs.writeFilePromise(ppath.join(path, Filename.rc), [
+              `workspaceProfiles:`,
+              `  testing:`,
+              `    devDependencies:`,
+              `      no-deps: 1.1.0`,
+              ``,
+            ].join(`\n`));
+
+            await run(`install`);
+            await run(`up`, `no-deps`);
+
+            await expect(yarn.readConfiguration(path)).resolves.toEqual({
+              workspaceProfiles: {
+                testing: {
+                  devDependencies: {
+                    [`no-deps`]: `^2.0.0`,
+                  },
+                },
+              },
+            });
+
+            await expect(yarn.readManifest(ppath.join(path, `packages/workspace-b`))).resolves.toMatchObject({
+              devDependencies: {
+                [`no-deps`]: `^2.0.0`,
+              },
+            });
+
+            for (const workspace of [`workspace-a`, `workspace-b`]) {
+              await expect(
+                source(`require('no-deps')`, {cwd: `${path}/packages/${workspace}`}),
+              ).resolves.toMatchObject({
+                name: `no-deps`,
+                version: `2.0.0`,
+              });
+            }
+          },
+        ),
+      );
+
+      test(
+        `it should upgrade every profile declaring a dependency matched by a pattern`,
+        makeTemporaryMonorepoEnv(
+          {
+            workspaces: [`packages/*`],
+          },
+          {
+            [`packages/workspace-a`]: {
+              name: `workspace-a`,
+              version: `1.0.0`,
+              extends: [`typescript`],
+            },
+          },
+          async ({path, run, source}) => {
+            await xfs.writeFilePromise(ppath.join(path, Filename.rc), [
+              `workspaceProfiles:`,
+              `  default:`,
+              `    devDependencies:`,
+              `      "@types/is-number": 1.0.0`,
+              `  typescript:`,
+              `    devDependencies:`,
+              `      "@types/no-deps": 1.0.0`,
+              `      no-deps: 1.0.0`,
+              ``,
+            ].join(`\n`));
+
+            await run(`install`);
+            await run(`up`, `@types/*@>=2.0.0`);
+
+            await expect(yarn.readConfiguration(path)).resolves.toEqual({
+              workspaceProfiles: {
+                default: {
+                  devDependencies: {
+                    [`@types/is-number`]: `>=2.0.0`,
+                  },
+                },
+                typescript: {
+                  devDependencies: {
+                    [`@types/no-deps`]: `>=2.0.0`,
+                    [`no-deps`]: `1.0.0`,
+                  },
+                },
+              },
+            });
+
+            await expect(
+              source(`require('@types/no-deps/package.json').version`, {cwd: `${path}/packages/workspace-a`}),
+            ).resolves.toEqual(`2.0.0`);
+          },
+        ),
+      );
+
+      test(
+        `it should upgrade a dependency that one workspace gets from a profile and another declares itself`,
+        makeTemporaryMonorepoEnv(
+          {
+            workspaces: [`packages/*`],
+          },
+          {
+            [`packages/workspace-a`]: {
+              name: `workspace-a`,
+              version: `1.0.0`,
+              extends: [`testing`],
+            },
+            [`packages/workspace-b`]: {
+              name: `workspace-b`,
+              version: `1.0.0`,
+              dependencies: {
+                [`no-deps`]: `~1.0.0`,
+              },
+            },
+          },
+          async ({path, run, source}) => {
+            await xfs.writeFilePromise(ppath.join(path, Filename.rc), [
+              `workspaceProfiles:`,
+              `  testing:`,
+              `    devDependencies:`,
+              `      no-deps: 1.0.0`,
+              ``,
+            ].join(`\n`));
+
+            await run(`install`);
+            await run(`up`, `no-*`);
+
+            await expect(yarn.readConfiguration(path)).resolves.toEqual({
+              workspaceProfiles: {
+                testing: {
+                  devDependencies: {
+                    [`no-deps`]: `^2.0.0`,
+                  },
+                },
+              },
+            });
+
+            await expect(yarn.readManifest(ppath.join(path, `packages/workspace-b`))).resolves.toMatchObject({
+              dependencies: {
+                [`no-deps`]: `^2.0.0`,
+              },
+            });
+
+            for (const workspace of [`workspace-a`, `workspace-b`]) {
+              await expect(
+                source(`require('no-deps')`, {cwd: `${path}/packages/${workspace}`}),
+              ).resolves.toMatchObject({
+                name: `no-deps`,
+                version: `2.0.0`,
+              });
+            }
+          },
+        ),
+      );
+
+      test(
+        `it should keep the patch of a patched dependency provided by a profile`,
+        makeTemporaryMonorepoEnv(
+          {
+            workspaces: [`packages/*`],
+          },
+          {
+            [`packages/workspace-a`]: {
+              name: `workspace-a`,
+              version: `1.0.0`,
+              extends: [`testing`],
+            },
+          },
+          async ({path, run, source}) => {
+            await xfs.mkdirPromise(ppath.join(path, `patches`));
+            await xfs.writeFilePromise(ppath.join(path, `patches/no-deps.patch`), [
+              `diff --git a/index.js b/index.js`,
+              `--- a/index.js`,
+              `+++ b/index.js`,
+              `@@ -1,5 +1,7 @@`,
+              ` module.exports = require(\`./package.json\`);`,
+              ` `,
+              `+module.exports.hello = \`world\`;`,
+              `+`,
+              ` for (const key of [\`dependencies\`, \`devDependencies\`, \`peerDependencies\`]) {`,
+              `   for (const dep of Object.keys(module.exports[key] || {})) {`,
+              `     module.exports[key][dep] = require(dep);`,
+              ``,
+            ].join(`\n`));
+
+            await xfs.writeFilePromise(ppath.join(path, Filename.rc), [
+              `workspaceProfiles:`,
+              `  testing:`,
+              `    devDependencies:`,
+              `      no-deps: patch:no-deps@^1.0.0#~/patches/no-deps.patch`,
+              ``,
+            ].join(`\n`));
+
+            await run(`install`);
+
+            await expect(
+              source(`require('no-deps')`, {cwd: `${path}/packages/workspace-a`}),
+            ).resolves.toMatchObject({
+              version: `1.1.0`,
+              hello: `world`,
+            });
+
+            await run(`up`, `no-deps`);
+
+            await expect(yarn.readConfiguration(path)).resolves.toEqual({
+              workspaceProfiles: {
+                testing: {
+                  devDependencies: {
+                    [`no-deps`]: `patch:no-deps%40%5E2.0.0#~/patches/no-deps.patch`,
+                  },
+                },
+              },
+            });
+
+            await expect(
+              source(`require('no-deps')`, {cwd: `${path}/packages/workspace-a`}),
+            ).resolves.toMatchObject({
+              version: `2.0.0`,
+              hello: `world`,
+            });
+          },
+        ),
+      );
+
+      test(
+        `it should upgrade the aliases provided by a profile within the package they point to`,
+        makeTemporaryMonorepoEnv(
+          {
+            workspaces: [`packages/*`],
+          },
+          {
+            [`packages/workspace-a`]: {
+              name: `workspace-a`,
+              version: `1.0.0`,
+              extends: [`testing`],
+            },
+          },
+          async ({path, run, source}) => {
+            await xfs.writeFilePromise(ppath.join(path, Filename.rc), [
+              `workspaceProfiles:`,
+              `  testing:`,
+              `    devDependencies:`,
+              `      my-alias: npm:no-deps@^1.0.0`,
+              ``,
+            ].join(`\n`));
+
+            await run(`install`);
+            await run(`up`, `my-alias`);
+
+            await expect(yarn.readConfiguration(path)).resolves.toEqual({
+              workspaceProfiles: {
+                testing: {
+                  devDependencies: {
+                    [`my-alias`]: `npm:no-deps@^2.0.0`,
+                  },
+                },
+              },
+            });
+
+            await expect(
+              source(`require('my-alias')`, {cwd: `${path}/packages/workspace-a`}),
+            ).resolves.toMatchObject({
+              name: `no-deps`,
+              version: `2.0.0`,
+            });
+          },
+        ),
+      );
+    });
   });
 });

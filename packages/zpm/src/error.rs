@@ -177,6 +177,12 @@ pub enum Error {
     #[error("Workspace profile not found ({0})")]
     WorkspaceProfileNotFound(String),
 
+    #[error("{} any dependency declared by the workspaces, the workspace profiles, or the catalogs of this project", match .0.as_slice() {
+        [pattern] => format!("Pattern {} doesn't match", DataType::Code.colorize(pattern)),
+        patterns => format!("Patterns {} don't match", patterns.iter().map(|pattern| DataType::Code.colorize(pattern)).collect::<Vec<_>>().join(", ")),
+    })]
+    UnmatchedDependencyPatterns(Vec<String>),
+
     #[error("Catalog not found ({0})")]
     CatalogNotFound(String),
 
