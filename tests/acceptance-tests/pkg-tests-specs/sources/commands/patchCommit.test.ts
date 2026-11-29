@@ -112,7 +112,11 @@ describe(`Commands`, () => {
         const fileUser = fileSource.replace(`require(dep)`, `42`);
         await xfs.writeFilePromise(updateFile, fileUser);
 
-        await run(`patch-commit`, `-s`, npath.fromPortablePath(updateFolder));
+        // Saving a patch reports nothing on success, whether the manifest was updated or not
+        await expect(run(`patch-commit`, `-s`, npath.fromPortablePath(updateFolder))).resolves.toMatchObject({
+          stdout: ``,
+          stderr: ``,
+        });
 
         const manifest = await xfs.readJsonPromise(ppath.join(path, Filename.manifest));
 
@@ -143,7 +147,11 @@ describe(`Commands`, () => {
         const fileUser = fileSource.replace(`require(dep)`, `42`);
         await xfs.writeFilePromise(updateFile, fileUser);
 
-        await run(`patch-commit`, `-s`, npath.fromPortablePath(updateFolder));
+        // The packages that don't depend on the patched one must not be mentioned
+        await expect(run(`patch-commit`, `-s`, npath.fromPortablePath(updateFolder))).resolves.toMatchObject({
+          stdout: ``,
+          stderr: ``,
+        });
 
         const manifest = await xfs.readJsonPromise(ppath.join(path, Filename.manifest));
 
