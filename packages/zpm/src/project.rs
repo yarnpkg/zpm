@@ -2064,27 +2064,33 @@ impl Project {
         let defaults
             = self.workspace_task_defaults();
 
+        // A workspace that doesn't exist is an error; one without taskfile
+        // merely has no tasks
         let get_task_file = |ident: &Ident, path: Option<&str>| {
             let workspace
-                = self.workspace_by_ident(ident).ok()?;
+                = self.workspace_by_ident(ident)
+                    .map_err(|_| zpm_tasks::Error::WorkspaceNotFound(ident.clone()))?;
 
             if let Some(custom_path) = path {
                 let task_file_path
                     = workspace.path.with_join_str(custom_path);
-                let content
-                    = task_file_path.fs_read_text().ok()?;
-                let task_file
-                    = parse_taskfile(&content).ok()?;
 
-                source_files.borrow_mut().push(task_file_path);
-                return Some(task_file);
+                let task_file
+                    = task_file_path.fs_read_text().ok()
+                        .and_then(|content| parse_taskfile(&content).ok());
+
+                if task_file.is_some() {
+                    source_files.borrow_mut().push(task_file_path);
+                }
+
+                return Ok(task_file);
             }
 
             let (task_file, sources)
                 = self.load_workspace_taskfile(workspace, &defaults);
 
             source_files.borrow_mut().extend(sources);
-            task_file
+            Ok(task_file)
         };
 
         let resolve_ident_glob = |glob: &zpm_primitives::IdentGlob, context: &Ident| {

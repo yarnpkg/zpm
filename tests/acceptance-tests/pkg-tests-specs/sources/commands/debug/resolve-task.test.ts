@@ -108,8 +108,10 @@ describe(`Commands`, () => {
       }, async ({path, run}) => {
         await run(`install`);
 
+        // The workspace exists; what it lacks is the task
         await expect(run(`debug`, `resolve-task`, `build`)).rejects.toMatchObject({
           code: 1,
+          stdout: expect.stringContaining(`Task 'build' not found in workspace 'test-package'`),
         });
       }),
     );
