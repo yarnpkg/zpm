@@ -7,37 +7,76 @@ use crate::{
     error::Error, install::{InstallContext, IntoResolutionResult, ResolutionResult}, manifest::Manifest, resolvers::Resolution
 };
 
-fn resolve_extends<'a>(settings: &'a zpm_config::Settings, mut extends_queue: Vec<&'a str>) -> Result<Vec<&'a str>, Error> {
-    let mut extends_list
+/// The profile that applies to every workspace, whether they extend it or not.
+const DEFAULT_PROFILE: &str = "default";
+
+/// Lists the profiles that apply to a workspace, from the one whose
+/// definition of a dependency wins to the one that only gets to define what
+/// the others didn't:
+///
+/// - first the profiles the workspace extends, then the profiles those
+///   extend, and so on: the closer a profile is to the workspace, the more
+///   specific to it;
+/// - at the same distance, a profile wins over those listed before it;
+/// - the default profile comes after all of them, followed by what it
+///   extends, even when one of the profiles above extends it: it's the
+///   fallback of the whole project.
+fn resolve_extends<'a>(settings: &'a zpm_config::Settings, extends: Vec<&'a str>) -> Result<Vec<&'a str>, Error> {
+    order_profiles(extends, |name| {
+        let profile
+            = settings.workspace_profiles.get(name)?;
+
+        Some(profile.extends.iter().map(|s| s.value.as_str()).collect_vec())
+    })
+}
+
+/// `resolve_extends`, given what each profile extends (`None` for a profile
+/// that doesn't exist).
+fn order_profiles<'a>(extends: Vec<&'a str>, get_profile_extends: impl Fn(&'a str) -> Option<Vec<&'a str>>) -> Result<Vec<&'a str>, Error> {
+    let mut precedence
         = vec![];
 
-    let mut extends_seen
+    let mut seen
         = BTreeSet::new();
 
-    if settings.workspace_profiles.contains_key("default") {
-        extends_queue.push("default");
+    let mut walks
+        = vec![(extends, false)];
+
+    if get_profile_extends(DEFAULT_PROFILE).is_some() {
+        walks.push((vec![DEFAULT_PROFILE], true));
     }
 
-    while let Some(extend) = extends_queue.pop() {
-        if extends_seen.insert(extend) {
-            extends_list.push(extend);
+    for (mut level, is_default_walk) in walks {
+        while !level.is_empty() {
+            let mut next_level
+                = vec![];
 
-            let profile
-                = settings.workspace_profiles.get(extend)
-                    .ok_or_else(|| Error::WorkspaceProfileNotFound(extend.to_string()))?;
+            // The profiles of a level are in the order they are listed in;
+            // going through them backwards puts the later ones first, both
+            // in the result and among the profiles of the next level.
+            for name in level.into_iter().rev() {
+                let profile_extends
+                    = get_profile_extends(name)
+                        .ok_or_else(|| Error::WorkspaceProfileNotFound(name.to_string()))?;
 
-            let followup_extends
-                = profile.extends.iter()
-                    .map(|s| s.value.as_str())
-                    .chain(extends_queue.into_iter())
-                    .collect_vec();
+                if name == DEFAULT_PROFILE && !is_default_walk {
+                    continue;
+                }
 
-            extends_queue
-                = followup_extends;
+                if !seen.insert(name) {
+                    continue;
+                }
+
+                precedence.push(name);
+
+                next_level.splice(0..0, profile_extends);
+            }
+
+            level = next_level;
         }
     }
 
-    Ok(extends_list)
+    Ok(precedence)
 }
 
 fn resolve_workspace(context: &InstallContext<'_>, locator: Locator, mut manifest: Manifest) -> Result<ResolutionResult, Error> {
@@ -52,6 +91,8 @@ fn resolve_workspace(context: &InstallContext<'_>, locator: Locator, mut manifes
     let extended_profiles
         = resolve_extends(&project.config.settings, base_extends)?;
 
+    // The workspace's own devDependencies win over every profile, and a
+    // profile over the ones that come after it.
     for profile_name in extended_profiles {
         if let Some(profile) = project.config.settings.workspace_profiles.get(profile_name) {
             for (ident, range) in &profile.dev_dependencies {
@@ -146,4 +187,81 @@ pub fn resolve_locator_path(context: &InstallContext<'_>, locator: &Locator, par
         .clone();
 
     resolve_workspace(context, locator.clone(), manifest)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeMap;
+
+    use super::*;
+
+    fn order<'a>(extends: &[&'a str], profiles: &[(&'a str, &[&'a str])]) -> Result<Vec<&'a str>, Error> {
+        let profiles: BTreeMap<&str, Vec<&str>>
+            = profiles.iter().map(|(name, extends)| (*name, extends.to_vec())).collect();
+
+        order_profiles(extends.to_vec(), |name| profiles.get(name).cloned())
+    }
+
+    #[test]
+    fn orders_listed_profiles_from_last_to_first() {
+        let profiles: &[(&str, &[&str])]
+            = &[("first", &[]), ("second", &[]), ("third", &[])];
+
+        assert_eq!(order(&["first", "second", "third"], profiles).unwrap(), vec!["third", "second", "first"]);
+    }
+
+    #[test]
+    fn orders_listed_profiles_before_inherited_ones() {
+        let profiles: &[(&str, &[&str])]
+            = &[("child", &["parent"]), ("parent", &["grandparent"]), ("grandparent", &[]), ("other", &[])];
+
+        assert_eq!(order(&["other", "child"], profiles).unwrap(), vec!["child", "other", "parent", "grandparent"]);
+        assert_eq!(order(&["child", "other"], profiles).unwrap(), vec!["other", "child", "parent", "grandparent"]);
+    }
+
+    #[test]
+    fn orders_inherited_profiles_like_the_profiles_that_extend_them() {
+        let profiles: &[(&str, &[&str])]
+            = &[("a", &["a1", "a2"]), ("b", &["b1", "b2"]), ("a1", &[]), ("a2", &[]), ("b1", &[]), ("b2", &[])];
+
+        assert_eq!(order(&["a", "b"], profiles).unwrap(), vec!["b", "a", "b2", "b1", "a2", "a1"]);
+    }
+
+    #[test]
+    fn keeps_a_profile_at_its_highest_position() {
+        let profiles: &[(&str, &[&str])]
+            = &[("a", &["shared"]), ("b", &["shared", "a"]), ("shared", &["a"])];
+
+        assert_eq!(order(&["a", "shared"], profiles).unwrap(), vec!["shared", "a"]);
+        assert_eq!(order(&["b"], profiles).unwrap(), vec!["b", "a", "shared"]);
+    }
+
+    #[test]
+    fn orders_the_default_profile_last() {
+        let profiles: &[(&str, &[&str])]
+            = &[("default", &["base"]), ("base", &[]), ("named", &["default", "parent"]), ("parent", &[])];
+
+        assert_eq!(order(&[], profiles).unwrap(), vec!["default", "base"]);
+        assert_eq!(order(&["named"], profiles).unwrap(), vec!["named", "parent", "default", "base"]);
+        assert_eq!(order(&["named", "default"], profiles).unwrap(), vec!["named", "parent", "default", "base"]);
+        assert_eq!(order(&["default", "base"], profiles).unwrap(), vec!["base", "default"]);
+    }
+
+    #[test]
+    fn works_without_default_profile() {
+        let profiles: &[(&str, &[&str])]
+            = &[("named", &[])];
+
+        assert_eq!(order(&[], profiles).unwrap(), Vec::<&str>::new());
+        assert_eq!(order(&["named"], profiles).unwrap(), vec!["named"]);
+    }
+
+    #[test]
+    fn rejects_unknown_profiles() {
+        let profiles: &[(&str, &[&str])]
+            = &[("named", &["missing"])];
+
+        assert!(matches!(order(&["named"], profiles), Err(Error::WorkspaceProfileNotFound(name)) if name == "missing"));
+        assert!(matches!(order(&["default"], profiles), Err(Error::WorkspaceProfileNotFound(name)) if name == "default"));
+    }
 }
