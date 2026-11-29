@@ -18,6 +18,7 @@ import {diffLines}                                                              
 import type {LineDiff}                                                                             from './lineDiff';
 import {createPlaygroundRuntime}                                                                   from './runtime';
 import type {BootStage, ProjectFs}                                                                 from './runtime';
+import {useSiteTheme}                                                                              from './theme';
 
 const MonacoEditor = lazy(() => import(`@monaco-editor/react`).then(m => ({default: m.default})));
 
@@ -264,6 +265,39 @@ function setupMonaco(monaco: any) {
       'editorIndentGuide.activeBackground': `#ffffff18`,
       'scrollbarSlider.background': `#a8b0d428`,
       'scrollbarSlider.hoverBackground': `#a8b0d440`,
+    },
+  });
+
+  // The colors of the site's light syntax tokens, on the --pg-editor of the
+  // light theme (the editor itself is transparent).
+  monaco.editor.defineTheme(`playground-light`, {
+    base: `vs`,
+    inherit: true,
+    rules: [
+      {token: `comment`, foreground: `646e94`},
+      {token: `keyword`, foreground: `6731a8`},
+      {token: `string`, foreground: `286840`},
+      {token: `string.key.json`, foreground: `00648e`},
+      {token: `string.value.json`, foreground: `286840`},
+      {token: `number`, foreground: `885510`},
+      {token: `type`, foreground: `205878`},
+      {token: `function`, foreground: `205878`},
+    ],
+    colors: {
+      'editor.background': `#00000000`,
+      'editor.foreground': `#0c1030`,
+      'editor.lineHighlightBackground': `#0c103008`,
+      'editorLineNumber.foreground': `#6b7494`,
+      'editorLineNumber.activeForeground': `#252d50`,
+      'editor.selectionBackground': `#2763d733`,
+      'editor.inactiveSelectionBackground': `#0c103012`,
+      'editorIndentGuide.background': `#0c103010`,
+      'editorIndentGuide.activeBackground': `#0c103020`,
+      'editorBracketHighlight.foreground1': `#6731a8`,
+      'editorBracketHighlight.foreground2': `#00648e`,
+      'editorBracketHighlight.foreground3': `#885510`,
+      'scrollbarSlider.background': `#0c103018`,
+      'scrollbarSlider.hoverBackground': `#0c103028`,
     },
   });
 
@@ -887,9 +921,10 @@ export function PlaygroundWorkspace({icons, tutorials, version, versionLabel}: P
   const isTerminalMaximized = terminalTabSelected || activePath === null;
   const isExplorerShown = isPaneShown(`explorer`);
 
-  // The playground window is pinned to the dark palette in both site themes,
-  // so the editor always uses the dark theme.
-  const editorTheme = monacoReady ? `playground-dark` : `vs-dark`;
+  // Until the themes of the playground are defined, the closest built-in one
+  // stands in for them.
+  const siteTheme = useSiteTheme();
+  const editorTheme = monacoReady ? `playground-${siteTheme}` : siteTheme === `light` ? `vs` : `vs-dark`;
 
   return (
     <div className={`pg-ide`} data-narrow={isNarrow || undefined}>

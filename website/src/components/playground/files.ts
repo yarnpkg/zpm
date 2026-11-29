@@ -28,19 +28,20 @@ const LANGUAGES_BY_EXTENSION: Record<string, string> = {
 };
 
 export type FileBadge = {
+  /** A token of the playground's stylesheet, as badges follow the theme. */
   color: string;
   label: string;
 };
 
 const BADGES_BY_LANGUAGE: Record<string, FileBadge> = {
-  css: {label: `#`, color: `#519aba`},
-  html: {label: `<>`, color: `#e37933`},
-  javascript: {label: `JS`, color: `#cbcb41`},
-  json: {label: `{}`, color: `#cbcb41`},
-  markdown: {label: `M`, color: `#519aba`},
-  shell: {label: `$`, color: `#8dc149`},
-  typescript: {label: `TS`, color: `#519aba`},
-  yaml: {label: `!`, color: `#a074c4`},
+  css: {label: `#`, color: `var(--pg-badge-blue)`},
+  html: {label: `<>`, color: `var(--pg-badge-orange)`},
+  javascript: {label: `JS`, color: `var(--pg-badge-yellow)`},
+  json: {label: `{}`, color: `var(--pg-badge-yellow)`},
+  markdown: {label: `M`, color: `var(--pg-badge-blue)`},
+  shell: {label: `$`, color: `var(--pg-badge-green)`},
+  typescript: {label: `TS`, color: `var(--pg-badge-blue)`},
+  yaml: {label: `!`, color: `var(--pg-badge-purple)`},
 };
 
 export type DirectoryEntry = {

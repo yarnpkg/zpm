@@ -3,43 +3,98 @@
   current one, then a small code editor to follow it in (file tree, editor
   tabs, and a terminal panel), all between a title bar and a status bar.
 
-  It keeps its dark look in both site themes, so the theme tokens it relies
-  on are pinned to their dark values here.
+  It follows the theme of the site. The tokens of theme.css apply as they
+  are; the ones of the playground are defined here, once for each theme, and
+  are the only place where the rules below get their colors from. The editor
+  and the terminal have palettes of their own (see setupMonaco and
+  PlaygroundTerminal.tsx), which are to be kept in line with these.
 */
 .pg-shell {
-  --accent: oklch(0.78 0.16 var(--accent-h));
-  --accent-soft: oklch(0.78 0.16 var(--accent-h) / 0.14);
-  --accent-line: oklch(0.78 0.16 var(--accent-h) / 0.35);
-  --fg: #e8ecff;
-  --fg-dim: #a8b0d4;
-  --fg-mute: #6872a0;
-  --line: rgba(168, 176, 212, 0.14);
-  --line-strong: rgba(168, 176, 212, 0.28);
-
-  --syn-fg: #d6daf5;
-  --syn-comment: #6872a0;
-  --syn-keyword: oklch(0.78 0.14 300);
-  --syn-string: oklch(0.80 0.14 140);
-  --syn-number: oklch(0.80 0.14 70);
-  --syn-func: oklch(0.82 0.12 210);
-  --syn-prop: oklch(0.82 0.10 180);
-  --syn-punct: #8890b8;
-
   --pg-chrome: #080a17;
   --pg-surface: #0c0f20;
   --pg-editor: #0a0c1a;
   --pg-hover: rgba(168, 176, 212, 0.08);
   --pg-selected: oklch(0.78 0.16 var(--accent-h) / 0.16);
-  --pg-status: oklch(0.42 0.16 var(--accent-h));
   --pg-success: oklch(0.80 0.15 150);
   --pg-warning: oklch(0.82 0.12 80);
   --pg-danger: oklch(0.72 0.17 25);
+
+  --pg-accent-hover: oklch(0.84 0.14 var(--accent-h));
+  --pg-brand: #2c8ebb;
+
+  /* Fills, from the faintest to the strongest. */
+  --pg-raised: rgba(168, 176, 212, 0.04);
+  --pg-quote: rgba(168, 176, 212, 0.05);
+  --pg-field: rgba(168, 176, 212, 0.06);
+  --pg-code: rgba(168, 176, 212, 0.1);
+  --pg-well: rgba(0, 0, 0, 0.3);
+
+  --pg-diff-add: color-mix(in oklab, var(--pg-success) 14%, transparent);
+  --pg-diff-remove: color-mix(in oklab, var(--pg-danger) 16%, transparent);
+
+  --pg-shadow: rgba(0, 0, 0, 0.5);
+  --pg-backdrop: rgba(5, 6, 15, 0.7);
+
+  /* The status bar is the same in both themes. */
+  --pg-status: oklch(0.42 0.16 var(--accent-h));
+  --pg-status-fg: #fff;
+  --pg-status-hover: rgba(255, 255, 255, 0.14);
+  --pg-status-remote: rgba(0, 0, 0, 0.28);
+  --pg-status-error: oklch(0.55 0.2 25);
+
+  /* How much is left of what's dimmed rather than given a color. */
+  --pg-ignored-opacity: 0.45;
+  --pg-context-opacity: 0.7;
+
+  --pg-badge-blue: #519aba;
+  --pg-badge-green: #8dc149;
+  --pg-badge-orange: #e37933;
+  --pg-badge-purple: #a074c4;
+  --pg-badge-yellow: #cbcb41;
 
   --pg-mono: 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
 
   box-sizing: border-box;
   height: calc(100dvh - var(--playground-nav-height, 73px));
   min-height: 0;
+}
+
+html[data-theme="light"] .pg-shell {
+  --pg-chrome: #e7ecf9;
+  --pg-surface: #f2f5fc;
+  --pg-editor: #fcfdff;
+  --pg-hover: rgba(12, 16, 48, 0.06);
+  --pg-selected: oklch(0.45 0.18 var(--accent-h) / 0.12);
+  --pg-success: oklch(0.46 0.13 150);
+  --pg-warning: oklch(0.50 0.12 70);
+  --pg-danger: oklch(0.50 0.19 25);
+
+  --pg-accent-hover: oklch(0.38 0.17 var(--accent-h));
+  --pg-brand: #20759c;
+
+  --pg-raised: rgba(12, 16, 48, 0.03);
+  --pg-quote: rgba(12, 16, 48, 0.04);
+  --pg-field: rgba(255, 255, 255, 0.6);
+  --pg-code: rgba(12, 16, 48, 0.07);
+  --pg-well: rgba(255, 255, 255, 0.75);
+
+  --pg-diff-add: color-mix(in oklab, var(--pg-success) 10%, transparent);
+  --pg-diff-remove: color-mix(in oklab, var(--pg-danger) 10%, transparent);
+
+  --pg-shadow: rgba(12, 16, 48, 0.25);
+  --pg-backdrop: rgba(12, 16, 48, 0.35);
+
+  --pg-ignored-opacity: 0.7;
+  --pg-context-opacity: 0.9;
+
+  --pg-badge-blue: #00608c;
+  --pg-badge-green: #296818;
+  --pg-badge-orange: #993f00;
+  --pg-badge-purple: #6d389e;
+  --pg-badge-yellow: #6a5600;
+
+  /* The comments of the site are too faint for the snippets shown here. */
+  --shiki-token-comment: #545d82;
 }
 
 html:has(.pg-shell),
@@ -124,7 +179,7 @@ body:has(.pg-shell) {
 
 .pg-titlebar-logo {
   display: inline-flex;
-  color: #2c8ebb;
+  color: var(--pg-brand);
 }
 
 .pg-titlebar-center {
@@ -146,7 +201,7 @@ body:has(.pg-shell) {
   padding: 0 12px;
   border: 1px solid var(--line-strong);
   border-radius: 6px;
-  background: rgba(168, 176, 212, 0.06);
+  background: var(--pg-field);
   color: var(--fg-dim);
   font-size: 12px;
 }
@@ -434,7 +489,7 @@ body:has(.pg-shell) {
 
 /* What git ignores is still there, just not as prominent. */
 .pg-tree-item[data-ignored] {
-  opacity: 0.45;
+  opacity: var(--pg-ignored-opacity);
 }
 
 .pg-tree-chevron {
@@ -461,7 +516,7 @@ body:has(.pg-shell) {
 }
 
 .pg-file-icon-yarn {
-  color: #2c8ebb;
+  color: var(--pg-brand);
 }
 
 .pg-file-badge {
@@ -724,8 +779,10 @@ body:has(.pg-shell) {
   height: 100%;
 }
 
+/* The background of the panel shows through, whatever the palette says. */
 .pg-terminal-mount .xterm,
 .pg-terminal-mount .xterm-viewport,
+.pg-terminal-mount .xterm-scrollable-element,
 .pg-terminal-mount .xterm-screen {
   background: transparent !important;
 }
@@ -811,7 +868,7 @@ body:has(.pg-shell) {
 .pg-prose :not(pre) > code {
   padding: 1px 5px;
   border-radius: 4px;
-  background: rgba(168, 176, 212, 0.1);
+  background: var(--pg-code);
   color: var(--fg);
   font-family: var(--pg-mono);
   font-size: 12.5px;
@@ -834,7 +891,7 @@ body:has(.pg-shell) {
   padding: 8px 12px;
   border-left: 2px solid var(--accent-line);
   border-radius: 0 6px 6px 0;
-  background: rgba(168, 176, 212, 0.05);
+  background: var(--pg-quote);
   font-size: 13px;
 }
 
@@ -856,7 +913,7 @@ body:has(.pg-shell) {
   padding: 10px 12px;
   border: 1px solid var(--line);
   border-radius: 8px;
-  background: rgba(0, 0, 0, 0.3);
+  background: var(--pg-well);
   color: var(--syn-fg);
 }
 
@@ -1104,7 +1161,7 @@ body:has(.pg-shell) {
 }
 
 .pg-diff-line[data-kind='add'] {
-  background: color-mix(in oklab, var(--pg-success) 14%, transparent);
+  background: var(--pg-diff-add);
 }
 
 .pg-diff-line[data-kind='add']::before {
@@ -1113,7 +1170,7 @@ body:has(.pg-shell) {
 }
 
 .pg-diff-line[data-kind='remove'] {
-  background: color-mix(in oklab, var(--pg-danger) 16%, transparent);
+  background: var(--pg-diff-remove);
 }
 
 .pg-diff-line[data-kind='remove']::before {
@@ -1122,7 +1179,7 @@ body:has(.pg-shell) {
 }
 
 .pg-diff-line[data-kind='context'] {
-  opacity: 0.7;
+  opacity: var(--pg-context-opacity);
 }
 
 .pg-command {
@@ -1173,7 +1230,7 @@ body:has(.pg-shell) {
 }
 
 .pg-command-run:hover:not(:disabled) {
-  background: oklch(0.84 0.14 var(--accent-h));
+  background: var(--pg-accent-hover);
 }
 
 .pg-command-run:disabled {
@@ -1183,7 +1240,7 @@ body:has(.pg-shell) {
 
 /* The steps that were completed. */
 .pg-card[data-state='done']:not([data-view='collapsed']) {
-  background: rgba(168, 176, 212, 0.04);
+  background: var(--pg-raised);
 }
 
 .pg-card-toggle {
@@ -1263,7 +1320,7 @@ body:has(.pg-shell) {
   margin-bottom: 12px;
   padding: 8px 12px;
   border-radius: 8px;
-  background: rgba(0, 0, 0, 0.3);
+  background: var(--pg-well);
 }
 
 .pg-command-done:last-child {
@@ -1329,7 +1386,7 @@ body:has(.pg-shell) {
   padding: 8px 12px;
   border: 1px solid var(--line);
   border-radius: 8px;
-  background: rgba(168, 176, 212, 0.04);
+  background: var(--pg-raised);
   color: var(--fg-dim) !important;
   cursor: pointer;
   font-size: 13px !important;
@@ -1384,7 +1441,7 @@ body:has(.pg-shell) {
   are gone shown between them.
 */
 .pg-editor-added {
-  background: color-mix(in oklab, var(--pg-success) 14%, transparent);
+  background: var(--pg-diff-add);
 }
 
 .pg-editor-added-margin,
@@ -1396,7 +1453,7 @@ body:has(.pg-shell) {
 }
 
 .pg-editor-added-margin {
-  background: color-mix(in oklab, var(--pg-success) 14%, transparent);
+  background: var(--pg-diff-add);
 }
 
 .pg-editor-added-margin::after {
@@ -1406,7 +1463,7 @@ body:has(.pg-shell) {
 
 .pg-editor-removed,
 .pg-editor-removed-margin {
-  background: color-mix(in oklab, var(--pg-danger) 16%, transparent);
+  background: var(--pg-diff-remove);
 }
 
 .pg-editor-removed {
@@ -1497,7 +1554,7 @@ body:has(.pg-shell) {
 }
 
 .pg-button[data-primary]:hover:not(:disabled) {
-  background: oklch(0.84 0.14 var(--accent-h));
+  background: var(--pg-accent-hover);
   color: var(--pg-chrome);
 }
 
@@ -1552,11 +1609,11 @@ body:has(.pg-shell) {
   border-radius: 14px;
   background: var(--pg-surface);
   color: var(--fg-dim);
-  box-shadow: 0 24px 64px rgba(0, 0, 0, 0.5);
+  box-shadow: 0 24px 64px var(--pg-shadow);
 }
 
 .pg-welcome::backdrop {
-  background: rgba(5, 6, 15, 0.7);
+  background: var(--pg-backdrop);
 }
 
 .pg-welcome-content {
@@ -1594,7 +1651,7 @@ body:has(.pg-shell) {
   height: 24px;
   overflow: hidden;
   background: var(--pg-status);
-  color: #fff;
+  color: var(--pg-status-fg);
   font-size: 12px;
   white-space: nowrap;
 }
@@ -1621,16 +1678,16 @@ button.pg-status-item {
 
 a.pg-status-item:hover,
 button.pg-status-item:hover {
-  background: rgba(255, 255, 255, 0.14);
+  background: var(--pg-status-hover);
 }
 
 .pg-status-remote {
-  background: rgba(0, 0, 0, 0.28);
+  background: var(--pg-status-remote);
   font-weight: 600;
 }
 
 .pg-status-item[data-stage='error'] {
-  background: oklch(0.55 0.2 25);
+  background: var(--pg-status-error);
 }
 
 /* --- Narrow screens ------------------------------------------------------ */

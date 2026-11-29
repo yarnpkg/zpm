@@ -5,6 +5,8 @@ import {forwardRef, useEffect, useImperativeHandle, useRef, useState} from 'reac
 
 import {COMMAND_REPORT_OSC}                                           from './runtime';
 import type {BootStage, PlaygroundRuntime, PlaygroundShell}           from './runtime';
+import {useSiteTheme}                                                 from './theme';
+import type {SiteTheme}                                               from './theme';
 
 export type PlaygroundTerminalHandle = {
   focus(): void;
@@ -22,11 +24,42 @@ interface Props {
   versionLabel: string;
 }
 
-const cyan = `\x1b[38;2;125;211;252m`;
+// Colors of the palette (see below), for them to follow the theme.
+const blue = `\x1b[34m`;
 const dim = `\x1b[38;2;148;163;184m`;
-const red = `\x1b[38;2;252;165;165m`;
-const yellow = `\x1b[38;2;253;224;71m`;
+const red = `\x1b[31m`;
+const yellow = `\x1b[33m`;
 const reset = `\x1b[0m`;
+
+// The palette of the light theme. Yarn and git only use these sixteen colors,
+// so what they printed follows the theme when it changes; each of them is
+// readable on the background, the "white" ones included (they are what
+// programs use for text that should stand out).
+//
+// The background is the --pg-editor of the light theme. It's spelled out for
+// programs asking for it to tell that the terminal is a light one.
+const lightTheme = {
+  background: `#fcfdff`,
+  black: `#0c1030`,
+  blue: `#0859ac`,
+  brightBlack: `#5c6588`,
+  brightBlue: `#2763d7`,
+  brightCyan: `#007e8f`,
+  brightGreen: `#008433`,
+  brightMagenta: `#a32ebb`,
+  brightRed: `#d40924`,
+  brightWhite: `#0c1030`,
+  brightYellow: `#966800`,
+  cursor: `#0c1030`,
+  cyan: `#006b79`,
+  foreground: `#0c1030`,
+  green: `#006b2d`,
+  magenta: `#86269b`,
+  red: `#b71824`,
+  selectionBackground: `#2763d733`,
+  white: `#515a7a`,
+  yellow: `#845b00`,
+};
 
 const theme = {
   background: `#00000000`,
@@ -50,6 +83,21 @@ const theme = {
   white: `#e2e8f0`,
   yellow: `#fde047`,
 };
+
+/**
+ * The colors of the terminal in a theme of the site.
+ *
+ * Colors that aren't from the palette (such as the ones bat picks out of 256
+ * on a dark terminal, which stay on screen when the theme changes) are
+ * adjusted by the terminal until they reach the minimum contrast. Dark colors
+ * on a dark background are rare enough for the dark theme to leave what
+ * programs print as it is.
+ */
+function getTerminalColors(siteTheme: SiteTheme) {
+  return siteTheme === `light`
+    ? {minimumContrastRatio: 4.5, theme: lightTheme}
+    : {minimumContrastRatio: 1, theme};
+}
 
 /**
  * Scrolls what the terminal shows so that the line the cursor is on (the
@@ -100,6 +148,10 @@ export const PlaygroundTerminal = forwardRef<PlaygroundTerminalHandle, Props>(({
   const shellAttachedRef = useRef(false);
 
   const [termReady, setTermReady] = useState(false);
+
+  const siteTheme = useSiteTheme();
+  const siteThemeRef = useRef(siteTheme);
+  siteThemeRef.current = siteTheme;
 
   const onCommandRef = useRef(onCommand);
   onCommandRef.current = onCommand;
@@ -238,7 +290,7 @@ export const PlaygroundTerminal = forwardRef<PlaygroundTerminalHandle, Props>(({
         fontSize: 13,
         lineHeight: 1.35,
         scrollback: 5000,
-        theme,
+        ...getTerminalColors(siteThemeRef.current),
       });
 
       term.loadAddon(fitAddon);
@@ -299,6 +351,19 @@ export const PlaygroundTerminal = forwardRef<PlaygroundTerminalHandle, Props>(({
     };
   }, [runtime]);
 
+  // The theme can change while the terminal is running: what's on screen is
+  // then painted again, in the new colors.
+  useEffect(() => {
+    const term = termRef.current;
+    if (!term || !termReady)
+      return;
+
+    const colors = getTerminalColors(siteTheme);
+
+    term.options.minimumContrastRatio = colors.minimumContrastRatio;
+    term.options.theme = colors.theme;
+  }, [siteTheme, termReady]);
+
   // Until the shell takes over the screen, it shows how the boot is going.
   useEffect(() => {
     // Effects can be flushed late: without the second check, the last report
@@ -311,7 +376,7 @@ export const PlaygroundTerminal = forwardRef<PlaygroundTerminalHandle, Props>(({
     if (description === null)
       return;
 
-    term.write(`\r\x1b[K${cyan}▸${reset} ${description}`);
+    term.write(`\r\x1b[K${blue}▸${reset} ${description}`);
   }, [stage, termReady, versionLabel]);
 
   return (
