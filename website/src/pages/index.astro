@@ -221,24 +221,26 @@ html[data-theme="light"] img.cat { filter: brightness(0.15); }
           </div>
         </div>
 
-        <div class="hero-visual relative aspect-square w-full max-w-[280px] mx-auto md:max-w-[520px] md:mx-0 md:justify-self-end">
+        <div class="hero-visual relative aspect-square w-full max-w-[280px] mx-auto mt-6 md:mt-0 md:max-w-[520px] md:mx-0 md:justify-self-end">
           <div class="absolute inset-0" data-intro="visual" style="--intro-order: 3">
-            <div id="moon-anchor" class="absolute inset-0 border border-[var(--line)] rounded-full pointer-events-none"></div>
+            <div class="moon-box">
+              <div id="moon-anchor" class="moon-outline absolute inset-0 border border-[var(--line)] rounded-full pointer-events-none"></div>
 
-            <div class="hidden md:block absolute -inset-10 border border-[var(--line)] rounded-full pointer-events-none opacity-50"></div>
+              <div class="hidden md:block absolute -inset-10 border border-[var(--line)] rounded-full pointer-events-none opacity-50"></div>
 
-            <div class="hidden md:block absolute -inset-20 border border-[var(--line)] rounded-full pointer-events-none opacity-25"></div>
+              <div class="hidden md:block absolute -inset-20 border border-[var(--line)] rounded-full pointer-events-none opacity-25"></div>
 
-            <div class="orbit hidden md:block -inset-10" style="--orbit-period: 46s; --orbit-delay: -9s">
-              <span class="orbit-dot"></span>
-            </div>
+              <div class="orbit hidden md:block -inset-10" style="--orbit-period: 46s; --orbit-delay: -9s">
+                <span class="orbit-dot"></span>
+              </div>
 
-            <div class="orbit hidden md:block -inset-20" style="--orbit-period: 74s; --orbit-delay: -31s">
-              <span class="orbit-dot is-small"></span>
-            </div>
+              <div class="orbit hidden md:block -inset-20" style="--orbit-period: 74s; --orbit-delay: -31s">
+                <span class="orbit-dot is-small"></span>
+              </div>
 
-            <div class="orbit hidden md:block -inset-20" style="--orbit-period: 74s; --orbit-delay: -58s">
-              <span class="orbit-dot is-small"></span>
+              <div class="orbit hidden md:block -inset-20" style="--orbit-period: 74s; --orbit-delay: -58s">
+                <span class="orbit-dot is-small"></span>
+              </div>
             </div>
 
             <img
@@ -524,6 +526,7 @@ mountSky({
   fallbackCanvas: document.getElementById(`stars`),
   fallbackState: state,
   moonAnchor: document.getElementById(`moon-anchor`),
+  catImage: document.getElementById(`cat-img`),
 });
 
 /* ─────────────────── Perf chart bars ─────────────────── */

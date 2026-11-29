@@ -321,171 +321,171 @@ export const METEOR_FRAGMENT = /* glsl */`
   }
 `;
 
-/* ───────────────────────────── Yarn moon ───────────────────────────── */
+/* ─────────────────────────────── Moon ─────────────────────────────── */
 
 /**
  * The moon is projected by hand rather than through a camera: it has to sit
  * exactly on top of a DOM element, so its position and radius are expressed
  * in CSS pixels and only its orientation lives in 3D.
  */
-const MOON_PROJECTION = /* glsl */`
+export const MOON_VERTEX = /* glsl */`
   uniform vec2 uCenter;
   uniform vec2 uViewport;
   uniform float uRadius;
-
-  vec4 projectMoon(vec3 p) {
-    vec2 pixel = uCenter + vec2(p.x, -p.y) * uRadius;
-    return vec4(pixel.x / uViewport.x * 2.0 - 1.0, 1.0 - pixel.y / uViewport.y * 2.0, 0.0, 1.0);
-  }
-`;
-
-const MOON_PALETTE = /* glsl */`
-  uniform float uTheme;
-  uniform vec3 uLight;
-
-  // How much of the light reaches a point of the sphere. The ramp is wide
-  // and never reaches zero: the night side stays readable, as if lit by
-  // the glow of the sky around it
-  float moonLight(vec3 normal) {
-    return mix(0.20, 1.0, smoothstep(-0.65, 0.85, dot(normal, uLight)));
-  }
-`;
-
-export const MOON_BODY_VERTEX = /* glsl */`
   uniform float uExtent;
 
   varying vec2 vDisc;
 
-  ${MOON_PROJECTION}
-
   void main() {
+    // Unit disc coordinates: the limb of the moon is at a distance of 1
     vDisc = position.xy * uExtent;
-    gl_Position = projectMoon(vec3(vDisc, 0.0));
+
+    vec2 pixel = uCenter + vec2(vDisc.x, -vDisc.y) * uRadius;
+    gl_Position = vec4(pixel.x / uViewport.x * 2.0 - 1.0, 1.0 - pixel.y / uViewport.y * 2.0, 0.0, 1.0);
   }
 `;
 
 /**
- * Draws what sits underneath the threads: the shaded core of the ball, the
- * thin atmosphere hugging its limb, and the glow it casts onto the sky.
+ * Clears whatever was drawn where the moon stands: stars don't shine through
+ * it, not even through the part of it that's in the shade.
  */
-export const MOON_BODY_FRAGMENT = /* glsl */`
+export const MOON_ERASE_FRAGMENT = /* glsl */`
   uniform float uRadius;
   uniform float uOpacity;
 
   varying vec2 vDisc;
 
-  ${MOON_PALETTE}
-
   void main() {
-    float r = length(vDisc);
     float soft = 1.5 / uRadius;
+    float inside = 1.0 - smoothstep(1.0 - soft, 1.0 + soft, length(vDisc));
 
-    float inside = 1.0 - smoothstep(1.0 - soft, 1.0 + soft, r);
-    vec3 normal = vec3(vDisc, sqrt(max(0.0, 1.0 - r * r)));
-    float light = moonLight(normal);
-
-    vec3 coreNight = mix(vec3(0.030, 0.034, 0.105), vec3(0.115, 0.120, 0.330), light);
-    vec3 coreDay = mix(vec3(0.80, 0.62, 0.46), vec3(0.99, 0.90, 0.74), light);
-    vec3 core = mix(coreNight, coreDay, uTheme);
-
-    vec3 glowNight = vec3(0.56, 0.52, 1.0);
-    vec3 glowDay = vec3(1.0, 0.80, 0.50);
-    vec3 glow = mix(glowNight, glowDay, uTheme);
-
-    // The rim catches the light the way a thin atmosphere would
-    float rim = pow(r, 7.0) * inside * (0.25 + 0.75 * light);
-
-    // Outside the disc, light spills onto the sky and falls off quickly
-    float away = max(0.0, r - 1.0);
-    float spill = (1.0 - inside) * (0.34 * exp(-away * 5.5) + 0.10 * exp(-away * 1.7));
-    spill *= 1.0 - smoothstep(0.75, 1.0, r / 2.6);
-
-    vec4 body = vec4(core, 1.0) * inside * mix(0.90, 0.96, uTheme);
-    body.rgb += glow * rim * mix(0.50, 0.30, uTheme);
-
-    // Emitted at night, painted during the day (where adding light to an
-    // already bright sky would be invisible)
-    vec4 halo = vec4(glow * spill, spill * mix(0.10, 0.75, uTheme));
-
-    gl_FragColor = (body + halo) * uOpacity;
-  }
-`;
-
-export const MOON_THREAD_VERTEX = /* glsl */`
-  // x: distance along the thread, y: -1 to 1 across it, z: seed, w: 1 for deep layers
-  attribute vec4 aThread;
-
-  uniform mat3 uRotation;
-
-  varying vec3 vNormal;
-  varying vec4 vThread;
-
-  ${MOON_PROJECTION}
-
-  void main() {
-    vec3 rotated = uRotation * position;
-
-    vNormal = normalize(rotated);
-    vThread = aThread;
-
-    gl_Position = projectMoon(rotated);
+    gl_FragColor = vec4(0.0, 0.0, 0.0, inside * uOpacity);
   }
 `;
 
 /**
- * Each thread is a flat ribbon lying on the sphere; the shading is what
- * turns it into yarn: a round profile across its width, and diagonal ridges
- * running along it like the plies of a twisted strand.
+ * Shades the near side of the Moon from two maps derived from NASA's Lunar
+ * Reconnaissance Orbiter data (see public/moon): how bright the ground is,
+ * and which way it slopes. The slopes are what give craters and mountain
+ * ranges their relief, most visible where the light grazes the surface.
+ *
+ * Both maps are equirectangular but only span the longitudes that can ever
+ * face us, since the Moon keeps the same side turned toward its observer.
  */
-export const MOON_THREAD_FRAGMENT = /* glsl */`
-  #define PLY_FREQUENCY 78.0
+export const MOON_FRAGMENT = /* glsl */`
+  #define PI 3.14159265
+  #define LONGITUDE_RANGE 3.66519143
+  #define SLOPE_SCALE 1.3
 
+  uniform sampler2D uAlbedo;
+  uniform sampler2D uRelief;
+  uniform mat3 uRotation;
+  uniform vec3 uLight;
+  uniform float uRadius;
+  uniform float uTheme;
   uniform float uOpacity;
-  uniform float uDetail;
+  uniform float uBump;
 
-  varying vec3 vNormal;
-  varying vec4 vThread;
-
-  ${MOON_PALETTE}
+  varying vec2 vDisc;
 
   void main() {
-    // The core of the ball is opaque: what's on the far side stays hidden
-    if (vNormal.z < 0.0)
-      discard;
+    float r = length(vDisc);
+    float soft = 1.5 / uRadius;
+    float inside = 1.0 - smoothstep(1.0 - soft, 1.0 + soft, r);
 
-    float across = vThread.y;
+    // Light the moon sheds on the sky around it, stronger on its lit side
+    float away = max(0.0, r - 1.0);
+    float facing = 0.62 + 0.38 * dot(vDisc / max(r, 0.001), normalize(uLight.xy));
+    float spill = (1.0 - inside) * facing * (0.20 * exp(-away * 6.0) + 0.09 * exp(-away * 2.2));
+    spill *= 1.0 - smoothstep(0.7, 1.0, r / 2.0);
 
-    // Screen-space derivatives tell how many pixels the thread covers, so
-    // its edges stay one pixel soft whatever its size, and its ridges melt
-    // into their average once they get too thin to be resolved
-    float pixel = fwidth(across);
-    float edge = 1.0 - smoothstep(1.0 - max(pixel * 1.5, 0.25), 1.0, abs(across));
-    float profile = sqrt(max(0.0, 1.0 - across * across * 0.85));
+    vec4 halo = mix(vec4(vec3(0.62, 0.70, 1.0) * spill, spill * 0.10), vec4(spill * 0.22), uTheme);
 
-    float phase = vThread.x * PLY_FREQUENCY;
-    float resolved = 1.0 - smoothstep(0.6, 1.6, fwidth(phase));
-    float ply = 0.5 + 0.5 * sin(phase + across * 2.4 + vThread.z * 40.0);
-    float fiber = mix(0.84, mix(0.66, 1.0, ply), uDetail * resolved);
+    if (inside <= 0.0) {
+      gl_FragColor = halo * uOpacity;
+      return;
+    }
 
-    float light = moonLight(vNormal);
-    float deep = vThread.w;
+    // Normal of the sphere under this pixel, then the spot of the Moon it
+    // corresponds to once its rotation is undone
+    vec2 disc = vDisc / max(r, 1.0);
+    vec3 normal = vec3(disc, sqrt(max(0.0, 1.0 - dot(disc, disc))));
+    vec3 local = normal * uRotation;
 
-    vec3 litNight = mix(vec3(0.80, 0.83, 1.0), vec3(0.58, 0.50, 0.96), vThread.z);
-    vec3 shadeNight = mix(vec3(0.08, 0.09, 0.30), vec3(0.13, 0.09, 0.36), vThread.z);
+    float longitude = atan(local.x, local.z);
+    float latitude = asin(clamp(local.y, -1.0, 1.0));
+    vec2 uv = vec2(longitude / LONGITUDE_RANGE + 0.5, latitude / PI + 0.5);
 
-    vec3 litDay = mix(vec3(1.0, 0.97, 0.90), vec3(1.0, 0.87, 0.68), vThread.z);
-    vec3 shadeDay = mix(vec3(0.86, 0.66, 0.50), vec3(0.80, 0.56, 0.48), vThread.z);
+    float albedo = texture2D(uAlbedo, uv).r;
 
-    vec3 lit = mix(litNight, litDay, uTheme);
-    vec3 shade = mix(shadeNight, shadeDay, uTheme);
+    // The two slopes are stored side by side in the same image
+    float column = clamp(uv.x, 0.002, 0.998) * 0.5;
+    float slopeEast = (texture2D(uRelief, vec2(column, uv.y)).r - 0.5) / SLOPE_SCALE;
+    float slopeNorth = (texture2D(uRelief, vec2(column + 0.5, uv.y)).r - 0.5) / SLOPE_SCALE;
 
-    vec3 color = mix(shade, lit, light) * profile * fiber;
-    color *= mix(1.0, mix(0.36, 0.74, uTheme), deep);
+    // Toward the limb the ground is seen at such a grazing angle that its
+    // relief would shrink to less than a pixel, and turn into noise
+    float bump = uBump * smoothstep(0.0, 0.45, normal.z);
 
-    // Ribbons seen edge-on near the limb fade into the body underneath
-    float grazing = smoothstep(0.0, 0.16, vNormal.z);
-    float alpha = edge * grazing * uOpacity;
+    vec3 east = normalize(vec3(local.z, 0.0, -local.x));
+    vec3 north = cross(local, east);
+    vec3 terrain = uRotation * normalize(local - bump * (slopeEast * east + slopeNorth * north));
 
-    gl_FragColor = vec4(color * alpha, alpha);
+    // Lunar dust reflects light back where it came from much more than a
+    // matte ball would, which is why the full moon looks like a flat disc
+    // rather than a shaded sphere; a Lommel-Seeliger term accounts for it
+    float incidence = max(dot(terrain, uLight), 0.0);
+    float matte = incidence;
+    float dusty = incidence / (incidence + max(normal.z, 0.0) + 0.08);
+    float terminator = smoothstep(-0.05, 0.12, dot(normal, uLight));
+    float light = mix(matte, dusty * 1.9, 0.5) * terminator;
+
+    float tone = pow(albedo, 1.45) * 1.6;
+    float lit = clamp(tone * light, 0.0, 1.0);
+
+    // At night: a cool white surface, with the shaded part barely lifted
+    // by the light the Earth sends back
+    vec3 earthshine = vec3(0.030, 0.038, 0.085) * (0.5 + albedo);
+    vec4 night = vec4(vec3(0.90, 0.93, 1.0) * lit + earthshine * (1.0 - terminator * 0.7), 1.0);
+
+    // By day only what the Sun lights stands out from the sky: the rest of
+    // the disc is as blue as the air in front of it
+    float daylight = lit * 0.82;
+    vec4 day = vec4(vec3(1.0, 0.99, 0.97) * daylight, daylight);
+
+    gl_FragColor = (mix(night, day, uTheme) * inside + halo) * uOpacity;
+  }
+`;
+
+/* ─────────────────────────────── Cat ─────────────────────────────── */
+
+export const CAT_VERTEX = /* glsl */`
+  // x, y, width, height of the picture, in CSS pixels
+  uniform vec4 uRect;
+  uniform vec2 uViewport;
+
+  varying vec2 vUv;
+
+  void main() {
+    vUv = vec2(position.x, 1.0 - position.y);
+
+    vec2 pixel = uRect.xy + position.xy * uRect.zw;
+    gl_Position = vec4(pixel.x / uViewport.x * 2.0 - 1.0, 1.0 - pixel.y / uViewport.y * 2.0, 0.0, 1.0);
+  }
+`;
+
+/**
+ * The cat isn't drawn: it's what is left when its outline is removed from
+ * everything else, moon included. Only its alpha channel is used, to erase
+ * what the canvas holds underneath.
+ */
+export const CAT_FRAGMENT = /* glsl */`
+  uniform sampler2D uCat;
+  uniform float uOpacity;
+
+  varying vec2 vUv;
+
+  void main() {
+    gl_FragColor = vec4(0.0, 0.0, 0.0, texture2D(uCat, vUv).a * uOpacity);
   }
 `;

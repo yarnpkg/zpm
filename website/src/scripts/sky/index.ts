@@ -9,8 +9,11 @@ export interface MountSkyOptions {
   fallbackCanvas: HTMLCanvasElement;
   fallbackState: StarfieldState;
 
-  // Element the moon is drawn behind
+  // Element the moon is drawn over
   moonAnchor: HTMLElement | null;
+
+  // Picture whose outline is cut out of the sky
+  catImage: HTMLImageElement | null;
 }
 
 function whenIdle(callback: () => void) {
@@ -35,7 +38,7 @@ function isSoftwareRenderer(context: WebGL2RenderingContext) {
  * once we know it will be used, and never blocks the first paint: until it
  * arrives, the page shows the CSS gradient it has always had.
  */
-export function mountSky({fallbackCanvas, fallbackState, moonAnchor}: MountSkyOptions) {
+export function mountSky({fallbackCanvas, fallbackState, moonAnchor, catImage}: MountSkyOptions) {
   const root = document.documentElement;
 
   let tier = detectTier();
@@ -69,6 +72,8 @@ export function mountSky({fallbackCanvas, fallbackState, moonAnchor}: MountSkyOp
 
     canvas?.remove();
     canvas = null;
+
+    delete root.dataset.moon;
   }
 
   async function mountScene() {
@@ -122,6 +127,12 @@ export function mountSky({fallbackCanvas, fallbackState, moonAnchor}: MountSkyOp
       quality,
       theme: fallbackState.theme,
       moonAnchor,
+      catImage,
+      onMoonRise: () => {
+        // Tells the page that the outline standing in for the moon, and
+        // the picture standing in for the cat, can step aside
+        root.dataset.moon = ``;
+      },
       onStruggle: stepDown,
     });
 

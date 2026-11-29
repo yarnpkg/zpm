@@ -2,7 +2,7 @@
  * Decides how much of the animated sky a device gets.
  *
  *   high    Full WebGL scene at up to 2x pixel density
- *   low     Same scene with fewer stars, a coarser nebula, and a simpler moon
+ *   low     Same scene with fewer stars and a coarser nebula
  *   static  WebGL scene rendered on demand only (no animation loop)
  *   2d      The original canvas starfield; no WebGL involved
  *
@@ -22,12 +22,6 @@ export interface SkyQuality {
 
   // Width in pixels of the offscreen buffer the nebula is rendered into
   nebulaWidth: number;
-
-  // Number of segments used for each wrap of thread around the moon
-  moonSegments: number;
-
-  // Whether the moon gets a second, deeper layer of thread
-  moonInnerLayer: boolean;
 
   // Whether the scene reacts to the pointer
   pointer: boolean;
@@ -128,8 +122,6 @@ export function getQuality(tier: SkyTier): SkyQuality {
       maxPixelRatio: 2,
       starCount: 12000,
       nebulaWidth: 384,
-      moonSegments: 128,
-      moonInnerLayer: true,
       pointer: finePointer,
     };
 
@@ -138,8 +130,6 @@ export function getQuality(tier: SkyTier): SkyQuality {
       maxPixelRatio: 1.5,
       starCount: 6500,
       nebulaWidth: 224,
-      moonSegments: 72,
-      moonInnerLayer: false,
       pointer: finePointer,
     };
 
@@ -148,8 +138,6 @@ export function getQuality(tier: SkyTier): SkyQuality {
       maxPixelRatio: 1.5,
       starCount: 6500,
       nebulaWidth: 224,
-      moonSegments: 72,
-      moonInnerLayer: false,
       pointer: false,
     };
   }

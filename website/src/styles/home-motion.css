@@ -53,6 +53,37 @@
   display: block;
 }
 
+/* ─────────────────────────── Moon ─────────────────────────── */
+
+/* Where the moon stands: larger than the cat and a little higher, so that
+   its head and back stand out against it. The scene reads this box to know
+   where to draw; until it does (and for as long as it can't), the circle
+   outlined here is all the moon there is */
+.moon-box {
+  position: absolute;
+  top: -14%;
+  left: -3%;
+  width: 106%;
+  aspect-ratio: 1;
+  pointer-events: none;
+}
+
+.moon-outline,
+.cat {
+  transition: opacity 1.4s ease;
+}
+
+html[data-moon] .moon-outline {
+  opacity: 0;
+}
+
+/* At night the cat is negative space: the scene carves its outline out of
+   the moon and the stars, and the picture itself only remains as a hint of
+   the parts of it the moon doesn't reach */
+html[data-moon]:not([data-theme="light"]) .cat {
+  opacity: var(--cat-opacity, 0);
+}
+
 /* ─────────────────────────── Orbits ─────────────────────────── */
 
 .orbit {
@@ -345,7 +376,7 @@ html:not([data-theme="light"]) #tip-card {
 
   .cat {
     transform: translate3d(calc(var(--parallax-x, 0) * -7px), calc(var(--parallax-y, 0) * -5px), 0);
-    transition: transform 0.6s cubic-bezier(0.22, 1, 0.36, 1);
+    transition: opacity 1.4s ease, transform 0.6s cubic-bezier(0.22, 1, 0.36, 1);
   }
 
   /* Scroll reveals: armed by the script, so that nothing stays hidden if
