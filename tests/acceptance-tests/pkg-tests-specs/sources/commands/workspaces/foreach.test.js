@@ -1138,6 +1138,73 @@ describe(`Commands`, () => {
         },
       ),
     );
+
+    for (const [mode, flags] of [[`buffered`, []], [`interlaced`, [`--parallel`, `--interlaced`]]]) {
+      test(
+        `should forward what the commands write to stderr (${mode})`,
+        makeTemporaryEnv(
+          {
+            private: true,
+            workspaces: [`packages/*`],
+          },
+          async ({path, run}) => {
+            await writeFile(`${path}/packages/workspace-a/fail.js`, getOutputContent());
+            await writeJson(`${path}/packages/workspace-a/package.json`, {
+              name: `workspace-a`,
+              version: `1.0.0`,
+              scripts: {
+                fail: `node fail.js`,
+              },
+            });
+
+            await run(`install`);
+
+            await expect(run(`workspaces`, `foreach`, `--all`, `-vv`, ...flags, `run`, `fail`)).rejects.toMatchObject({
+              code: 1,
+              stdout: [
+                `[workspace-a]: Process started\n`,
+                `[workspace-a]: stdout 1\n`,
+                `[workspace-a]: stderr 1\n`,
+                `[workspace-a]: stderr 2\n`,
+                `[workspace-a]: stdout 2\n`,
+                `[workspace-a]: stderr 3\n`,
+                `[workspace-a]: Process exited (exit code 3)\n`,
+                ...forEachVerboseDone,
+              ].join(``),
+            });
+          },
+        ),
+      );
+    }
+
+    test(
+      `should forward what the commands write to stderr without prefix by default`,
+      makeTemporaryEnv(
+        {
+          private: true,
+          workspaces: [`packages/*`],
+        },
+        async ({path, run}) => {
+          await writeJson(`${path}/packages/workspace-a/package.json`, {
+            name: `workspace-a`,
+            version: `1.0.0`,
+            scripts: {
+              fail: `node -e "console.error('the reason'); process.exitCode = 3"`,
+            },
+          });
+
+          await run(`install`);
+
+          await expect(run(`workspaces`, `foreach`, `--all`, `run`, `fail`)).rejects.toMatchObject({
+            code: 1,
+            stdout: [
+              `the reason\n`,
+              ...forEachVerboseDone,
+            ].join(``),
+          });
+        },
+      ),
+    );
   });
 });
 
@@ -1170,6 +1237,30 @@ function getClientContent(mutex, name) {
         process.stdout.write(${JSON.stringify(name)} + '\\n');
         await sleep();
       }
+    }
+
+    main();
+  `;
+}
+
+// Writes to both streams, leaving enough time between a write to one and
+// the next write to the other for the order to be observable from outside.
+function getOutputContent() {
+  return `
+    const sleep = () => new Promise(resolve => {
+      setTimeout(resolve, 250);
+    });
+
+    async function main() {
+      process.stdout.write('stdout 1\\n');
+      await sleep();
+      process.stderr.write('stderr 1\\nstderr 2\\n');
+      await sleep();
+      process.stdout.write('stdout 2\\n');
+      await sleep();
+      process.stderr.write('stderr 3\\n');
+
+      process.exitCode = 3;
     }
 
     main();
