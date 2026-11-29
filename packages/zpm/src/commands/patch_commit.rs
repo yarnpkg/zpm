@@ -112,7 +112,6 @@ impl PatchCommit {
                     .contains(&locator);
 
             if !depends_on_the_patched_locator {
-                println!("Skipping {}", pkg_locator.to_file_string());
                 continue;
             }
 
@@ -135,8 +134,6 @@ impl PatchCommit {
                         dependency.kind.insert_into(&mut document, &patch_descriptor)?;
                     }
                 }
-
-                println!("Changed? {}", document.changed);
 
                 if document.changed {
                     workspace.manifest_path()
