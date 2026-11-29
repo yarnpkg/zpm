@@ -309,6 +309,162 @@ describe(`Commands`, () => {
       }),
     );
 
+    describe(`with a package that goes by several names`, () => {
+      // The mock registry only serves Node.js for these systems
+      const env = {
+        YARN_CPU_OVERRIDE: `x64`,
+        YARN_OS_OVERRIDE: `linux`,
+      };
+
+      test(
+        `it should find a package installed through a platform variant by the name it is declared under`,
+        makeTemporaryEnv({
+          name: `root`,
+          dependencies: {
+            [`@yarnpkg/node`]: `builtin:^22.0.0`,
+          },
+        }, async ({path, run, source}) => {
+          await run(`install`, {env});
+
+          const expected = [{
+            value: `root@workspace:.`,
+            children: {
+              [`@yarnpkg/node-linux-x64@builtin:22.0.0`]: {
+                descriptor: `@yarnpkg/node@builtin:^22.0.0`,
+                locator: `@yarnpkg/node-linux-x64@builtin:22.0.0`,
+              },
+            },
+          }];
+
+          const {stdout} = await run(`why`, `@yarnpkg/node`, `--json`, {env});
+          expect(misc.parseJsonStream(stdout)).toEqual(expected);
+
+          // The name of the variant it resolved to keeps working
+          const {stdout: variantStdout} = await run(`why`, `@yarnpkg/node-linux-x64`, `--json`, {env});
+          expect(misc.parseJsonStream(variantStdout)).toEqual(expected);
+        }),
+      );
+
+      test(
+        `it should print the name a package installed through a platform variant is declared under`,
+        makeTemporaryEnv({
+          name: `root`,
+          dependencies: {
+            [`@yarnpkg/node`]: `builtin:^22.0.0`,
+          },
+        }, async ({path, run, source}) => {
+          await run(`install`, {env});
+
+          const {stdout} = await run(`why`, `@yarnpkg/node`, {env});
+          expect(stdout).toContain(`@yarnpkg/node-linux-x64@builtin:22.0.0 (via @yarnpkg/node@builtin:^22.0.0)`);
+        }),
+      );
+
+      test(
+        `it should apply the range to a package found by the name it is declared under`,
+        makeTemporaryEnv({
+          name: `root`,
+          dependencies: {
+            [`@yarnpkg/node`]: `builtin:^22.0.0`,
+          },
+        }, async ({path, run, source}) => {
+          await run(`install`, {env});
+
+          const {stdout} = await run(`why`, `@yarnpkg/node@^22.0.0`, `--json`, {env});
+          expect(misc.parseJsonStream(stdout)).toHaveLength(1);
+
+          const {stdout: outOfRangeStdout} = await run(`why`, `@yarnpkg/node@^23.0.0`, `--json`, {env});
+          expect(outOfRangeStdout).toEqual(``);
+        }),
+      );
+
+      test(
+        `it should list the paths to a package installed through a platform variant with -R`,
+        makeTemporaryEnv({
+          name: `root`,
+          workspaces: [`packages/*`],
+          dependencies: {
+            [`a`]: `workspace:*`,
+          },
+        }, async ({path, run, source}) => {
+          await fs.writeJson(ppath.join(path, `packages/a/package.json`), {
+            name: `a`,
+            dependencies: {
+              [`@yarnpkg/node`]: `builtin:^22.0.0`,
+            },
+          });
+
+          await run(`install`, {env});
+
+          const {stdout} = await run(`why`, `-R`, `@yarnpkg/node`, `--json`, {env});
+
+          expect(misc.parseJsonStream(stdout)).toEqual([{
+            value: `root@workspace:.`,
+            children: {
+              [`a@workspace:packages/a`]: {
+                value: {
+                  descriptor: `a@workspace:*`,
+                  locator: `a@workspace:packages/a`,
+                },
+                children: {},
+              },
+            },
+          }, {
+            value: `a@workspace:packages/a`,
+            children: {
+              [`@yarnpkg/node-linux-x64@builtin:22.0.0`]: {
+                value: {
+                  descriptor: `@yarnpkg/node@builtin:^22.0.0`,
+                  locator: `@yarnpkg/node-linux-x64@builtin:22.0.0`,
+                },
+                children: {},
+              },
+            },
+          }]);
+        }),
+      );
+
+      test(
+        `it should find an aliased package by its alias and by its name`,
+        makeTemporaryEnv({
+          name: `root`,
+          dependencies: {
+            [`aliased`]: `npm:no-deps@1.0.0`,
+          },
+        }, async ({path, run, source}) => {
+          await run(`install`);
+
+          const dependency = {
+            descriptor: `aliased@npm:no-deps@1.0.0`,
+            locator: `aliased@npm:no-deps@1.0.0`,
+          };
+
+          for (const name of [`aliased`, `no-deps`]) {
+            const {stdout} = await run(`why`, name, `--json`);
+
+            expect(misc.parseJsonStream(stdout)).toEqual([{
+              value: `root@workspace:.`,
+              children: {
+                [`aliased@npm:no-deps@1.0.0`]: dependency,
+              },
+            }]);
+          }
+
+          const {stdout: recursiveStdout} = await run(`why`, `-R`, `no-deps`, `--json`);
+
+          expect(misc.parseJsonStream(recursiveStdout)).toEqual([{
+            value: `root@workspace:.`,
+            children: {
+              [`aliased@npm:no-deps@1.0.0`]: {
+                value: dependency,
+                children: {},
+              },
+            },
+          }]);
+        }),
+      );
+    });
+
     describe(`with a specified version`, () => {
       test(
         `it should list workspaces using a specific version range`,
