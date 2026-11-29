@@ -4,6 +4,7 @@ import type {KernelInstance, MemoryFsChange, Pty}                               
 
 import type {PlaygroundFile}                                                      from '../../playground/types';
 
+import {requestRoutes}                                                            from './requestRoutes';
 import {formatPlaygroundYarn, formatYarnVersion}                                  from './yarn';
 import type {PlaygroundYarn}                                                      from './yarn';
 import {extractZipEntry}                                                          from './zip';
@@ -27,6 +28,21 @@ const YARN_CACHE_NAME = `yarn-playground`;
 // page's own fetch(), which is enough to give Yarn access to the npm registry.
 const REGISTRY_HOST = `registry.playground`;
 const REGISTRY_UPSTREAM = `https://registry.npmjs.org`;
+
+// The registry only lets pages read its successful answers to the requests
+// for package metadata and tarballs. Its services (the audits, the dist-tags)
+// and its errors (a package that doesn't exist) come without the headers
+// that would allow it; those are read through a mirror of the registry that
+// adds them for the Yarn websites.
+function getRegistryMirrorUrl() {
+  const env = import.meta.env as Record<string, string | undefined>;
+  return env.PUBLIC_PLAYGROUND_REGISTRY_MIRROR_URL || `https://repo.yarnpkg.com/npm`;
+}
+
+// Audits go to a host of their own: unlike everything else Yarn asks the
+// registry, they're sent with a body, which fetchRoutes doesn't take. This
+// one is answered through requestRoutes, from the mirror as well.
+const AUDIT_HOST = `audit.playground`;
 
 // Same idea for the Node.js releases Yarn installs when a project depends on
 // `@yarnpkg/node`: that host is answered from a mirror of the Node.js
@@ -228,6 +244,7 @@ const WRITE_EMPTY_FILE = `mkdir -p "$(dirname "$0")" && : > "$0"`;
 const SHELL_ENV = {
   YARN_NODE_DIST_URL: `http://${NODE_DIST_HOST}`,
   YARN_NODE_UNOFFICIAL_DIST_URL: `http://${NODE_DIST_HOST}`,
+  YARN_NPM_AUDIT_REGISTRY: `http://${AUDIT_HOST}`,
   YARN_NPM_REGISTRY_SERVER: `http://${REGISTRY_HOST}`,
   YARN_UNSAFE_HTTP_WHITELIST: `*.playground`,
 };
@@ -486,31 +503,39 @@ async function registryRoute(request: Request) {
   const url = new URL(request.url);
   const headers = new Headers();
 
-  for (const name of [`accept`, `content-type`]) {
-    const value = request.headers.get(name);
+  const accept = request.headers.get(`accept`);
+  if (accept)
+    headers.set(`accept`, accept);
 
-    if (value) {
-      headers.set(name, value);
-    }
-  }
+  const send = (base: string) => fetch(`${base}${url.pathname}${url.search}`, {
+    headers,
+    method: request.method,
+  });
 
-  const hasBody = request.method !== `GET` && request.method !== `HEAD`;
+  // Everything but the metadata and the tarballs, such as the dist-tags
+  // that `yarn npm tag` reads from `/-/package/<name>/dist-tags`.
+  const isService = url.pathname.startsWith(`/-/`);
 
   let response: Response;
   try {
-    response = await fetch(`${REGISTRY_UPSTREAM}${url.pathname}${url.search}`, {
-      body: hasBody ? await request.arrayBuffer() : undefined,
-      headers,
-      method: request.method,
-    });
+    response = await send(isService ? getRegistryMirrorUrl() : REGISTRY_UPSTREAM);
   } catch (error) {
-    // The registry only allows pages to read its successful answers: when a
-    // package doesn't exist, all the page gets is a failed request. Yarn is
-    // told what most likely happened rather than that the network is down.
-    if (navigator.onLine && !hasBody)
-      return Response.json({error: `Not found`}, {status: 404});
+    if (isService)
+      throw error;
 
-    throw error;
+    // A failed request is all the page gets when the registry answers with
+    // an error; the mirror tells which one it was.
+    try {
+      response = await send(getRegistryMirrorUrl());
+    } catch {
+      // The mirror only answers the Yarn websites. Anywhere else (a local
+      // server, say), Yarn is told what most likely happened rather than
+      // that the network is down.
+      if (navigator.onLine)
+        return Response.json({error: `Not found`}, {status: 404});
+
+      throw error;
+    }
   }
 
   const contentType = response.headers.get(`content-type`) ?? ``;
@@ -520,11 +545,28 @@ async function registryRoute(request: Request) {
   // Package metadata list absolute tarball urls; pointing them at the routed
   // host keeps the downloads on fetch() too (and, since they then match the
   // configured registry, out of the lockfile).
-  const body = (await response.text()).replaceAll(`${REGISTRY_UPSTREAM}/`, `http://${REGISTRY_HOST}/`);
+  const metadata = (await response.text()).replaceAll(`${REGISTRY_UPSTREAM}/`, `http://${REGISTRY_HOST}/`);
 
-  return new Response(body, {
+  return new Response(metadata, {
     headers: {'content-type': contentType},
     status: response.status,
+  });
+}
+
+async function auditRoute(request: Request) {
+  const {pathname} = new URL(request.url);
+  const headers = new Headers();
+
+  const contentType = request.headers.get(`content-type`);
+  if (contentType)
+    headers.set(`content-type`, contentType);
+
+  const hasBody = request.method !== `GET` && request.method !== `HEAD`;
+
+  return await fetch(`${getRegistryMirrorUrl()}${pathname}`, {
+    body: hasBody ? await request.arrayBuffer() : undefined,
+    headers,
+    method: request.method,
   });
 }
 
@@ -726,9 +768,11 @@ export function createPlaygroundRuntime({onOpenFile, onStage, onYarnLabel, yarn}
       kernel: kernelUrl,
       log: message => console.debug(message),
       mounts: {[PROJECT_PATH]: fs},
-      net: fetchRoutes(wispUrl ? wispBackend(wispUrl) : undefined, {
+      net: requestRoutes(fetchRoutes(wispUrl ? wispBackend(wispUrl) : undefined, {
         [NODE_DIST_HOST]: nodeRoute,
         [REGISTRY_HOST]: registryRoute,
+      }), {
+        [AUDIT_HOST]: auditRoute,
       }),
     });
 
