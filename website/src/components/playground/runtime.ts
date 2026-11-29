@@ -152,6 +152,21 @@ const PREPARE_PROJECT_AS_ROOT = [
 const INIT_PATH = `/tmp/playground-init`;
 const INIT_FILES = [`.gitignore`, `.gitattributes`, `.editorconfig`, `README.md`, `yarn.lock`];
 
+// Adds a field at the end of a manifest: after its last field, which gets
+// the comma it didn't need so far.
+const APPEND_MANIFEST_FIELD = `
+  { lines[NR] = $0 }
+
+  END {
+    closing = NR
+    while (closing > 1 && lines[closing] !~ /^}[[:space:]]*$/) closing--
+
+    for (i = 1; i < closing; i++) print lines[i] (i == closing - 1 && lines[i] !~ /[{,][[:space:]]*$/ ? "," : "")
+    print field
+    for (i = closing; i <= NR; i++) print lines[i]
+  }
+`;
+
 const PREPARE_PROJECT = `
 set -e
 
@@ -172,10 +187,17 @@ done
 # The release in the image predates yarn init ignoring the Plug'n'Play files.
 grep -qxF '.pnp.*' .gitignore || echo '.pnp.*' >> .gitignore
 
-# The one change yarn init makes to an existing manifest.
+# The one change yarn init makes to an existing manifest. Where the field
+# goes is up to the Yarn at hand: it used to be the first one, and now comes
+# after the others.
 if ! grep -q '"packageManager"' package.json; then
   field=$(grep '"packageManager"' ${INIT_PATH}/package.json)
-  awk -v field="$field" '{ print } NR == 1 { print field }' package.json > ${INIT_PATH}/manifest
+
+  case "$field" in
+    *,) awk -v field="$field" '{ print } NR == 1 { print field }' package.json > ${INIT_PATH}/manifest ;;
+    *) awk -v field="$field" '${APPEND_MANIFEST_FIELD}' package.json > ${INIT_PATH}/manifest ;;
+  esac
+
   cat ${INIT_PATH}/manifest > package.json
 fi
 
