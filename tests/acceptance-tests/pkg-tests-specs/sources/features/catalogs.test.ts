@@ -791,5 +791,469 @@ describe(`Features`, () => {
         },
       ),
     );
+
+    describe(`yarn up`, () => {
+      test(
+        `it should upgrade the entries of the default catalog when using --catalog, and leave the references to it untouched`,
+        makeTemporaryMonorepoEnv(
+          {
+            workspaces: [`packages/*`],
+            dependencies: {
+              [`no-deps`]: `catalog:`,
+            },
+          },
+          {
+            [`packages/foo`]: {
+              devDependencies: {
+                [`no-deps`]: `catalog:`,
+              },
+            },
+          },
+          async ({path, run, source}) => {
+            await xfs.writeFilePromise(`${path}/.yarnrc.yml` as PortablePath, [
+              `catalog:`,
+              `  # Shared by all our packages`,
+              `  no-deps: ^1.0.0`,
+              `  one-fixed-dep: 1.0.0`,
+              ``,
+            ].join(`\n`));
+
+            await run(`install`);
+            await run(`up`, `--catalog`, `no-deps`);
+
+            await expect(xfs.readFilePromise(`${path}/.yarnrc.yml` as PortablePath, `utf8`)).resolves.toEqual([
+              `catalog:`,
+              `  # Shared by all our packages`,
+              `  no-deps: ^2.0.0`,
+              `  one-fixed-dep: 1.0.0`,
+              ``,
+            ].join(`\n`));
+
+            await expect(yarn.readManifest(path)).resolves.toMatchObject({
+              dependencies: {
+                [`no-deps`]: `catalog:`,
+              },
+            });
+
+            await expect(yarn.readManifest(`${path}/packages/foo` as PortablePath)).resolves.toMatchObject({
+              devDependencies: {
+                [`no-deps`]: `catalog:`,
+              },
+            });
+
+            await expect(source(`require('no-deps')`)).resolves.toMatchObject({
+              name: `no-deps`,
+              version: `2.0.0`,
+            });
+          },
+        ),
+      );
+
+      test(
+        `it should upgrade the entries of a named catalog when using --catalog=<name>`,
+        makeTemporaryEnv(
+          {
+            dependencies: {
+              [`no-deps`]: `catalog:legacy`,
+            },
+          },
+          async ({path, run, source}) => {
+            await xfs.writeFilePromise(`${path}/.yarnrc.yml` as PortablePath, [
+              `catalogs:`,
+              `  legacy:`,
+              `    no-deps: 1.0.0`,
+              ``,
+            ].join(`\n`));
+
+            await run(`install`);
+            await run(`up`, `--catalog=legacy`, `no-deps@~1.1.0`);
+
+            await expect(yarn.readConfiguration(path)).resolves.toEqual({
+              catalogs: {
+                legacy: {
+                  [`no-deps`]: `~1.1.0`,
+                },
+              },
+            });
+
+            await expect(yarn.readManifest(path)).resolves.toMatchObject({
+              dependencies: {
+                [`no-deps`]: `catalog:legacy`,
+              },
+            });
+
+            await expect(source(`require('no-deps')`)).resolves.toMatchObject({
+              name: `no-deps`,
+              version: `1.1.0`,
+            });
+          },
+        ),
+      );
+
+      test(
+        `it should keep what wraps the range of a catalog entry`,
+        makeTemporaryEnv(
+          {
+            dependencies: {
+              [`my-alias`]: `catalog:`,
+            },
+          },
+          async ({path, run, source}) => {
+            await xfs.writeFilePromise(`${path}/.yarnrc.yml` as PortablePath, [
+              `catalog:`,
+              `  my-alias: npm:no-deps@^1.0.0`,
+              ``,
+            ].join(`\n`));
+
+            await run(`install`);
+            await run(`up`, `--catalog`, `my-alias`);
+
+            await expect(yarn.readConfiguration(path)).resolves.toEqual({
+              catalog: {
+                [`my-alias`]: `npm:no-deps@^2.0.0`,
+              },
+            });
+
+            await expect(source(`require('my-alias')`)).resolves.toMatchObject({
+              name: `no-deps`,
+              version: `2.0.0`,
+            });
+          },
+        ),
+      );
+
+      test(
+        `it should let a catalog reference replace regular ranges, but not catalog entries`,
+        makeTemporaryMonorepoEnv(
+          {
+            workspaces: [`packages/*`],
+            dependencies: {
+              [`no-deps`]: `^1.0.0`,
+            },
+          },
+          {
+            [`packages/foo`]: {
+              dependencies: {
+                [`no-deps`]: `catalog:`,
+              },
+            },
+          },
+          async ({path, run, source}) => {
+            await yarn.writeConfiguration(path, {
+              catalog: {
+                [`no-deps`]: `1.0.0`,
+              },
+              catalogs: {
+                next: {
+                  [`no-deps`]: `2.0.0`,
+                },
+              },
+            });
+
+            await run(`install`);
+            await run(`up`, `no-deps@catalog:next`);
+
+            await expect(yarn.readConfiguration(path)).resolves.toEqual({
+              catalog: {
+                [`no-deps`]: `1.0.0`,
+              },
+              catalogs: {
+                next: {
+                  [`no-deps`]: `2.0.0`,
+                },
+              },
+            });
+
+            await expect(yarn.readManifest(path)).resolves.toMatchObject({
+              dependencies: {
+                [`no-deps`]: `catalog:next`,
+              },
+            });
+
+            await expect(yarn.readManifest(`${path}/packages/foo` as PortablePath)).resolves.toMatchObject({
+              dependencies: {
+                [`no-deps`]: `catalog:next`,
+              },
+            });
+
+            await expect(source(`require('no-deps')`)).resolves.toMatchObject({
+              name: `no-deps`,
+              version: `2.0.0`,
+            });
+          },
+        ),
+      );
+
+      const CATALOGS_RC = [
+        `# The ranges shared by our packages`,
+        `catalog:`,
+        `  # Used everywhere`,
+        `  no-deps: 1.0.0`,
+        `  one-fixed-dep: 1.0.0`,
+        ``,
+        `catalogs:`,
+        `  next:`,
+        `    no-deps: 1.0.0`,
+        ``,
+        `workspaceProfiles:`,
+        `  testing:`,
+        `    devDependencies:`,
+        `      no-deps: 1.0.0`,
+        ``,
+      ].join(`\n`);
+
+      const makeCatalogsEnv = (cb: (env: {path: PortablePath, run: (...args: Array<any>) => Promise<any>, source: (...args: Array<any>) => Promise<any>, readState: () => Promise<{rc: string, root: any, foo: any, bar: any}>}) => Promise<void>) => makeTemporaryMonorepoEnv(
+        {
+          workspaces: [`packages/*`],
+          dependencies: {
+            [`no-deps`]: `catalog:`,
+          },
+        },
+        {
+          [`packages/foo`]: {
+            extends: [`testing`],
+            dependencies: {
+              [`one-fixed-dep`]: `catalog:`,
+            },
+          },
+          [`packages/bar`]: {
+            optionalDependencies: {
+              [`no-deps`]: `catalog:next`,
+            },
+          },
+        },
+        async ({path, run, source}) => {
+          await xfs.writeFilePromise(`${path}/.yarnrc.yml` as PortablePath, CATALOGS_RC);
+
+          const readState = async () => ({
+            rc: await xfs.readFilePromise(`${path}/.yarnrc.yml` as PortablePath, `utf8`),
+            root: await yarn.readManifest(path),
+            foo: await yarn.readManifest(`${path}/packages/foo` as PortablePath),
+            bar: await yarn.readManifest(`${path}/packages/bar` as PortablePath),
+          });
+
+          await run(`install`);
+          await cb({path, run, source, readState});
+        },
+      );
+
+      test(
+        `it should only write the default catalog when using --catalog`,
+        makeCatalogsEnv(async ({run, readState}) => {
+          const before = await readState();
+
+          await run(`up`, `--catalog`, `no-deps`);
+
+          await expect(readState()).resolves.toEqual({
+            ...before,
+            rc: CATALOGS_RC.replace(`  # Used everywhere\n  no-deps: 1.0.0`, `  # Used everywhere\n  no-deps: ^2.0.0`),
+          });
+        }),
+      );
+
+      test(
+        `it should only write the named catalog when using --catalog=<name>`,
+        makeCatalogsEnv(async ({path, run, source, readState}) => {
+          const before = await readState();
+
+          await run(`up`, `--catalog=next`, `no-deps@~1.1.0`);
+
+          await expect(readState()).resolves.toEqual({
+            ...before,
+            rc: CATALOGS_RC.replace(`  next:\n    no-deps: 1.0.0`, `  next:\n    no-deps: ~1.1.0`),
+          });
+
+          await expect(source(`require('no-deps/package.json').version`, {cwd: `${path}/packages/bar`})).resolves.toEqual(`1.1.0`);
+          await expect(source(`require('no-deps/package.json').version`)).resolves.toEqual(`1.0.0`);
+        }),
+      );
+
+      test(
+        `it should treat the argument following --catalog as a pattern rather than as the name of a catalog`,
+        makeCatalogsEnv(async ({run, readState}) => {
+          const before = await readState();
+
+          // "next" is a pattern here, and the default catalog has no such entry
+          await expect(run(`up`, `--catalog`, `next`, `no-deps`)).rejects.toMatchObject({
+            code: 1,
+            stdout: expect.stringContaining(`Pattern next doesn't match any entry of the default catalog`),
+          });
+
+          await expect(readState()).resolves.toEqual(before);
+        }),
+      );
+
+      test(
+        `it should upgrade all the entries of a catalog matching a glob, with the requested range modifier`,
+        makeCatalogsEnv(async ({run, readState}) => {
+          const before = await readState();
+
+          await run(`up`, `--catalog`, `--exact`, `*`);
+
+          await expect(readState()).resolves.toEqual({
+            ...before,
+            rc: CATALOGS_RC.replace(`  no-deps: 1.0.0\n  one-fixed-dep: 1.0.0`, `  no-deps: 2.0.0\n  one-fixed-dep: 2.0.0`),
+          });
+        }),
+      );
+
+      test(
+        `it shouldn't modify the catalog when the install fails`,
+        makeCatalogsEnv(async ({run, readState}) => {
+          const before = await readState();
+
+          await expect(run(`up`, `--catalog`, `no-deps@>=99.0.0`)).rejects.toThrow(/No candidates found/);
+
+          await expect(readState()).resolves.toEqual(before);
+
+          // The project must remain usable
+          await run(`install`);
+        }),
+      );
+
+      test(
+        `it should fail when the catalog doesn't exist`,
+        makeCatalogsEnv(async ({run, readState}) => {
+          const before = await readState();
+
+          await expect(run(`up`, `--catalog=does-not-exist`, `no-deps`)).rejects.toMatchObject({
+            code: 1,
+            stdout: expect.stringContaining(`Catalog not found (does-not-exist)`),
+          });
+
+          await expect(readState()).resolves.toEqual(before);
+        }),
+      );
+
+      test(
+        `it should fail when a pattern doesn't match any entry of the catalog`,
+        makeCatalogsEnv(async ({run, readState}) => {
+          const before = await readState();
+
+          // The package has an entry in the default catalog, but not in this one
+          await expect(run(`up`, `--catalog=next`, `no-deps`, `one-fixed-dep`)).rejects.toMatchObject({
+            code: 1,
+            stdout: expect.stringContaining(`Pattern one-fixed-dep doesn't match any entry of the next catalog`),
+          });
+
+          await expect(readState()).resolves.toEqual(before);
+        }),
+      );
+
+      test(
+        `it should refuse to combine --catalog with --recursive`,
+        makeCatalogsEnv(async ({run, readState}) => {
+          const before = await readState();
+
+          await expect(run(`up`, `--catalog`, `-R`, `no-deps`)).rejects.toMatchObject({
+            code: 1,
+            stdout: expect.stringContaining(`--catalog upgrades the entries of a catalog, whereas -R,--recursive only refreshes the lockfile`),
+          });
+
+          await expect(readState()).resolves.toEqual(before);
+        }),
+      );
+
+      test(
+        `it should fail without --catalog when a pattern only matches references to a catalog`,
+        makeCatalogsEnv(async ({run, readState}) => {
+          const before = await readState();
+
+          await expect(run(`up`, `one-fixed-dep`)).rejects.toMatchObject({
+            code: 1,
+            stdout: expect.stringContaining(`Pattern one-fixed-dep only matches dependencies whose range is set by the default catalog; use --catalog to upgrade its entries`),
+          });
+
+          await expect(readState()).resolves.toEqual(before);
+        }),
+      );
+
+      test(
+        `it should upgrade the regular declarations and leave the catalogs alone without --catalog`,
+        makeCatalogsEnv(async ({path, run, source, readState}) => {
+          const before = await readState();
+
+          // The package is referenced through two catalogs, and declared with a regular range by a profile
+          await run(`up`, `no-deps`);
+
+          await expect(readState()).resolves.toEqual({
+            ...before,
+            rc: CATALOGS_RC.replace(`    devDependencies:\n      no-deps: 1.0.0`, `    devDependencies:\n      no-deps: ^2.0.0`),
+          });
+
+          await expect(source(`require('no-deps/package.json').version`)).resolves.toEqual(`1.0.0`);
+        }),
+      );
+
+      test(
+        `it should name every catalog to upgrade when the references of a pattern go through several of them`,
+        makeTemporaryEnv(
+          {
+            dependencies: {
+              [`no-deps`]: `catalog:`,
+            },
+            devDependencies: {
+              [`one-fixed-dep`]: `catalog:next`,
+            },
+          },
+          async ({path, run, source}) => {
+            await yarn.writeConfiguration(path, {
+              catalog: {
+                [`no-deps`]: `1.0.0`,
+              },
+              catalogs: {
+                next: {
+                  [`one-fixed-dep`]: `1.0.0`,
+                },
+              },
+            });
+
+            await run(`install`);
+
+            await expect(run(`up`, `*`)).rejects.toMatchObject({
+              code: 1,
+              stdout: expect.stringContaining(`Pattern * only matches dependencies whose range is set by the default, next catalogs; use --catalog or --catalog=next to upgrade their entries`),
+            });
+          },
+        ),
+      );
+
+      test(
+        `it should point at --catalog when a pattern only matches a catalog entry that nothing references`,
+        makeTemporaryEnv(
+          {
+            dependencies: {
+              [`one-fixed-dep`]: `1.0.0`,
+            },
+          },
+          async ({path, run, source}) => {
+            await yarn.writeConfiguration(path, {
+              catalogs: {
+                next: {
+                  [`no-deps`]: `1.0.0`,
+                },
+              },
+            });
+
+            await run(`install`);
+
+            await expect(run(`up`, `no-deps`)).rejects.toMatchObject({
+              code: 1,
+              stdout: expect.stringContaining(`Pattern no-deps only matches dependencies whose range is set by the next catalog; use --catalog=next to upgrade its entries`),
+            });
+
+            await run(`up`, `--catalog=next`, `no-deps`);
+
+            await expect(yarn.readConfiguration(path)).resolves.toEqual({
+              catalogs: {
+                next: {
+                  [`no-deps`]: `^2.0.0`,
+                },
+              },
+            });
+          },
+        ),
+      );
+    });
   });
 });

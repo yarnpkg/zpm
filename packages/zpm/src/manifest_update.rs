@@ -8,7 +8,9 @@ use crate::{
 
 /**
  * Manifest edits made by a command that then runs an install (`yarn add`,
- * `yarn up`, `yarn remove`, ...).
+ * `yarn up`, `yarn remove`, ...). The same goes for the other files such a
+ * command edits to change what the project depends on, like the workspace
+ * profiles and the catalogs of the configuration file.
  *
  * The install is what tells whether the edits are valid: a range may not
  * resolve, a repository may be blocked, the lockfile may be immutable. The

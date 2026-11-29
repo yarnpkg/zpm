@@ -78,6 +78,15 @@ workspaceProfiles:
 
 A workspace declaring `"extends": ["legacy"]` uses Node.js 22 and TypeScript 5, and the other workspaces Node.js 24 and TypeScript 5. A workspace that lists `@yarnpkg/node` in its own `devDependencies` uses that version, whatever the profiles say.
 
+## Upgrading the dependencies of a profile
+
+`yarn up` treats the dependencies declared by the profiles of your `.yarnrc.yml` like those declared by your workspaces: the range of each profile entry matching the requested packages is updated in place, along with the `package.json` files that declare the same dependency. Whatever wraps the range of an entry (a patch, an alias) is kept, as it is in a manifest.
+
+```bash
+# Updates `typescript` in every profile and workspace that declares it
+yarn up typescript
+```
+
 ## Limitations
 
 - Profiles only apply to dev dependencies. Regular dependencies must still be declared in each workspace's `package.json`.

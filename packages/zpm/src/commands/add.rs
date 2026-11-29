@@ -1,8 +1,8 @@
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 use clipanion::cli;
 use zpm_parsers::{Document, JsonDocument, Value};
-use zpm_primitives::{AnonymousSemverRange, Descriptor, Range};
+use zpm_primitives::{AnonymousSemverRange, Descriptor, Ident, Range};
 use zpm_semver::RangeKind;
 use zpm_utils::{FromFileString, ToFileString, ToHumanString};
 
@@ -144,6 +144,9 @@ async fn expand_with_types<'a>(install_context: &InstallContext<'a>, _resolve_op
 ///
 /// - If a package is already listed in `dependencies` or `devDependencies`, it is upgraded in place. Peer dependencies are only changed when
 ///   `-P,--peer` is used.
+///
+/// - If a package is already listed through the `patch:` protocol, it keeps its patch: only the range of the patched package is replaced, unless the
+///   added range is itself a `patch:` range.
 ///
 /// - `--prefer-dev` behaves like a flexible `-D,--dev`: it adds new packages to `devDependencies`, but upgrades an existing `dependencies` entry in
 ///   place instead of failing.
@@ -342,17 +345,29 @@ impl Add {
                 return Err(Error::ConflictingOptions(format!("{} is already listed as a peer dependency of this workspace", descriptor.ident.to_print_string())));
             }
 
+            // A dependency that's already listed is upgraded in place; the
+            // patch it may be declared with must keep being applied
+            let range_replacing = |existing_dependencies: &BTreeMap<Ident, Descriptor>| {
+                let range
+                    = descriptor.range.to_anonymous_range();
+
+                match existing_dependencies.get(&descriptor.ident) {
+                    Some(existing_descriptor) => range.replacing(&existing_descriptor.range),
+                    None => range,
+                }
+            };
+
             if request.dev {
                 document.set_path(
                     &zpm_parsers::Path::from_segments(vec!["devDependencies".to_string(), descriptor.ident.to_file_string()]),
-                    Value::String(descriptor.range.to_anonymous_range().to_file_string()),
+                    Value::String(range_replacing(&active_workspace.manifest.dev_dependencies).to_file_string()),
                 )?;
             }
 
             if request.optional {
                 document.set_path(
                     &zpm_parsers::Path::from_segments(vec!["optionalDependencies".to_string(), descriptor.ident.to_file_string()]),
-                    Value::String(descriptor.range.to_anonymous_range().to_file_string()),
+                    Value::String(range_replacing(&active_workspace.manifest.remote.optional_dependencies).to_file_string()),
                 )?;
             }
 
@@ -373,7 +388,7 @@ impl Add {
             if request.prod {
                 document.set_path(
                     &zpm_parsers::Path::from_segments(vec!["dependencies".to_string(), descriptor.ident.to_file_string()]),
-                    Value::String(descriptor.range.to_anonymous_range().to_file_string()),
+                    Value::String(range_replacing(&active_workspace.manifest.remote.dependencies).to_file_string()),
                 )?;
             }
         }
