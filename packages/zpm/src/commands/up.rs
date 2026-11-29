@@ -10,15 +10,19 @@ use crate::{
     descriptor_loose::{self, LooseDescriptor, LooseResolution, UpgradeRequest},
     error::Error,
     install::InstallContext,
-    project::{InstallMode, Project, RunInstallOptions}
+    project::{InstallMode, Project, RunInstallOptions},
+    resolvers::catalog::catalog_name,
 };
 
 /// Update dependencies to the latest versions
 ///
 /// This command upgrades the dependencies matching the specified descriptors, wherever the project declares them: in the `dependencies`,
-/// `devDependencies` and `optionalDependencies` of its workspaces, and in the workspace profiles (`workspaceProfiles`) and the catalogs (`catalog`,
-/// `catalogs`) of its `.yarnrc.yml`. `peerDependencies` are left unchanged. The command fails if one of the descriptors doesn't match any of those
-/// declarations.
+/// `devDependencies` and `optionalDependencies` of its workspaces, and in the workspace profiles (`workspaceProfiles`) of its `.yarnrc.yml`.
+/// `peerDependencies` are left unchanged. The command fails if one of the descriptors doesn't match any of those declarations.
+///
+/// The entries of the catalogs (`catalog`, `catalogs`) are only upgraded on request, one catalog at a time: `--catalog` upgrades the matching entries
+/// of the default catalog, and `--catalog=<name>` those of the named one. Nothing but that catalog is modified then. The name has to be attached to
+/// the option with `=`: `yarn up --catalog react` upgrades the `react` entry of the default catalog.
 ///
 /// What a declaration becomes depends on the range it's currently declared with:
 ///
@@ -37,13 +41,15 @@ use crate::{
 /// - `patch:` ranges keep their patch in all those cases: the rules above apply to the package the patch is applied to. Only a `patch:` range
 ///   replaces them. If the patch doesn't apply to the new version, the install fails just like it does for any patch that doesn't apply.
 ///
-/// - `catalog:` references are left untouched: the range they stand for is the entry of the catalog, which is upgraded like any other declaration.
-///   Only another `catalog:` reference replaces them, and it leaves the entries of the catalogs alone.
+/// - `catalog:` references are left untouched: the range they stand for is the entry of the catalog, which only `--catalog` upgrades (following the
+///   same rules, according to the range of the entry). Only another `catalog:` reference replaces them. A descriptor that only matches `catalog:`
+///   references is an error that tells which catalog to upgrade.
 ///
 /// The lockfile always ends up on the best match for the resulting ranges, including when they're the same as before.
 ///
 /// If `-R,--recursive` is set, Yarn refreshes all lockfile resolutions matching the selected packages without editing manifests. Depending on the
-/// goal, you may want to run both `yarn up` and `yarn up -R`.
+/// goal, you may want to run both `yarn up` and `yarn up -R`. Since it doesn't edit anything, `-R,--recursive` can't be used with `--catalog`; the
+/// other options apply to catalog entries like they do to any other declaration.
 ///
 /// The `-C,--caret`, `-E,--exact`, and `-T,--tilde` options have the same meaning as in `yarn add`: they choose the range modifier used when the
 /// requested descriptor has no explicit range or uses a tag.
@@ -84,6 +90,14 @@ use crate::{
 ///
 /// `yarn up -R lodash`
 ///
+/// Upgrade the lodash entry of the default catalog to the latest release
+///
+/// `yarn up --catalog lodash`
+///
+/// Upgrade all the entries of the catalog named `tooling`
+///
+/// `yarn up --catalog=tooling '*'`
+///
 #[cli::command]
 #[cli::path("up")]
 #[cli::category("Dependency management")]
@@ -108,6 +122,10 @@ pub struct Up {
     #[cli::option("-R,--recursive", default = false)]
     recursive: bool,
 
+    /// Upgrade the entries of a catalog (the default one unless a name is given as `--catalog=<name>`) rather than the other declarations
+    #[cli::option("--catalog")]
+    catalog: Option<Option<String>>,
+
     // ---
 
     /// Disable the minimum release age check for this command
@@ -126,7 +144,17 @@ pub struct Up {
 
 impl Up {
     pub async fn execute(&self) -> Result<(), Error> {
+        // The value of the option is the name of the catalog, which is
+        // optional; `--catalog react` is thus the `react` entry of the
+        // default catalog, and other catalogs are named as `--catalog=<name>`.
+        let catalog = self.catalog.as_ref()
+            .map(|name| name.as_deref().unwrap_or("default"));
+
         if self.recursive {
+            if catalog.is_some() {
+                return Err(Error::ConflictingOptions("--catalog upgrades the entries of a catalog, whereas -R,--recursive only refreshes the lockfile".to_string()));
+            }
+
             return self.execute_recursive().await;
         }
 
@@ -135,6 +163,10 @@ impl Up {
 
         if self.no_time_gate {
             project.config.settings.disable_age_gate();
+        }
+
+        if let Some(catalog) = catalog && !project.config.settings.catalogs.contains_key(catalog) {
+            return Err(Error::CatalogNotFound(catalog.to_string()));
         }
 
         let range_kind = if self.fixed {
@@ -165,15 +197,36 @@ impl Up {
 
         // Everything below works on what the project declares, wherever it
         // declares it; the manifests are only one of those places.
-        let declarations
-            = Declaration::list(&project)?;
+        //
+        // The entries of the catalogs are the exception: a catalog is a set
+        // of ranges curated on purpose, often several per package, so they
+        // only change when the user names the catalog to upgrade. Nothing
+        // else is upgraded then.
+        let (declarations, other_declarations): (Vec<_>, Vec<_>)
+            = Declaration::list(&project)?
+                .into_iter()
+                .partition(|declaration| match (&declaration.source, catalog) {
+                    (DeclarationSource::Catalog(name), Some(catalog)) => name == catalog,
+                    (DeclarationSource::Catalog(_), None) => false,
+                    (_, Some(_)) => false,
+                    (_, None) => true,
+                });
 
-        let declared_idents = declarations.iter()
+        // Catalog entries are still matched when no catalog is named, to
+        // tell the user why nothing happens to them
+        let matched_idents = declarations.iter()
+            .chain(other_declarations.iter().filter(|declaration| catalog.is_none() && matches!(declaration.source, DeclarationSource::Catalog(_))))
             .map(|declaration| declaration.ident.clone())
             .collect::<BTreeSet<_>>();
 
-        let requests
-            = self.list_requests(&install_context, &resolve_options, &declared_idents).await?;
+        let pattern_requests
+            = self.list_requests(&install_context, &resolve_options, &matched_idents).await?;
+
+        Self::check_requests(catalog, &pattern_requests, &declarations, &other_declarations)?;
+
+        let requests = pattern_requests.into_iter()
+            .flat_map(|(_, requests)| requests)
+            .collect::<Vec<_>>();
 
         // What a declaration becomes is resolved from the package it stands
         // for, patches set aside, and from what's requested for it
@@ -264,38 +317,31 @@ impl Up {
     }
 
     /**
-     * Turn the descriptors of the command line into what's requested for
-     * each package name. A descriptor that doesn't match any declaration is
-     * most likely a typo; succeeding would let it go unnoticed.
+     * Turn each descriptor of the command line into what it requests, for
+     * each of the package names it matches.
      */
-    async fn list_requests<'a>(&self, install_context: &'a InstallContext<'a>, resolve_options: &'a descriptor_loose::ResolveOptions, declared_idents: &BTreeSet<Ident>) -> Result<Vec<(Ident, UpgradeRequest)>, Error> {
-        let mut requests
-            = Vec::new();
-        let mut unmatched_descriptors
+    async fn list_requests<'a>(&self, install_context: &'a InstallContext<'a>, resolve_options: &'a descriptor_loose::ResolveOptions, matched_idents: &BTreeSet<Ident>) -> Result<Vec<(String, Vec<(Ident, UpgradeRequest)>)>, Error> {
+        let mut pattern_requests
             = Vec::new();
 
         for descriptor in &self.descriptors {
             match descriptor {
                 LooseDescriptor::Ident(params) => {
-                    let idents
-                        = LooseDescriptor::expand_ident(&params.ident, declared_idents);
+                    let requests = LooseDescriptor::expand_ident(&params.ident, matched_idents)
+                        .into_iter()
+                        .map(|ident| (ident, UpgradeRequest::Latest))
+                        .collect();
 
-                    if idents.is_empty() {
-                        unmatched_descriptors.push(params.ident.to_file_string());
-                    }
-
-                    requests.extend(idents.into_iter().map(|ident| (ident, UpgradeRequest::Latest)));
+                    pattern_requests.push((params.ident.to_file_string(), requests));
                 },
 
                 LooseDescriptor::Descriptor(params) => {
-                    let idents
-                        = LooseDescriptor::expand_ident(&params.descriptor.ident, declared_idents);
+                    let requests = LooseDescriptor::expand_ident(&params.descriptor.ident, matched_idents)
+                        .into_iter()
+                        .map(|ident| (ident, UpgradeRequest::Range(params.descriptor.range.clone())))
+                        .collect();
 
-                    if idents.is_empty() {
-                        unmatched_descriptors.push(params.descriptor.ident.to_file_string());
-                    }
-
-                    requests.extend(idents.into_iter().map(|ident| (ident, UpgradeRequest::Range(params.descriptor.range.clone()))));
+                    pattern_requests.push((params.descriptor.ident.to_file_string(), requests));
                 },
 
                 // Those only tell which package they're about once resolved
@@ -306,20 +352,95 @@ impl Up {
                         = LooseDescriptor::resolve_all(install_context, resolve_options, std::slice::from_ref(descriptor)).await?
                             .remove(0);
 
-                    if !declared_idents.contains(&resolution.descriptor.ident) {
-                        unmatched_descriptors.push(descriptor.to_file_string());
-                    }
+                    let requests
+                        = vec![(resolution.descriptor.ident, UpgradeRequest::Range(resolution.descriptor.range))];
 
-                    requests.push((resolution.descriptor.ident, UpgradeRequest::Range(resolution.descriptor.range)));
+                    pattern_requests.push((descriptor.to_file_string(), requests));
                 },
             }
         }
 
-        if !unmatched_descriptors.is_empty() {
-            return Err(Error::UnmatchedDependencyPatterns(unmatched_descriptors));
+        Ok(pattern_requests)
+    }
+
+    /**
+     * Fail when a descriptor of the command line wouldn't upgrade anything:
+     * it's most likely a typo or a misunderstanding, and succeeding would
+     * let it go unnoticed.
+     */
+    fn check_requests(catalog: Option<&str>, pattern_requests: &[(String, Vec<(Ident, UpgradeRequest)>)], declarations: &[Declaration], other_declarations: &[Declaration]) -> Result<(), Error> {
+        let mut unmatched_patterns
+            = Vec::new();
+        let mut catalog_patterns
+            = Vec::new();
+        let mut catalogs
+            = BTreeSet::new();
+
+        for (pattern, requests) in pattern_requests {
+            let find_request = |declaration: &Declaration| requests.iter()
+                .find(|(ident, _)| ident == &declaration.ident)
+                .map(|(_, request)| request);
+
+            if catalog.is_some() && requests.iter().any(|(_, request)| matches!(request, UpgradeRequest::Range(Range::Catalog(_)))) {
+                return Err(Error::ConflictingOptions("--catalog upgrades the entries of a catalog, which can't be references to a catalog themselves".to_string()));
+            }
+
+            // References to a catalog are kept as they are (unless they're
+            // asked to reference another one), so they don't count as
+            // something the descriptor upgrades
+            let referenced_catalogs = declarations.iter()
+                .filter_map(|declaration| Some((declaration.descriptor(), find_request(declaration)?)))
+                .map(|(descriptor, request)| match (&descriptor.unpatched().range, request) {
+                    (Range::Catalog(_), UpgradeRequest::Range(Range::Catalog(_))) => None,
+                    (Range::Catalog(params), _) => Some(catalog_name(params).to_string()),
+                    _ => None,
+                })
+                .collect::<Vec<_>>();
+
+            if referenced_catalogs.iter().any(|referenced_catalog| referenced_catalog.is_none()) {
+                continue;
+            }
+
+            let mut pattern_catalogs = referenced_catalogs.into_iter()
+                .flatten()
+                .collect::<BTreeSet<_>>();
+
+            // Without any reference, the descriptor may still be about
+            // catalog entries that nothing uses yet
+            if pattern_catalogs.is_empty() && catalog.is_none() {
+                let matched_catalogs = other_declarations.iter()
+                    .filter(|declaration| find_request(declaration).is_some())
+                    .filter_map(|declaration| match &declaration.source {
+                        DeclarationSource::Catalog(name) => Some(name.clone()),
+                        _ => None,
+                    });
+
+                pattern_catalogs.extend(matched_catalogs);
+            }
+
+            if pattern_catalogs.is_empty() {
+                unmatched_patterns.push(pattern.clone());
+            } else {
+                catalog_patterns.push(pattern.clone());
+                catalogs.extend(pattern_catalogs);
+            }
         }
 
-        Ok(requests)
+        if !unmatched_patterns.is_empty() {
+            return Err(match catalog {
+                Some(catalog) => Error::UnmatchedCatalogPatterns {catalog: catalog.to_string(), patterns: unmatched_patterns},
+                None => Error::UnmatchedDependencyPatterns(unmatched_patterns),
+            });
+        }
+
+        if !catalog_patterns.is_empty() {
+            return Err(Error::CatalogDependencyPatterns {
+                patterns: catalog_patterns,
+                catalogs: catalogs.into_iter().collect(),
+            });
+        }
+
+        Ok(())
     }
 
     /**
@@ -327,17 +448,10 @@ impl Up {
      * matching descriptor of the command line wins.
      */
     fn find_request<'a>(requests: &'a [(Ident, UpgradeRequest)], declaration: &Declaration) -> Option<&'a UpgradeRequest> {
-        let (_, request) = requests.iter()
+        requests.iter()
             .rev()
-            .find(|(ident, _)| ident == &declaration.ident)?;
-
-        // Catalog entries are what the references to a catalog stand for;
-        // they can't become references themselves
-        if matches!((&declaration.source, request), (DeclarationSource::Catalog(_), UpgradeRequest::Range(Range::Catalog(_)))) {
-            return None;
-        }
-
-        Some(request)
+            .find(|(ident, _)| ident == &declaration.ident)
+            .map(|(_, request)| request)
     }
 
     async fn execute_recursive(&self) -> Result<(), Error> {

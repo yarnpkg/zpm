@@ -595,10 +595,10 @@ describe(`Commands`, () => {
     );
 
     test.each([
-      [`a name`, [`does-not-exist`], `Pattern does-not-exist doesn't match any dependency declared by the workspaces, the workspace profiles, or the catalogs of this project`],
-      [`a name with a range`, [`does-not-exist@^1.0.0`], `Pattern does-not-exist doesn't match any dependency declared by the workspaces, the workspace profiles, or the catalogs of this project`],
-      [`a glob`, [`@does-not-exist/*`], `Pattern @does-not-exist/* doesn't match any dependency declared by the workspaces, the workspace profiles, or the catalogs of this project`],
-      [`some of the patterns`, [`no-deps`, `does-not-exist`, `one-*`], `Patterns does-not-exist, one-* don't match any dependency declared by the workspaces, the workspace profiles, or the catalogs of this project`],
+      [`a name`, [`does-not-exist`], `Pattern does-not-exist doesn't match any dependency declared by the workspaces or the workspace profiles of this project`],
+      [`a name with a range`, [`does-not-exist@^1.0.0`], `Pattern does-not-exist doesn't match any dependency declared by the workspaces or the workspace profiles of this project`],
+      [`a glob`, [`@does-not-exist/*`], `Pattern @does-not-exist/* doesn't match any dependency declared by the workspaces or the workspace profiles of this project`],
+      [`some of the patterns`, [`no-deps`, `does-not-exist`, `one-*`], `Patterns does-not-exist, one-* don't match any dependency declared by the workspaces or the workspace profiles of this project`],
     ])(
       `it should fail when a pattern doesn't match any dependency (%s)`,
       (_description, patterns, expectedError) => makeTemporaryEnv({

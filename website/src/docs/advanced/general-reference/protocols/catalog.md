@@ -31,15 +31,20 @@ Catalog entries are resolved during install to the range configured for the depe
 
 ## Upgrading catalog entries
 
-`yarn up` treats the entries of your catalogs like the ranges declared in your manifests: the range of each catalog entry matching the requested packages is updated in `.yarnrc.yml`, and the `catalog:` references are left untouched.
+`yarn up` leaves both the `catalog:` references and the entries of your catalogs alone, unless you tell it which catalog to upgrade: `--catalog` upgrades the matching entries of the default catalog, and `--catalog=<name>` those of a named catalog. Only that catalog is modified; the range of each matching entry is updated in `.yarnrc.yml`, following the same rules as the ranges declared in your manifests.
 
 ```bash
-# Updates the `react` entry of every catalog that has one
-yarn up react
+# Updates the `react` entry of the default catalog
+yarn up --catalog react
+
+# Updates the `typescript` entry of the `tooling` catalog (the name must be attached with `=`)
+yarn up --catalog=tooling typescript
 
 # Makes a dependency use another catalog
 yarn up react@catalog:next
 ```
+
+Running `yarn up react` when `react` is only declared through `catalog:` references fails with a message that tells which catalog to upgrade. If some workspaces declare `react` with a regular range, those are upgraded and the catalog is left untouched.
 
 ## Peer dependencies
 

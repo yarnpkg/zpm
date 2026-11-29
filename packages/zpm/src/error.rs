@@ -4,6 +4,33 @@ use zpm_primitives::{Descriptor, Ident, Locator, Range};
 use zpm_utils::{DataType, Path, ToHumanString};
 use tokio::task::JoinError;
 
+fn render_patterns(patterns: &[String], singular: &str, plural: &str) -> String {
+    let list = patterns.iter()
+        .map(|pattern| DataType::Code.colorize(pattern))
+        .collect::<Vec<_>>()
+        .join(", ");
+
+    match patterns.len() {
+        1 => format!("Pattern {list} {singular}"),
+        _ => format!("Patterns {list} {plural}"),
+    }
+}
+
+fn render_catalog_hint(catalogs: &[String]) -> String {
+    let options = catalogs.iter()
+        .map(|catalog| match catalog.as_str() {
+            "default" => DataType::Code.colorize("--catalog"),
+            _ => DataType::Code.colorize(&format!("--catalog={catalog}")),
+        })
+        .collect::<Vec<_>>()
+        .join(" or ");
+
+    match catalogs {
+        [catalog] => format!("the {catalog} catalog; use {options} to upgrade its entries"),
+        _ => format!("the {} catalogs; use {options} to upgrade their entries", catalogs.join(", ")),
+    }
+}
+
 fn render_backtrace(backtrace: &std::backtrace::Backtrace) -> String {
     if backtrace.status() == std::backtrace::BacktraceStatus::Captured {
         backtrace.to_string().trim_end().to_string()
@@ -177,11 +204,20 @@ pub enum Error {
     #[error("Workspace profile not found ({0})")]
     WorkspaceProfileNotFound(String),
 
-    #[error("{} any dependency declared by the workspaces, the workspace profiles, or the catalogs of this project", match .0.as_slice() {
-        [pattern] => format!("Pattern {} doesn't match", DataType::Code.colorize(pattern)),
-        patterns => format!("Patterns {} don't match", patterns.iter().map(|pattern| DataType::Code.colorize(pattern)).collect::<Vec<_>>().join(", ")),
-    })]
+    #[error("{} any dependency declared by the workspaces or the workspace profiles of this project", render_patterns(.0, "doesn't match", "don't match"))]
     UnmatchedDependencyPatterns(Vec<String>),
+
+    #[error("{} any entry of the {catalog} catalog", render_patterns(patterns, "doesn't match", "don't match"))]
+    UnmatchedCatalogPatterns {
+        catalog: String,
+        patterns: Vec<String>,
+    },
+
+    #[error("{} dependencies whose range is set by {}", render_patterns(patterns, "only matches", "only match"), render_catalog_hint(catalogs))]
+    CatalogDependencyPatterns {
+        patterns: Vec<String>,
+        catalogs: Vec<String>,
+    },
 
     #[error("Catalog not found ({0})")]
     CatalogNotFound(String),
