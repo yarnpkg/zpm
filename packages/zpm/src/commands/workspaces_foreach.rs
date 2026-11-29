@@ -1,14 +1,13 @@
-use std::{collections::{BTreeMap, BTreeSet}, io::{StdoutLock, Write}, process::{ExitCode, ExitStatus, Stdio}, sync::{Arc, atomic::{AtomicBool, Ordering}}, time::Instant};
+use std::{collections::{BTreeMap, BTreeSet}, io::{StdoutLock, Write}, ops::ControlFlow, process::{ExitCode, ExitStatus, Stdio}, sync::{Arc, atomic::{AtomicBool, Ordering}}, time::Instant};
 
 use clipanion::{cli, prelude::*};
 use futures::{StreamExt, stream::FuturesUnordered};
-use tokio::io::{AsyncBufReadExt, BufReader};
 use zpm_macro_enum::zpm_enum;
 use zpm_primitives::Ident;
 use zpm_utils::{DataType, Path, ToFileString, ToHumanString, Unit};
 
 use crate::{
-    algos::scc_tarjan_pearce, commands::{PartialYarnCli, YarnCli}, error::Error, project::Project, workspace_glob::WorkspaceGlob, workspace_selection::{FollowedDependencies, WorkspaceSelection}
+    algos::scc_tarjan_pearce, commands::{PartialYarnCli, YarnCli}, error::Error, project::Project, script::read_output_lines, workspace_glob::WorkspaceGlob, workspace_selection::{FollowedDependencies, WorkspaceSelection}
 };
 
 /// An SCC island containing workspaces that can be run together,
@@ -66,6 +65,9 @@ pub enum Limit {
 /// `-i,--interlaced` to print their output as it is produced rather than once each command exits. With `-t,--topological`, a command only starts
 /// once it has finished in the workspaces the current one depends on (through the dependency kinds set by `--followed-dependencies`);
 /// `--topological-dev` always takes both `dependencies` and `devDependencies` into account.
+///
+/// The lines the commands write to their standard output and to their standard error are both printed on the standard output of
+/// `yarn workspaces foreach`, with the same prefix.
 ///
 /// The `-v,--verbose` flag can be passed up to twice: once to prefix output lines with the originating workspace's name, and again to include
 /// start/finish/timing log lines. Maximum verbosity is enabled by default in terminal environments.
@@ -662,6 +664,38 @@ impl Task {
         Ok(status)
     }
 
+    /// Hands each line the child writes to `on_line`. Both of its output
+    /// streams are read: what a command prints on stderr is usually what
+    /// explains why it failed.
+    async fn read_lines(child: &mut tokio::process::Child, mut on_line: impl FnMut(String)) -> Result<(), Error> {
+        let child_stdout
+            = child.stdout.take()
+                .expect("Child did not have a handle to stdout");
+        let child_stderr
+            = child.stderr.take()
+                .expect("Child did not have a handle to stderr");
+
+        let mut read_error
+            = None;
+
+        read_output_lines(child_stdout, child_stderr, |_, line| match line {
+            Ok(line) => {
+                on_line(line);
+                ControlFlow::Continue(())
+            },
+
+            Err(err) => {
+                read_error = Some(err);
+                ControlFlow::Break(())
+            },
+        }).await;
+
+        match read_error {
+            Some(err) => Err(err.into()),
+            None => Ok(()),
+        }
+    }
+
     pub async fn run(mut self) -> Result<ExitStatus, Error> {
         let start
             = Instant::now();
@@ -671,22 +705,15 @@ impl Task {
                 .args(self.args.clone())
                 .current_dir(self.cwd.to_path_buf())
                 .stdout(Stdio::piped())
-                .stderr(Stdio::null())
+                .stderr(Stdio::piped())
                 .spawn()?;
-
-        let child_stdout
-            = child.stdout.take()
-                .expect("Child did not have a handle to stdout");
-
-        let mut child_reader
-            = BufReader::new(child_stdout).lines();
 
         if self.is_interlaced {
             self.write_prologue(&mut std::io::stdout().lock());
 
-            while let Some(line) = child_reader.next_line().await? {
+            Self::read_lines(&mut child, |line| {
                 self.write_ln(&mut std::io::stdout().lock(), &line);
-            }
+            }).await?;
 
             let status
                 = child.wait().await?;
@@ -696,9 +723,9 @@ impl Task {
             let mut lines
                 = Vec::new();
 
-            while let Some(line) = child_reader.next_line().await? {
+            Self::read_lines(&mut child, |line| {
                 lines.push(line);
-            }
+            }).await?;
 
             let status
                 = child.wait().await?;

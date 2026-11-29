@@ -7,6 +7,7 @@ pub mod commands;
 pub mod constraints;
 pub mod content_flags;
 pub mod daemon;
+pub mod declarations;
 pub mod dedupe;
 pub mod descriptor_loose;
 pub mod diff_finder;
