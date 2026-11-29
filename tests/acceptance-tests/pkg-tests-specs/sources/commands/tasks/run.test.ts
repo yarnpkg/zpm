@@ -26,6 +26,39 @@ async function waitUntil(predicate: () => Promise<boolean>, timeout = 10000) {
   }
 }
 
+// Windows knows nothing about the pids Git Bash gives to its processes
+const ECHO_PID = process.platform === `win32`
+  ? `cat /proc/$$/winpid`
+  : `echo $$`;
+
+function isProcessAlive(pid: number) {
+  try {
+    // Sending signal 0 checks if process exists without actually sending a signal
+    process.kill(pid, 0);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+async function readPid(pidFile: PortablePath) {
+  await waitUntil(async () => (await xfs.existsPromise(pidFile)) && (await xfs.readFilePromise(pidFile, `utf8`)).trim() !== ``);
+
+  return parseInt(await xfs.readFilePromise(pidFile, `utf8`), 10);
+}
+
+/**
+ * A program that writes its pid into the file it's given, then stays around
+ * for a minute. Unlike the shell, it reports a pid the system knows about on
+ * every platform.
+ */
+async function writeLingerScript(path: PortablePath) {
+  await xfs.writeFilePromise(ppath.join(path, `linger.js`), [
+    `require('fs').writeFileSync(process.argv[2], String(process.pid));`,
+    `setTimeout(() => {}, 60000);`,
+  ].join(`\n`));
+}
+
 const getYarnBinBinaryPath = () =>
   process.env.TEST_BINARY
     ?? require.resolve(`${__dirname}/../../../../../../target/release/yarn-bin${process.platform === `win32` ? `.exe` : ``}`);
@@ -2483,7 +2516,7 @@ describe(`Commands`, () => {
 
           await xfs.writeFilePromise(ppath.join(path, `taskfile`), [
             `long-task:`,
-            `  echo $$ > task.pid`,
+            `  ${ECHO_PID} > task.pid`,
             `  touch running`,
             `  sleep 5`,
           ].join(`\n`));
@@ -2536,7 +2569,7 @@ describe(`Commands`, () => {
           await xfs.writeFilePromise(ppath.join(path, `taskfile`), [
             `stubborn-task:`,
             `  trap '' TERM`,
-            `  echo $$ > task.pid`,
+            `  ${ECHO_PID} > task.pid`,
             `  touch running`,
             `  sleep 5`,
           ].join(`\n`));
@@ -2600,7 +2633,7 @@ describe(`Commands`, () => {
           await xfs.writeFilePromise(ppath.join(path, `taskfile`), [
             `@long-lived`,
             `server:`,
-            `  echo $$ > server.pid`,
+            `  ${ECHO_PID} > server.pid`,
             `  sleep 30`,
             ``,
             `client: server`,
@@ -2633,6 +2666,157 @@ describe(`Commands`, () => {
           }
 
           expect(processStillRunning).toBe(false);
+        }),
+        15000,
+      );
+    });
+
+    describe(`process trees`, () => {
+      // The nested program is started by a shell that replaced the subshell
+      // it was spawned from. On Windows the parent of that shell is thus a
+      // process that doesn't exist anymore, which hides the program from
+      // anything that walks the process tree of the task (like `taskkill`).
+      const NESTED_TASK = [
+        `  (exec sh -c "exec node linger.js nested.pid") &`,
+        `  ${ECHO_PID} > task.pid`,
+        `  sleep 30`,
+      ];
+
+      test(
+        `it should terminate everything a task spawned when the task is stopped`,
+        makeTemporaryEnv({
+          name: `test-package`,
+        }, cleanupDaemon(async ({path, run, runSwitch}) => {
+          await writeLingerScript(path);
+
+          await xfs.writeFilePromise(ppath.join(path, `taskfile`), [
+            `@long-lived`,
+            `server:`,
+            ...NESTED_TASK,
+          ].join(`\n`));
+
+          await run(`install`);
+
+          const serverPromise = runSwitch(`tasks`, `run`, `server`).catch(() => {});
+
+          const taskPid = await readPid(ppath.join(path, `task.pid`));
+          const nestedPid = await readPid(ppath.join(path, `nested.pid`));
+
+          expect(isProcessAlive(taskPid)).toBe(true);
+          expect(isProcessAlive(nestedPid)).toBe(true);
+
+          await runSwitch(`tasks`, `stop`, `server`);
+          await serverPromise;
+
+          await waitUntil(async () => !isProcessAlive(taskPid) && !isProcessAlive(nestedPid));
+
+          expect(isProcessAlive(taskPid)).toBe(false);
+          expect(isProcessAlive(nestedPid)).toBe(false);
+        })),
+        15000,
+      );
+
+      test(
+        `it should terminate everything a task spawned when the daemon is killed`,
+        makeTemporaryEnv({
+          name: `test-package`,
+        }, cleanupDaemon(async ({path, run, runSwitch}) => {
+          await writeLingerScript(path);
+
+          await xfs.writeFilePromise(ppath.join(path, `taskfile`), [
+            `long-task:`,
+            ...NESTED_TASK,
+          ].join(`\n`));
+
+          await run(`install`);
+
+          const taskPromise = runSwitch(`tasks`, `run`, `long-task`).catch(() => {});
+
+          const taskPid = await readPid(ppath.join(path, `task.pid`));
+          const nestedPid = await readPid(ppath.join(path, `nested.pid`));
+
+          expect(isProcessAlive(taskPid)).toBe(true);
+          expect(isProcessAlive(nestedPid)).toBe(true);
+
+          await runSwitch(`switch`, `daemon`, `--kill-all`);
+          await taskPromise;
+
+          await waitUntil(async () => !isProcessAlive(taskPid) && !isProcessAlive(nestedPid));
+
+          expect(isProcessAlive(taskPid)).toBe(false);
+          expect(isProcessAlive(nestedPid)).toBe(false);
+        })),
+        15000,
+      );
+
+      test(
+        `it should terminate everything a task spawned when the task is interrupted`,
+        makeTemporaryEnv({
+          name: `test-package`,
+        }, async ({path, run}) => {
+          await writeLingerScript(path);
+
+          await xfs.writeFilePromise(ppath.join(path, `taskfile`), [
+            `long-task:`,
+            ...NESTED_TASK,
+          ].join(`\n`));
+
+          await run(`install`);
+
+          const {child, closed} = spawnYarnBin(path, [`tasks`, `run`, `--standalone`, `long-task`]);
+
+          const taskPid = await readPid(ppath.join(path, `task.pid`));
+          const nestedPid = await readPid(ppath.join(path, `nested.pid`));
+
+          expect(isProcessAlive(taskPid)).toBe(true);
+          expect(isProcessAlive(nestedPid)).toBe(true);
+
+          await interrupt(child);
+          await closed;
+
+          await waitUntil(async () => !isProcessAlive(taskPid) && !isProcessAlive(nestedPid));
+
+          expect(isProcessAlive(taskPid)).toBe(false);
+          expect(isProcessAlive(nestedPid)).toBe(false);
+        }),
+        15000,
+      );
+
+      test(
+        `it shouldn't terminate the processes a task left in the background`,
+        makeTemporaryEnv({
+          name: `test-package`,
+        }, async ({path, run}) => {
+          await writeLingerScript(path);
+
+          // The background process doesn't share the output of the task,
+          // which would otherwise remain open (and the task with it)
+          await xfs.writeFilePromise(ppath.join(path, `taskfile`), [
+            `spawn-server:`,
+            `  node linger.js server.pid > /dev/null 2>&1 < /dev/null &`,
+            `  while [ ! -s server.pid ]; do sleep 0.1; done`,
+            `  echo "spawned"`,
+          ].join(`\n`));
+
+          await run(`install`);
+
+          const {stdout} = await run(`tasks`, `run`, `--standalone`, `spawn-server`);
+          expect(stdout).toContain(`spawned`);
+
+          const serverPid = await readPid(ppath.join(path, `server.pid`));
+
+          try {
+            // Leaves some time for a termination to go through, if any
+            await new Promise(resolve => setTimeout(resolve, 1000));
+
+            expect(isProcessAlive(serverPid)).toBe(true);
+          } finally {
+            try {
+              process.kill(serverPid, `SIGKILL`);
+            } catch {
+              // Already gone
+            }
+          }
         }),
         15000,
       );

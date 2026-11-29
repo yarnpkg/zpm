@@ -422,9 +422,10 @@ pub struct RunningScript {
     pub child: tokio::process::Child,
     program: String,
 
-    /// Lets the script be killed along with everything it spawned
+    /// Lets the script be killed along with everything it spawned, which
+    /// also happens if the script is dropped without being released first
     #[cfg(windows)]
-    _job: Option<zpm_utils::WindowsProcessJob>,
+    job: zpm_utils::WindowsProcessJob,
 }
 
 impl RunningScript {
@@ -436,11 +437,32 @@ impl RunningScript {
             stdout: Vec::new(),
             stderr: Vec::new(),
         };
+
+        let program
+            = self.program.clone();
+
+        self.release();
+
         Ok(if status.success() {
             ScriptResult::Success(output)
         } else {
-            ScriptResult::Failure(output, self.program.clone(), self.program)
+            ScriptResult::Failure(output, program.clone(), program)
         })
+    }
+
+    /// Resolves once the script has been forcefully terminated, along with
+    /// everything it spawned.
+    #[cfg(windows)]
+    pub async fn killed(&self) {
+        self.job.killed().await
+    }
+
+    /// To call once the script is over: the processes it may have left in
+    /// the background keep running. They're in its process group on POSIX,
+    /// so they can still be signaled; Windows has no handle on them anymore.
+    pub fn release(self) {
+        #[cfg(windows)]
+        self.job.release();
     }
 }
 
@@ -957,22 +979,23 @@ impl ScriptEnvironment {
         #[cfg(unix)]
         cmd.process_group(0);
 
+        // Windows has no process groups; a job fills the same role, as long
+        // as the child joins it before spawning processes of its own, hence
+        // why it starts suspended
         #[cfg(windows)]
         {
             const CREATE_NEW_PROCESS_GROUP: u32 = 0x00000200;
-            cmd.creation_flags(CREATE_NEW_PROCESS_GROUP);
+            cmd.creation_flags(CREATE_NEW_PROCESS_GROUP | zpm_utils::WindowsProcessJob::CREATION_FLAGS);
         }
 
         let mut child = cmd.spawn()
             .map_err(|e| Error::SpawnFailed { name: program.to_string(), path: self.cwd.clone(), error: Arc::new(Box::new(e)) })?;
 
-        // Windows has no process groups; a job fills the same role, as long
-        // as the child joins it before spawning processes of its own
         #[cfg(windows)]
         let job = match (child.id(), child.raw_handle()) {
             (Some(pid), Some(handle)) => zpm_utils::WindowsProcessJob::track(pid, handle),
-            _ => None,
-        };
+            _ => Err(std::io::Error::other("The process exited before it was resumed")),
+        }.map_err(|e| Error::SpawnFailed { name: program.to_string(), path: self.cwd.clone(), error: Arc::new(Box::new(e)) })?;
 
         if let Some(stdin) = &self.stdin {
             if let Some(mut child_stdin) = child.stdin.take() {
@@ -986,7 +1009,7 @@ impl ScriptEnvironment {
             program: program.to_string(),
 
             #[cfg(windows)]
-            _job: job,
+            job,
         })
     }
 
