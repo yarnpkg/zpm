@@ -879,29 +879,35 @@ impl Project {
     }
 
     pub fn try_workspace_by_descriptor(&self, descriptor: &Descriptor) -> Result<Option<&Workspace>, Error> {
-        match &descriptor.range {
+        self.try_workspace_by_descriptor_with(descriptor, |workspace| Some(&workspace.manifest))
+    }
+
+    /// Same as `try_workspace_by_descriptor`, except that the manifests of
+    /// the workspaces are the ones returned by the callback rather than the
+    /// ones from the working tree; `None` means the workspace doesn't exist
+    /// as far as the caller is concerned. That's how we find out what a
+    /// descriptor resolved to in a past revision of the project.
+    pub fn try_workspace_by_descriptor_with<'a, 'm>(&'a self, descriptor: &Descriptor, manifest_of: impl Fn(&'a Workspace) -> Option<&'m Manifest>) -> Result<Option<&'a Workspace>, Error> {
+        let workspace = match &descriptor.range {
             Range::WorkspaceIdent(params) => {
-                Ok(Some(self.workspace_by_ident(&params.ident)?))
+                Some(self.workspace_by_ident(&params.ident)?)
             },
 
             Range::WorkspacePath(params) => {
-                Ok(Some(self.workspace_by_rel_path(&params.path)?))
+                Some(self.workspace_by_rel_path(&params.path)?)
             },
 
             Range::WorkspaceSemver(_) => {
-                Ok(Some(self.workspace_by_ident(&descriptor.ident)?))
+                Some(self.workspace_by_ident(&descriptor.ident)?)
             },
 
             Range::WorkspaceMagic(_) => {
-                Ok(Some(self.workspace_by_ident(&descriptor.ident)?))
+                Some(self.workspace_by_ident(&descriptor.ident)?)
             },
 
             Range::RegistryTag(_) if self.config.settings.enable_transparent_workspaces.value => {
-                let workspace
-                    = self.workspaces_by_ident.get(&descriptor.ident)
-                        .map(|idx| &self.workspaces[*idx]);
-
-                Ok(workspace)
+                self.workspaces_by_ident.get(&descriptor.ident)
+                    .map(|idx| &self.workspaces[*idx])
             },
 
             Range::RegistrySemver(params) if self.config.settings.enable_transparent_workspaces.value => {
@@ -909,19 +915,23 @@ impl Project {
                     = self.workspaces_by_ident.get(params.ident.as_ref().unwrap_or(&descriptor.ident))
                         .map(|idx| &self.workspaces[*idx]);
 
-                if let Some(workspace) = workspace {
-                    if params.range.check(&workspace.manifest.remote.version.clone().unwrap_or_default()) {
-                        return Ok(Some(workspace));
-                    }
-                }
+                let Some(workspace) = workspace else {
+                    return Ok(None);
+                };
 
-                Ok(None)
+                let Some(manifest) = manifest_of(workspace) else {
+                    return Ok(None);
+                };
+
+                return Ok(params.range.check(&manifest.remote.version.clone().unwrap_or_default()).then_some(workspace));
             },
 
             _ => {
-                Ok(None)
+                None
             },
-        }
+        };
+
+        Ok(workspace.filter(|workspace| manifest_of(workspace).is_some()))
     }
 
     pub fn try_workspace_by_rel_path(&self, rel_path: &Path) -> Result<Option<&Workspace>, Error> {
@@ -1139,13 +1149,6 @@ impl Project {
         let mut used_entries
             = BTreeSet::<Locator>::new();
 
-        // The workspaces are stored in the lockfile, starting with the
-        // descriptors the install uses to reach them from the roots
-        let mut used_workspace_resolutions
-            = self.workspaces.iter()
-                .map(|workspace| (workspace.descriptor(), workspace.locator()))
-                .collect::<BTreeMap<_, _>>();
-
         let mut process_queue
             = self.workspaces.iter()
                 .map(|workspace| workspace.locator())
@@ -1191,10 +1194,6 @@ impl Project {
                 normalize_lockfile_descriptor(&mut descriptor);
 
                 if let Some(workspace) = self.try_workspace_by_descriptor(&descriptor)? {
-                    let workspace_locator
-                        = descriptor.resolve_with(WorkspaceIdentReference {ident: workspace.name.clone()}.into());
-
-                    used_workspace_resolutions.insert(descriptor, workspace_locator);
                     process_queue.push(workspace.locator());
                     continue;
                 }
@@ -1233,36 +1232,6 @@ impl Project {
 
         if lockfile.entries.keys().cloned().collect::<BTreeSet<_>>() != used_entries {
             return Ok(false);
-        }
-
-        let workspace_resolutions
-            = lockfile.transient_resolutions.iter()
-                .filter(|(_, locator)| locator.reference.is_workspace_reference())
-                .map(|(descriptor, locator)| (descriptor.clone(), locator.clone()))
-                .collect::<BTreeMap<_, _>>();
-
-        if workspace_resolutions != used_workspace_resolutions {
-            return Ok(false);
-        }
-
-        // The workspace entries are never used by the install, but they still
-        // have to describe the manifests as they currently are
-        let context
-            = InstallContext::default()
-                .with_project(Some(self));
-
-        for locator in used_workspace_resolutions.values().collect::<BTreeSet<_>>() {
-            let Reference::WorkspaceIdent(params) = &locator.reference else {
-                return Ok(false);
-            };
-
-            let Ok(result) = resolve_locator_ident(&context, locator, params) else {
-                return Ok(false);
-            };
-
-            if lockfile.transient_entries.get(locator).map(|entry| &entry.resolution) != Some(&result.original_resolution) {
-                return Ok(false);
-            }
         }
 
         // If we can't compute the project section the install won't go

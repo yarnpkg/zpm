@@ -7,7 +7,9 @@ use zpm_utils::{Hash64, Hash64Writer, ToFileString, scc_tarjan_pearce_core};
 use crate::{
     install::{DependencyNormalizer, normalize_resolutions_with},
     lockfile::{Lockfile, LockfileMetadata},
-    project::Project,
+    manifest::Manifest,
+    project::{Project, Workspace},
+    resolvers::workspace::workspace_resolution,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -26,48 +28,125 @@ impl ToFileString for TreeNode<'_> {
 }
 
 /**
- * Reconstructs the dependency tree described by a lockfile, without having
- * to run the resolution. The workspaces are stored in the lockfile just like
- * the other packages, but they're identified by name rather than locator so
- * that they can be matched with the workspaces from the project.
+ * The manifests of the project workspaces as of a given revision.
+ *
+ * The lockfile doesn't store the workspaces, so whoever wants to know what
+ * the dependency tree looked like at some point needs both the lockfile and
+ * the manifests from that point. Most manifests are the same as the ones
+ * from the working tree, so we only keep track of those that differ (see
+ * `git_utils::fetch_workspace_manifests_at_ref` for how they are obtained).
+ *
+ * The workspaces are the ones from the project we're in: a workspace that
+ * was since removed isn't listed, and one that was since added, moved, or
+ * renamed has no manifest. Either way whatever depended on them fails to
+ * resolve them, which is what we want: their tree did change.
+ */
+pub struct WorkspaceManifests {
+    is_working_tree: bool,
+    overrides: BTreeMap<Ident, Option<Manifest>>,
+}
+
+impl WorkspaceManifests {
+    /// The manifests as they currently are on disk.
+    pub fn working_tree() -> Self {
+        Self {
+            is_working_tree: true,
+            overrides: BTreeMap::new(),
+        }
+    }
+
+    /// The manifests of a past revision: the ones from the working tree,
+    /// except for the given workspaces (`None` meaning that the workspace
+    /// didn't exist back then).
+    pub fn with_overrides(overrides: BTreeMap<Ident, Option<Manifest>>) -> Self {
+        Self {
+            is_working_tree: false,
+            overrides,
+        }
+    }
+
+    pub fn get<'a>(&'a self, workspace: &'a Workspace) -> Option<&'a Manifest> {
+        match self.overrides.get(&workspace.name) {
+            Some(manifest) => manifest.as_ref(),
+            None => Some(&workspace.manifest),
+        }
+    }
+
+    /// Whether this describes the working tree itself, as opposed to a
+    /// revision that merely happens to have the same manifests.
+    pub fn is_working_tree(&self) -> bool {
+        self.is_working_tree
+    }
+
+    fn is_from_working_tree(&self, workspace: &Workspace) -> bool {
+        !self.overrides.contains_key(&workspace.name)
+    }
+}
+
+/**
+ * Everything needed to describe the dependency tree of the project at a
+ * given revision: what the packages resolved to (the lockfile), and what the
+ * workspaces depended on (their manifests).
+ */
+#[derive(Clone, Copy)]
+pub struct TreeRevision<'a> {
+    pub lockfile: &'a Lockfile,
+    pub manifests: &'a WorkspaceManifests,
+}
+
+/**
+ * Reconstructs the dependency tree of a revision of the project, without
+ * having to run the resolution. The packages come from the lockfile, and the
+ * workspaces from their manifests; the rules that turn what they declare
+ * into what gets resolved (workspace profiles, catalogs, overrides, package
+ * extensions) are the ones stored in the lockfile, since those are the ones
+ * that applied when it was generated.
  */
 pub struct LockfileTree<'a> {
     project: &'a Project,
     lockfile: &'a Lockfile,
+    manifests: &'a WorkspaceManifests,
     normalizer: DependencyNormalizer<'a>,
 }
 
 impl<'a> LockfileTree<'a> {
-    pub fn new(project: &'a Project, lockfile: &'a Lockfile) -> Self {
+    pub fn new(project: &'a Project, revision: TreeRevision<'a>) -> Self {
         let normalizer
-            = DependencyNormalizer::from_lockfile(lockfile, project.root_workspace().locator());
+            = DependencyNormalizer::from_lockfile(revision.lockfile, project.root_workspace().locator());
 
         Self {
             project,
-            lockfile,
+            lockfile: revision.lockfile,
+            manifests: revision.manifests,
             normalizer,
         }
     }
 
     pub fn resolve(&self, descriptor: &Descriptor) -> Option<TreeNode<'a>> {
-        let locator
-            = self.lockfile.recorded_resolution(descriptor)?;
-
-        if locator.reference.is_workspace_reference() {
-            let workspace
-                = self.project.try_workspace_by_locator(locator).ok().flatten()?;
-
-            return Some(TreeNode::Workspace(&workspace.name));
+        if let Some(locator) = self.lockfile.recorded_resolution(descriptor) {
+            return Some(TreeNode::Package(locator));
         }
 
-        Some(TreeNode::Package(locator))
+        // Workspaces are never stored in the lockfile, regardless of the
+        // type of range that led to them. We look in the lockfile first
+        // because it's the only witness of what happened back then: a range
+        // it has an entry for didn't go to a workspace, whatever the current
+        // settings and workspace versions say.
+        let manifests
+            = self.manifests;
+
+        let workspace = self.project
+            .try_workspace_by_descriptor_with(descriptor, |workspace| manifests.get(workspace))
+            .ok()
+            .flatten()?;
+
+        Some(TreeNode::Workspace(&workspace.name))
     }
 
     /**
-     * Returns the descriptors a package (or workspace) depends on. The
-     * lockfile stores the dependencies as they are declared by the packages,
-     * so we need to apply the same transformations as the ones that got
-     * applied by the install.
+     * Returns the descriptors a package depends on. The lockfile stores the
+     * dependencies as they are declared by the packages, so we need to apply
+     * the same transformations as the ones that got applied by the install.
      */
     pub fn package_dependencies(&self, locator: &Locator) -> Option<Vec<Descriptor>> {
         let entry
@@ -81,6 +160,24 @@ impl<'a> LockfileTree<'a> {
             .collect();
 
         Some(dependencies)
+    }
+
+    /**
+     * Returns the descriptors a workspace depended on at this revision, by
+     * running its manifest through the same steps as the install (only with
+     * the rules from the lockfile rather than the ones from the project).
+     */
+    pub fn workspace_dependencies(&self, workspace: &Workspace) -> Option<Vec<Descriptor>> {
+        let manifest
+            = self.manifests.get(workspace)?;
+
+        let resolution
+            = workspace_resolution(&self.lockfile.project.workspace_profiles, workspace.locator(), manifest.clone(), true).ok()?;
+
+        let (dependencies, _, _)
+            = normalize_resolutions_with(&self.normalizer, &resolution).ok()?;
+
+        Some(dependencies.into_values().collect())
     }
 }
 
@@ -113,8 +210,8 @@ impl<'a> NodeTable<'a> {
 }
 
 struct TreeComparison<'a> {
-    base: &'a Lockfile,
-    current: &'a Lockfile,
+    base: TreeRevision<'a>,
+    current: TreeRevision<'a>,
 
     base_tree: LockfileTree<'a>,
     current_tree: LockfileTree<'a>,
@@ -123,6 +220,10 @@ struct TreeComparison<'a> {
     // entries are guaranteed to yield identical dependencies; it saves us
     // from having to normalize the same dependencies twice.
     same_rules: bool,
+
+    // Same idea for the workspaces, whose dependencies also depend on the
+    // profiles they extend.
+    same_workspace_rules: bool,
 
     table: NodeTable<'a>,
     dependents: Vec<Vec<usize>>,
@@ -135,11 +236,14 @@ struct TreeComparison<'a> {
 }
 
 impl<'a> TreeComparison<'a> {
-    fn new(project: &'a Project, base: &'a Lockfile, current: &'a Lockfile) -> Self {
+    fn new(project: &'a Project, base: TreeRevision<'a>, current: TreeRevision<'a>) -> Self {
         let same_rules
-            = base.project.catalogs == current.project.catalogs
-                && base.project.dependency_overrides == current.project.dependency_overrides
-                && base.project.package_extensions == current.project.package_extensions;
+            = base.lockfile.project.catalogs == current.lockfile.project.catalogs
+                && base.lockfile.project.dependency_overrides == current.lockfile.project.dependency_overrides
+                && base.lockfile.project.package_extensions == current.lockfile.project.package_extensions;
+
+        let same_workspace_rules
+            = same_rules && base.lockfile.project.workspace_profiles == current.lockfile.project.workspace_profiles;
 
         Self {
             base,
@@ -149,6 +253,7 @@ impl<'a> TreeComparison<'a> {
             current_tree: LockfileTree::new(project, current),
 
             same_rules,
+            same_workspace_rules,
 
             table: NodeTable::default(),
             dependents: Vec::new(),
@@ -168,7 +273,7 @@ impl<'a> TreeComparison<'a> {
             self.dependents.push(Vec::new());
 
             // The workspaces are walked by whoever drives the comparison,
-            // since they must also be checked against the project.
+            // since their dependencies don't come from the lockfiles.
             if let TreeNode::Package(locator) = node {
                 self.schedule(id, locator);
             }
@@ -187,10 +292,21 @@ impl<'a> TreeComparison<'a> {
     /// Returns the dependencies of the given package, provided both lockfiles agree on them.
     fn shared_dependencies(&self, locator: &Locator) -> Option<Vec<Descriptor>> {
         let has_same_entry = self.same_rules
-            && self.base.recorded_entry(locator).map(|entry| &entry.resolution) == self.current.recorded_entry(locator).map(|entry| &entry.resolution);
+            && self.base.lockfile.recorded_entry(locator).map(|entry| &entry.resolution) == self.current.lockfile.recorded_entry(locator).map(|entry| &entry.resolution);
 
         self.current_tree.package_dependencies(locator)
             .filter(|dependencies| has_same_entry || self.base_tree.package_dependencies(locator).as_ref() == Some(dependencies))
+    }
+
+    /// Returns the dependencies of the given workspace, provided it had the same ones in both revisions.
+    fn shared_workspace_dependencies(&self, workspace: &Workspace) -> Option<Vec<Descriptor>> {
+        // Most workspaces have the very same manifest on both sides
+        let has_same_manifest = self.same_workspace_rules
+            && self.base.manifests.is_from_working_tree(workspace)
+            && self.current.manifests.is_from_working_tree(workspace);
+
+        self.current_tree.workspace_dependencies(workspace)
+            .filter(|dependencies| has_same_manifest || self.base_tree.workspace_dependencies(workspace).as_ref() == Some(dependencies))
     }
 
     fn resolve(&mut self, descriptor: &Descriptor) -> Option<usize> {
@@ -225,17 +341,15 @@ impl<'a> TreeComparison<'a> {
 
 /**
  * Returns the workspaces whose dependency tree isn't the same in the two
- * lockfiles (typically the one from the working tree and the one from a base
- * commit).
+ * revisions (typically the working tree and a base commit).
  *
- * The workspaces are stored in the lockfiles like any other package, so we
- * walk the two trees side by side (starting from the workspaces) until we
- * find a package whose dependencies differ, or a descriptor that resolves
- * differently.
+ * We walk the two trees side by side (starting from the workspaces) until we
+ * find a workspace or a package whose dependencies differ, or a descriptor
+ * that resolves differently.
  */
-pub fn find_changed_workspaces(project: &Project, base: &Lockfile, current: &Lockfile) -> BTreeSet<Ident> {
+pub fn find_changed_workspaces(project: &Project, base: TreeRevision<'_>, current: TreeRevision<'_>) -> BTreeSet<Ident> {
     // We can't tell what changed; better be safe than sorry
-    if !describes_tree(base) || !describes_tree(current) {
+    if !describes_tree(base.lockfile) || !describes_tree(current.lockfile) {
         return project.workspaces.iter()
             .map(|workspace| workspace.name.clone())
             .collect();
@@ -243,33 +357,39 @@ pub fn find_changed_workspaces(project: &Project, base: &Lockfile, current: &Loc
 
     let islands
         = workspace_islands(project);
-    let workspace_dependencies
-        = project.workspace_dependencies();
+
+    // The lockfile from the working tree may be stale (someone changed a
+    // catalog but didn't run an install yet, say), in which case the rules
+    // it stores aren't the ones that apply to the manifests anymore. That
+    // can't happen with a lockfile from a commit, or at least it isn't for
+    // the configuration from the working tree to tell.
+    let live_dependencies
+        = current.manifests.is_working_tree().then(|| project.workspace_dependencies());
 
     let mut comparison
         = TreeComparison::new(project, base, current);
 
     // We need all workspaces to be registered before we start walking, so
     // that they aren't mistaken for packages when found as dependencies.
-    for ident in workspace_dependencies.keys() {
-        comparison.register(TreeNode::Workspace(ident));
+    for workspace in &project.workspaces {
+        comparison.register(TreeNode::Workspace(&workspace.name));
     }
 
-    for (ident, dependencies) in &workspace_dependencies {
+    for workspace in &project.workspaces {
+        let ident
+            = &workspace.name;
+
         let id
             = comparison.register(TreeNode::Workspace(ident));
 
-        let Ok(workspace) = project.workspace_by_ident(ident) else {
-            comparison.dirty.push(id);
-            continue;
-        };
+        let dependencies = comparison.shared_workspace_dependencies(workspace).filter(|dependencies| {
+            let Some(live_dependencies) = &live_dependencies else {
+                return true;
+            };
 
-        // Both lockfiles must agree on the workspace dependencies. The one
-        // from the working tree may also be stale, so we check that it
-        // matches the dependencies we're about to walk.
-        let dependencies = dependencies.as_ref().ok().filter(|dependencies| {
-            comparison.shared_dependencies(&workspace.locator())
-                .is_some_and(|shared_dependencies| shared_dependencies.iter().eq(dependencies.values()))
+            live_dependencies.get(ident)
+                .and_then(|live_dependencies| live_dependencies.as_ref().ok())
+                .is_some_and(|live_dependencies| live_dependencies.values().eq(dependencies.iter()))
         });
 
         let Some(dependencies) = dependencies else {
@@ -282,12 +402,12 @@ pub fn find_changed_workspaces(project: &Project, base: &Lockfile, current: &Loc
         // compare those tables as a whole rather than walk them; the only
         // dependencies we need to track are those on other workspaces.
         if let Some(island_id) = islands.get(ident) {
-            if base.islands.get(island_id) != current.islands.get(island_id) {
+            if base.lockfile.islands.get(island_id) != current.lockfile.islands.get(island_id) {
                 comparison.dirty.push(id);
                 continue;
             }
 
-            for descriptor in dependencies.values() {
+            for descriptor in &dependencies {
                 if let Some(workspace) = project.try_workspace_by_descriptor(descriptor).ok().flatten() {
                     let dependency
                         = comparison.register(TreeNode::Workspace(&workspace.name));
@@ -299,7 +419,7 @@ pub fn find_changed_workspaces(project: &Project, base: &Lockfile, current: &Loc
             continue;
         }
 
-        comparison.visit(id, dependencies.values());
+        comparison.visit(id, &dependencies);
     }
 
     while let Some((id, dependencies)) = comparison.queue.pop() {
@@ -336,8 +456,11 @@ pub fn compute_workspace_tree_hashes(project: &Project, lockfile: &Lockfile) -> 
         return BTreeMap::new();
     }
 
+    let manifests
+        = WorkspaceManifests::working_tree();
+
     let tree
-        = LockfileTree::new(project, lockfile);
+        = LockfileTree::new(project, TreeRevision {lockfile, manifests: &manifests});
 
     let islands
         = workspace_islands(project);
@@ -466,8 +589,8 @@ pub fn compute_workspace_tree_hashes(project: &Project, lockfile: &Lockfile) -> 
 
 /**
  * Lockfiles generated by other versions may not describe the tree the same
- * way we do (older ones don't even store the workspaces); the next install
- * will regenerate them, but until then they can't be trusted.
+ * way we do (they don't all store the same rules, for a start); the next
+ * install will regenerate them, but until then they can't be trusted.
  */
 fn describes_tree(lockfile: &Lockfile) -> bool {
     lockfile.metadata.version == LockfileMetadata::new().version

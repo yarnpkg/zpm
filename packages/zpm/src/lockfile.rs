@@ -9,10 +9,10 @@ use zpm_primitives::{Descriptor, Ident, Locator, PeerRange, Range, Reference, Re
 use zpm_utils::{FromFileString, Hash64, Path, ToFileString, UrlEncoded};
 
 use crate::{
-    error::Error, http_npm, install::{DependencyNormalizer, InstallContext, normalize_resolutions_with}, manifest::resolutions::ResolutionsField, npm, primitives_exts::RangeExt, project::Project, resolvers::Resolution
+    error::Error, http_npm, install::{DependencyNormalizer, InstallContext, normalize_resolutions_with}, manifest::resolutions::ResolutionsField, npm, primitives_exts::RangeExt, project::Project, resolvers::{Resolution, workspace::applicable_profiles}
 };
 
-const LOCKFILE_VERSION: u64 = 10;
+const LOCKFILE_VERSION: u64 = 11;
 
 #[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
@@ -69,10 +69,48 @@ pub fn catalogs_from_config(catalogs: &BTreeMap<String, BTreeMap<Ident, zpm_conf
 }
 
 /**
- * Project-level information that, together with the lockfile entries, is
- * enough to reconstruct the dependency tree without having to look at the
- * project the lockfile was generated from (which may not be around anymore,
- * typically when the lockfile is read from a past commit).
+ * A workspace profile, reduced to what it brings to the dependencies of the
+ * workspaces that extend it.
+ */
+#[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct LockfileWorkspaceProfile {
+    #[serde(default)]
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub extends: Vec<String>,
+
+    #[serde(default)]
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub dev_dependencies: BTreeMap<Ident, Range>,
+}
+
+pub type LockfileWorkspaceProfiles = BTreeMap<String, LockfileWorkspaceProfile>;
+
+pub fn workspace_profiles_from_config(profiles: &BTreeMap<String, zpm_config::WorkspaceProfile>) -> LockfileWorkspaceProfiles {
+    profiles.iter()
+        .map(|(name, profile)| {
+            let extends = profile.extends.iter()
+                .map(|name| name.value.clone())
+                .collect();
+
+            let dev_dependencies = profile.dev_dependencies.iter()
+                .map(|(ident, range)| (ident.clone(), range.value.clone()))
+                .collect();
+
+            (name.clone(), LockfileWorkspaceProfile {extends, dev_dependencies})
+        })
+        .collect()
+}
+
+/**
+ * Project-level rules that, together with the lockfile entries and the
+ * manifests of the workspaces, are enough to reconstruct the dependency tree
+ * without having to load the configuration the lockfile was generated with
+ * (which may not be around anymore, typically when the lockfile is read from
+ * a past commit).
+ *
+ * The workspaces themselves aren't stored: their manifests are the source of
+ * truth, and whoever needs them as of a past commit can ask git for them.
  */
 #[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
@@ -101,6 +139,15 @@ pub struct LockfileProject {
     #[serde(default)]
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub package_extensions: BTreeMap<SemverDescriptor, LockfilePackageExtension>,
+
+    /**
+     * The entries from the `workspaceProfiles` setting that apply to at
+     * least one workspace. They add dependencies to the workspaces without
+     * their manifests saying so.
+     */
+    #[serde(default)]
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub workspace_profiles: LockfileWorkspaceProfiles,
 }
 
 impl LockfileProject {
@@ -108,6 +155,7 @@ impl LockfileProject {
         self.catalogs.is_empty()
             && self.dependency_overrides.is_empty()
             && self.package_extensions.is_empty()
+            && self.workspace_profiles.is_empty()
     }
 
     /**
@@ -171,22 +219,33 @@ impl LockfileProject {
             .map(|(descriptor, extension)| (descriptor.clone(), extension.clone()))
             .collect();
 
+        let mut workspace_profiles
+            = LockfileWorkspaceProfiles::new();
+
+        for workspace in &project.workspaces {
+            for name in applicable_profiles(&context.workspace_profiles, &workspace.manifest)? {
+                if let Some(profile) = context.workspace_profiles.get(name) {
+                    workspace_profiles.entry(name.to_string())
+                        .or_insert_with(|| profile.clone());
+                }
+            }
+        }
+
         Ok(Self {
             catalogs,
             dependency_overrides: ResolutionsField::from_entries(dependency_overrides),
             package_extensions,
+            workspace_profiles,
         })
     }
 }
 
 /**
  * Whether the given resolution must be recomputed by every install rather
- * than be reused from the lockfile. Workspaces are always resolved from the
- * project itself, regardless of the range that led to them (a transparent
- * workspace can be reached through a regular registry range).
+ * than be reused from the lockfile.
  */
-fn is_transient_resolution(descriptor: &Descriptor, locator: &Locator) -> bool {
-    locator.reference.is_workspace_reference() || descriptor.range.details().transient_resolution
+fn is_transient_resolution(descriptor: &Descriptor) -> bool {
+    descriptor.range.details().transient_resolution
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq, Archive, rkyv::Serialize, rkyv::Deserialize)]
@@ -206,11 +265,13 @@ pub struct Lockfile {
     pub entries: BTreeMap<Locator, LockfileEntry>,
 
     /**
-     * Transient resolutions (workspaces included) are recomputed by every
-     * install, so they're kept out of the regular resolution tables to
-     * guarantee that nothing ever reuses them. They're only stored in the
-     * lockfile so that the dependency tree can be reconstructed from the
-     * lockfile alone.
+     * Transient resolutions are recomputed by every install, so they're kept
+     * out of the regular resolution tables to guarantee that nothing ever
+     * reuses them. They're only stored in the lockfile so that the dependency
+     * tree can be reconstructed without having to fetch what they point at.
+     *
+     * Workspaces aren't part of them: they're resolved from the manifests,
+     * which is also where the dependency tree gets them from.
      */
     pub transient_resolutions: BTreeMap<Descriptor, Locator>,
     pub transient_entries: BTreeMap<Locator, LockfileEntry>,
@@ -264,9 +325,16 @@ impl<'de> Deserialize<'de> for Lockfile {
         lockfile.project = payload.project;
 
         for (key, entry) in payload.entries {
+            // Workspaces are always resolved from the project itself, whatever
+            // the range that led to them. We don't write them in the lockfile,
+            // but some older versions did.
+            if entry.resolution.locator.reference.is_workspace_reference() {
+                continue;
+            }
+
             let (transient_descriptors, descriptors): (Vec<_>, Vec<_>)
                 = key.0.into_iter()
-                    .partition(|descriptor| is_transient_resolution(descriptor, &entry.resolution.locator));
+                    .partition(is_transient_resolution);
 
             if !transient_descriptors.is_empty() {
                 for descriptor in transient_descriptors {
@@ -317,6 +385,14 @@ impl Serialize for Lockfile {
 
         let mut descriptors_to_resolutions: BTreeMap<Locator, MultiKeyLockfileEntry> = BTreeMap::new();
         for (descriptor, locator) in recorded_resolutions {
+            // Workspaces are always resolved from the project itself (a
+            // transparent workspace can even be reached through a regular
+            // registry range), and their manifests already say everything
+            // there is to know about them.
+            if locator.reference.is_workspace_reference() {
+                continue;
+            }
+
             let entry = self.recorded_entry(locator)
                 .expect("Expected a matching resolution to be found in the lockfile for any resolved locator.");
 
@@ -334,7 +410,7 @@ impl Serialize for Lockfile {
             // either: keys that are entirely transient are hydrated into the
             // side tables, which installs never look at. Keys shared with a
             // regular descriptor (an alias and its inner package) keep theirs.
-            if entry.key.0.iter().all(|descriptor| is_transient_resolution(descriptor, &entry.inner.resolution.locator)) {
+            if entry.key.0.iter().all(is_transient_resolution) {
                 entry.inner.checksum = None;
             }
 
@@ -841,7 +917,9 @@ mod tests {
     use zpm_primitives::{Descriptor, Ident, Locator};
     use zpm_utils::FromFileString;
 
-    use super::{Lockfile, legacy_berry_lockfile_version};
+    use crate::resolvers::Resolution;
+
+    use super::{Lockfile, LockfileEntry, legacy_berry_lockfile_version};
 
     fn descriptor(src: &str) -> Descriptor {
         Descriptor::from_file_string(src).unwrap()
@@ -878,6 +956,21 @@ mod tests {
           "baz": {
             "optional": true
           }
+        }
+      }
+    },
+    "workspaceProfiles": {
+      "base": {
+        "devDependencies": {
+          "typescript": "^5.0.0"
+        }
+      },
+      "testing": {
+        "extends": [
+          "base"
+        ],
+        "devDependencies": {
+          "jest": "catalog:"
         }
       }
     }
@@ -1042,6 +1135,58 @@ mod tests {
 
         assert!(lockfile.resolutions.is_empty());
         assert!(lockfile.entries.is_empty());
+    }
+
+    #[test]
+    fn should_discard_the_workspace_entries_stored_by_older_versions() {
+        let lockfile: Lockfile = JsonDocument::hydrate_from_str(r#"{
+            "__metadata": {"version": 10},
+            "entries": {
+                "lib@npm:^1.0.0, lib@workspace:^": {
+                    "checksum": null,
+                    "resolution": {"resolution": "lib@workspace:lib", "version": "1.0.0", "dependencies": {"foo": "^1.0.0"}}
+                },
+                "foo@npm:^1.0.0": {
+                    "checksum": null,
+                    "resolution": {"resolution": "foo@npm:1.0.0", "version": "1.0.0"}
+                }
+            }
+        }"#).unwrap();
+
+        assert_eq!(lockfile.resolutions.keys().cloned().collect::<Vec<_>>(), vec![descriptor("foo@npm:^1.0.0")]);
+        assert_eq!(lockfile.entries.keys().cloned().collect::<Vec<_>>(), vec![locator("foo@npm:1.0.0")]);
+
+        assert!(lockfile.transient_resolutions.is_empty());
+        assert!(lockfile.transient_entries.is_empty());
+    }
+
+    #[test]
+    fn should_not_write_the_workspaces() {
+        let mut lockfile: Lockfile = JsonDocument::hydrate_from_str(r#"{
+            "__metadata": {"version": 11},
+            "entries": {
+                "foo@npm:^1.0.0": {
+                    "checksum": null,
+                    "resolution": {"resolution": "foo@npm:1.0.0", "version": "1.0.0"}
+                }
+            }
+        }"#).unwrap();
+
+        let expected
+            = JsonDocument::to_string_pretty(&lockfile).unwrap();
+
+        // Installs work on resolution tables that include the workspaces,
+        // whatever the range that led to them
+        for workspace_descriptor in ["lib@workspace:^", "lib@npm:^1.0.0"] {
+            lockfile.resolutions.insert(descriptor(workspace_descriptor), locator("lib@workspace:lib"));
+        }
+
+        lockfile.entries.insert(locator("lib@workspace:lib"), LockfileEntry {
+            checksum: None,
+            resolution: Resolution::new_empty(locator("lib@workspace:lib"), Default::default()),
+        });
+
+        assert_eq!(JsonDocument::to_string_pretty(&lockfile).unwrap(), expected);
     }
 
     #[test]
