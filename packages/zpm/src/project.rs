@@ -8,7 +8,7 @@ use zpm_parsers::JsonDocument;
 use zpm_primitives::{Descriptor, Ident, Locator, Range, Reference, WorkspaceIdentReference, WorkspaceMagicRange, WorkspacePathReference};
 use zpm_switch::get_bin_version;
 use zpm_tasks::{apply_workspace_defaults, extract_workspace_defaults, parse as parse_taskfile, strip_workspace_defaults, ResolvedTasks, Task, TaskFile, TaskId, TaskName};
-use zpm_utils::{DataType, Glob, Hash64, Hash64Writer, IoResultExt, LastModifiedAt, Path, ToFileString, ToHumanString, is_terminal, start_progress};
+use zpm_utils::{DataType, Glob, Hash64, Hash64Writer, IoResultExt, LastModifiedAt, Path, ToFileString, ToHumanString, is_terminal};
 use serde::Deserialize;
 use zpm_formats::zip::ZipSupport;
 
@@ -127,6 +127,9 @@ pub struct RunInstallOptions {
     pub refresh_lockfile: bool,
     pub roots: Option<BTreeSet<Ident>>,
     pub silent_or_error: bool,
+    /// What to show, along with a spinner, while a `silent_or_error`
+    /// install has nothing to print.
+    pub silent_progress: Option<String>,
     /// Temporary installs have no constraints configuration to check.
     pub skip_constraints_check: bool,
     pub skip_auto_dedupe: bool,
@@ -149,6 +152,10 @@ pub struct Project {
     pub install_state: Option<InstallState>,
     pub http_client: std::sync::Arc<HttpClient>,
     pub clone_limiter: std::sync::Arc<tokio::sync::Semaphore>,
+
+    /// Whether an install got far enough to write the lockfile; from this
+    /// point on the lockfile describes the manifests the project was loaded from.
+    pub lockfile_written: bool,
 }
 
 impl Project {
@@ -283,6 +290,8 @@ impl Project {
             install_state: None,
             http_client,
             clone_limiter,
+
+            lockfile_written: false,
         })
     }
 
@@ -543,7 +552,14 @@ impl Project {
         Ok(())
     }
 
-    pub fn write_lockfile(&self, lockfile: &Lockfile) -> Result<(), Error> {
+    pub fn write_lockfile(&mut self, lockfile: &Lockfile) -> Result<(), Error> {
+        self.persist_lockfile(lockfile)?;
+        self.lockfile_written = true;
+
+        Ok(())
+    }
+
+    fn persist_lockfile(&self, lockfile: &Lockfile) -> Result<(), Error> {
         let lockfile_path
             = self.lockfile_path();
 
@@ -1753,45 +1769,24 @@ impl Project {
             None
         };
 
-        let install = self.run_install(RunInstallOptions {
+        // The spinner is the report's to draw: it's the one that knows when
+        // the install has something to print instead
+        let silent_progress
+            = is_terminal().then(|| "Installing dependencies...".to_string());
+
+        self.run_install(RunInstallOptions {
             check_checksums: false,
             check_resolutions: false,
             enforced_resolutions: BTreeMap::new(),
             prune_dev_dependencies: production,
             refresh_lockfile: false,
             silent_or_error: true,
+            silent_progress,
             skip_auto_dedupe: !auto_dedupe,
             mode: None,
             roots: install_roots,
             ..Default::default()
-        });
-
-        tokio::pin!(install);
-
-        if !is_terminal() {
-            install.await?;
-            return Ok(());
-        }
-
-        tokio::select! {
-            result = &mut install => {
-                result?;
-                return Ok(());
-            },
-
-            _ = tokio::time::sleep(Duration::from_millis(200)) => {
-            }
-        }
-
-        let mut progress_handle
-            = start_progress(|_| "Installing dependencies...".to_string());
-
-        let install_result
-            = install.await;
-
-        progress_handle.stop();
-
-        install_result?;
+        }).await?;
 
         Ok(())
     }
@@ -1807,6 +1802,7 @@ impl Project {
             include_version: true,
             json: options.json,
             silent_or_error: options.silent_or_error,
+            silent_progress: options.silent_progress,
             ..StreamReportConfig::from_config(&self.config)
         });
 

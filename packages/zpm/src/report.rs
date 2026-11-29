@@ -1,4 +1,4 @@
-use std::{cell::RefCell, future::Future, io::{self, Write}, sync::{Arc, LazyLock, Mutex as StdMutex, atomic::AtomicU32, mpsc}, thread::JoinHandle, time::{Duration, SystemTime}};
+use std::{cell::RefCell, future::Future, io::{self, Write}, sync::{Arc, LazyLock, Mutex as StdMutex, atomic::AtomicU32, mpsc}, thread::JoinHandle, time::{Duration, Instant, SystemTime}};
 
 use colored::{Color, Colorize};
 use dialoguer::{Confirm, Input, Password};
@@ -8,11 +8,15 @@ use tracing::Instrument;
 use zpm_config::{Configuration, LogFilter, LogLevel};
 use zpm_primitives::{Descriptor, Locator};
 use zpm_switch::get_bin_version;
-use zpm_utils::{DataType, Path, ToHumanString, Unit};
+use zpm_utils::{DataType, Path, SPINNER_FRAMES, SPINNER_FRAME_DURATION, ToHumanString, Unit};
 
 use crate::error::Error;
 
 const TOP_LEVEL_PREFIX: char = '·';
+
+/// How long a silent report waits before showing that something is going
+/// on; most of the work it covers is over before that.
+const SILENT_PROGRESS_DELAY: Duration = Duration::from_millis(200);
 
 pub static REPORT: LazyLock<RwLock<Option<StreamReport>>> = LazyLock::new(|| RwLock::new(None));
 
@@ -177,6 +181,14 @@ pub struct StreamReportConfig {
     pub json: bool,
     pub log_filters: Vec<LogFilter>,
     pub silent_or_error: bool,
+
+    /// What a `silent_or_error` report shows next to a spinner while it
+    /// has nothing to print (and until it does); `None` for nothing.
+    ///
+    /// The report draws it itself rather than leaving it to its users:
+    /// whoever writes on the terminal has to know what's on the current
+    /// line, or the first error ends up printed after the spinner.
+    pub silent_progress: Option<String>,
 }
 
 impl StreamReportConfig {
@@ -188,6 +200,7 @@ impl StreamReportConfig {
             json: false,
             log_filters: config.settings.log_filters.clone(),
             silent_or_error: false,
+            silent_progress: None,
         }
     }
 }
@@ -338,6 +351,11 @@ struct Reporter {
     sections: Vec<SectionState>,
     spinner_idx: Option<usize>,
     prompt_tx: mpsc::Sender<String>,
+
+    started_at: Instant,
+    silent_progress_delay: Duration,
+    silent_progress_visible: bool,
+    cursor_hidden: bool,
 }
 
 impl Reporter {
@@ -356,10 +374,34 @@ impl Reporter {
             sections: Vec::new(),
             spinner_idx: None,
             prompt_tx,
+
+            started_at: Instant::now(),
+            silent_progress_delay: SILENT_PROGRESS_DELAY,
+            silent_progress_visible: false,
+            cursor_hidden: false,
+        }
+    }
+
+    /// Writes what the given messages have to say. The line the cursor is
+    /// on belongs to the spinner: it's erased before anything else gets
+    /// written, then drawn again past the new output if requested.
+    pub fn process<T: Write>(&mut self, writer: &mut T, messages: impl Iterator<Item = ReportMessage>, draw_spinner: bool) {
+        self.clear_spinner(writer);
+
+        for message in messages {
+            self.report(writer, message);
+        }
+
+        if draw_spinner {
+            self.write_spinner(writer);
         }
     }
 
     pub fn clear_spinner<T: Write>(&mut self, writer: &mut T) {
+        if std::mem::take(&mut self.silent_progress_visible) {
+            write!(writer, "\x1b[2K\r").unwrap();
+        }
+
         if self.spinner_idx.is_some() {
             if !self.config.silent_or_error && self.config.enable_progress_bars {
                 write!(writer, "\x1b[2K\r").unwrap();
@@ -368,6 +410,11 @@ impl Reporter {
     }
 
     pub fn write_spinner<T: Write>(&mut self, writer: &mut T) {
+        if self.config.silent_or_error {
+            self.write_silent_progress(writer);
+            return;
+        }
+
         if let Some(spinner_idx) = self.spinner_idx {
             if !self.config.silent_or_error && self.config.enable_progress_bars {
                 let prefix
@@ -381,6 +428,31 @@ impl Reporter {
                 self.spinner_idx = Some((spinner_idx + 1) % chars.len());
             }
         }
+    }
+
+    fn write_silent_progress<T: Write>(&mut self, writer: &mut T) {
+        let Some(label) = &self.config.silent_progress else {
+            return;
+        };
+
+        let elapsed
+            = self.started_at.elapsed();
+
+        if elapsed < self.silent_progress_delay {
+            return;
+        }
+
+        if !self.cursor_hidden {
+            writer.write_all(b"\x1b[?25l").unwrap();
+            self.cursor_hidden = true;
+        }
+
+        let frame_idx
+            = (elapsed.as_millis() / SPINNER_FRAME_DURATION.as_millis()) as usize;
+
+        write!(writer, "{} {}", SPINNER_FRAMES[frame_idx % SPINNER_FRAMES.len()], label).unwrap();
+
+        self.silent_progress_visible = true;
     }
 
     fn get_plural_packages(count: u32) -> &'static str {
@@ -456,6 +528,7 @@ impl Reporter {
     fn on_start<T: Write>(&mut self, writer: &mut T) {
         if self.config.enable_progress_bars {
             writer.write_all(b"\x1b[?25l").unwrap();
+            self.cursor_hidden = true;
         }
     }
 
@@ -493,8 +566,9 @@ impl Reporter {
             self.write_line_raw(writer, "Done with warnings", Severity::Warning, 0, 0);
         }
 
-        if self.config.enable_progress_bars {
+        if self.cursor_hidden {
             writer.write_all(b"\x1b[?25h").unwrap();
+            self.cursor_hidden = false;
         }
     }
 
@@ -773,33 +847,19 @@ impl StreamReport {
                 let break_request
                     = break_request_rx.recv_timeout(Duration::from_millis(50));
 
-                if break_request == Ok(true) {
-                    let mut stdout
-                        = io::stdout();
-
-                    reporter.clear_spinner(&mut stdout);
-
-                    for msg in msg_queue_rx.try_iter() {
-                        reporter.report(&mut stdout, msg);
-                    }
-
-                    stdout.flush().unwrap();
-
-                    break;
-                }
+                let is_closing
+                    = break_request == Ok(true);
 
                 let mut stdout
                     = io::stdout();
 
-                reporter.clear_spinner(&mut stdout);
-
-                for msg in msg_queue_rx.try_iter() {
-                    reporter.report(&mut stdout, msg);
-                }
-
-                reporter.write_spinner(&mut stdout);
+                reporter.process(&mut stdout, msg_queue_rx.try_iter(), !is_closing);
 
                 stdout.flush().unwrap();
+
+                if is_closing {
+                    break;
+                }
             }
 
             let mut stdout = io::stdout();
@@ -1025,6 +1085,106 @@ mod tests {
             Arc::new(ReportCounters::default()),
             prompt_tx,
         )
+    }
+
+    fn make_silent_reporter(silent_progress_delay: Duration) -> Reporter {
+        let (prompt_tx, _prompt_rx)
+            = mpsc::channel();
+
+        let config = StreamReportConfig {
+            silent_or_error: true,
+            silent_progress: Some("Installing dependencies...".to_string()),
+            ..Default::default()
+        };
+
+        let mut reporter
+            = Reporter::new(config, Arc::new(ReportCounters::default()), prompt_tx);
+
+        reporter.silent_progress_delay = silent_progress_delay;
+        reporter
+    }
+
+    fn process(reporter: &mut Reporter, messages: Vec<ReportMessage>, draw_spinner: bool) -> String {
+        let mut output
+            = Vec::new();
+
+        reporter.process(&mut output, messages.into_iter(), draw_spinner);
+
+        String::from_utf8(output).unwrap()
+    }
+
+    #[test]
+    fn silent_progress_waits_before_showing_up() {
+        let mut reporter
+            = make_silent_reporter(Duration::from_secs(3600));
+
+        assert_eq!(process(&mut reporter, vec![ReportMessage::Line(Severity::Info, "Hello".to_string())], true), "");
+        assert_eq!(process(&mut reporter, vec![], false), "");
+    }
+
+    #[test]
+    fn silent_progress_is_redrawn_on_its_own_line() {
+        let mut reporter
+            = make_silent_reporter(Duration::ZERO);
+
+        let first
+            = process(&mut reporter, vec![ReportMessage::Line(Severity::Info, "Hello".to_string())], true);
+
+        // Nothing but the spinner: the report is silent
+        assert!(first.starts_with("\x1b[?25l"));
+        assert!(first.ends_with(" Installing dependencies..."));
+        assert!(!first.contains("Hello"));
+
+        let second
+            = process(&mut reporter, vec![], true);
+
+        assert!(second.starts_with("\x1b[2K\r"));
+        assert!(second.ends_with(" Installing dependencies..."));
+    }
+
+    #[test]
+    fn silent_progress_is_erased_before_the_report_starts_printing() {
+        let mut reporter
+            = make_silent_reporter(Duration::ZERO);
+
+        process(&mut reporter, vec![ReportMessage::Line(Severity::Info, "Hello".to_string())], true);
+
+        let output = process(&mut reporter, vec![
+            ReportMessage::Line(Severity::Error, "Something failed".to_string()),
+            ReportMessage::Line(Severity::Info, "World".to_string()),
+        ], true);
+
+        // The buffered lines come out on the line the spinner was on
+        let lines = strip_ansi_codes(output.strip_prefix("\x1b[2K\r").unwrap())
+            .lines()
+            .map(|line| line.to_string())
+            .collect_vec();
+
+        assert_eq!(lines, vec![
+            "➤ · Hello",
+            "➤ · Something failed",
+            "➤ · World",
+        ]);
+
+        // And the report is no longer silent, so neither is there anything
+        // left to erase nor a reason to come back
+        assert_eq!(process(&mut reporter, vec![], true), "");
+    }
+
+    #[test]
+    fn silent_progress_is_erased_when_the_report_closes() {
+        let mut reporter
+            = make_silent_reporter(Duration::ZERO);
+
+        process(&mut reporter, vec![], true);
+
+        let mut output
+            = Vec::new();
+
+        reporter.process(&mut output, std::iter::empty(), false);
+        reporter.on_end(&mut output);
+
+        assert_eq!(String::from_utf8(output).unwrap(), "\x1b[2K\r\x1b[?25h");
     }
 
     #[test]

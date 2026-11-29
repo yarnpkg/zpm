@@ -50,8 +50,9 @@ impl RunList {
 ///
 /// - If the local package.json `scripts` field contains a matching script name, Yarn executes that script.
 ///
-/// - Otherwise, if a `taskfile` exists in the workspace and contains a task with the matching name, Yarn runs that task
-///   (including all its dependencies in the correct order).
+/// - Otherwise, if the workspace has a task with the matching name (declared in its `taskfile`, included from another one,
+///   or inherited from a `@defaultTask` of the root taskfile), Yarn runs that task (including all its dependencies in the
+///   correct order).
 ///
 /// - Otherwise, if one of the local workspace's dependencies exposes a binary with a matching name, Yarn runs that binary.
 ///

@@ -276,8 +276,12 @@ impl CoordinatorState {
             .cloned()
             .collect();
 
-        // 2. Sort in topological order (dependencies first, alphabetical tiebreak)
-        let sorted = topological_sort(&tasks_to_cancel, &self.graph.resolved.tasks);
+        // 2. Sort in topological order (dependencies first, alphabetical tiebreak),
+        // following what the pushes of this context resolved
+        let sorted = match self.graph.context_prerequisites.get(context_id) {
+            Some(prerequisites) => topological_sort(&tasks_to_cancel, prerequisites),
+            None => tasks_to_cancel,
+        };
 
         for task_id in &sorted {
             let task_effects = self.cancel_task(task_id);
