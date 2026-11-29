@@ -8,6 +8,7 @@ use zpm_utils::ToFileString;
 use crate::{
     error::Error,
     install::InstallState,
+    manifest_update::ManifestUpdate,
     project,
 };
 
@@ -137,13 +138,16 @@ impl Unplug {
             }
         }
 
-        manifest_path
-            .fs_change(&document.input, false)?;
+        let mut manifest_update
+            = ManifestUpdate::new();
+
+        manifest_update
+            .write(&manifest_path, &document.input)?;
 
         let mut project
             = project::Project::new(None).await?;
 
-        project.run_install(project::RunInstallOptions {
+        manifest_update.install(&mut project, project::RunInstallOptions {
             silent_or_error: self.json,
             ..Default::default()
         }).await?;
