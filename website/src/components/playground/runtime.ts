@@ -4,6 +4,8 @@ import type {KernelInstance, MemoryFsChange, Pty}                               
 
 import type {PlaygroundFile}                                                      from '../../playground/types';
 
+import {formatPlaygroundYarn, formatYarnVersion}                                  from './yarn';
+import type {PlaygroundYarn}                                                      from './yarn';
 import {extractZipEntry}                                                          from './zip';
 
 /** Where the project is mounted in the guest; `ProjectFs` paths are relative to it. */
@@ -13,7 +15,11 @@ const DISTRO_URL = `/playground/alpine.erofs`;
 const TOOLS_PATH = `/mnt/playground`;
 
 
+// Releases and the builds CI makes of each commit are published the same
+// way, under their version.
+const YARN_RELEASES_URL = `https://repo.yarnpkg.com/releases`;
 const YARN_RELEASE_TARGET = `aarch64-unknown-linux-musl`;
+const YARN_LATEST_RELEASE_URL = `https://repo.yarnpkg.com/channels/default/canary`;
 const YARN_CACHE_NAME = `yarn-playground`;
 
 // The guest has no route to the internet by default: browsers can't open raw
@@ -29,13 +35,14 @@ const REGISTRY_UPSTREAM = `https://registry.npmjs.org`;
 // The image runs on musl, which the official builds (mirrored under
 // repo.yarnpkg.com/node/dist) don't support: they don't even start with
 // Alpine's glibc compatibility layer. The Node.js project publishes musl ones
-// as "unofficial builds", under another name than the one Yarn asks for. The
-// mirror is expected to follow the layout of
-// unofficial-builds.nodejs.org/download/release; nodeRoute translates.
+// as "unofficial builds", which the mirror is expected to follow the layout
+// of (unofficial-builds.nodejs.org/download/release).
 //
-// Newer Yarn releases install those builds by themselves on musl systems:
-// once the playground runs one, pointing `nodeUnofficialDistUrl` at the
-// mirror makes the translation unnecessary.
+// Yarn installs those builds by itself on musl systems, from wherever
+// `nodeUnofficialDistUrl` points. Releases up to 6.0.0-rc.23 don't know
+// about them and ask for the glibc build instead, which nodeRoute answers
+// with the musl one; that translation can go once no such release is run
+// anymore.
 const NODE_DIST_HOST = `nodejs.playground`;
 const NODE_PLATFORM = `linux-arm64`;
 const NODE_MIRROR_PLATFORM = `${NODE_PLATFORM}-musl`;
@@ -185,6 +192,7 @@ const WRITE_EMPTY_FILE = `mkdir -p "$(dirname "$0")" && : > "$0"`;
 
 const SHELL_ENV = {
   YARN_NODE_DIST_URL: `http://${NODE_DIST_HOST}`,
+  YARN_NODE_UNOFFICIAL_DIST_URL: `http://${NODE_DIST_HOST}`,
   YARN_NPM_REGISTRY_SERVER: `http://${REGISTRY_HOST}`,
   YARN_UNSAFE_HTTP_WHITELIST: `*.playground`,
 };
@@ -203,7 +211,9 @@ export type PlaygroundRuntimeOptions = {
   /** Called when the guest runs `code <file>`; the path is relative to the project. */
   onOpenFile: (path: string) => void;
   onStage: (stage: BootStage) => void;
-  version: string;
+  /** Called with how to present the Yarn the sandbox runs, once that's settled. */
+  onYarnLabel: (label: string) => void;
+  yarn: PlaygroundYarn;
 };
 
 export type PlaygroundRuntime = {
@@ -291,32 +301,125 @@ async function readBody(response: Response, onProgress: (ratio: number | null) =
   return body.subarray(0, received);
 }
 
-async function fetchYarnBinaries(version: string, onProgress: (ratio: number | null) => void) {
-  const url = `https://repo.yarnpkg.com/releases/${version}/${YARN_RELEASE_TARGET}`;
+function getReleaseUrl(version: string) {
+  return `${YARN_RELEASES_URL}/${version}/${YARN_RELEASE_TARGET}`;
+}
+
+async function findLatestRelease() {
+  try {
+    const response = await fetch(YARN_LATEST_RELEASE_URL, {signal: AbortSignal.timeout(8000)});
+    if (!response.ok)
+      return null;
+
+    const version = (await response.text()).trim();
+    return /^\d+\.\d+\.\d+(-[0-9A-Za-z.-]+)?$/.test(version) ? version : null;
+  } catch {
+    return null;
+  }
+}
+
+async function findCachedRelease(cache: Cache | null) {
+  const prefix = `${YARN_RELEASES_URL}/`;
+  const suffix = `/${YARN_RELEASE_TARGET}`;
+
+  try {
+    for (const {url} of await cache?.keys() ?? []) {
+      if (url.startsWith(prefix) && url.endsWith(suffix)) {
+        return url.slice(prefix.length, -suffix.length);
+      }
+    }
+  } catch {}
+
+  return null;
+}
+
+async function fetchYarnArchive(url: string, cache: Cache | null, onProgress: (ratio: number | null) => void) {
+  const cached = await cache?.match(url);
+  if (cached)
+    return new Uint8Array(await cached.arrayBuffer());
+
+  const response = await fetch(url);
+  if (!response.ok)
+    throw new Error(`HTTP ${response.status}`);
+
+  const archive = await readBody(response, onProgress);
+
+  // An archive never changes (those the website serves are named after
+  // their content), so it's kept until the playground moves to another
+  // one. Failures (such as a full quota) only cost a download.
+  try {
+    for (const request of await cache?.keys() ?? [])
+      await cache?.delete(request);
+
+    await cache?.put(url, new Response(archive as BodyInit, {headers: {'content-type': `application/zip`}}));
+  } catch {}
+
+  return archive;
+}
+
+type YarnCandidate = {
+  label: string;
+  url: string;
+};
+
+/**
+ * Lists what the sandbox may run, by order of preference; the first one
+ * that can be obtained wins.
+ */
+async function * listYarnCandidates(yarn: PlaygroundYarn, cache: Cache | null): AsyncGenerator<YarnCandidate> {
+  if (yarn.kind === `archive`) {
+    yield {label: formatPlaygroundYarn(yarn), url: yarn.url};
+    return;
+  }
+
+  let note = ``;
+
+  // CI publishes the build of a commit once it's done with it, and never
+  // does if it failed: whether it's there is only known by asking for it.
+  if (yarn.kind === `commit`) {
+    yield {label: formatYarnVersion(yarn.version), url: getReleaseUrl(yarn.version)};
+
+    const commit = yarn.version.match(/\.hash-([0-9a-f]{7})/)?.[1];
+    note = commit ? ` (no build of ${commit})` : ``;
+  }
+
+  // The latest release is looked up from the page rather than only when the
+  // website is built: the deploy a release triggers runs before the release
+  // is published. What the website was built with and what the last visit
+  // left in the cache cover for lookups that fail, such as when offline.
+  const releases = [
+    await findLatestRelease(),
+    yarn.kind === `commit` ? yarn.release : yarn.version,
+    await findCachedRelease(cache),
+  ];
+
+  for (const version of new Set(releases)) {
+    if (version !== null) {
+      yield {label: `${formatYarnVersion(version)}${note}`, url: getReleaseUrl(version)};
+    }
+  }
+}
+
+async function fetchYarnBinaries(yarn: PlaygroundYarn, onLabel: (label: string) => void, onProgress: (ratio: number | null) => void) {
   const cache = await openYarnCache();
 
   let archive: Uint8Array | null = null;
+  let failure = `Couldn't find out which release of Yarn is the latest`;
 
-  const cached = await cache?.match(url);
-  if (cached)
-    archive = new Uint8Array(await cached.arrayBuffer());
+  for await (const candidate of listYarnCandidates(yarn, cache)) {
+    onLabel(candidate.label);
 
-  if (!archive) {
-    const response = await fetch(url);
-    if (!response.ok)
-      throw new Error(`Couldn't download Yarn ${version} (HTTP ${response.status})`);
-
-    archive = await readBody(response, onProgress);
-
-    // A release never changes, so it's kept until the playground moves to
-    // another version. Failures (such as a full quota) only cost a download.
     try {
-      for (const request of await cache?.keys() ?? [])
-        await cache?.delete(request);
-
-      await cache?.put(url, new Response(archive as BodyInit, {headers: {'content-type': `application/zip`}}));
-    } catch {}
+      archive = await fetchYarnArchive(candidate.url, cache, onProgress);
+      break;
+    } catch (error) {
+      failure = `Couldn't download Yarn ${candidate.label} (${formatError(error)})`;
+      console.debug(`[playground] ${failure}`);
+    }
   }
+
+  if (!archive)
+    throw new Error(failure);
 
   return {
     packageManager: await extractZipEntry(archive, `yarn-bin`),
@@ -406,7 +509,7 @@ async function nodeRoute(request: Request) {
   }
 
   const archive = pathname.match(/^\/(v[^/]+)\/node-\1-(.+)\.tar\.gz$/);
-  if (!archive || archive[2] !== NODE_PLATFORM)
+  if (!archive || (archive[2] !== NODE_PLATFORM && archive[2] !== NODE_MIRROR_PLATFORM))
     return new Response(`Not available in the playground`, {status: 404});
 
   return await fetch(`${mirrorUrl}/${archive[1]}/node-${archive[1]}-${NODE_MIRROR_PLATFORM}.tar.gz`);
@@ -426,7 +529,7 @@ function resolveGuestPath(cwd: string, target: string) {
   return `/${segments.join(`/`)}`;
 }
 
-export function createPlaygroundRuntime({onOpenFile, onStage, version}: PlaygroundRuntimeOptions): PlaygroundRuntime {
+export function createPlaygroundRuntime({onOpenFile, onStage, onYarnLabel, yarn}: PlaygroundRuntimeOptions): PlaygroundRuntime {
   const fs = new MemoryFs();
 
   let disposed = false;
@@ -563,7 +666,7 @@ export function createPlaygroundRuntime({onOpenFile, onStage, version}: Playgrou
 
     // The kernel boots in a fraction of the time the download takes, so both
     // are started at once.
-    const yarnBinariesPromise = fetchYarnBinaries(version, ratio => {
+    const yarnBinariesPromise = fetchYarnBinaries(yarn, onYarnLabel, ratio => {
       onStage({kind: `download`, ratio});
     });
 

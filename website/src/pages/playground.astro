@@ -7,19 +7,17 @@ import BaseLayout from '../layouts/BaseLayout.astro';
 import {PlaygroundWorkspace} from '../components/playground/PlaygroundWorkspace';
 import {PLAYGROUND_OCTICONS} from '../components/playground/icons';
 import type {PlaygroundIcons} from '../components/playground/icons';
+import {formatPlaygroundYarn} from '../components/playground/yarn';
 import {loadPlaygroundTutorials} from '../playground/loadTutorials';
+import {describePlaygroundYarn} from '../../plugins/playground-yarn.mjs';
 import '../styles/theme.css';
 import '../styles/playground.css';
 
-// The release the tutorials were written and checked against. It used to be
-// the one the repository itself runs on, which now moves faster than they do.
-const yarnVersion = `6.0.0-git.20261013.hash-e1e6a488d316a46b9f927fe1f9c24b892dd9dc24`;
+const yarn = await describePlaygroundYarn();
 
-// Development builds carry the full hash of their commit, which is needed to
-// download them but is a mouthful to display.
-const yarnVersionLabel = yarnVersion.replace(/\.hash-[0-9a-f]+$/, ``);
-
-const tutorials = await loadPlaygroundTutorials({yarnVersion: yarnVersionLabel});
+// Tutorials are rendered when the website is built: they get the version
+// known then, which the page may find out to have been superseded.
+const tutorials = await loadPlaygroundTutorials({yarnVersion: formatPlaygroundYarn(yarn)});
 
 function extractOct(name: string) {
   const icon = (octIconData as any).icons[name];
@@ -65,6 +63,6 @@ const icons = {
     {/* client:only (rather than client:load) so the initial tutorial can be
         read synchronously from ?tutorial= without an SSR hydration mismatch,
         and because the sandbox only exists in the browser. */}
-    <PlaygroundWorkspace client:only="react" version={yarnVersion} versionLabel={yarnVersionLabel} icons={icons} tutorials={tutorials} />
+    <PlaygroundWorkspace client:only="react" yarn={yarn} icons={icons} tutorials={tutorials} />
   </main>
 </BaseLayout>

@@ -5,6 +5,7 @@ import {defineConfig}         from 'astro/config';
 import remarkDirective        from 'remark-directive';
 
 import playgroundAssets       from './plugins/playground-assets.mjs';
+import playgroundYarn         from './plugins/playground-yarn.mjs';
 import rehypeDocs             from './plugins/rehype-docs.mjs';
 import rehypeFootnoteTooltips from './plugins/rehype-footnote-tooltips.mjs';
 import remarkAutolinkFields   from './plugins/remark-autolink-fields.mjs';
@@ -17,7 +18,7 @@ export default defineConfig({
   devToolbar: {
     enabled: false,
   },
-  integrations: [react(), sitemap({filter: page => !page.includes(`/presentation/`)}), playgroundAssets()],
+  integrations: [react(), sitemap({filter: page => !page.includes(`/presentation/`)}), playgroundAssets(), playgroundYarn()],
   build: {
     format: `file`,
   },

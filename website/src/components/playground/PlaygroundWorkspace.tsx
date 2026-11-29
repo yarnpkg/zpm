@@ -19,6 +19,8 @@ import type {LineDiff}                                                          
 import {createPlaygroundRuntime}                                                                   from './runtime';
 import type {BootStage, ProjectFs}                                                                 from './runtime';
 import {useSiteTheme}                                                                              from './theme';
+import {formatPlaygroundYarn}                                                                      from './yarn';
+import type {PlaygroundYarn}                                                                       from './yarn';
 
 const MonacoEditor = lazy(() => import(`@monaco-editor/react`).then(m => ({default: m.default})));
 
@@ -43,10 +45,8 @@ const LANGUAGE_LABELS: Record<string, string> = {
 interface Props {
   icons: PlaygroundIcons;
   tutorials: Array<PlaygroundTutorial>;
-  /** The Yarn release the sandbox runs. */
-  version: string;
-  /** How that release is presented to the user. */
-  versionLabel: string;
+  /** The Yarn the sandbox runs. */
+  yarn: PlaygroundYarn;
 }
 
 type EditorState = {
@@ -380,7 +380,7 @@ function IconButton({active, icon, label, onClick, size = 16}: {
   );
 }
 
-export function PlaygroundWorkspace({icons, tutorials, version, versionLabel}: Props) {
+export function PlaygroundWorkspace({icons, tutorials, yarn}: Props) {
   // This component renders with client:only, so the ?tutorial= deep link can
   // be read right away: the sandbox is only ever seeded with one project.
   const [tutorialId, setTutorialId] = useState(() => requestedTutorialId(tutorials) ?? tutorials[0].id);
@@ -390,6 +390,9 @@ export function PlaygroundWorkspace({icons, tutorials, version, versionLabel}: P
 
   const [stage, setStage] = useState<BootStage>({kind: `download`, ratio: null});
 
+  // Which Yarn the sandbox ends up with is only known once it's downloaded.
+  const [versionLabel, setVersionLabel] = useState(() => formatPlaygroundYarn(yarn));
+
   const terminalRef = useRef<PlaygroundTerminalHandle>(null);
   const openFileRef = useRef<(path: string) => void>(() => {});
 
@@ -397,7 +400,8 @@ export function PlaygroundWorkspace({icons, tutorials, version, versionLabel}: P
     const runtime = createPlaygroundRuntime({
       onOpenFile: path => openFileRef.current(path),
       onStage: setStage,
-      version,
+      onYarnLabel: setVersionLabel,
+      yarn,
     });
 
     runtime.loadProject(tutorial.files);
