@@ -11,6 +11,7 @@ use crate::{
     descriptor_loose::{self, DescriptorLooseDescriptor, LooseDescriptor},
     error::Error,
     install::InstallContext,
+    manifest_update::ManifestUpdate,
     project::{self, InstallMode}
 };
 
@@ -135,7 +136,8 @@ async fn expand_with_types<'a>(install_context: &InstallContext<'a>, _resolve_op
 
 /// Add new dependencies to the project
 ///
-/// This command adds packages to the nearest workspace manifest and then runs an install.
+/// This command adds packages to the nearest workspace manifest and then runs an install. If the install fails before the lockfile is updated (for
+/// example because a package can't be resolved), the manifest is restored to what it was before the command.
 ///
 /// - If a package wasn't listed before, it is added to `dependencies` by default. Use `-D,--dev` to add it to `devDependencies`, or `-P,--peer` to
 ///   add it to `peerDependencies`.
@@ -391,8 +393,11 @@ impl Add {
             }
         }
 
-        manifest_path
-            .fs_change(&document.input, false)?;
+        let mut manifest_update
+            = ManifestUpdate::new();
+
+        manifest_update
+            .write(&manifest_path, &document.input)?;
 
         let mut project
             = project::Project::new(None).await?;
@@ -406,7 +411,7 @@ impl Add {
                 .filter_map(|resolution| resolution.locator.map(|locator| (resolution.descriptor, Some(locator))))
                 .collect();
 
-        project.run_install(project::RunInstallOptions {
+        manifest_update.install(&mut project, project::RunInstallOptions {
             mode: self.mode,
             enforced_resolutions,
             silent_or_error: self.silent,

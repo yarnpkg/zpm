@@ -10,6 +10,7 @@ use crate::{
     descriptor_loose::{self, LooseDescriptor, LooseResolution, UpgradeRequest},
     error::Error,
     install::InstallContext,
+    manifest_update::ManifestUpdate,
     project::{InstallMode, Project, RunInstallOptions},
     resolvers::catalog::catalog_name,
 };
@@ -46,6 +47,9 @@ use crate::{
 ///   references is an error that tells which catalog to upgrade.
 ///
 /// The lockfile always ends up on the best match for the resulting ranges, including when they're the same as before.
+///
+/// The manifests and the configuration file are updated before running the install. If the install fails before the lockfile is updated (for example
+/// because a package can't be resolved), they are restored to what they were before the command.
 ///
 /// If `-R,--recursive` is set, Yarn refreshes all lockfile resolutions matching the selected packages without editing manifests. Depending on the
 /// goal, you may want to run both `yarn up` and `yarn up -R`. Since it doesn't edit anything, `-R,--recursive` can't be used with `--catalog`; the
@@ -266,7 +270,12 @@ impl Up {
             }
         }
 
-        Declaration::write_ranges(&changes)?;
+        // The files are restored if the install shows that the new ranges
+        // can't be used
+        let mut manifest_update
+            = ManifestUpdate::new();
+
+        Declaration::write_ranges(&mut manifest_update, &changes)?;
 
         let mut project
             = Project::new(None).await?;
@@ -307,7 +316,7 @@ impl Up {
             }
         }
 
-        project.run_install(RunInstallOptions {
+        manifest_update.install(&mut project, RunInstallOptions {
             mode: self.mode,
             enforced_resolutions,
             ..Default::default()

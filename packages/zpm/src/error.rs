@@ -298,6 +298,27 @@ pub enum Error {
     #[error("No candidates found for {}", .0.to_print_string())]
     NoCandidatesFound(Range),
 
+    #[error(
+        "No candidates old enough for {}: {} requires versions to be at least {} old, and the newest one that matches, {}@{}, was published on {}. To install it anyway, add it to {}, or pass {} to {} or {}.",
+        range.to_print_string(),
+        DataType::Code.colorize("npmMinimalAgeGate"),
+        minimal_age.to_print_string(),
+        ident.to_print_string(),
+        version.to_print_string(),
+        released.format("%Y-%m-%d %H:%M UTC"),
+        DataType::Code.colorize("npmPreapprovedPackages"),
+        DataType::Code.colorize("--no-time-gate"),
+        DataType::Code.colorize("yarn add"),
+        DataType::Code.colorize("yarn up"),
+    )]
+    NoCandidatesOldEnough {
+        range: Range,
+        ident: Ident,
+        version: zpm_semver::Version,
+        released: chrono::DateTime<chrono::Utc>,
+        minimal_age: std::time::Duration,
+    },
+
     #[error("I/O error ({inner})\n\n{}", render_backtrace(backtrace))]
     IoError {
         inner: Arc<std::io::Error>,
@@ -600,6 +621,13 @@ pub enum Error {
 
     #[error("Missing target path")]
     MissingToPath,
+
+    #[error("The patch file for {} doesn't exist: {}{}", package.to_print_string(), path.to_print_string(), dependent.as_ref().map(|dependent| format!(" (referenced by {})", dependent.to_print_string())).unwrap_or_default())]
+    PatchFileNotFound {
+        path: Path,
+        package: Locator,
+        dependent: Option<Locator>,
+    },
 
     #[error("Patched file not found ({})", .0.to_print_string())]
     PatchedFileNotFound(Path),

@@ -621,5 +621,44 @@ describe(`Commands`, () => {
         await expect(xfs.readFilePromise(ppath.join(path, Filename.manifest), `utf8`)).resolves.toEqual(manifestBefore);
       })(),
     );
+
+    test(
+      `it shouldn't modify any manifest when the install fails`,
+      makeTemporaryMonorepoEnv({
+        workspaces: [`packages/*`],
+        dependencies: {
+          [`no-deps`]: `^1.0.0`,
+        },
+      }, {
+        [`packages/foo`]: {
+          dependencies: {
+            [`no-deps`]: `1.0.0`,
+          },
+        },
+        [`packages/bar`]: {
+          devDependencies: {
+            [`no-deps`]: `~1.0.0`,
+          },
+        },
+      }, async ({path, run, source}) => {
+        await run(`install`);
+
+        const watchedPaths = [
+          ppath.join(path, Filename.manifest),
+          ppath.join(path, `packages/foo`, Filename.manifest),
+          ppath.join(path, `packages/bar`, Filename.manifest),
+          ppath.join(path, Filename.lockfile),
+        ];
+
+        const contentBefore = await Promise.all(watchedPaths.map(p => xfs.readFilePromise(p, `utf8`)));
+
+        await expect(run(`up`, `no-deps@>=99.0.0`)).rejects.toThrow(/No candidates found/);
+
+        await expect(Promise.all(watchedPaths.map(p => xfs.readFilePromise(p, `utf8`)))).resolves.toEqual(contentBefore);
+
+        // The project must remain usable
+        await run(`install`);
+      }),
+    );
   });
 });

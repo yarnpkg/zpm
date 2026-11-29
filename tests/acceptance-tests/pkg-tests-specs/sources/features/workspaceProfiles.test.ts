@@ -798,6 +798,55 @@ describe(`Features`, () => {
           },
         ),
       );
+
+      test(
+        `it shouldn't modify the configuration file when the install fails`,
+        makeTemporaryMonorepoEnv(
+          {
+            workspaces: [`packages/*`],
+          },
+          {
+            [`packages/workspace-a`]: {
+              name: `workspace-a`,
+              version: `1.0.0`,
+              extends: [`testing`],
+            },
+            [`packages/workspace-b`]: {
+              name: `workspace-b`,
+              version: `1.0.0`,
+              dependencies: {
+                [`no-deps`]: `1.0.0`,
+              },
+            },
+          },
+          async ({path, run, source}) => {
+            await xfs.writeFilePromise(ppath.join(path, Filename.rc), [
+              `workspaceProfiles:`,
+              `  testing:`,
+              `    devDependencies:`,
+              `      no-deps: 1.0.0`,
+              ``,
+            ].join(`\n`));
+
+            await run(`install`);
+
+            const watchedPaths = [
+              ppath.join(path, Filename.rc),
+              ppath.join(path, `packages/workspace-b`, Filename.manifest),
+              ppath.join(path, Filename.lockfile),
+            ];
+
+            const contentBefore = await Promise.all(watchedPaths.map(p => xfs.readFilePromise(p, `utf8`)));
+
+            await expect(run(`up`, `no-deps@>=99.0.0`)).rejects.toThrow(/No candidates found/);
+
+            await expect(Promise.all(watchedPaths.map(p => xfs.readFilePromise(p, `utf8`)))).resolves.toEqual(contentBefore);
+
+            // The project must remain usable
+            await run(`install`);
+          },
+        ),
+      );
     });
   });
 });

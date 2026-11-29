@@ -8,6 +8,7 @@ use zpm_utils::{FromFileString, IoResultExt, Path, ToFileString};
 use crate::{
     error::Error,
     manifest::HardDependencyKind,
+    manifest_update::ManifestUpdate,
     project::Project,
 };
 
@@ -168,9 +169,12 @@ impl Declaration {
 
     /**
      * Write new ranges for the given declarations, each kind of file being
-     * updated in place by the editor that preserves its formatting.
+     * updated in place by the editor that preserves its formatting. The
+     * files are written through the given update, which restores them if
+     * the install that follows fails; that goes for the configuration file
+     * as much as for the manifests.
      */
-    pub fn write_ranges(changes: &[(&Declaration, Range)]) -> Result<(), Error> {
+    pub fn write_ranges(manifest_update: &mut ManifestUpdate, changes: &[(&Declaration, Range)]) -> Result<(), Error> {
         let mut changes_by_file: BTreeMap<&Path, Vec<&(&Declaration, Range)>>
             = BTreeMap::new();
 
@@ -185,16 +189,16 @@ impl Declaration {
                 = file_changes.iter().all(|(declaration, _)| matches!(declaration.source, DeclarationSource::Manifest(_)));
 
             if is_manifest {
-                Declaration::write_manifest_ranges(file_path, &file_changes)?;
+                Declaration::write_manifest_ranges(manifest_update, file_path, &file_changes)?;
             } else {
-                Declaration::write_configuration_ranges(file_path, &file_changes)?;
+                Declaration::write_configuration_ranges(manifest_update, file_path, &file_changes)?;
             }
         }
 
         Ok(())
     }
 
-    fn write_manifest_ranges(manifest_path: &Path, changes: &[&(&Declaration, Range)]) -> Result<(), Error> {
+    fn write_manifest_ranges(manifest_update: &mut ManifestUpdate, manifest_path: &Path, changes: &[&(&Declaration, Range)]) -> Result<(), Error> {
         let manifest_content = manifest_path
             .fs_read_prealloc()?;
 
@@ -208,13 +212,13 @@ impl Declaration {
             )?;
         }
 
-        manifest_path
-            .fs_change(&document.input, false)?;
+        manifest_update
+            .write(manifest_path, &document.input)?;
 
         Ok(())
     }
 
-    fn write_configuration_ranges(rc_path: &Path, changes: &[&(&Declaration, Range)]) -> Result<(), Error> {
+    fn write_configuration_ranges(manifest_update: &mut ManifestUpdate, rc_path: &Path, changes: &[&(&Declaration, Range)]) -> Result<(), Error> {
         let mut rc_content = rc_path
             .fs_read_text()?;
 
@@ -229,8 +233,8 @@ impl Declaration {
         Configuration::validate(rc_path, &rc_content)
             .map_err(|e| Error::ConfigurationParseError(Arc::new(e)))?;
 
-        rc_path
-            .fs_change(&rc_content, false)?;
+        manifest_update
+            .write(rc_path, rc_content.as_bytes())?;
 
         Ok(())
     }

@@ -1098,6 +1098,20 @@ describe(`Features`, () => {
       );
 
       test(
+        `it shouldn't modify the catalog when the install fails`,
+        makeCatalogsEnv(async ({run, readState}) => {
+          const before = await readState();
+
+          await expect(run(`up`, `--catalog`, `no-deps@>=99.0.0`)).rejects.toThrow(/No candidates found/);
+
+          await expect(readState()).resolves.toEqual(before);
+
+          // The project must remain usable
+          await run(`install`);
+        }),
+      );
+
+      test(
         `it should fail when the catalog doesn't exist`,
         makeCatalogsEnv(async ({run, readState}) => {
           const before = await readState();
