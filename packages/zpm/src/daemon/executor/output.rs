@@ -1,9 +1,12 @@
-use tokio::{io::{AsyncBufReadExt, BufReader}, process::{ChildStderr, ChildStdout}};
+use std::ops::ControlFlow;
+
+use tokio::process::{ChildStderr, ChildStdout};
+
+use crate::script::read_output_lines;
 
 use super::super::{
     coordinator_commands::{CommandSender, CoordinatorCommand},
     coordinator_state::ContextualTaskId,
-    events::Stream,
 };
 
 pub async fn stream_output(
@@ -12,53 +15,25 @@ pub async fn stream_output(
     task_id: ContextualTaskId,
     command_tx: CommandSender,
 ) {
-    let mut stdout_reader = BufReader::new(stdout).lines();
-    let mut stderr_reader = BufReader::new(stderr).lines();
-    let mut stdout_done = false;
-    let mut stderr_done = false;
+    read_output_lines(stdout, stderr, |stream, line| {
+        match line {
+            Ok(line) => {
+                let command = CoordinatorCommand::TaskOutput {
+                    task_id: task_id.clone(),
+                    line,
+                    stream,
+                };
 
-    loop {
-        tokio::select! {
-            line = stdout_reader.next_line(), if !stdout_done => {
-                match line {
-                    Ok(Some(line)) => {
-                        if command_tx.send(CoordinatorCommand::TaskOutput {
-                            task_id: task_id.clone(),
-                            line,
-                            stream: Stream::Stdout,
-                        }).is_err() {
-                            return;
-                        }
-                    }
-                    Ok(None) => { stdout_done = true; }
-                    Err(e) => {
-                        eprintln!("stdout read error for task {:?}: {}", task_id, e);
-                        stdout_done = true;
-                    }
+                if command_tx.send(command).is_err() {
+                    return ControlFlow::Break(());
                 }
             }
-            line = stderr_reader.next_line(), if !stderr_done => {
-                match line {
-                    Ok(Some(line)) => {
-                        if command_tx.send(CoordinatorCommand::TaskOutput {
-                            task_id: task_id.clone(),
-                            line,
-                            stream: Stream::Stderr,
-                        }).is_err() {
-                            return;
-                        }
-                    }
-                    Ok(None) => { stderr_done = true; }
-                    Err(e) => {
-                        eprintln!("stderr read error for task {:?}: {}", task_id, e);
-                        stderr_done = true;
-                    }
-                }
+
+            Err(e) => {
+                eprintln!("{} read error for task {:?}: {}", stream.as_str(), task_id, e);
             }
         }
 
-        if stdout_done && stderr_done {
-            break;
-        }
-    }
+        ControlFlow::Continue(())
+    }).await;
 }
