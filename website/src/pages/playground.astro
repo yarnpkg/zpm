@@ -1,5 +1,4 @@
 ---
-import {readFile} from 'node:fs/promises';
 
 import octIconData from '@iconify-json/octicon/icons.json';
 import simpleIconData from '@iconify-json/simple-icons/icons.json';
@@ -12,8 +11,9 @@ import {loadPlaygroundTutorials} from '../playground/loadTutorials';
 import '../styles/theme.css';
 import '../styles/playground.css';
 
-const rootPackage = JSON.parse(await readFile(new URL(`../../../package.json`, import.meta.url), `utf8`));
-const yarnVersion = rootPackage.packageManager.replace(/^yarn@/, ``);
+// The release the tutorials were written and checked against. It used to be
+// the one the repository itself runs on, which now moves faster than they do.
+const yarnVersion = `6.0.0-git.20261013.hash-e1e6a488d316a46b9f927fe1f9c24b892dd9dc24`;
 
 // Development builds carry the full hash of their commit, which is needed to
 // download them but is a mouthful to display.
