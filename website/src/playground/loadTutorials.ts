@@ -314,7 +314,6 @@ function remarkChecks(folder: string, checks: Array<PlaygroundCheck>) {
         hChildren: [
           element(`span`, {className: [`pg-check-marker`], ariaHidden: `true`}, []),
           element(`span`, {className: [`pg-check-label`]}, [{type: `text`, value: check.label}]),
-          element(`span`, {className: [`pg-check-action`], ariaHidden: `true`}, [{type: `text`, value: `Do it for me`}]),
         ],
       };
     });

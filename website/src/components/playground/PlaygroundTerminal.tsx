@@ -51,6 +51,23 @@ const theme = {
   yellow: `#fde047`,
 };
 
+/**
+ * Scrolls what the terminal shows so that the line the cursor is on (the
+ * prompt) becomes its first one, leaving the rest of the screen to what
+ * comes next. What was above stays reachable by scrolling back.
+ */
+function bringPromptToTop(term: XtermTerminal) {
+  term.scrollToBottom();
+
+  if (term.buffer.active.cursorY === 0)
+    return;
+
+  // Line feeds take the cursor to the last row, then push the lines above
+  // the prompt out of the screen; the cursor is put back on the prompt.
+  const below = term.rows - 1;
+  term.write(`${`\n`.repeat(below)}\x1b[${below}A`);
+}
+
 function describeStage(stage: BootStage, versionLabel: string) {
   switch (stage.kind) {
     case `download`: {
@@ -76,6 +93,7 @@ export const PlaygroundTerminal = forwardRef<PlaygroundTerminalHandle, Props>(({
   const shellRef = useRef<PlaygroundShell | null>(null);
   const startShellRef = useRef<(() => void) | null>(null);
   const pendingCommandsRef = useRef<Array<string>>([]);
+  const fitRef = useRef<(() => void) | null>(null);
 
   // Whether a shell ever took over the screen; the boot progress isn't
   // reported past that point.
@@ -98,14 +116,27 @@ export const PlaygroundTerminal = forwardRef<PlaygroundTerminalHandle, Props>(({
 
     run(command) {
       const shell = shellRef.current;
+      const term = termRef.current;
 
-      if (shell)
-        shell.write(`${command}\r`).catch(() => {});
-      else
+      term?.focus();
+
+      if (!shell || !term) {
         pendingCommandsRef.current.push(command);
+        return;
+      }
 
+      // The command is typed at the top of the screen, so that its output
+      // has the whole of it. That's worked out once the terminal has its
+      // final size (it may just have been given more room) and has drawn
+      // what it received so far.
+      requestAnimationFrame(() => {
+        fitRef.current?.();
 
-      termRef.current?.focus();
+        term.write(``, () => {
+          bringPromptToTop(term);
+          shell.write(`${command}\r`).catch(() => {});
+        });
+      });
     },
   }), []);
 
@@ -130,6 +161,8 @@ export const PlaygroundTerminal = forwardRef<PlaygroundTerminalHandle, Props>(({
         fitAddon.fit();
       }
     }
+
+    fitRef.current = fit;
 
     async function startShell() {
       if (!term)

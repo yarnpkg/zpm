@@ -14,6 +14,8 @@ import {WelcomeDialog}                                                          
 import {basename, evaluateCheck, isSameBuffer, languageForPath, readEditorBuffer, readProjectText} from './files';
 import type {EditorBuffer}                                                                         from './files';
 import type {PlaygroundIcons}                                                                      from './icons';
+import {diffLines}                                                                                 from './lineDiff';
+import type {LineDiff}                                                                             from './lineDiff';
 import {createPlaygroundRuntime}                                                                   from './runtime';
 import type {BootStage, ProjectFs}                                                                 from './runtime';
 
@@ -418,6 +420,15 @@ export function PlaygroundWorkspace({icons, tutorials, version, versionLabel}: P
   const [cursor, setCursor] = useState({column: 1, line: 1});
   const [monacoReady, setMonacoReady] = useState(false);
 
+  // Bumped each time an editor is mounted, for what's drawn on top of it.
+  const [editorGeneration, setEditorGeneration] = useState(0);
+
+  // What the edits made on the user's behalf changed, by file, shown in the
+  // editor until the file changes again. The revision is the one of the
+  // buffer the lines were computed for.
+  const [annotations, setAnnotations] = useState<Record<string, {diff: LineDiff, revision: number}>>({});
+  const annotationToRevealRef = useRef<string | null>(null);
+
   const isNarrow = useMediaQuery(NARROW_QUERY);
 
   // The panes around the editor. They sit side by side when there's room for
@@ -496,7 +507,7 @@ export function PlaygroundWorkspace({icons, tutorials, version, versionLabel}: P
   const openFile = useCallback((path: string) => {
     const buffer = readEditorBuffer(runtime.fs, path);
     if (!buffer)
-      return;
+      return null;
 
     dispatch({type: `open`, path, buffer});
     setTerminalTabSelected(false);
@@ -510,6 +521,8 @@ export function PlaygroundWorkspace({icons, tutorials, version, versionLabel}: P
     setFsVersion(version => version + 1);
 
     revealWorkbench();
+
+    return buffer;
   }, [revealWorkbench, runtime]);
 
   openFileRef.current = openFile;
@@ -532,6 +545,15 @@ export function PlaygroundWorkspace({icons, tutorials, version, versionLabel}: P
 
     dispatch({type: `edit`, path, content});
 
+    // The lines an edit was shown on aren't where they were anymore.
+    setAnnotations(previous => {
+      if (!(path in previous))
+        return previous;
+
+      const {[path]: _, ...rest} = previous;
+      return rest;
+    });
+
     // What's derived from the project folder is read again once the write
     // has reached it.
     runtime.writeFile(path, content).then(() => {
@@ -546,8 +568,9 @@ export function PlaygroundWorkspace({icons, tutorials, version, versionLabel}: P
    */
   const applyCheck = useCallback(async (check: PlaygroundCheck, {reveal}: {reveal: boolean}) => {
     const path = getEditPath(check);
+    const before = readProjectText(runtime.fs, path);
 
-    const content = applyEdit(readProjectText(runtime.fs, path), check)
+    const content = applyEdit(before, check)
       ?? applyEdit(tutorial.files.find(file => file.path === path)?.content ?? null, check);
 
     if (content === null)
@@ -555,11 +578,20 @@ export function PlaygroundWorkspace({icons, tutorials, version, versionLabel}: P
 
     await runtime.writeFile(path, content);
 
-    dispatch({type: `sync`, updates: {[path]: readEditorBuffer(runtime.fs, path)}});
-    setFsVersion(version => version + 1);
+    if (!reveal) {
+      dispatch({type: `sync`, updates: {[path]: readEditorBuffer(runtime.fs, path)}});
+      setFsVersion(version => version + 1);
 
-    if (reveal) {
-      openFile(path);
+      return;
+    }
+
+    // The file is brought up with what changed in it pointed out, the way a
+    // diff would.
+    const buffer = openFile(path);
+
+    if (buffer && `content` in buffer) {
+      annotationToRevealRef.current = path;
+      setAnnotations(previous => ({...previous, [path]: {diff: diffLines(before ?? ``, content), revision: buffer.revision}}));
     }
   }, [openFile, runtime, tutorial]);
 
@@ -577,6 +609,7 @@ export function PlaygroundWorkspace({icons, tutorials, version, versionLabel}: P
     setCompletedSteps(0);
     setFastForwardTarget(null);
     setTerminalTabSelected(true);
+    setAnnotations({});
 
     dispatch({type: `reset`, buffers: readBuffers(runtime.fs, next.open)});
 
@@ -681,6 +714,7 @@ export function PlaygroundWorkspace({icons, tutorials, version, versionLabel}: P
 
   const runCommand = useCallback((command: string) => {
     setShowPanel(true);
+    setTerminalTabSelected(true);
     revealWorkbench();
 
     terminalRef.current?.run(command);
@@ -738,6 +772,7 @@ export function PlaygroundWorkspace({icons, tutorials, version, versionLabel}: P
 
     setupMonaco(monaco);
     setMonacoReady(true);
+    setEditorGeneration(generation => generation + 1);
 
     instance.onDidChangeCursorPosition((event: any) => {
       setCursor({column: event.position.column, line: event.position.lineNumber});
@@ -775,6 +810,78 @@ export function PlaygroundWorkspace({icons, tutorials, version, versionLabel}: P
     // The content is left out on purpose: typing changes it without changing
     // the revision.
   }, [activePath, activeRevision, monacoReady, projectGeneration]);
+
+  // Runs after the effect above, so that the lines are those of the content
+  // the editor now shows.
+  const annotationDecorationsRef = useRef<any>(null);
+  const annotationZonesRef = useRef<Array<string>>([]);
+
+  const activeAnnotation = activePath !== null && annotations[activePath]?.revision === activeRevision
+    ? annotations[activePath].diff
+    : null;
+
+  useEffect(() => {
+    const instance = monacoEditorRef.current;
+    if (!instance?.getModel())
+      return;
+
+    annotationDecorationsRef.current?.clear();
+    annotationDecorationsRef.current = null;
+
+    instance.changeViewZones((accessor: any) => {
+      for (const id of annotationZonesRef.current)
+        accessor.removeZone(id);
+
+      annotationZonesRef.current = [];
+
+      // Removed lines aren't in the file anymore: they're shown between
+      // its lines, where they were.
+      for (const {afterLine, lines} of activeAnnotation?.removed ?? []) {
+        const createNode = (className: string, text: (line: string) => string) => {
+          const node = document.createElement(`div`);
+          node.className = className;
+
+          for (const line of lines) {
+            const row = document.createElement(`div`);
+            row.textContent = text(line);
+            node.appendChild(row);
+          }
+
+          return node;
+        };
+
+        annotationZonesRef.current.push(accessor.addZone({
+          afterLineNumber: afterLine,
+          domNode: createNode(`pg-editor-removed`, line => line),
+          heightInLines: lines.length,
+          marginDomNode: createNode(`pg-editor-removed-margin`, () => `-`),
+        }));
+      }
+    });
+
+    if (activeAnnotation === null)
+      return;
+
+    annotationDecorationsRef.current = instance.createDecorationsCollection(activeAnnotation.added.map(({end, start}) => ({
+      options: {className: `pg-editor-added`, isWholeLine: true, linesDecorationsClassName: `pg-editor-added-margin`},
+      range: {startLineNumber: start, startColumn: 1, endLineNumber: end, endColumn: 1},
+    })));
+
+    if (annotationToRevealRef.current !== activePath)
+      return;
+
+    annotationToRevealRef.current = null;
+
+    const touched = [
+      ...activeAnnotation.added.flatMap(({end, start}) => [start, end]),
+      ...activeAnnotation.removed.map(({afterLine}) => Math.max(afterLine, 1)),
+    ];
+
+    if (touched.length > 0) {
+      instance.revealLinesInCenter(Math.min(...touched), Math.max(...touched));
+    }
+  }, [activeAnnotation, activePath, editorGeneration, projectGeneration]);
+
   const activeLanguage = activePath === null ? null : languageForPath(activePath);
 
   const isTerminalMaximized = terminalTabSelected || activePath === null;
@@ -869,7 +976,13 @@ export function PlaygroundWorkspace({icons, tutorials, version, versionLabel}: P
             onApplyCheck={id => {
               const check = tutorial.checks.find(check => check.id === id);
 
-              if (check && !checkResults[id]) {
+              if (!check)
+                return;
+
+              // A change that's already there is shown rather than made.
+              if (checkResults[id]) {
+                openFile(getEditPath(check));
+              } else {
                 applyCheck(check, {reveal: true});
               }
             }}
