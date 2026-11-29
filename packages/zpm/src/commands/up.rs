@@ -1,10 +1,11 @@
-use std::collections::BTreeSet;
+use std::{collections::BTreeSet, sync::Arc};
 
 use clipanion::cli;
-use zpm_parsers::{Document, JsonDocument, Value};
+use zpm_config::Configuration;
+use zpm_parsers::{DataDocument, Document, JsonDocument, Value};
 use zpm_primitives::{Ident, IdentGlob};
 use zpm_semver::RangeKind;
-use zpm_utils::ToFileString;
+use zpm_utils::{IoResultExt, Path, ToFileString};
 
 use crate::{
     descriptor_loose::{self, LooseDescriptor},
@@ -17,6 +18,11 @@ use crate::{
 ///
 /// This command upgrades packages matching the specified descriptors across the whole project. It updates `dependencies` and `devDependencies`;
 /// `peerDependencies` are left unchanged.
+///
+/// The dependencies that the `workspaceProfiles` setting of the project's `.yarnrc.yml` provides to the workspaces are upgraded as well: their range
+/// is updated in the configuration file, just like the ranges declared in the manifests.
+///
+/// The command fails if one of the descriptors doesn't match any dependency declared by a workspace or by a workspace profile.
 ///
 /// If `-R,--recursive` is set, Yarn refreshes all lockfile resolutions matching the selected packages without editing manifests. Depending on the
 /// goal, you may want to run both `yarn up` and `yarn up -R`.
@@ -100,6 +106,45 @@ pub struct Up {
     descriptors: Vec<LooseDescriptor>,
 }
 
+/**
+ * The dependencies that the workspace profiles provide to the workspaces
+ * extending them. They're declared in the configuration file of the
+ * project rather than in a manifest, but are dependencies of the project
+ * all the same.
+ */
+struct ProfileDependencies {
+    rc_path: Path,
+    rc_content: String,
+    entries: Vec<(zpm_parsers::Path, Ident)>,
+}
+
+impl ProfileDependencies {
+    fn load(project: &Project) -> Result<Option<Self>, Error> {
+        let Some(rc_path) = project.config.project_config_path.clone() else {
+            return Ok(None);
+        };
+
+        let Some(rc_content) = rc_path.fs_read_text().ok_missing()? else {
+            return Ok(None);
+        };
+
+        // The document parser only understands LF line endings
+        let document
+            = DataDocument::new(rc_content.replace("\r\n", "\n").into_bytes())?;
+
+        let entries = document.paths().keys()
+            .filter(|path| matches!(path.segments(), [setting, _, field, _] if setting == "workspaceProfiles" && field == "devDependencies"))
+            .map(|path| (path.clone(), Ident::new(&path.segments()[3])))
+            .collect();
+
+        Ok(Some(Self {
+            rc_path,
+            rc_content,
+            entries,
+        }))
+    }
+}
+
 impl Up {
     pub async fn execute(&self) -> Result<(), Error> {
         if self.recursive {
@@ -113,13 +158,46 @@ impl Up {
             project.config.settings.disable_age_gate();
         }
 
+        let profile_dependencies
+            = ProfileDependencies::load(&project)?;
+
+        let profile_idents = profile_dependencies.iter()
+            .flat_map(|profile_dependencies| profile_dependencies.entries.iter())
+            .map(|(_, ident)| ident.clone());
+
         let all_idents = project.workspaces.iter()
             .flat_map(|workspace| self.list_workspace_idents(workspace))
+            .chain(profile_idents)
             .collect::<BTreeSet<_>>();
 
-        let expanded_descriptors = self.descriptors.iter()
-            .flat_map(|descriptor| descriptor.expand(&all_idents))
-            .collect::<Vec<_>>();
+        let mut expanded_descriptors
+            = Vec::new();
+        let mut unmatched_patterns
+            = Vec::new();
+
+        for descriptor in &self.descriptors {
+            let expansion
+                = descriptor.expand(&all_idents);
+
+            let pattern = match descriptor {
+                LooseDescriptor::Descriptor(params) => Some(&params.descriptor.ident),
+                LooseDescriptor::Ident(params) => Some(&params.ident),
+                _ => None,
+            };
+
+            if let Some(pattern) = pattern && expansion.is_empty() {
+                unmatched_patterns.push(pattern.to_file_string());
+            }
+
+            expanded_descriptors.extend(expansion);
+        }
+
+        // There's nothing to upgrade for a pattern that doesn't match any
+        // dependency; it's most likely a typo, and succeeding would let it
+        // go unnoticed.
+        if !unmatched_patterns.is_empty() {
+            return Err(Error::UnmatchedDependencyPatterns(unmatched_patterns));
+        }
 
         let range_kind = if self.fixed {
             RangeKind::Exact
@@ -150,6 +228,18 @@ impl Up {
         let loose_resolutions
             = LooseDescriptor::resolve_all(&install_context, &resolve_options, &expanded_descriptors).await?;
 
+        // Descriptors that aren't patterns (tarballs, folders, ...) only
+        // tell which package they're about once resolved
+        let unmatched_descriptors = expanded_descriptors.iter()
+            .zip(loose_resolutions.iter())
+            .filter(|(_, resolution)| !all_idents.contains(&resolution.descriptor.ident))
+            .map(|(descriptor, _)| descriptor.to_file_string())
+            .collect::<Vec<_>>();
+
+        if !unmatched_descriptors.is_empty() {
+            return Err(Error::UnmatchedDependencyPatterns(unmatched_descriptors));
+        }
+
         for workspace in &project.workspaces {
             let manifest_path = workspace.path
                 .with_join_str("package.json");
@@ -179,6 +269,44 @@ impl Up {
 
             manifest_path
                 .fs_change(&document.input, false)?;
+        }
+
+        if let Some(profile_dependencies) = &profile_dependencies {
+            let mut rc_content
+                = profile_dependencies.rc_content.clone();
+
+            for resolution in loose_resolutions.iter() {
+                let profile_entries = profile_dependencies.entries.iter()
+                    .filter(|(_, ident)| ident == &resolution.descriptor.ident);
+
+                for (path, ident) in profile_entries {
+                    let range
+                        = resolution.descriptor.range.to_anonymous_range();
+
+                    // Entries that already have the right range keep the way they're written
+                    let current_range = project.config.settings.workspace_profiles.get(&path.segments()[1])
+                        .and_then(|profile| profile.dev_dependencies.get(ident))
+                        .map(|setting| setting.value.to_anonymous_range());
+
+                    if current_range.as_ref() == Some(&range) {
+                        continue;
+                    }
+
+                    rc_content = DataDocument::update_document_field(
+                        &rc_content,
+                        path.clone(),
+                        Value::String(range.to_file_string()),
+                    )?;
+                }
+            }
+
+            if rc_content != profile_dependencies.rc_content {
+                Configuration::validate(&profile_dependencies.rc_path, &rc_content)
+                    .map_err(|e| Error::ConfigurationParseError(Arc::new(e)))?;
+
+                profile_dependencies.rc_path
+                    .fs_change(&rc_content, false)?;
+            }
         }
 
         let mut project
