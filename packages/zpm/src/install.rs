@@ -1149,9 +1149,18 @@ impl Install {
                 = LockfileProject::from_project(project, resolutions)?;
         }
 
+        // The lockfile won't change anymore, so this is where we find out
+        // whether the install is allowed to write it: an install that isn't
+        // (see `--immutable`) must fail before it changes the project
+        let lockfile_update = if self.skip_lockfile_update {
+            None
+        } else {
+            Some(project.prepare_lockfile(&self.lockfile)?)
+        };
+
         if self.skip_link_step {
-            if !self.skip_lockfile_update {
-                project.write_lockfile(&self.lockfile)?;
+            if let Some(lockfile_update) = lockfile_update {
+                project.write_lockfile(lockfile_update)?;
             }
         } else {
             self.install_state.last_installed_at
@@ -1189,8 +1198,8 @@ impl Install {
             // The lockfile must hit the disk before we record its mtime
             // in the install state, so the state is only persisted once
             // everything it vouches for actually exists.
-            if !self.skip_lockfile_update {
-                project.write_lockfile(&self.lockfile)?;
+            if let Some(lockfile_update) = lockfile_update {
+                project.write_lockfile(lockfile_update)?;
             }
 
             self.install_state.lockfile_changed_at

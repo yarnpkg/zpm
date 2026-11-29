@@ -138,6 +138,14 @@ pub struct RunInstallOptions {
     pub force: bool,
 }
 
+/// What has to be written for the lockfile on disk to match the one an
+/// install came up with. Only `Project::prepare_lockfile` makes them, so
+/// the lockfile can't be written without having been checked first.
+pub struct LockfileUpdate {
+    /// `None` when the lockfile on disk is already the right one.
+    contents: Option<String>,
+}
+
 /// What a command needs the last install to have put in place.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct InstallRequest {
@@ -615,21 +623,19 @@ impl Project {
         Ok(())
     }
 
-    pub fn write_lockfile(&mut self, lockfile: &Lockfile) -> Result<(), Error> {
-        self.persist_lockfile(lockfile)?;
-        self.lockfile_written = true;
-
-        Ok(())
-    }
-
-    fn persist_lockfile(&self, lockfile: &Lockfile) -> Result<(), Error> {
-        let lockfile_path
-            = self.lockfile_path();
-
+    /// Compares the lockfile an install came up with to the one on disk,
+    /// and fails if they differ while the install isn't allowed to change
+    /// it (immutable installs). Nothing is written: the returned update
+    /// is what `write_lockfile` later applies.
+    ///
+    /// Installs call this as soon as the content of their lockfile is
+    /// final, so that the ones that get refused leave the project as they
+    /// found it.
+    pub fn prepare_lockfile(&self, lockfile: &Lockfile) -> Result<LockfileUpdate, Error> {
         // The lockfile is missing on first install; work on the io::Result
         // so that this doesn't build an error
         let current_content
-            = std::fs::read(lockfile_path.to_path_buf())
+            = std::fs::read(self.lockfile_path().to_path_buf())
                 .ok_missing()?;
 
         let contents
@@ -642,43 +648,48 @@ impl Project {
             _ => contents,
         };
 
-        if self.config.settings.enable_immutable_installs.value {
-            if current_content.as_ref().is_some_and(|current| current.as_slice() == contents.as_bytes()) {
-                return Ok(());
-            }
+        if current_content.as_deref() == Some(contents.as_bytes()) {
+            return Ok(LockfileUpdate {contents: None});
+        }
 
+        if self.config.settings.enable_immutable_installs.value {
             // The migration lockfile is derived from the main lockfile (which
             // may have been updated by other contributors since it was last
             // written, or may not have been converted yet), so immutable
             // installs are allowed to refresh it as long as they don't add or
             // change any resolution
-            if self.config.settings.enable_migration_mode.value && self.is_lockfile_refresh(lockfile)? {
-                lockfile_path
-                    .fs_create_parent()?
-                    .fs_write(contents)?;
+            let is_allowed_refresh
+                = self.config.settings.enable_migration_mode.value && self.is_lockfile_refresh(lockfile)?;
 
-                return Ok(());
-            }
+            if !is_allowed_refresh {
+                let diff
+                    = render_lockfile_diff(current_content.clone(), contents.into_bytes());
 
-            let diff
-                = render_lockfile_diff(current_content.clone(), contents.into_bytes());
+                if let Some(diff) = diff {
+                    crate::report::if_active(|report| {
+                        report.add_log_format("Lockfile changes".to_string(), diff);
+                    });
+                }
 
-            if let Some(diff) = diff {
-                crate::report::if_active(|report| {
-                    report.add_log_format("Lockfile changes".to_string(), diff);
+                return Err(match current_content {
+                    Some(_) => Error::ImmutableLockfileModification,
+                    None => Error::ImmutableLockfileCreation,
                 });
             }
+        }
 
-            return Err(match current_content {
-                Some(_) => Error::ImmutableLockfileModification,
-                None => Error::ImmutableLockfileCreation,
-            });
-        } else if current_content.as_deref() != Some(contents.as_bytes()) {
+        Ok(LockfileUpdate {contents: Some(contents)})
+    }
+
+    pub fn write_lockfile(&mut self, update: LockfileUpdate) -> Result<(), Error> {
+        if let Some(contents) = update.contents {
             // The migration lockfile lives in a folder that may not exist yet
-            lockfile_path
+            self.lockfile_path()
                 .fs_create_parent()?
                 .fs_write(contents)?;
         }
+
+        self.lockfile_written = true;
 
         Ok(())
     }

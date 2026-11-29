@@ -159,7 +159,7 @@
     "enableImmutableInstalls": {
       "_package": "@yarnpkg/plugin-essentials",
       "title": "Define whether to allow adding/removing entries from the lockfile or not.",
-      "description": "If true, Yarn refuses to change the lockfile and aborts the install instead. Other files can be protected via `immutablePatterns`. Defaults to false, or true when hardened mode is automatically enabled for public GitHub Actions pull requests.",
+      "description": "If true, Yarn refuses to change the lockfile and aborts the install instead, before the project gets linked. Other files can be protected via `immutablePatterns`. Defaults to false, or true when hardened mode is automatically enabled for public GitHub Actions pull requests.",
       "type": "boolean",
       "default": false
     },
