@@ -127,6 +127,8 @@ body:has(.pg-shell) {
   color: var(--fg-dim);
   font-size: 13px;
   line-height: 1.4;
+  /* Inherited by everything that scrolls, the terminal included. */
+  scrollbar-color: var(--line-strong) transparent;
 }
 
 .pg-ide [hidden] {
