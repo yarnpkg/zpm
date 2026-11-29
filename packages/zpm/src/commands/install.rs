@@ -1,9 +1,9 @@
 use clipanion::cli;
 use zpm_config::Source;
 use zpm_parsers::JsonDocument;
-use zpm_utils::{DataType, is_terminal};
+use zpm_utils::{DataType, Path, ToHumanString, is_terminal};
 
-use crate::{error::Error, immutable, project::{self, InstallMode, RunInstallOptions}, report::{self, StreamReport, StreamReportConfig, with_report_result}};
+use crate::{error::Error, immutable, install, project::{self, InstallMode, RunInstallOptions}, report::{self, StreamReport, StreamReportConfig, with_report_result}};
 
 /// Install dependencies
 ///
@@ -24,6 +24,10 @@ use crate::{error::Error, immutable, project::{self, InstallMode, RunInstallOpti
 /// an alias for compatibility.
 ///
 /// If the `--immutable-cache` option is set, Yarn will abort with an error exit code if the cache folder was to be modified (either because files would be added, or because they'd be removed).
+///
+/// Installs also sort the dependency fields of the workspaces' `package.json` files alphabetically. Under `--immutable` they don't modify them: if
+/// the install would otherwise have succeeded, it fails and lists the manifests and fields to sort, which running `yarn install` without
+/// `--immutable` does.
 ///
 /// If `--refresh-lockfile` is set, Yarn keeps the same resolutions but refreshes their metadata. Combined with `--immutable`, it validates that the
 /// lockfile metadata is still consistent. Hardened mode enables this behavior automatically in public pull-request contexts.
@@ -147,6 +151,21 @@ impl Install {
         let refresh_lockfile = self.refresh_lockfile
             || project.config.settings.enable_hardened_mode.value;
 
+        // Installs sort the dependencies of the manifests, which immutable
+        // installs can't do. They fail instead, but only once the install
+        // itself went through: when the lockfile is out of sync as well
+        // (say, after adding a dependency by hand), that's what we want to
+        // report, and fixing it fixes the manifests too.
+        let immutable_manifest_error = if project.config.settings.enable_immutable_installs.value {
+            let unsorted_manifests
+                = find_unsorted_manifests(&project)?;
+
+            (!unsorted_manifests.is_empty())
+                .then(|| Error::ImmutablePackageManifest(describe_unsorted_manifests(&unsorted_manifests)))
+        } else {
+            None
+        };
+
         // A plain `yarn install` can stop right away when the previous
         // install is provably still current. Interactive runs skip this
         // fast path so that a manually damaged project (say, a deleted
@@ -156,6 +175,7 @@ impl Install {
             && !self.check_checksums
             && !refresh_lockfile
             && self.mode.is_none()
+            && immutable_manifest_error.is_none()
             && project.is_install_up_to_date()?
         {
             let report = StreamReport::new(StreamReportConfig {
@@ -176,7 +196,13 @@ impl Install {
             return Ok(());
         }
 
-        sort_workspace_dependencies(&project)?;
+        if !project.config.settings.enable_immutable_installs.value {
+            for manifest in find_unsorted_manifests(&project)? {
+                project.project_cwd
+                    .with_join(&manifest.rel_path)
+                    .fs_change(&manifest.sorted_content, false)?;
+            }
+        }
 
         // Snapshot each `immutablePatterns` glob so we can fail loudly
         // if --immutable later changes a pinned path.
@@ -222,13 +248,34 @@ impl Install {
             }
         }
 
+        if let Some(immutable_manifest_error) = immutable_manifest_error {
+            // The manifests still have to be sorted, so the next install
+            // mustn't find the project up-to-date
+            install::invalidate_install_freshness(&mut project)?;
+
+            return Err(immutable_manifest_error);
+        }
+
         Ok(())
     }
 }
 
-/// Sort dependency fields in all workspace package.json files alphabetically.
-/// This matches Yarn Berry behavior where dependencies are automatically sorted during install.
-fn sort_workspace_dependencies(project: &project::Project) -> Result<(), Error> {
+/// A workspace manifest whose dependencies aren't sorted alphabetically.
+struct UnsortedManifest {
+    /// Location of the manifest, relative to the project.
+    rel_path: Path,
+
+    /// The dependency fields that aren't sorted.
+    fields: Vec<&'static str>,
+
+    /// The content of the manifest once they are.
+    sorted_content: Vec<u8>,
+}
+
+/// Finds the workspace manifests whose dependency fields aren't sorted
+/// alphabetically. Installs sort them, like Yarn Berry does, so that the
+/// manifests don't depend on who (or which tool) edited them last.
+fn find_unsorted_manifests(project: &project::Project) -> Result<Vec<UnsortedManifest>, Error> {
     const DEPENDENCY_FIELDS: &[&str] = &[
         "dependencies",
         "devDependencies",
@@ -236,37 +283,79 @@ fn sort_workspace_dependencies(project: &project::Project) -> Result<(), Error> 
         "peerDependencies",
     ];
 
-    for workspace in &project.workspaces {
-        let manifest_path = workspace.path
-            .with_join_str("package.json");
+    let mut unsorted_manifests
+        = Vec::new();
 
-        let manifest_content = manifest_path
+    for workspace in &project.workspaces {
+        let manifest_content = workspace.manifest_path()
             .fs_read_prealloc()?;
 
         let mut document
             = JsonDocument::new(manifest_content)?;
 
-        let mut any_sorted
-            = false;
+        let mut unsorted_fields
+            = Vec::new();
 
         for field_name in DEPENDENCY_FIELDS {
             let field_path
                 = zpm_parsers::Path::from_segments(vec![field_name.to_string()]);
 
             if document.sort_object_keys(&field_path)? {
-                any_sorted = true;
+                unsorted_fields.push(*field_name);
             }
         }
 
-        if any_sorted && project.config.settings.enable_immutable_installs.value {
-            return Err(Error::ImmutablePackageManifest(manifest_path));
-        }
-
-        if any_sorted {
-            manifest_path
-                .fs_change(&document.input, false)?;
+        if !unsorted_fields.is_empty() {
+            unsorted_manifests.push(UnsortedManifest {
+                rel_path: workspace.rel_path.with_join_str(project::MANIFEST_NAME),
+                fields: unsorted_fields,
+                sorted_content: document.input,
+            });
         }
     }
 
-    Ok(())
+    Ok(unsorted_manifests)
+}
+
+/// Lists the manifests and their unsorted fields, for instance
+/// `package.json (dependencies), packages/foo/package.json (dependencies, devDependencies)`.
+fn describe_unsorted_manifests(unsorted_manifests: &[UnsortedManifest]) -> String {
+    unsorted_manifests.iter()
+        .map(|manifest| format!("{} ({})", manifest.rel_path.to_print_string(), manifest.fields.join(", ")))
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn describe_unsorted_manifests_lists_each_manifest_with_its_fields() {
+        let unsorted_manifests = vec![
+            UnsortedManifest {
+                rel_path: Path::try_from("package.json").unwrap(),
+                fields: vec!["dependencies"],
+                sorted_content: vec![],
+            },
+            UnsortedManifest {
+                rel_path: Path::try_from("packages/foo/package.json").unwrap(),
+                fields: vec!["dependencies", "peerDependencies"],
+                sorted_content: vec![],
+            },
+        ];
+
+        // The paths may be colorized
+        let description
+            = describe_unsorted_manifests(&unsorted_manifests);
+
+        let (root, foo)
+            = description.split_once(" (dependencies), ").unwrap();
+
+        assert!(root.contains("package.json"));
+        assert!(!root.contains("packages/foo"));
+
+        assert!(foo.contains("packages/foo/package.json"));
+        assert!(foo.ends_with(" (dependencies, peerDependencies)"));
+    }
 }

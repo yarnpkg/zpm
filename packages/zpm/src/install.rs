@@ -1248,7 +1248,7 @@ impl Install {
 /// next `yarn install` can't take the up-to-date fast path — used when
 /// an install completed its link step but failed afterwards (builds,
 /// constraints), leaving the project in a state that needs another pass.
-fn invalidate_install_freshness(project: &mut Project) -> Result<(), Error> {
+pub(crate) fn invalidate_install_freshness(project: &mut Project) -> Result<(), Error> {
     if let Some(mut install_state) = project.install_state.take() {
         install_state.lockfile_changed_at = None;
         project.attach_install_state(install_state)?;

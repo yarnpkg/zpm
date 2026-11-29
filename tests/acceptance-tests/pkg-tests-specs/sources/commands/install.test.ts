@@ -179,6 +179,152 @@ describe(`Commands`, () => {
     );
 
     test(
+      `it should sort the dependencies of the manifests`,
+      makeTemporaryEnv({}, async ({path, run, source}) => {
+        const manifestPath = ppath.join(path, Filename.manifest);
+
+        await xfs.writeFilePromise(manifestPath, [
+          `{\n`,
+          `  "dependencies": {\n`,
+          `    "one-fixed-dep": "1.0.0",\n`,
+          `    "no-deps": "1.0.0"\n`,
+          `  }\n`,
+          `}\n`,
+        ].join(``));
+
+        await run(`install`);
+
+        await expect(xfs.readFilePromise(manifestPath, `utf8`)).resolves.toEqual([
+          `{\n`,
+          `  "dependencies": {\n`,
+          `    "no-deps": "1.0.0",\n`,
+          `    "one-fixed-dep": "1.0.0"\n`,
+          `  }\n`,
+          `}\n`,
+        ].join(``));
+      }),
+    );
+
+    test(
+      `it should explain which manifests it can't sort when using --immutable`,
+      makeTemporaryEnv({
+        private: true,
+        workspaces: [`packages/*`],
+        dependencies: {
+          [`no-deps`]: `1.0.0`,
+          [`one-fixed-dep`]: `1.0.0`,
+        },
+      }, async ({path, run, source}) => {
+        await xfs.mkdirpPromise(ppath.join(path, `packages/foo` as PortablePath));
+        await xfs.writeJsonPromise(ppath.join(path, `packages/foo/package.json` as PortablePath), {
+          name: `foo`,
+          dependencies: {
+            [`no-deps`]: `1.0.0`,
+          },
+          devDependencies: {
+            [`no-deps-bins`]: `1.0.0`,
+            [`one-fixed-dep`]: `1.0.0`,
+          },
+          peerDependencies: {
+            [`no-deps`]: `*`,
+          },
+        });
+
+        await run(`install`);
+
+        // The same dependencies in another order: the lockfile is unaffected
+        const unsortedManifests = {
+          [Filename.manifest]: {
+            private: true,
+            workspaces: [`packages/*`],
+            dependencies: {
+              [`one-fixed-dep`]: `1.0.0`,
+              [`no-deps`]: `1.0.0`,
+            },
+          },
+          [`packages/foo/package.json`]: {
+            name: `foo`,
+            dependencies: {
+              [`no-deps`]: `1.0.0`,
+            },
+            devDependencies: {
+              [`one-fixed-dep`]: `1.0.0`,
+              [`no-deps-bins`]: `1.0.0`,
+            },
+            peerDependencies: {
+              [`no-deps`]: `*`,
+            },
+          },
+        };
+
+        for (const [manifestPath, manifest] of Object.entries(unsortedManifests))
+          await xfs.writeJsonPromise(ppath.join(path, manifestPath as PortablePath), manifest);
+
+        // Lazy installs never sort the manifests (so they have nothing to
+        // refuse either); this one leaves an up-to-date project behind it
+        await run(`node`, `-e`, ``, {enableImmutableInstalls: true});
+
+        // It must keep failing for as long as the manifests are what they are
+        for (let t = 0; t < 2; ++t) {
+          const {code, stdout} = await run(`install`, `--immutable`).then(() => {
+            throw new Error(`Expected the install to fail`);
+          }, error => error);
+
+          expect(code).toEqual(1);
+
+          // Which manifests, which fields
+          expect(stdout).toMatch(/[^/]package\.json \(dependencies\)/);
+          expect(stdout).toMatch(/packages\/foo\/package\.json \(devDependencies\)/);
+          expect(stdout).not.toContain(`peerDependencies`);
+
+          // How to fix it
+          expect(stdout).toContain(`sorted alphabetically`);
+          expect(stdout).toContain(`yarn install`);
+        }
+
+        // The manifests are left as they were
+        for (const [manifestPath, manifest] of Object.entries(unsortedManifests))
+          await expect(xfs.readFilePromise(ppath.join(path, manifestPath as PortablePath), `utf8`)).resolves.toEqual(`${JSON.stringify(manifest, null, 2)}\n`);
+
+        // The fix we suggest must work
+        await run(`install`);
+
+        await expect(xfs.readJsonPromise(ppath.join(path, Filename.manifest)).then(manifest => Object.keys(manifest.dependencies))).resolves.toEqual([`no-deps`, `one-fixed-dep`]);
+        await expect(xfs.readJsonPromise(ppath.join(path, `packages/foo/package.json` as PortablePath)).then(manifest => Object.keys(manifest.devDependencies))).resolves.toEqual([`no-deps-bins`, `one-fixed-dep`]);
+
+        await run(`install`, `--immutable`, `--force`);
+      }),
+    );
+
+    test(
+      `it should report the lockfile rather than the manifest when a dependency added by hand breaks both when using --immutable`,
+      makeTemporaryEnv({
+        dependencies: {
+          [`one-fixed-dep`]: `1.0.0`,
+        },
+      }, async ({path, run, source}) => {
+        await run(`install`);
+
+        const manifestPath = ppath.join(path, Filename.manifest);
+        const manifest = await xfs.readJsonPromise(manifestPath);
+        manifest.dependencies[`no-deps-bins`] = `1.0.0`;
+        await xfs.writeJsonPromise(manifestPath, manifest);
+
+        const {code, stdout} = await run(`install`, `--immutable`).then(() => {
+          throw new Error(`Expected the install to fail`);
+        }, error => error);
+
+        expect(code).toEqual(1);
+
+        expect(stdout).toContain(`The lockfile would have been modified by this install`);
+        expect(stdout).toMatch(/\+ +"no-deps-bins": "1\.0\.0"/);
+
+        // Running an install fixes both, no need to mention the other one
+        expect(stdout).not.toContain(`sorted alphabetically`);
+      }),
+    );
+
+    test(
       `it should update the lockfile when using --refresh-lockfile`,
       makeTemporaryEnv({
         dependencies: {
