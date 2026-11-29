@@ -376,7 +376,9 @@ async fn fetch_lockfile_at_ref(project: &Project, git_ref: &str) -> Result<Optio
 ///   are always considered changed.
 ///
 /// Workspaces are matched by path and by name; a manifest that had another
-/// name back then described another workspace.
+/// name back then described another workspace. A folder that no manifest
+/// declared as a workspace back then wasn't one either, even if it already
+/// had the same manifest as today.
 pub async fn fetch_workspace_manifests_at_ref(project: &Project, git_ref: &str, changed_files: &BTreeSet<Path>) -> Result<WorkspaceManifests, Error> {
     // A single listing is much cheaper than asking git about each manifest:
     // it would have to walk the trees leading to every single one of them.
@@ -442,7 +444,13 @@ pub async fn fetch_workspace_manifests_at_ref(project: &Project, git_ref: &str, 
         overrides.insert(workspace.name.clone(), manifest);
     }
 
-    Ok(WorkspaceManifests::with_overrides(overrides))
+    let mut manifests
+        = WorkspaceManifests::with_overrides(overrides);
+
+    // The manifests are also what declares which folders are workspaces
+    manifests.retain_declared_workspaces(project.workspace_set())?;
+
+    Ok(manifests)
 }
 
 /// Runs a git command that reads object names from its standard input, one

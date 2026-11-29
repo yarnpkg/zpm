@@ -1502,6 +1502,68 @@ describe(`Features`, () => {
       );
 
       test(
+        `it should report the workspaces that weren't part of the project in the base commit`,
+        makeMonorepoEnv(async ({path, run}) => {
+          await writeWorkspace(path, `workspace-a`, {dependencies: {[`no-deps`]: `1.0.0`}});
+
+          // A package that lives in the repository, but that no workspace
+          // pattern covers yet
+          const extraPath = ppath.join(path, `extras/workspace-b` as PortablePath);
+
+          await xfs.mkdirpPromise(extraPath);
+          await xfs.writeJsonPromise(ppath.join(extraPath, Filename.manifest), {
+            name: `workspace-b`,
+            version: `1.0.0`,
+            dependencies: {[`no-deps`]: `1.0.0`},
+          });
+
+          await xfs.mkdirpPromise(ppath.join(extraPath, `nested/workspace-c` as PortablePath));
+          await xfs.writeJsonPromise(ppath.join(extraPath, `nested/workspace-c/package.json` as PortablePath), {
+            name: `workspace-c`,
+            version: `1.0.0`,
+          });
+
+          await run(`install`);
+          await initRepository(path);
+
+          const lockfile = await readLockfileSource(path);
+
+          // Neither its manifest nor the lockfile change; the only thing
+          // that does is the manifest that now declares it as a workspace
+          await xfs.writeJsonPromise(ppath.join(path, Filename.manifest), {
+            private: true,
+            workspaces: [`packages/*`, `extras/*`],
+          });
+
+          await run(`install`);
+
+          await expect(readLockfileSource(path)).resolves.toEqual(lockfile);
+
+          await expect(getChangedWorkspaces(run)).resolves.toEqual([
+            `root-workspace`,
+            `workspace-b`,
+          ]);
+
+          await commit(path, `Second commit`);
+
+          // Same thing when the pattern comes from a nested workspace
+          await xfs.writeJsonPromise(ppath.join(extraPath, Filename.manifest), {
+            name: `workspace-b`,
+            version: `1.0.0`,
+            dependencies: {[`no-deps`]: `1.0.0`},
+            workspaces: [`nested/*`],
+          });
+
+          await run(`install`);
+
+          await expect(getChangedWorkspaces(run)).resolves.toEqual([
+            `workspace-b`,
+            `workspace-c`,
+          ]);
+        }),
+      );
+
+      test(
         `it should always report the workspaces whose manifest isn't tracked by git`,
         makeMonorepoEnv(async ({path, run}) => {
           await writeWorkspace(path, `workspace-a`, {dependencies: {[`no-deps`]: `1.0.0`}});

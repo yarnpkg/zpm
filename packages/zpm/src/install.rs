@@ -1156,6 +1156,12 @@ impl Install {
 
             self.lockfile.project
                 = LockfileProject::from_project(project, resolutions)?;
+
+            // Every install the tests run doubles as a check that nothing
+            // but the lockfile and the manifests shapes the dependency tree
+            if std::env::var_os("YARN_IS_TEST_ENV").is_some() {
+                crate::lockfile_tree::check_reconstructible(project, &self.lockfile, &self.install_state, self.production)?;
+            }
         }
 
         // The lockfile won't change anymore, so this is where we find out

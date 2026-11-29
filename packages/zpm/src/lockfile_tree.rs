@@ -1,14 +1,16 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use itertools::Itertools;
+use zpm_parsers::JsonDocument;
 use zpm_primitives::{Descriptor, Ident, Locator, WorkspaceIdentReference};
 use zpm_utils::{Hash64, Hash64Writer, ToFileString, scc_tarjan_pearce_core};
 
 use crate::{
-    install::{DependencyNormalizer, normalize_resolutions_with},
+    error::Error,
+    install::{DependencyNormalizer, InstallState, normalize_resolutions_with},
     lockfile::{Lockfile, LockfileMetadata},
     manifest::Manifest,
-    project::{Project, Workspace},
+    project::{Project, Workspace, WorkspacePatterns, WorkspaceSet},
     resolvers::workspace::workspace_resolution,
 };
 
@@ -72,6 +74,73 @@ impl WorkspaceManifests {
         }
     }
 
+    /// Forgets the workspaces that no manifest declared as such at this
+    /// revision. A folder can become a workspace without anything in it
+    /// changing: all it takes is a new pattern in the `workspaces` field of
+    /// another manifest.
+    ///
+    /// The patterns are evaluated the same way the project loader does,
+    /// starting from the root and following the workspaces that declare
+    /// workspaces of their own; nothing has to be done unless one of the
+    /// manifests we have for this revision declares different patterns.
+    pub fn retain_declared_workspaces(&mut self, workspaces: WorkspaceSet<'_>) -> Result<(), Error> {
+        let has_different_patterns = workspaces.iter().any(|workspace| {
+            matches!(self.overrides.get(&workspace.name), Some(Some(manifest)) if manifest.workspaces.packages != workspace.manifest.workspaces.packages)
+        });
+
+        if !has_different_patterns {
+            return Ok(());
+        }
+
+        let root_workspace
+            = workspaces.root();
+
+        let mut declared_workspaces
+            = BTreeSet::new();
+
+        let mut pattern_queue
+            = Vec::new();
+
+        if let Some(manifest) = self.get(root_workspace) {
+            declared_workspaces.insert(&root_workspace.name);
+            pattern_queue.push((&root_workspace.rel_path, &manifest.workspaces.packages));
+        }
+
+        while let Some((base_path, patterns)) = pattern_queue.pop() {
+            if patterns.is_empty() {
+                continue;
+            }
+
+            let workspace_patterns
+                = WorkspacePatterns::new(base_path, patterns)?;
+
+            for workspace in workspaces.iter().skip(1) {
+                let Some(manifest) = self.get(workspace) else {
+                    continue;
+                };
+
+                if !workspace_patterns.is_match(&workspace.rel_path) {
+                    continue;
+                }
+
+                if declared_workspaces.insert(&workspace.name) {
+                    pattern_queue.push((&workspace.rel_path, &manifest.workspaces.packages));
+                }
+            }
+        }
+
+        let undeclared_workspaces = workspaces.iter()
+            .filter(|workspace| !declared_workspaces.contains(&workspace.name))
+            .map(|workspace| workspace.name.clone())
+            .collect_vec();
+
+        for ident in undeclared_workspaces {
+            self.overrides.insert(ident, None);
+        }
+
+        Ok(())
+    }
+
     /// Whether this describes the working tree itself, as opposed to a
     /// revision that merely happens to have the same manifests.
     pub fn is_working_tree(&self) -> bool {
@@ -101,21 +170,28 @@ pub struct TreeRevision<'a> {
  * into what gets resolved (workspace profiles, catalogs, overrides, package
  * extensions) are the ones stored in the lockfile, since those are the ones
  * that applied when it was generated.
+ *
+ * The lockfile and the manifests are all it gets to see. It purposefully
+ * isn't given the project: the configuration we have is the one from the
+ * working tree, and a tree reconstructed with its help would silently be
+ * wrong for any other revision. Something the resolution depends on that
+ * can't be found here has to be stored in the lockfile first (installs
+ * check that they don't leave anything out, see `check_reconstructible`).
  */
 pub struct LockfileTree<'a> {
-    project: &'a Project,
+    workspaces: WorkspaceSet<'a>,
     lockfile: &'a Lockfile,
     manifests: &'a WorkspaceManifests,
     normalizer: DependencyNormalizer<'a>,
 }
 
 impl<'a> LockfileTree<'a> {
-    pub fn new(project: &'a Project, revision: TreeRevision<'a>) -> Self {
+    pub fn new(workspaces: WorkspaceSet<'a>, revision: TreeRevision<'a>) -> Self {
         let normalizer
-            = DependencyNormalizer::from_lockfile(revision.lockfile, project.root_workspace().locator());
+            = DependencyNormalizer::from_lockfile(revision.lockfile, workspaces.root().locator());
 
         Self {
-            project,
+            workspaces,
             lockfile: revision.lockfile,
             manifests: revision.manifests,
             normalizer,
@@ -128,15 +204,15 @@ impl<'a> LockfileTree<'a> {
         }
 
         // Workspaces are never stored in the lockfile, regardless of the
-        // type of range that led to them. We look in the lockfile first
-        // because it's the only witness of what happened back then: a range
-        // it has an entry for didn't go to a workspace, whatever the current
-        // settings and workspace versions say.
+        // type of range that led to them. The lockfile is what tells us
+        // whether a registry range went to a workspace: it has an entry
+        // for it when it didn't, so we never have to know whether the
+        // `enableTransparentWorkspaces` setting was set back then.
         let manifests
             = self.manifests;
 
-        let workspace = self.project
-            .try_workspace_by_descriptor_with(descriptor, |workspace| manifests.get(workspace))
+        let workspace = self.workspaces
+            .try_by_descriptor(descriptor, true, |workspace| manifests.get(workspace))
             .ok()
             .flatten()?;
 
@@ -249,8 +325,8 @@ impl<'a> TreeComparison<'a> {
             base,
             current,
 
-            base_tree: LockfileTree::new(project, base),
-            current_tree: LockfileTree::new(project, current),
+            base_tree: LockfileTree::new(project.workspace_set(), base),
+            current_tree: LockfileTree::new(project.workspace_set(), current),
 
             same_rules,
             same_workspace_rules,
@@ -460,7 +536,7 @@ pub fn compute_workspace_tree_hashes(project: &Project, lockfile: &Lockfile) -> 
         = WorkspaceManifests::working_tree();
 
     let tree
-        = LockfileTree::new(project, TreeRevision {lockfile, manifests: &manifests});
+        = LockfileTree::new(project.workspace_set(), TreeRevision {lockfile, manifests: &manifests});
 
     let islands
         = workspace_islands(project);
@@ -585,6 +661,140 @@ pub fn compute_workspace_tree_hashes(project: &Project, lockfile: &Lockfile) -> 
             Some((ident.clone(), hash?))
         })
         .collect()
+}
+
+/**
+ * Checks that the dependency tree an install resolved is the very same as
+ * the one we reconstruct from what the install leaves behind: its lockfile,
+ * and the manifests of the workspaces.
+ *
+ * That's the property the workspace change detection relies on: whatever
+ * affects the dependency tree must be found in one of those two places,
+ * since they are all we have to describe the tree of a past commit. A
+ * setting, a file, or an environment variable that changes what gets
+ * resolved without leaving a trace in the lockfile would make this check
+ * fail as soon as it's used by an install.
+ *
+ * The reconstruction goes through the serialized lockfile, so that it can
+ * only see what would actually be written.
+ */
+pub fn check_reconstructible(project: &Project, lockfile: &Lockfile, install_state: &InstallState, production: bool) -> Result<(), Error> {
+    // Production installs don't resolve the development dependencies
+    if production {
+        return Ok(());
+    }
+
+    let serialized_lockfile
+        = JsonDocument::to_string_pretty(lockfile)?;
+
+    let reread_lockfile: Lockfile
+        = JsonDocument::hydrate_from_str(&serialized_lockfile)
+            .map_err(Error::LockfileParseError)?;
+
+    let manifests
+        = WorkspaceManifests::working_tree();
+
+    let tree = LockfileTree::new(project.workspace_set(), TreeRevision {
+        lockfile: &reread_lockfile,
+        manifests: &manifests,
+    });
+
+    let mismatch = |subject: String, expected: String, actual: String| {
+        Error::UnreconstructibleDependencyTree(format!("{}: the install got {}, the lockfile says {}", subject, expected, actual))
+    };
+
+    let print_descriptors = |descriptors: Option<&Vec<Descriptor>>| match descriptors {
+        Some(descriptors) => format!("[{}]", descriptors.iter().map(|descriptor| descriptor.to_file_string()).join(", ")),
+        None => "nothing".to_string(),
+    };
+
+    // Islands have their own resolution tables, which aren't walked
+    let islands
+        = workspace_islands(project);
+
+    let mut queue: Vec<Descriptor>
+        = Vec::new();
+
+    for workspace in &project.workspaces {
+        if islands.contains_key(&workspace.name) {
+            continue;
+        }
+
+        let Some(resolution) = install_state.normalized_resolutions.get(&workspace.locator()) else {
+            continue;
+        };
+
+        let expected
+            = resolution.dependencies.values().cloned().collect_vec();
+        let actual
+            = tree.workspace_dependencies(workspace);
+
+        if actual.as_ref() != Some(&expected) {
+            return Err(mismatch(format!("dependencies of {}", workspace.locator().to_file_string()), print_descriptors(Some(&expected)), print_descriptors(actual.as_ref())));
+        }
+
+        queue.extend(expected);
+    }
+
+    let mut seen_descriptors
+        = BTreeSet::new();
+    let mut seen_locators
+        = BTreeSet::new();
+
+    while let Some(descriptor) = queue.pop() {
+        if !seen_descriptors.insert(descriptor.clone()) {
+            continue;
+        }
+
+        let Some(expected_locator) = install_state.descriptor_to_locator.get(&descriptor) else {
+            continue;
+        };
+
+        let expected_workspace
+            = project.try_workspace_by_locator(expected_locator).ok().flatten();
+
+        // The install gives aliases a locator of their own; the lockfile
+        // records them under the package they point to.
+        let recorded_locator = lockfile.recorded_entry(expected_locator)
+            .map_or(expected_locator, |entry| &entry.resolution.locator);
+
+        let is_same = match (tree.resolve(&descriptor), expected_workspace) {
+            (Some(TreeNode::Workspace(ident)), Some(workspace)) => ident == &workspace.name,
+            (Some(TreeNode::Package(locator)), None) => locator == recorded_locator,
+            _ => false,
+        };
+
+        if !is_same {
+            let actual = tree.resolve(&descriptor)
+                .map_or_else(|| "nothing".to_string(), |node| node.to_file_string());
+
+            return Err(mismatch(format!("resolution of {}", descriptor.to_file_string()), recorded_locator.to_file_string(), actual));
+        }
+
+        if expected_workspace.is_some() || !seen_locators.insert(recorded_locator.clone()) {
+            continue;
+        }
+
+        let Some(resolution) = install_state.normalized_resolutions.get(expected_locator) else {
+            continue;
+        };
+
+        let expected = resolution.dependencies.values()
+            .chain(resolution.variants.iter())
+            .cloned()
+            .collect_vec();
+
+        let actual
+            = tree.package_dependencies(recorded_locator);
+
+        if actual.as_ref() != Some(&expected) {
+            return Err(mismatch(format!("dependencies of {}", recorded_locator.to_file_string()), print_descriptors(Some(&expected)), print_descriptors(actual.as_ref())));
+        }
+
+        queue.extend(expected);
+    }
+
+    Ok(())
 }
 
 /**
