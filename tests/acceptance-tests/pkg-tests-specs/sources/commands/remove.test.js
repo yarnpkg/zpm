@@ -201,5 +201,29 @@ describe(`Commands`, () => {
         await expect(readManifest(path)).resolves.not.toHaveProperty(`dependencies`);
       }),
     );
+
+    test(
+      `it shouldn't modify the manifest when the install fails`,
+      makeTemporaryEnv({
+        dependencies: {
+          [`no-deps`]: `1.0.0`,
+          [`one-fixed-dep`]: `1.0.0`,
+        },
+      }, async ({path, run, source}) => {
+        await run(`install`);
+
+        const manifestBefore = await xfs.readFilePromise(`${path}/package.json`, `utf8`);
+        const lockfileBefore = await xfs.readFilePromise(`${path}/yarn.lock`, `utf8`);
+
+        await expect(run(`remove`, `one-fixed-dep`, {
+          env: {
+            YARN_ENABLE_IMMUTABLE_INSTALLS: `true`,
+          },
+        })).rejects.toThrow(/The lockfile would have been modified by this install/);
+
+        await expect(xfs.readFilePromise(`${path}/package.json`, `utf8`)).resolves.toEqual(manifestBefore);
+        await expect(xfs.readFilePromise(`${path}/yarn.lock`, `utf8`)).resolves.toEqual(lockfileBefore);
+      }),
+    );
   });
 });
