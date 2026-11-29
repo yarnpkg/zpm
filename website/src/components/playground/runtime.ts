@@ -184,7 +184,20 @@ for file in ${INIT_FILES.join(` `)}; do
   [ -e "$file" ] || cp "${INIT_PATH}/$file" .
 done
 
-# The release in the image predates yarn init ignoring the Plug'n'Play files.
+# Whether a lockfile ends with a newline depends on the Yarn that wrote it.
+# The one of the project is made to follow the Yarn at hand, so that an
+# install with nothing to change in it doesn't make it show up in git.
+if [ -s yarn.lock ]; then
+  if [ "$(tail -c 1 ${INIT_PATH}/yarn.lock | wc -l)" -eq 1 ]; then
+    printf '%s\\n' "$(cat yarn.lock)" > ${INIT_PATH}/lockfile
+  else
+    printf '%s' "$(cat yarn.lock)" > ${INIT_PATH}/lockfile
+  fi
+
+  cat ${INIT_PATH}/lockfile > yarn.lock
+fi
+
+# Releases up to 6.0.0-rc.23 predate yarn init ignoring the Plug'n'Play files.
 grep -qxF '.pnp.*' .gitignore || echo '.pnp.*' >> .gitignore
 
 # The one change yarn init makes to an existing manifest. Where the field
