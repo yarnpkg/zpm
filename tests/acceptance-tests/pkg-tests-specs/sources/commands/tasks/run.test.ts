@@ -487,6 +487,58 @@ describe(`Commands`, () => {
     );
 
     test(
+      `it should forward yarn run to a task inherited from a root @defaultTask`,
+      makeTemporaryMonorepoEnv({
+        name: `root`,
+        workspaces: [`packages/*`],
+      }, {
+        [`packages/pkg-a`]: {name: `pkg-a`},
+      }, cleanupDaemon(async ({path, run, runSwitch}) => {
+        await xfs.writeFilePromise(ppath.join(path, `taskfile`), [
+          `@defaultTask`,
+          `hello:`,
+          `  echo "hello-from-default"`,
+        ].join(`\n`));
+
+        await run(`install`);
+
+        const {stdout} = await runSwitch(`run`, `hello`, {cwd: ppath.join(path, `packages/pkg-a`)});
+        expect(stdout).toEqual(`hello-from-default\n`);
+
+        // The defaults are templates for the other workspaces, not root tasks
+        await expect(runSwitch(`run`, `hello`)).rejects.toMatchObject({
+          stdout: expect.stringContaining(`Couldn't find a script named "hello"`),
+          code: 1,
+        });
+      })),
+    );
+
+    test(
+      `it should forward yarn run to a task included from another workspace`,
+      makeTemporaryMonorepoEnv({
+        name: `root`,
+        workspaces: [`packages/*`],
+      }, {
+        [`packages/pkg-a`]: {name: `pkg-a`},
+        [`packages/pkg-b`]: {name: `pkg-b`, dependencies: {[`pkg-a`]: `workspace:*`}},
+      }, cleanupDaemon(async ({path, run, runSwitch}) => {
+        await xfs.writeFilePromise(ppath.join(path, `packages/pkg-a/taskfile`), [
+          `lint:`,
+          `  echo "lint-from-include"`,
+        ].join(`\n`));
+
+        await xfs.writeFilePromise(ppath.join(path, `packages/pkg-b/taskfile`), [
+          `include pkg-a`,
+        ].join(`\n`));
+
+        await run(`install`);
+
+        const {stdout} = await runSwitch(`run`, `lint`, {cwd: ppath.join(path, `packages/pkg-b`)});
+        expect(stdout).toEqual(`lint-from-include\n`);
+      })),
+    );
+
+    test(
       `it should pass arguments to the target task`,
       makeTemporaryEnv({
         name: `test-package`,

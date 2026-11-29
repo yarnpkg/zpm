@@ -276,8 +276,12 @@ impl CoordinatorState {
             .cloned()
             .collect();
 
-        // 2. Sort in topological order (dependencies first, alphabetical tiebreak)
-        let sorted = topological_sort(&tasks_to_cancel, &self.graph.resolved.tasks);
+        // 2. Sort in topological order (dependencies first, alphabetical tiebreak),
+        // following what the pushes of this context resolved
+        let sorted = match self.graph.context_prerequisites.get(context_id) {
+            Some(prerequisites) => topological_sort(&tasks_to_cancel, prerequisites),
+            None => tasks_to_cancel,
+        };
 
         for task_id in &sorted {
             let task_effects = self.cancel_task(task_id);
@@ -554,7 +558,10 @@ mod tests {
             = ContextualTaskId::new(task("server").task_id, LONG_LIVED_CONTEXT_ID.to_string());
 
         for (task_id, is_long_lived) in [(&client, false), (&server, true)] {
-            state.graph.resolved.tasks.insert(task_id.task_id.clone(), vec![]);
+            state.graph.context_prerequisites
+                .entry(task_id.context_id.clone())
+                .or_default()
+                .insert(task_id.task_id.clone(), vec![]);
             state.graph.prepared.insert(task_id.clone(), PreparedTask {
                 script: "true".to_string(),
                 cwd: zpm_utils::Path::new(),

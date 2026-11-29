@@ -20,8 +20,9 @@ describe(`Features`, () => {
           if (command.includes(`--mode=update-lockfile`)) {
             const lockfile = await xfs.readJsonPromise(ppath.join(path, Filename.lockfile));
             expect(lockfile.entries[`no-deps@npm:1.1.0, no-deps@npm:^1.0.0`].resolution.version).toEqual(`1.1.0`);
-            // Lockfile-only installs intentionally leave the linked tree unchanged.
-            await expect(source(`require('one-range-dep').dependencies['no-deps'].version`)).resolves.toEqual(`1.0.0`);
+            // Lockfile-only installs intentionally leave the linked tree unchanged
+            // (we can't check through `yarn node`, whose lazy install would link it).
+            await expect(xfs.readFilePromise(ppath.join(path, Filename.pnpCjs), `utf8`)).resolves.toContain(`no-deps-npm-1.0.0-`);
             await run(`install`, `--force`);
           }
 

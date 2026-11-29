@@ -14,6 +14,8 @@ use crate::project::Project;
 /// "stopped".
 ///
 /// Use `yarn tasks` to see the names of running tasks that can be stopped.
+/// This includes the tasks removed from their taskfile since they started:
+/// editing a taskfile never stops a running task.
 ///
 /// ## Examples
 ///

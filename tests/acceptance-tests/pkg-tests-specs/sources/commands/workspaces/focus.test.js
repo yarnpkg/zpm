@@ -251,6 +251,63 @@ describe(`Commands`, () => {
     );
 
     test(
+      `should fail when a workspace doesn't exist, the same way "yarn workspace" does`,
+      makeTemporaryEnv(
+        {
+          private: true,
+          workspaces: [`packages/*`],
+        },
+        {
+          nodeLinker: `node-modules`,
+        },
+        async ({path, run}) => {
+          await setupProject(path);
+
+          await run(`install`);
+
+          const getError = async (...args) => {
+            const {code, stdout} = await run(...args).then(() => {
+              throw new Error(`Expected the command to fail`);
+            }, error => error);
+
+            return {code, message: stdout.split(`\n`)[0]};
+          };
+
+          const error = await getError(`workspaces`, `focus`, `fooo`);
+
+          expect(error).toEqual({code: 1, message: expect.stringContaining(`Workspace not found (fooo)`)});
+          expect(error).toEqual(await getError(`workspace`, `fooo`, `run`, `postinstall`));
+
+          // A focus on nothing would have removed everything
+          await expect(xfs.readJsonPromise(ppath.join(path, `node_modules/no-deps/package.json`))).resolves.toMatchObject({
+            name: `no-deps`,
+          });
+        },
+      ),
+    );
+
+    test(
+      `should fail when one of the workspaces doesn't exist, rather than focus on the others`,
+      makeTemporaryEnv(
+        {
+          private: true,
+          workspaces: [`packages/*`],
+        },
+        async ({path, run}) => {
+          await setupProject(path);
+
+          await expect(run(`workspaces`, `focus`, `foo`, `fooo`)).rejects.toMatchObject({
+            code: 1,
+            stdout: expect.stringContaining(`Workspace not found (fooo)`),
+          });
+
+          await expect(xfs.existsPromise(ppath.join(path, `.yarn/cache`))).resolves.toEqual(false);
+          await expect(xfs.existsSync(ppath.join(path, `packages/foo/postinstall.log`))).toBeFalsy();
+        },
+      ),
+    );
+
+    test(
       `should run scripts after a focused pnpm-linker install without a lockfile`,
       makeTemporaryEnv(
         {

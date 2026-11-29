@@ -8,7 +8,7 @@ use zpm_parsers::JsonDocument;
 use zpm_primitives::{Descriptor, Ident, Locator, Range, Reference, WorkspaceIdentReference, WorkspaceMagicRange, WorkspacePathReference};
 use zpm_switch::get_bin_version;
 use zpm_tasks::{apply_workspace_defaults, extract_workspace_defaults, parse as parse_taskfile, strip_workspace_defaults, ResolvedTasks, Task, TaskFile, TaskId, TaskName};
-use zpm_utils::{DataType, Glob, Hash64, Hash64Writer, IoResultExt, LastModifiedAt, Path, ToFileString, ToHumanString, is_terminal, start_progress};
+use zpm_utils::{DataType, Glob, Hash64, Hash64Writer, IoResultExt, LastModifiedAt, Path, ToFileString, ToHumanString, is_terminal};
 use serde::Deserialize;
 use zpm_formats::zip::ZipSupport;
 
@@ -127,12 +127,62 @@ pub struct RunInstallOptions {
     pub refresh_lockfile: bool,
     pub roots: Option<BTreeSet<Ident>>,
     pub silent_or_error: bool,
+    /// What to show, along with a spinner, while a `silent_or_error`
+    /// install has nothing to print.
+    pub silent_progress: Option<String>,
     /// Temporary installs have no constraints configuration to check.
     pub skip_constraints_check: bool,
     pub skip_auto_dedupe: bool,
     pub json: bool,
     pub inline_builds: bool,
     pub force: bool,
+}
+
+/// What a command needs the last install to have put in place.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct InstallRequest {
+    /// The workspaces whose dependencies must be installed; `None` for
+    /// all of them.
+    pub workspaces: Option<BTreeSet<Ident>>,
+
+    /// Whether their devDependencies must be installed as well.
+    pub dev_dependencies: bool,
+
+    /// Whether the install must have gone all the way, with nothing left
+    /// for `yarn install` to do or to repair: builds, constraints, linker
+    /// artifacts. Commands that only need the packages to be there (lazy
+    /// installs) don't ask for it.
+    pub complete: bool,
+}
+
+impl InstallRequest {
+    /// Whether what the install put on disk includes what's asked for.
+    fn is_covered_by(&self, install_state: &InstallState) -> bool {
+        if self.dev_dependencies && install_state.production {
+            return false;
+        }
+
+        match (&install_state.installed_workspaces, &self.workspaces) {
+            (None, _) => true,
+            (Some(_), None) => false,
+            (Some(installed_workspaces), Some(workspaces)) => workspaces.is_subset(installed_workspaces),
+        }
+    }
+}
+
+/// How the last install compares to an `InstallRequest`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum InstallCheck {
+    /// It satisfies the request; there's nothing to install.
+    Satisfied,
+
+    /// It doesn't, but it was a focused install that can remain one:
+    /// installing these workspaces (the ones it covered, plus the ones
+    /// the request needs) is enough.
+    ExtendFocus(BTreeSet<Ident>),
+
+    /// The whole project has to be installed.
+    InstallAll,
 }
 
 pub struct Project {
@@ -149,6 +199,10 @@ pub struct Project {
     pub install_state: Option<InstallState>,
     pub http_client: std::sync::Arc<HttpClient>,
     pub clone_limiter: std::sync::Arc<tokio::sync::Semaphore>,
+
+    /// Whether an install got far enough to write the lockfile; from this
+    /// point on the lockfile describes the manifests the project was loaded from.
+    pub lockfile_written: bool,
 }
 
 impl Project {
@@ -283,6 +337,8 @@ impl Project {
             install_state: None,
             http_client,
             clone_limiter,
+
+            lockfile_written: false,
         })
     }
 
@@ -502,6 +558,22 @@ impl Project {
         Ok(self)
     }
 
+    /// Loads the install state so that `check_install` can be asked about
+    /// it; a missing or unreadable one is the same as no install at all.
+    pub fn refresh_install_state(&mut self) -> Result<(), Error> {
+        match self.import_install_state() {
+            Ok(_) => Ok(()),
+
+            Err(Error::InstallStateNotFound | Error::InvalidInstallState) => {
+                // Don't use stale install states.
+                self.install_state = None;
+                Ok(())
+            },
+
+            Err(e) => Err(e),
+        }
+    }
+
     pub fn attach_install_state(&mut self, install_state: InstallState) -> Result<(), Error> {
         if self.install_state.as_ref().map(|s| *s != install_state).unwrap_or(true) {
             self.write_install_state(&install_state)?;
@@ -543,7 +615,14 @@ impl Project {
         Ok(())
     }
 
-    pub fn write_lockfile(&self, lockfile: &Lockfile) -> Result<(), Error> {
+    pub fn write_lockfile(&mut self, lockfile: &Lockfile) -> Result<(), Error> {
+        self.persist_lockfile(lockfile)?;
+        self.lockfile_written = true;
+
+        Ok(())
+    }
+
+    fn persist_lockfile(&self, lockfile: &Lockfile) -> Result<(), Error> {
         let lockfile_path
             = self.lockfile_path();
 
@@ -1430,41 +1509,69 @@ impl Project {
             .as_nanos()))
     }
 
-    /// Cheap check that the artifacts of the last install are still
-    /// current: the install state is fresh, the configuration didn't
-    /// change, the lockfile wasn't edited out-of-band, and the cache
-    /// and linker outputs are still on disk. `yarn install` uses this
-    /// to skip installs that are provably no-ops; anything uncertain
-    /// falls through to a full install.
-    pub fn is_install_up_to_date(&mut self) -> Result<bool, Error> {
-        match self.import_install_state() {
-            Ok(_) => {},
-
-            Err(Error::InstallStateNotFound | Error::InvalidInstallState) => {
-                self.install_state = None;
-                return Ok(false);
-            },
-
-            Err(e) => {
-                return Err(e);
-            },
-        };
-
+    /// Tells whether the last install (as recorded by the install state,
+    /// see `refresh_install_state`) satisfies a request, and how much has
+    /// to be installed when it doesn't.
+    ///
+    /// Every decision to skip an install or to narrow it is taken here,
+    /// from the request alone: `yarn install` asks for the whole project
+    /// and a complete install, lazy installs for the workspaces of the
+    /// command they precede. Anything that makes an install worth less
+    /// than another one belongs here, where no caller can overlook it.
+    ///
+    /// Lazy installs ask before every script, so what doesn't depend on
+    /// `request.complete` must remain a handful of `stat` calls.
+    pub fn check_install(&self, request: &InstallRequest) -> Result<InstallCheck, Error> {
         let Some(install_state) = &self.install_state else {
-            return Ok(false);
+            return Ok(InstallCheck::InstallAll);
         };
 
-        // A focused install may have skipped part of the project; an
-        // explicit `yarn install` must bring everything up to date.
-        if install_state.installed_workspaces.is_some() {
+        let cache_exists
+            = self.preferred_cache_path().fs_exists();
+
+        // Did the install cover what's requested, and is the project still
+        // what it installed: same manifests and configuration files, same
+        // settings, same lockfile (which can change without anything else
+        // changing: think `git pull`), packages still in the cache?
+        let is_satisfied = request.is_covered_by(install_state)
+            && cache_exists
+            && !self.last_modified_at.has_changed_since(install_state.last_installed_at)
+            && install_state.lockfile_changed_at == self.lockfile_changed_at()?
+            && install_state.install_config_hash.as_ref() == Some(&self.install_config_hash())
+            && (!request.complete || self.is_install_complete(install_state)?);
+
+        if is_satisfied {
+            return Ok(InstallCheck::Satisfied);
+        }
+
+        // A focused install only resolved part of the project. As long as
+        // the lockfile doesn't need to change, the next one can do the same
+        // and add the requested workspaces to those it already covered.
+        if let (Some(installed_workspaces), Some(workspaces)) = (&install_state.installed_workspaces, &request.workspaces) {
+            if cache_exists && self.is_lockfile_fresh()? {
+                let roots = installed_workspaces.iter()
+                    .chain(workspaces.iter())
+                    .cloned();
+
+                return Ok(InstallCheck::ExtendFocus(self.workspace_dependency_closure(roots, request.dev_dependencies)?));
+            }
+        }
+
+        Ok(InstallCheck::InstallAll)
+    }
+
+    /// The part of `check_install` that only `yarn install` cares about:
+    /// whether a full install would find something left to do or to
+    /// repair. Anything uncertain counts as something to do.
+    fn is_install_complete(&self, install_state: &InstallState) -> Result<bool, Error> {
+        // Builds or constraints didn't go through (or didn't run at all);
+        // only another install can tell whether they now do.
+        if !install_state.complete {
             return Ok(false);
         }
 
-        if self.last_modified_at.has_changed_since(install_state.last_installed_at) {
-            return Ok(false);
-        }
-
-        if install_state.install_config_hash.as_ref() != Some(&self.install_config_hash()) {
+        // Full installs always leave a lockfile behind them.
+        if install_state.lockfile_changed_at.is_none() {
             return Ok(false);
         }
 
@@ -1485,16 +1592,6 @@ impl Project {
             .any(|workspace| !workspace.path.with_join_str(".venv/bin/python").fs_exists());
 
         if venvs_missing {
-            return Ok(false);
-        }
-
-        if install_state.lockfile_changed_at.is_none()
-            || install_state.lockfile_changed_at != self.lockfile_changed_at()?
-        {
-            return Ok(false);
-        }
-
-        if !self.preferred_cache_path().fs_exists() {
             return Ok(false);
         }
 
@@ -1675,24 +1772,7 @@ impl Project {
     }
 
     pub(crate) async fn lazy_install_with_auto_dedupe(&mut self, auto_dedupe: bool) -> Result<(), Error> {
-        match self.import_install_state() {
-            Ok(_) => {},
-
-            Err(Error::InstallStateNotFound | Error::InvalidInstallState) => {
-                // Don't use stale install states.
-                self.install_state = None;
-            }
-
-            Err(e) => {
-                return Err(e);
-            },
-        };
-
-        let cache_exists = if self.config.settings.enable_global_cache.value {
-            self.global_cache_path().fs_exists()
-        } else {
-            self.local_cache_path().fs_exists()
-        };
+        self.refresh_install_state()?;
 
         // After a production install, the user explicitly asked to leave
         // devDependencies out; don't undo that by extending the install
@@ -1706,92 +1786,48 @@ impl Project {
                 .map(|workspace| self.workspace_dependency_closure([workspace.name.clone()], include_dev_dependencies))
                 .transpose()?;
 
-        if cache_exists {
-            if let Some(install_state) = &self.install_state {
-                if !self.last_modified_at.has_changed_since(install_state.last_installed_at) {
-                    if install_state.install_config_hash.as_ref() == Some(&self.install_config_hash()) {
-                        match &required_workspaces {
-                            None => return Ok(()),
-                            Some(required_workspaces) => {
-                                match &install_state.installed_workspaces {
-                                    None => return Ok(()),
-                                    Some(installed_workspaces) => {
-                                        if self.config.settings.lazy_install_mode.value == zpm_config::LazyInstallMode::All {
-                                            // When mode is All, only skip if all workspaces were installed
-                                        } else if required_workspaces.is_subset(installed_workspaces) {
-                                            return Ok(());
-                                        }
-                                    },
-                                }
-                            },
-                        }
-                    }
-                }
-            }
-        }
+        let request = InstallRequest {
+            workspaces: match (self.config.settings.lazy_install_mode.value, required_workspaces) {
+                // Commands that run outside of the workspaces (say, from
+                // the folder of a dependency) don't need any of them
+                (_, None) => Some(BTreeSet::new()),
 
-        let install_roots = if self.config.settings.lazy_install_mode.value != zpm_config::LazyInstallMode::Focused
-            || !cache_exists
-        {
-            None
-        } else if let (Some(install_state), Some(required_workspaces)) = (&self.install_state, &required_workspaces) {
-            match &install_state.installed_workspaces {
-                None => None,
-                Some(installed_workspaces) => {
-                    if self.is_lockfile_fresh()? {
-                        let roots = installed_workspaces.iter()
-                            .chain(required_workspaces.iter())
-                            .cloned();
+                (zpm_config::LazyInstallMode::All, Some(_)) => None,
+                (zpm_config::LazyInstallMode::Focused, Some(required_workspaces)) => Some(required_workspaces),
+            },
 
-                        Some(self.workspace_dependency_closure(roots, include_dev_dependencies)?)
-                    } else {
-                        None
-                    }
-                },
-            }
-        } else {
-            None
+            dev_dependencies: include_dev_dependencies,
+
+            // The packages are all the command needs; what a previous
+            // install left to do (builds that were skipped or that failed,
+            // constraints) is for `yarn install` to bring up.
+            complete: false,
         };
 
-        let install = self.run_install(RunInstallOptions {
+        let install_roots = match self.check_install(&request)? {
+            InstallCheck::Satisfied => return Ok(()),
+            InstallCheck::ExtendFocus(workspaces) => Some(workspaces),
+            InstallCheck::InstallAll => None,
+        };
+
+        // The spinner is the report's to draw: it's the one that knows when
+        // the install has something to print instead
+        let silent_progress
+            = is_terminal().then(|| "Installing dependencies...".to_string());
+
+        self.run_install(RunInstallOptions {
             check_checksums: false,
             check_resolutions: false,
             enforced_resolutions: BTreeMap::new(),
             prune_dev_dependencies: production,
             refresh_lockfile: false,
             silent_or_error: true,
+            silent_progress,
             skip_auto_dedupe: !auto_dedupe,
             mode: None,
             roots: install_roots,
             ..Default::default()
-        });
-
-        tokio::pin!(install);
-
-        if !is_terminal() {
-            install.await?;
-            return Ok(());
-        }
-
-        tokio::select! {
-            result = &mut install => {
-                result?;
-                return Ok(());
-            },
-
-            _ = tokio::time::sleep(Duration::from_millis(200)) => {
-            }
-        }
-
-        let mut progress_handle
-            = start_progress(|_| "Installing dependencies...".to_string());
-
-        let install_result
-            = install.await;
-
-        progress_handle.stop();
-
-        install_result?;
+        }).await?;
 
         Ok(())
     }
@@ -1807,6 +1843,7 @@ impl Project {
             include_version: true,
             json: options.json,
             silent_or_error: options.silent_or_error,
+            silent_progress: options.silent_progress,
             ..StreamReportConfig::from_config(&self.config)
         });
 
@@ -2431,5 +2468,80 @@ impl Workspace {
         }
 
         Ok(workspaces)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn idents(names: &[&str]) -> BTreeSet<Ident> {
+        names.iter()
+            .map(|name| Ident::new(*name))
+            .collect()
+    }
+
+    fn install_state(installed_workspaces: Option<&[&str]>, production: bool) -> InstallState {
+        InstallState {
+            installed_workspaces: installed_workspaces.map(idents),
+            production,
+            ..Default::default()
+        }
+    }
+
+    fn request(workspaces: Option<&[&str]>, dev_dependencies: bool) -> InstallRequest {
+        InstallRequest {
+            workspaces: workspaces.map(idents),
+            dev_dependencies,
+            complete: false,
+        }
+    }
+
+    #[test]
+    fn full_install_covers_every_request() {
+        let state
+            = install_state(None, false);
+
+        assert!(request(None, true).is_covered_by(&state));
+        assert!(request(None, false).is_covered_by(&state));
+        assert!(request(Some(&["foo"]), true).is_covered_by(&state));
+    }
+
+    #[test]
+    fn production_install_does_not_cover_dev_dependencies() {
+        let state
+            = install_state(None, true);
+
+        assert!(!request(None, true).is_covered_by(&state));
+        assert!(!request(Some(&["foo"]), true).is_covered_by(&state));
+
+        assert!(request(None, false).is_covered_by(&state));
+        assert!(request(Some(&["foo"]), false).is_covered_by(&state));
+    }
+
+    #[test]
+    fn focused_install_only_covers_its_workspaces() {
+        let state
+            = install_state(Some(&["foo", "bar"]), false);
+
+        assert!(!request(None, true).is_covered_by(&state));
+        assert!(!request(None, false).is_covered_by(&state));
+        assert!(!request(Some(&["foo", "baz"]), true).is_covered_by(&state));
+
+        assert!(request(Some(&["foo"]), true).is_covered_by(&state));
+        assert!(request(Some(&["foo", "bar"]), false).is_covered_by(&state));
+        assert!(request(Some(&[]), true).is_covered_by(&state));
+    }
+
+    #[test]
+    fn focused_production_install_covers_neither() {
+        let state
+            = install_state(Some(&["foo"]), true);
+
+        assert!(!request(None, false).is_covered_by(&state));
+        assert!(!request(Some(&["foo"]), true).is_covered_by(&state));
+        assert!(!request(Some(&["bar"]), false).is_covered_by(&state));
+
+        assert!(request(Some(&["foo"]), false).is_covered_by(&state));
     }
 }

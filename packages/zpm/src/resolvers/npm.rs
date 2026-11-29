@@ -5,7 +5,7 @@ use regex::Regex;
 use serde::Deserialize;
 use serde_with::{serde_as, DefaultOnError, MapSkipError};
 use zpm_parsers::{JsonDocument, RawJsonValue};
-use zpm_primitives::{AnonymousSemverRange, Descriptor, Ident, Locator, Reference, RegistryReference, RegistrySemverRange, RegistryTagRange};
+use zpm_primitives::{AnonymousSemverRange, Descriptor, Ident, Locator, Range, Reference, RegistryReference, RegistrySemverRange, RegistryTagRange};
 use zpm_utils::UrlEncoded;
 
 use crate::{
@@ -160,20 +160,68 @@ pub async fn resolve_semver_or_workspace_descriptor(context: &InstallContext<'_>
     resolve_semver_descriptor(context, descriptor, params).await
 }
 
-fn is_package_approved(context: &InstallContext<'_>, ident: &Ident, version: &zpm_semver::Version, release_time: Option<&DateTime<Utc>>, minimal_age_gate: std::time::Duration) -> bool {
-    let project = context.project
-        .expect("The project is required for resolving a workspace package");
+/// Applies `npmMinimalAgeGate` to the versions of a package, and remembers
+/// the newest one it rejected: when the gate is what leaves a resolution
+/// without candidate, that's the version the user has to be told about.
+struct AgeGate<'a> {
+    context: &'a InstallContext<'a>,
+    ident: &'a Ident,
+    minimal_age: std::time::Duration,
+    release_times: Option<&'a BTreeMap<zpm_semver::Version, DateTime<Utc>>>,
+    newest_rejected: Option<(zpm_semver::Version, DateTime<Utc>)>,
+}
 
-    let check_config
-        = || project.config.settings.npm_preapproved_packages.iter().any(|setting| setting.value.check(ident, version));
-
-    if !minimal_age_gate.is_zero() {
-        if release_time.map_or(false, |time| context.install_time < *time + minimal_age_gate) {
-            return check_config();
+impl<'a> AgeGate<'a> {
+    fn new(context: &'a InstallContext<'a>, ident: &'a Ident, minimal_age: std::time::Duration, release_times: Option<&'a BTreeMap<zpm_semver::Version, DateTime<Utc>>>) -> Self {
+        AgeGate {
+            context,
+            ident,
+            minimal_age,
+            release_times,
+            newest_rejected: None,
         }
     }
 
-    true
+    fn approves(&mut self, version: &zpm_semver::Version) -> bool {
+        if self.minimal_age.is_zero() {
+            return true;
+        }
+
+        // Registries that don't tell when a version was released (GitHub
+        // Packages) can't be gated
+        let Some(released) = self.release_times.and_then(|map| map.get(version)) else {
+            return true;
+        };
+
+        if self.context.install_time >= *released + self.minimal_age {
+            return true;
+        }
+
+        let project = self.context.project
+            .expect("The project is required for resolving a workspace package");
+
+        if project.config.settings.npm_preapproved_packages.iter().any(|setting| setting.value.check(self.ident, version)) {
+            return true;
+        }
+
+        if self.newest_rejected.as_ref().is_none_or(|(newest, _)| newest < version) {
+            self.newest_rejected = Some((version.clone(), *released));
+        }
+
+        false
+    }
+
+    /// The error to report when no candidate was found for the range, if
+    /// the gate rejected some.
+    fn into_error(self, range: &Range) -> Option<Error> {
+        self.newest_rejected.map(|(version, released)| Error::NoCandidatesOldEnough {
+            range: range.clone(),
+            ident: self.ident.clone(),
+            version,
+            released,
+            minimal_age: self.minimal_age,
+        })
+    }
 }
 
 pub fn resolve_aliased(descriptor: &Descriptor, dependencies: Vec<InstallOpResult>) -> Result<ResolutionResult, Error> {
@@ -261,16 +309,8 @@ pub async fn resolve_semver_descriptor(context: &InstallContext<'_>, descriptor:
     let registry_data: RegistryMetadata
         = JsonDocument::hydrate_from_slice(&bytes[..])?;
 
-    let is_approved = |version: &zpm_semver::Version| {
-        // Skip if the version is more recent than the minimum age gate
-        let time = if !minimal_age_gate.is_zero() {
-            registry_data.time.as_ref().and_then(|map| map.get(version))
-        } else {
-            None
-        };
-
-        is_package_approved(context, package_ident, version, time, minimal_age_gate)
-    };
+    let mut age_gate
+        = AgeGate::new(context, package_ident, minimal_age_gate, registry_data.time.as_ref());
 
     // Iterate in reverse order as we assume that users will most likely use newer versions.
     let mut in_range = registry_data.versions.iter().rev()
@@ -278,7 +318,7 @@ pub async fn resolve_semver_descriptor(context: &InstallContext<'_>, descriptor:
         .peekable();
 
     let candidate = match in_range.peek() {
-        Some(_) => in_range.find(|(version, _)| is_approved(version)),
+        Some(_) => in_range.find(|(version, _)| age_gate.approves(version)),
 
         // The `*` range never matches a prerelease, so a package whose only
         // published versions are prereleases wouldn't be installable at all;
@@ -286,7 +326,7 @@ pub async fn resolve_semver_descriptor(context: &InstallContext<'_>, descriptor:
         // this scoped to `*` so that the semantics of other ranges are left
         // untouched.
         None if params.range.is_wildcard() => registry_data.versions.iter().rev()
-            .find(|(version, _)| params.range.check_ignore_rc(*version) && is_approved(version)),
+            .find(|(version, _)| params.range.check_ignore_rc(*version) && age_gate.approves(version)),
 
         None => None,
     };
@@ -299,6 +339,10 @@ pub async fn resolve_semver_descriptor(context: &InstallContext<'_>, descriptor:
     }
 
     if let Some(error) = npm::find_ignored_version_error(package_ident, &bytes[..], params.range.source.as_str()) {
+        return Err(error);
+    }
+
+    if let Some(error) = age_gate.into_error(&descriptor.range) {
         return Err(error);
     }
 
@@ -364,6 +408,9 @@ pub async fn resolve_tag_descriptor(context: &InstallContext<'_>, descriptor: &D
     let time
         = registry_data.time;
 
+    let mut age_gate
+        = AgeGate::new(context, package_ident, minimal_age_gate, time.as_ref());
+
     let metadata_url
         = url::Url::parse(&format!("{}{}", registry_base, npm::registry_url_for_all_versions(package_ident)))?;
     let is_offline
@@ -378,7 +425,7 @@ pub async fn resolve_tag_descriptor(context: &InstallContext<'_>, descriptor: &D
             continue;
         }
 
-        if !is_package_approved(context, package_ident, &version, time.as_ref().and_then(|map| map.get(&version)), minimal_age_gate) {
+        if !age_gate.approves(&version) {
             continue;
         }
 
@@ -401,6 +448,13 @@ pub async fn resolve_tag_descriptor(context: &InstallContext<'_>, descriptor: &D
         }
 
         return build_resolution_result(context, descriptor, package_ident, version, manifest);
+    }
+
+    // Offline, the versions missing from the cache were skipped as well
+    if !is_offline {
+        if let Some(error) = age_gate.into_error(&descriptor.range) {
+            return Err(error);
+        }
     }
 
     Err(Error::NoCandidatesFound(AnonymousSemverRange {range: zpm_semver::Range::lte(latest_version.clone())}.into()))
