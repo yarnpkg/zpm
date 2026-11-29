@@ -487,6 +487,58 @@ describe(`Commands`, () => {
     );
 
     test(
+      `it should forward yarn run to a task inherited from a root @defaultTask`,
+      makeTemporaryMonorepoEnv({
+        name: `root`,
+        workspaces: [`packages/*`],
+      }, {
+        [`packages/pkg-a`]: {name: `pkg-a`},
+      }, cleanupDaemon(async ({path, run, runSwitch}) => {
+        await xfs.writeFilePromise(ppath.join(path, `taskfile`), [
+          `@defaultTask`,
+          `hello:`,
+          `  echo "hello-from-default"`,
+        ].join(`\n`));
+
+        await run(`install`);
+
+        const {stdout} = await runSwitch(`run`, `hello`, {cwd: ppath.join(path, `packages/pkg-a`)});
+        expect(stdout).toEqual(`hello-from-default\n`);
+
+        // The defaults are templates for the other workspaces, not root tasks
+        await expect(runSwitch(`run`, `hello`)).rejects.toMatchObject({
+          stdout: expect.stringContaining(`Couldn't find a script named "hello"`),
+          code: 1,
+        });
+      })),
+    );
+
+    test(
+      `it should forward yarn run to a task included from another workspace`,
+      makeTemporaryMonorepoEnv({
+        name: `root`,
+        workspaces: [`packages/*`],
+      }, {
+        [`packages/pkg-a`]: {name: `pkg-a`},
+        [`packages/pkg-b`]: {name: `pkg-b`, dependencies: {[`pkg-a`]: `workspace:*`}},
+      }, cleanupDaemon(async ({path, run, runSwitch}) => {
+        await xfs.writeFilePromise(ppath.join(path, `packages/pkg-a/taskfile`), [
+          `lint:`,
+          `  echo "lint-from-include"`,
+        ].join(`\n`));
+
+        await xfs.writeFilePromise(ppath.join(path, `packages/pkg-b/taskfile`), [
+          `include pkg-a`,
+        ].join(`\n`));
+
+        await run(`install`);
+
+        const {stdout} = await runSwitch(`run`, `lint`, {cwd: ppath.join(path, `packages/pkg-b`)});
+        expect(stdout).toEqual(`lint-from-include\n`);
+      })),
+    );
+
+    test(
       `it should pass arguments to the target task`,
       makeTemporaryEnv({
         name: `test-package`,
@@ -1250,6 +1302,36 @@ describe(`Commands`, () => {
       );
 
       test(
+        `it should refuse to run a task whose dependency names a workspace that can't be used`,
+        makeTemporaryMonorepoEnv({
+          name: `root`,
+          workspaces: [`packages/*`],
+        }, {
+          [`packages/pkg-a`]: {name: `pkg-a`},
+          [`packages/pkg-b`]: {name: `pkg-b`},
+        }, async ({path, run, runSwitch}) => {
+          await xfs.writeFilePromise(ppath.join(path, `packages/pkg-a/taskfile`), [
+            `build:`,
+            `  echo "build-a"`,
+          ].join(`\n`));
+
+          // pkg-b doesn't list pkg-a in its dependencies
+          await xfs.writeFilePromise(ppath.join(path, `packages/pkg-b/taskfile`), [
+            `build: pkg-a:build`,
+            `  echo "build-b"`,
+          ].join(`\n`));
+
+          await run(`install`);
+
+          const result = await runSwitch(`tasks`, `run`, `--standalone`, `build`, {cwd: ppath.join(path, `packages/pkg-b`)}).catch(e => e);
+
+          expect(result.code).toBe(1);
+          expect(result.stdout).toContain(`Cannot depend on tasks of 'pkg-a' from 'pkg-b': not listed as a dependency`);
+          expect(result.stdout).not.toContain(`build-b`);
+        }),
+      );
+
+      test(
         `it should handle diamond dependency pattern correctly`,
         makeTemporaryEnv({
           name: `test-package`,
@@ -1550,6 +1632,30 @@ describe(`Commands`, () => {
           await expect(runSwitch(`tasks`, `run`, `--standalone`, `target`)).rejects.toMatchObject({
             code: 1,
           });
+        }),
+      );
+
+      test(
+        `it should report a missing task, not a missing workspace, when the workspace has no taskfile`,
+        makeTemporaryMonorepoEnv({
+          name: `root`,
+          workspaces: [`packages/*`],
+        }, {
+          [`packages/pkg-a`]: {name: `pkg-a`},
+          [`packages/pkg-b`]: {name: `pkg-b`},
+        }, async ({path, run, runSwitch}) => {
+          await xfs.writeFilePromise(ppath.join(path, `packages/pkg-a/taskfile`), [
+            `build:`,
+            `  echo "build-a"`,
+          ].join(`\n`));
+
+          await run(`install`);
+
+          const result = await runSwitch(`tasks`, `run`, `--standalone`, `build`, {cwd: ppath.join(path, `packages/pkg-b`)}).catch(e => e);
+
+          expect(result.code).toBe(1);
+          expect(result.stdout).toContain(`Task 'build' not found in workspace 'pkg-b'`);
+          expect(result.stdout).not.toContain(`Workspace not found`);
         }),
       );
     });

@@ -35,6 +35,12 @@ pub enum Error {
     #[error("Task '{}' not found in workspace '{}'", task_name.as_str(), workspace.as_str())]
     TaskNotFound { workspace: Ident, task_name: TaskName },
 
+    #[error("Cannot depend on tasks of '{}' from '{}': not listed as a dependency", dependency.as_str(), workspace.as_str())]
+    DependencyNotListed { workspace: Ident, dependency: Ident },
+
+    #[error("Cannot depend on tasks of '{}' from '{}': no workspace has this name", dependency.as_str(), workspace.as_str())]
+    DependencyWorkspaceNotFound { workspace: Ident, dependency: Ident },
+
     #[error("Cycle detected: {}", format_cycle(.0))]
     CycleDetected(Vec<TaskId>),
 
