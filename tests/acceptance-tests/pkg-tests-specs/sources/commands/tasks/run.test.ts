@@ -1833,6 +1833,30 @@ describe(`Commands`, () => {
           });
         }),
       );
+
+      test(
+        `it should report a missing task, not a missing workspace, when the workspace has no taskfile`,
+        makeTemporaryMonorepoEnv({
+          name: `root`,
+          workspaces: [`packages/*`],
+        }, {
+          [`packages/pkg-a`]: {name: `pkg-a`},
+          [`packages/pkg-b`]: {name: `pkg-b`},
+        }, async ({path, run, runSwitch}) => {
+          await xfs.writeFilePromise(ppath.join(path, `packages/pkg-a/taskfile`), [
+            `build:`,
+            `  echo "build-a"`,
+          ].join(`\n`));
+
+          await run(`install`);
+
+          const result = await runSwitch(`tasks`, `run`, `--standalone`, `build`, {cwd: ppath.join(path, `packages/pkg-b`)}).catch(e => e);
+
+          expect(result.code).toBe(1);
+          expect(result.stdout).toContain(`Task 'build' not found in workspace 'pkg-b'`);
+          expect(result.stdout).not.toContain(`Workspace not found`);
+        }),
+      );
     });
 
     describe(`concurrent operations`, () => {

@@ -123,6 +123,36 @@ describe(`Features`, () => {
     );
 
     test(
+      `it should allow to mark a peer dependency of a package as optional`,
+      makeTemporaryEnv(
+        {
+          dependencies: {
+            [`peer-deps`]: `1.0.0`,
+          },
+        },
+        async ({path, run, source}) => {
+          const {stdout: before} = await run(`install`);
+          expect(before).toContain(`doesn't provide no-deps`);
+
+          await yarn.writeConfiguration(path, {
+            packageExtensions: {
+              [`peer-deps@*`]: {
+                peerDependenciesMeta: {
+                  [`no-deps`]: {
+                    optional: true,
+                  },
+                },
+              },
+            },
+          });
+
+          const {stdout: after} = await run(`install`);
+          expect(after).not.toContain(`doesn't provide`);
+        },
+      ),
+    );
+
+    test(
       `it should warn on unneeded package extensions (dependencies)`,
       makeTemporaryEnv(
         {},

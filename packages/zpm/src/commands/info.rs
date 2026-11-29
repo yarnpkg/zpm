@@ -20,6 +20,11 @@ use crate::{
 /// Some fields will be hidden by default in order to keep the output readable, but can be selectively displayed by using additional options
 /// (`--dependents`, `--manifest`, `--virtuals`, ...) described in the option descriptions.
 ///
+/// With `--virtuals`, each instance of a package lists what it gets for its peer dependencies: the package that provides it, `✘` when
+/// nothing provides a peer dependency the package requires, and `not provided (optional)` when nothing provides an optional one. The latter
+/// includes the `@types` package of each peer dependency, which Yarn adds as an optional peer dependency so that the package can use
+/// those types when its parent has them.
+///
 /// This command only prints information directly related to selected packages. To understand why a package is installed, use `yarn why`.
 ///
 /// ## Examples
@@ -49,6 +54,8 @@ This command prints various information related to the specified packages, accep
 By default, if the locator reference is missing, Yarn prints information about matching direct dependencies of the package for the active workspace. To instead print all versions of the package that are direct dependencies of any workspace, use the `-A,--all` flag. Add `-R,--recursive` to also report transitive dependencies.
 
 Some fields will be hidden by default in order to keep the output readable, but can be selectively displayed by using additional options (`--dependents`, `--manifest`, `--virtuals`, ...) described in the option descriptions.
+
+With `--virtuals`, each instance of a package lists what it gets for its peer dependencies: the package that provides it, `✘` when nothing provides a peer dependency the package requires, and `not provided (optional)` when nothing provides an optional one. The latter includes the `@types` package of each peer dependency, which Yarn adds as an optional peer dependency so that the package can use those types when its parent has them.
 
 Note that this command will only print the information directly related to the selected packages - if you wish to know why the package is there in the first place, use `yarn why` which will do just that (it also provides a `-R,--recursive` flag that may be of some help).
 "#)]
@@ -328,9 +335,12 @@ impl Info {
             let locator = dependency
                 .map(|descriptor| install_state.resolution_tree.descriptor_to_locator[descriptor].clone());
 
+            let is_optional
+                = resolution.optional_peer_dependencies.contains(ident);
+
             peer_dependencies_children.push(tree::Node {
                 label: None,
-                value: Some(AbstractValue::new(IdentResolution::new(ident.clone(), locator.clone()))),
+                value: Some(AbstractValue::new(IdentResolution::new(ident.clone(), locator.clone(), is_optional))),
                 children: None,
             });
         }
