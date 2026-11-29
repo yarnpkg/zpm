@@ -354,11 +354,22 @@ async function registryRoute(request: Request) {
 
   const hasBody = request.method !== `GET` && request.method !== `HEAD`;
 
-  const response = await fetch(`${REGISTRY_UPSTREAM}${url.pathname}${url.search}`, {
-    body: hasBody ? await request.arrayBuffer() : undefined,
-    headers,
-    method: request.method,
-  });
+  let response: Response;
+  try {
+    response = await fetch(`${REGISTRY_UPSTREAM}${url.pathname}${url.search}`, {
+      body: hasBody ? await request.arrayBuffer() : undefined,
+      headers,
+      method: request.method,
+    });
+  } catch (error) {
+    // The registry only allows pages to read its successful answers: when a
+    // package doesn't exist, all the page gets is a failed request. Yarn is
+    // told what most likely happened rather than that the network is down.
+    if (navigator.onLine && !hasBody)
+      return Response.json({error: `Not found`}, {status: 404});
+
+    throw error;
+  }
 
   const contentType = response.headers.get(`content-type`) ?? ``;
   if (!contentType.includes(`json`))
