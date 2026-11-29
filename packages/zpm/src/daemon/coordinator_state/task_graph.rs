@@ -1,11 +1,12 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use zpm_primitives::Ident;
-use zpm_tasks::{ResolvedTasks, TaskId, TaskName};
+use zpm_tasks::{ResolvedTasks, Task, TaskId, TaskName};
 use zpm_utils::{DataType, FromFileString, ToFileString};
 
 use super::{
     super::{
+        ipc::LONG_LIVED_CONTEXT_ID,
         presentation::prefix_colors,
         scheduler::{ContextualTaskId, PreparedTask},
     },
@@ -19,6 +20,33 @@ use crate::{
 };
 
 pub const LONG_LIVED_ATTRIBUTE: &str = "long-lived";
+
+pub fn is_long_lived_task(task: &Task) -> bool {
+    task.attributes.iter().any(|attr| attr.name == LONG_LIVED_ATTRIBUTE)
+}
+
+/// A long-lived task that the tasks of a push depend on. There's a single
+/// instance of it for the project, in the long-lived context, whatever
+/// needs it; the push doesn't schedule it in its own context.
+#[derive(Debug)]
+pub struct LongLivedDependency {
+    pub task_id: TaskId,
+    /// The tasks that the dependency lists naming the long-lived task order
+    /// before it. It waits for them when the push is what starts it.
+    pub after: Vec<ContextualTaskId>,
+}
+
+impl LongLivedDependency {
+    /// `prerequisites` are those the resolution of a push into `context_id`
+    /// gave to the long-lived task: the tasks ordered before it.
+    fn new(task_id: TaskId, prerequisites: Vec<TaskId>, mut after: Vec<ContextualTaskId>, context_id: &str) -> Self {
+        after.extend(prerequisites.into_iter().map(|prerequisite| {
+            ContextualTaskId::new(prerequisite, context_id.to_string())
+        }));
+
+        Self {task_id, after}
+    }
+}
 
 /// Core task execution state
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -94,6 +122,11 @@ pub struct TaskGraph {
     /// `--only` drops the edges leading outside of the selection; those
     /// edges must not leak into the graph other contexts share.
     pub context_prerequisites: HashMap<String, BTreeMap<TaskId, Vec<TaskId>>>,
+    /// Prerequisites located in another context than the task waiting for
+    /// them, on top of those of its own context: the long-lived tasks it
+    /// depends on and, for a long-lived task started by a run, the tasks
+    /// of that run ordered before it.
+    pub cross_context_prerequisites: HashMap<ContextualTaskId, Vec<ContextualTaskId>>,
 }
 
 impl TaskGraph {
@@ -116,6 +149,7 @@ impl TaskGraph {
             prepared: BTreeMap::new(),
             context_callers: HashMap::new(),
             context_prerequisites: HashMap::new(),
+            cross_context_prerequisites: HashMap::new(),
         }
     }
 
@@ -129,7 +163,7 @@ impl TaskGraph {
         context_id: Option<&str>,
         only: Option<&BTreeSet<Ident>>,
         context_registry: &mut ContextRegistry,
-    ) -> Result<(ContextualTaskId, Vec<ContextualTaskId>, Vec<Path>), Error> {
+    ) -> Result<(ContextualTaskId, Vec<ContextualTaskId>, Vec<Path>, Vec<LongLivedDependency>), Error> {
         let task_name = TaskName::new(task_name)
             .map_err(|_| Error::TaskNameParseError(task_name.to_string()))?;
 
@@ -177,22 +211,33 @@ impl TaskGraph {
                         .insert(parent_ctx_id);
                 }
             }
-            return Ok((ctx_task_id, vec![], vec![]));
+            return Ok((ctx_task_id, vec![], vec![], vec![]));
         }
 
-        let resolve_result = match only {
-            Some(workspace_filter) => project.resolve_tasks(std::slice::from_ref(&task_id), Some(workspace_filter))?,
-            None => project.resolve_task(&task_id)?,
-        };
+        let resolve_result
+            = project.resolve_tasks_detached(std::slice::from_ref(&task_id), only, is_long_lived_task)?;
 
         let new_resolved = resolve_result.resolved;
         let source_files = resolve_result.source_files;
 
+        let long_lived
+            = Self::find_long_lived_dependencies(&new_resolved, std::slice::from_ref(&task_id));
+
+        let mut long_lived_dependencies: Vec<LongLivedDependency> = Vec::new();
         let mut resolved_ctx_task_ids: Vec<ContextualTaskId> = Vec::new();
 
         for (tid, prereqs) in new_resolved.tasks {
+            let (prereqs, cross_context_prereqs)
+                = Self::split_prerequisites(prereqs, &long_lived);
+
+            if long_lived.contains(&tid) {
+                long_lived_dependencies.push(LongLivedDependency::new(tid, prereqs, cross_context_prereqs, &ctx_id));
+                continue;
+            }
+
             let ctx_tid = ContextualTaskId::new(tid.clone(), ctx_id.clone());
             self.clear_task_state(&ctx_tid);
+            self.set_cross_context_prerequisites(&ctx_tid, cross_context_prereqs);
             resolved_ctx_task_ids.push(ctx_tid);
 
             // `--only` graphs are specific to their context (see
@@ -235,7 +280,7 @@ impl TaskGraph {
             }
         }
 
-        Ok((ctx_task_id, resolved_ctx_task_ids, source_files))
+        Ok((ctx_task_id, resolved_ctx_task_ids, source_files, long_lived_dependencies))
     }
 
     /// Add a batch of tasks (typically the same task across many workspaces)
@@ -249,7 +294,7 @@ impl TaskGraph {
         context_id: &str,
         only: bool,
         context_registry: &mut ContextRegistry,
-    ) -> Result<(Vec<ContextualTaskId>, Vec<ContextualTaskId>, Vec<Path>), Error> {
+    ) -> Result<(Vec<ContextualTaskId>, Vec<ContextualTaskId>, Vec<Path>, Vec<LongLivedDependency>), Error> {
         let root_tasks: Vec<TaskId>
             = targets.iter()
                 .map(|(task_id, _)| task_id.clone())
@@ -259,12 +304,26 @@ impl TaskGraph {
             = only.then(|| root_tasks.iter().map(|task_id| task_id.workspace.clone()).collect());
 
         let resolve_result
-            = project.resolve_tasks(&root_tasks, workspace_filter.as_ref())?;
+            = project.resolve_tasks_detached(&root_tasks, workspace_filter.as_ref(), is_long_lived_task)?;
+
+        let long_lived
+            = Self::find_long_lived_dependencies(&resolve_result.resolved, &root_tasks);
+
+        let mut long_lived_dependencies: Vec<LongLivedDependency>
+            = Vec::new();
 
         let mut resolved_ctx_task_ids: Vec<ContextualTaskId>
             = Vec::new();
 
         for (tid, prereqs) in resolve_result.resolved.tasks {
+            let (prereqs, cross_context_prereqs)
+                = Self::split_prerequisites(prereqs, &long_lived);
+
+            if long_lived.contains(&tid) {
+                long_lived_dependencies.push(LongLivedDependency::new(tid, prereqs, cross_context_prereqs, context_id));
+                continue;
+            }
+
             let ctx_tid
                 = ContextualTaskId::new(tid.clone(), context_id.to_string());
 
@@ -272,6 +331,7 @@ impl TaskGraph {
                 continue;
             }
 
+            self.set_cross_context_prerequisites(&ctx_tid, cross_context_prereqs);
             resolved_ctx_task_ids.push(ctx_tid);
 
             // `--only` graphs are specific to their context; the shared
@@ -313,7 +373,62 @@ impl TaskGraph {
             }
         }
 
-        Ok((target_ctx_ids, resolved_ctx_task_ids, resolve_result.source_files))
+        Ok((target_ctx_ids, resolved_ctx_task_ids, resolve_result.source_files, long_lived_dependencies))
+    }
+
+    /// The long-lived tasks that a resolution lists as dependencies. The
+    /// roots are what the push schedules itself, long-lived or not.
+    fn find_long_lived_dependencies(resolved: &ResolvedTasks, root_tasks: &[TaskId]) -> BTreeSet<TaskId> {
+        resolved.tasks.keys()
+            .filter(|task_id| {
+                resolved.task_files.get(&task_id.workspace)
+                    .and_then(|task_file| task_file.tasks.get(task_id.task_name.as_str()))
+                    .is_some_and(is_long_lived_task)
+            })
+            .filter(|task_id| !root_tasks.contains(task_id))
+            .cloned()
+            .collect()
+    }
+
+    /// Split the prerequisites of a task between the ones scheduled along
+    /// with it, in its own context, and the long-lived ones, which are
+    /// waited for in theirs.
+    fn split_prerequisites(prerequisites: Vec<TaskId>, long_lived: &BTreeSet<TaskId>) -> (Vec<TaskId>, Vec<ContextualTaskId>) {
+        let (cross_context, same_context): (Vec<TaskId>, Vec<TaskId>)
+            = prerequisites.into_iter()
+                .partition(|task_id| long_lived.contains(task_id));
+
+        let cross_context
+            = cross_context.into_iter()
+                .map(|task_id| ContextualTaskId::new(task_id, LONG_LIVED_CONTEXT_ID.to_string()))
+                .collect();
+
+        (same_context, cross_context)
+    }
+
+    fn set_cross_context_prerequisites(&mut self, task_id: &ContextualTaskId, prerequisites: Vec<ContextualTaskId>) {
+        if prerequisites.is_empty() {
+            self.cross_context_prerequisites.remove(task_id);
+        } else {
+            self.cross_context_prerequisites.insert(task_id.clone(), prerequisites);
+        }
+    }
+
+    /// Make a task also wait for tasks of other contexts.
+    pub fn add_cross_context_prerequisites(&mut self, task_id: &ContextualTaskId, prerequisites: Vec<ContextualTaskId>) {
+        if !prerequisites.is_empty() {
+            self.cross_context_prerequisites
+                .entry(task_id.clone())
+                .or_default()
+                .extend(prerequisites);
+        }
+    }
+
+    /// The prerequisites of a task that are located in other contexts.
+    pub fn cross_context_prerequisites_of(&self, task_id: &ContextualTaskId) -> &[ContextualTaskId] {
+        self.cross_context_prerequisites.get(task_id)
+            .map(|prerequisites| prerequisites.as_slice())
+            .unwrap_or_default()
     }
 
     /// Prepare only the specific tasks that were resolved for this context.
@@ -546,6 +661,7 @@ impl TaskGraph {
     pub fn evict_closed_task(&mut self, task_id: &ContextualTaskId) {
         self.tasks.remove(task_id);
         self.prepared.remove(task_id);
+        self.cross_context_prerequisites.remove(task_id);
         if let Some(children) = self.subtasks.remove(task_id) {
             for child in &children {
                 if let Some(parents) = self.parents.get_mut(child) {

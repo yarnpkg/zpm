@@ -15,7 +15,7 @@ pub use long_lived_registry::LongLivedRegistry;
 pub use output_buffer::OutputBuffer;
 pub use process_registry::ProcessRegistry;
 pub use subscription_manager::{SubscriptionId, SubscriptionManager};
-pub use task_graph::{TaskGraph, TaskState, LONG_LIVED_ATTRIBUTE};
+pub use task_graph::{LongLivedDependency, TaskGraph, TaskState, LONG_LIVED_ATTRIBUTE};
 pub use taskfile_watcher::TaskfileWatcher;
 
 // Re-export scheduler types that are used across the coordinator
@@ -451,6 +451,8 @@ mod tests {
     use zpm_primitives::Ident;
     use zpm_tasks::TaskName;
 
+    use super::super::{ipc::LONG_LIVED_CONTEXT_ID, scheduler::dependencies};
+
     fn task(name: &str) -> ContextualTaskId {
         ContextualTaskId::new(TaskId {
             workspace: Ident::new("test-package"),
@@ -534,5 +536,72 @@ mod tests {
         let effects
             = state.task_script_finished(&parent, 66, None);
         assert_eq!(completed_exit_code(&effects, &parent), Some(66));
+    }
+    /// A state where `client`, in the context of a run, depends on the
+    /// long-lived `server`, which lives in the long-lived context.
+    fn state_with_long_lived_dependency() -> (CoordinatorState, ContextualTaskId, ContextualTaskId) {
+        let (file_tx, _)
+            = mpsc::unbounded_channel();
+        let (taskfile_tx, _)
+            = mpsc::unbounded_channel();
+
+        let mut state
+            = CoordinatorState::new(100, 100, file_tx, taskfile_tx, std::env::temp_dir());
+
+        let client
+            = task("client");
+        let server
+            = ContextualTaskId::new(task("server").task_id, LONG_LIVED_CONTEXT_ID.to_string());
+
+        for (task_id, is_long_lived) in [(&client, false), (&server, true)] {
+            state.graph.resolved.tasks.insert(task_id.task_id.clone(), vec![]);
+            state.graph.prepared.insert(task_id.clone(), PreparedTask {
+                script: "true".to_string(),
+                cwd: zpm_utils::Path::new(),
+                env: Default::default(),
+                prefix: String::new(),
+                args: vec![],
+                is_long_lived,
+            });
+
+            state.contexts.increment(&task_id.context_id);
+        }
+
+        state.graph.add_cross_context_prerequisites(&client, vec![server.clone()]);
+
+        (state, client, server)
+    }
+
+    #[test]
+    fn task_waits_for_the_warm_up_of_a_long_lived_dependency_living_in_another_context() {
+        let (mut state, client, server)
+            = state_with_long_lived_dependency();
+
+        let no_running_task
+            = std::collections::HashSet::new();
+
+        assert_eq!(dependencies::find_ready_tasks(&state.graph, &no_running_task, 10), vec![server.clone()]);
+
+        let running
+            = std::collections::HashSet::from([server.clone()]);
+
+        assert_eq!(dependencies::find_ready_tasks(&state.graph, &running, 10), vec![]);
+
+        state.warm_up_complete(&server, &server.task_id);
+
+        assert_eq!(dependencies::find_ready_tasks(&state.graph, &running, 10), vec![client]);
+    }
+
+    #[test]
+    fn task_is_cancelled_when_a_long_lived_dependency_fails_before_it_started() {
+        let (mut state, client, server)
+            = state_with_long_lived_dependency();
+
+        state.task_script_finished(&server, 1, None);
+
+        let no_running_task
+            = std::collections::HashSet::new();
+
+        assert_eq!(dependencies::find_tasks_to_fail(&state.graph, &no_running_task), vec![client]);
     }
 }

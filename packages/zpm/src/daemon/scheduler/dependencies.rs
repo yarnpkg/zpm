@@ -13,7 +13,9 @@ use crate::daemon::coordinator_state::{
 type TaskKey<'a> = (&'a TaskId, &'a str);
 
 /// Find tasks that are ready to execute.
-/// A task is ready when all its prerequisites are completed (in the same context).
+/// A task is ready when all its prerequisites are completed: those of its
+/// own context and, if any, those it has in other contexts (the long-lived
+/// tasks it depends on, which live in a context of their own).
 /// For long-lived prerequisites, being "warmed up" counts as ready for dependents.
 ///
 /// At most `task_concurrency` processes run at once, across all contexts.
@@ -89,6 +91,13 @@ pub fn find_ready_tasks(
             continue;
         }
 
+        let all_cross_context_prereqs_ready = graph.cross_context_prerequisites_of(ctx_task_id).iter()
+            .all(|prereq| satisfied.contains(&(&prereq.task_id, prereq.context_id.as_str())));
+
+        if !all_cross_context_prereqs_ready {
+            continue;
+        }
+
         if takes_slot {
             available_slots -= 1;
         }
@@ -135,7 +144,10 @@ pub fn find_tasks_to_fail(
         let any_prereq_failed = prerequisites.iter()
             .any(|prereq| failed.contains(&(prereq, context_id)));
 
-        if any_prereq_failed {
+        let any_cross_context_prereq_failed = graph.cross_context_prerequisites_of(ctx_task_id).iter()
+            .any(|prereq| failed.contains(&(&prereq.task_id, prereq.context_id.as_str())));
+
+        if any_prereq_failed || any_cross_context_prereq_failed {
             to_fail.push(ctx_task_id.clone());
         }
     }

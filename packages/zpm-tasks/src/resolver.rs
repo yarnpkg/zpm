@@ -4,7 +4,7 @@ use serde::Serialize;
 use zpm_primitives::{Ident, IdentGlob};
 use zpm_utils::scc_tarjan_pearce;
 
-use crate::ast::{Dependency, TaskFile, TaskId};
+use crate::ast::{Dependency, Task, TaskFile, TaskId};
 use crate::error::Error;
 
 #[derive(Debug, Clone, Serialize)]
@@ -39,6 +39,28 @@ where
     F: Fn(&Ident, Option<&str>) -> Option<TaskFile>,
     G: Fn(&IdentGlob, &Ident) -> Vec<Ident>,
     D: Fn(&Ident, &Ident) -> bool,
+{
+    resolve_many_detached(root_tasks, get_task_file, resolve_ident_glob, is_dependency, |_| false)
+}
+
+/// Like `resolve_many`, but the tasks matching `is_detached` only bring
+/// their own dependencies when they are roots. Such tasks run as instances
+/// shared between runs, each started on its own: as the dependency of
+/// another task they are listed in the graph, ordered after the siblings
+/// preceding them, but what they depend on is left to the resolution that
+/// has them as roots. Cycles are still detected through them.
+pub fn resolve_many_detached<F, G, D, S>(
+    root_tasks: &[TaskId],
+    get_task_file: F,
+    resolve_ident_glob: G,
+    is_dependency: D,
+    is_detached: S,
+) -> Result<ResolvedTasks, Error>
+where
+    F: Fn(&Ident, Option<&str>) -> Option<TaskFile>,
+    G: Fn(&IdentGlob, &Ident) -> Vec<Ident>,
+    D: Fn(&Ident, &Ident) -> bool,
+    S: Fn(&Task) -> bool,
 {
     let load_task_file_with_includes = |workspace: &Ident, task_files_cache: &mut BTreeMap<Ident, TaskFile>| -> Result<(), Error> {
         if task_files_cache.contains_key(workspace) {
@@ -187,8 +209,40 @@ where
         }
     }
 
+    let detached: HashSet<TaskId>
+        = graph.keys()
+            .filter(|task_id| {
+                task_files.get(&task_id.workspace)
+                    .and_then(|task_file| task_file.tasks.get(task_id.task_name.as_str()))
+                    .is_some_and(|task| is_detached(task))
+            })
+            .filter(|task_id| !root_tasks.contains(task_id))
+            .cloned()
+            .collect();
+
+    // The tasks of this graph: what the roots reach without going through
+    // a detached task
+    let mut included: HashSet<TaskId>
+        = HashSet::new();
+
+    let mut to_include: Vec<&TaskId>
+        = root_tasks.iter().collect();
+
+    while let Some(task_id) = to_include.pop() {
+        if !included.insert(task_id.clone()) || detached.contains(task_id) {
+            continue;
+        }
+
+        if let Some(deps) = graph.get(task_id) {
+            to_include.extend(deps.iter());
+        }
+    }
+
     let sorted: Vec<TaskId>
-        = sccs.into_iter().map(|mut scc| scc.pop().unwrap()).collect();
+        = sccs.into_iter()
+            .map(|mut scc| scc.pop().unwrap())
+            .filter(|task_id| included.contains(task_id))
+            .collect();
 
     let mut happens_before: BTreeMap<TaskId, BTreeSet<TaskId>>
         = BTreeMap::new();
@@ -198,6 +252,10 @@ where
     }
 
     for (task_id, deps_with_parallel) in &task_data {
+        if !included.contains(task_id) || detached.contains(task_id) {
+            continue;
+        }
+
         let phases
             = build_dependency_phases(deps_with_parallel.clone());
 
@@ -294,7 +352,7 @@ fn build_dependency_phases(deps: Vec<(TaskId, bool, usize)>) -> Vec<Vec<TaskId>>
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::ast::{Task, TaskName};
+    use crate::ast::{Attribute, Task, TaskName};
 
     fn task_name(name: &str) -> TaskName {
         TaskName::new(name).unwrap()
@@ -711,5 +769,101 @@ mod tests {
                 vec![task_id(&ws, "c")],
             ]
         );
+    }
+
+    fn make_detached_task(deps: Vec<&str>) -> Task {
+        Task {
+            attributes: vec![Attribute {name: "long-lived".to_string(), value: None}],
+            ..make_simple_task(deps)
+        }
+    }
+
+    fn is_detached(task: &Task) -> bool {
+        task.attributes.iter().any(|attribute| attribute.name == "long-lived")
+    }
+
+    fn resolve_detached(ws: &Ident, root: &str, tasks: BTreeMap<TaskName, Task>) -> Result<ResolvedTasks, Error> {
+        resolve_many_detached(
+            &[task_id(ws, root)],
+            single_workspace_getter(ws.clone(), make_task_file(tasks)),
+            no_external_deps,
+            no_includes,
+            is_detached,
+        )
+    }
+
+    #[test]
+    fn test_detached_dependency_is_listed_without_its_dependencies() {
+        // e2e: dev ; dev (detached): build
+        let mut tasks = BTreeMap::new();
+        tasks.insert(task_name("e2e"), make_simple_task(vec!["dev"]));
+        tasks.insert(task_name("dev"), make_detached_task(vec!["build"]));
+        tasks.insert(task_name("build"), make_simple_task(vec![]));
+
+        let ws = Ident::new("my-package");
+        let result = resolve_detached(&ws, "e2e", tasks).unwrap();
+
+        let mut expected = BTreeMap::new();
+        expected.insert(task_id(&ws, "dev"), vec![]);
+        expected.insert(task_id(&ws, "e2e"), vec![task_id(&ws, "dev")]);
+
+        assert_eq!(result.tasks, expected);
+    }
+
+    #[test]
+    fn test_detached_root_brings_its_dependencies() {
+        // dev (detached): build db ; db (detached): migrate
+        let mut tasks = BTreeMap::new();
+        tasks.insert(task_name("dev"), make_detached_task(vec!["build", "db"]));
+        tasks.insert(task_name("db"), make_detached_task(vec!["migrate"]));
+        tasks.insert(task_name("build"), make_simple_task(vec![]));
+        tasks.insert(task_name("migrate"), make_simple_task(vec![]));
+
+        let ws = Ident::new("my-package");
+        let result = resolve_detached(&ws, "dev", tasks).unwrap();
+
+        let mut expected = BTreeMap::new();
+        expected.insert(task_id(&ws, "build"), vec![]);
+        expected.insert(task_id(&ws, "db"), vec![task_id(&ws, "build")]);
+        expected.insert(task_id(&ws, "dev"), vec![task_id(&ws, "build"), task_id(&ws, "db")]);
+
+        assert_eq!(result.tasks, expected);
+    }
+
+    #[test]
+    fn test_detached_dependency_keeps_the_order_of_its_siblings() {
+        // e2e: build dev check ; dev (detached): build generate
+        // `build` is needed by `e2e` itself; `generate` only by `dev`
+        let mut tasks = BTreeMap::new();
+        tasks.insert(task_name("e2e"), make_simple_task(vec!["build", "dev", "check"]));
+        tasks.insert(task_name("dev"), make_detached_task(vec!["build", "generate"]));
+        tasks.insert(task_name("build"), make_simple_task(vec![]));
+        tasks.insert(task_name("generate"), make_simple_task(vec![]));
+        tasks.insert(task_name("check"), make_simple_task(vec![]));
+
+        let ws = Ident::new("my-package");
+        let result = resolve_detached(&ws, "e2e", tasks).unwrap();
+
+        let mut expected = BTreeMap::new();
+        expected.insert(task_id(&ws, "build"), vec![]);
+        expected.insert(task_id(&ws, "dev"), vec![task_id(&ws, "build")]);
+        expected.insert(task_id(&ws, "check"), vec![task_id(&ws, "build"), task_id(&ws, "dev")]);
+        expected.insert(task_id(&ws, "e2e"), vec![task_id(&ws, "build"), task_id(&ws, "check"), task_id(&ws, "dev")]);
+
+        assert_eq!(result.tasks, expected);
+    }
+
+    #[test]
+    fn test_detect_cycle_through_detached_tasks() {
+        // e2e: dev ; dev (detached): db ; db (detached): dev
+        let mut tasks = BTreeMap::new();
+        tasks.insert(task_name("e2e"), make_simple_task(vec!["dev"]));
+        tasks.insert(task_name("dev"), make_detached_task(vec!["db"]));
+        tasks.insert(task_name("db"), make_detached_task(vec!["dev"]));
+
+        let ws = Ident::new("my-package");
+        let result = resolve_detached(&ws, "e2e", tasks);
+
+        assert!(matches!(result, Err(Error::CycleDetected(_))));
     }
 }

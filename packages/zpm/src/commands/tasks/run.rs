@@ -55,6 +55,12 @@ use crate::workspace_selection::{FollowedDependencies, WorkspaceSelection};
 /// Several tasks can be run at once by separating them with commas
 /// (`yarn tasks run build,typecheck -A`).
 ///
+/// A `@long-lived` task is a single instance shared by the project. Running
+/// it attaches to that instance when there is one, and a task depending on
+/// it uses the instance already running or starts it; either way it keeps
+/// running in the background after the run ends or is interrupted, until
+/// `yarn tasks stop`. Standalone runs stop it when they exit.
+///
 /// Output modes: interlaced (default), `--buffered`, `--silent-dependencies`,
 /// `--errors-only` (only print the logs of failed tasks), and `--json`.
 ///
