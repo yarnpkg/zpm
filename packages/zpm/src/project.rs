@@ -2053,20 +2053,42 @@ impl Project {
         let resolve_ident_glob = |glob: &zpm_primitives::IdentGlob, context: &Ident| {
             // Get the context workspace to check its dependencies
             let Some(context_ws) = self.workspace_by_ident(context).ok() else {
-                return vec![];
+                return Ok(vec![]);
             };
 
+            let is_context_dependency = |ident: &Ident| {
+                context_ws.manifest.remote.dependencies.contains_key(ident)
+                    || context_ws.manifest.dev_dependencies.contains_key(ident)
+            };
+
+            // A glob skips the workspaces whose tasks can't be depended on;
+            // a reference without wildcard names one, so it's a mistake
+            if let Some(ident) = glob.as_ident() {
+                if self.workspace_by_ident(&ident).is_err() {
+                    return Err(zpm_tasks::Error::DependencyWorkspaceNotFound {
+                        workspace: context.clone(),
+                        dependency: ident,
+                    });
+                }
+
+                if !is_context_dependency(&ident) {
+                    return Err(zpm_tasks::Error::DependencyNotListed {
+                        workspace: context.clone(),
+                        dependency: ident,
+                    });
+                }
+            }
+
             // Only match workspaces that are dependencies of the context workspace
-            self.workspaces
+            Ok(self.workspaces
                 .iter()
                 .filter(|ws| {
                     glob.check(&ws.name)
-                        && (context_ws.manifest.remote.dependencies.contains_key(&ws.name)
-                            || context_ws.manifest.dev_dependencies.contains_key(&ws.name))
+                        && is_context_dependency(&ws.name)
                         && workspace_filter.map_or(true, |filter| filter.contains(&ws.name))
                 })
                 .map(|ws| ws.name.clone())
-                .collect()
+                .collect())
         };
 
         let is_dependency = |workspace: &Ident, include_ident: &Ident| {

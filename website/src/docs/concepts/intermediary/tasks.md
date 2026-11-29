@@ -162,6 +162,12 @@ build: pkg-utils:build pkg-core:build
 
 This ensures that both `pkg-utils` and `pkg-core` are built before `app`. Note that `pkg-utils` and `pkg-core` must be declared as dependencies (or devDependencies) of `app` in its `package.json`.
 
+A reference that names a workspace must lead to a task. Yarn reports an error when the workspace isn't a dependency of the current one, when no workspace has this name, or when the workspace doesn't have the task:
+
+```
+Error: Cannot depend on tasks of 'pkg-other' from 'app': not listed as a dependency
+```
+
 You can also use glob patterns to match multiple dependency workspaces:
 
 ```
@@ -173,6 +179,8 @@ build: @my-scope/*:build
 The glob pattern only matches workspaces that are both:
 1. Listed as dependencies of the current workspace
 2. Match the glob pattern
+
+Among those, the workspaces that don't have the task are skipped, and a pattern that ends up matching nothing isn't an error: the task just has no dependency for it.
 
 This ensures that task dependencies follow the same dependency graph as your packages, preventing accidental coupling between unrelated workspaces.
 

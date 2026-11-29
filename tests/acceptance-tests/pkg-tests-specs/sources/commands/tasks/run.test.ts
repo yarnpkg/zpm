@@ -1205,6 +1205,36 @@ describe(`Commands`, () => {
 
     describe(`dependency resolution`, () => {
       test(
+        `it should refuse to run a task whose dependency names a workspace that can't be used`,
+        makeTemporaryMonorepoEnv({
+          name: `root`,
+          workspaces: [`packages/*`],
+        }, {
+          [`packages/pkg-a`]: {name: `pkg-a`},
+          [`packages/pkg-b`]: {name: `pkg-b`},
+        }, async ({path, run, runSwitch}) => {
+          await xfs.writeFilePromise(ppath.join(path, `packages/pkg-a/taskfile`), [
+            `build:`,
+            `  echo "build-a"`,
+          ].join(`\n`));
+
+          // pkg-b doesn't list pkg-a in its dependencies
+          await xfs.writeFilePromise(ppath.join(path, `packages/pkg-b/taskfile`), [
+            `build: pkg-a:build`,
+            `  echo "build-b"`,
+          ].join(`\n`));
+
+          await run(`install`);
+
+          const result = await runSwitch(`tasks`, `run`, `--standalone`, `build`, {cwd: ppath.join(path, `packages/pkg-b`)}).catch(e => e);
+
+          expect(result.code).toBe(1);
+          expect(result.stdout).toContain(`Cannot depend on tasks of 'pkg-a' from 'pkg-b': not listed as a dependency`);
+          expect(result.stdout).not.toContain(`build-b`);
+        }),
+      );
+
+      test(
         `it should handle diamond dependency pattern correctly`,
         makeTemporaryEnv({
           name: `test-package`,

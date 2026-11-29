@@ -437,6 +437,130 @@ describe(`Commands`, () => {
     );
 
     test(
+      `it should fail when a dependency names a workspace that is not a dependency`,
+      makeTemporaryMonorepoEnv({
+        name: `root`,
+        workspaces: [`packages/*`],
+      }, {
+        [`packages/pkg-a`]: {name: `pkg-a`},
+        [`packages/pkg-b`]: {name: `pkg-b`},
+      }, async ({path, run}) => {
+        await xfs.writeFilePromise(ppath.join(path, `packages/pkg-a/taskfile` as any), [
+          `build:`,
+          `  echo building pkg-a`,
+        ].join(`\n`));
+
+        // pkg-a exists and has a build task, but pkg-b doesn't depend on it
+        await xfs.writeFilePromise(ppath.join(path, `packages/pkg-b/taskfile` as any), [
+          `build: pkg-a:build`,
+          `  echo building pkg-b`,
+        ].join(`\n`));
+
+        await run(`install`);
+
+        await expect(run(`debug`, `resolve-task`, `build`, {cwd: ppath.join(path, `packages/pkg-b` as any)})).rejects.toMatchObject({
+          code: 1,
+          stdout: expect.stringContaining(`Cannot depend on tasks of 'pkg-a' from 'pkg-b': not listed as a dependency`),
+        });
+      }),
+    );
+
+    test(
+      `it should fail when a dependency names a workspace that does not exist`,
+      makeTemporaryMonorepoEnv({
+        name: `root`,
+        workspaces: [`packages/*`],
+      }, {
+        [`packages/pkg-a`]: {name: `pkg-a`},
+        [`packages/pkg-b`]: {name: `pkg-b`, dependencies: {[`pkg-a`]: `workspace:*`}},
+      }, async ({path, run}) => {
+        await xfs.writeFilePromise(ppath.join(path, `packages/pkg-a/taskfile` as any), [
+          `build:`,
+          `  echo building pkg-a`,
+        ].join(`\n`));
+
+        await xfs.writeFilePromise(ppath.join(path, `packages/pkg-b/taskfile` as any), [
+          `build: pkg-a:build pkg-typo:build`,
+          `  echo building pkg-b`,
+        ].join(`\n`));
+
+        await run(`install`);
+
+        await expect(run(`debug`, `resolve-task`, `build`, {cwd: ppath.join(path, `packages/pkg-b` as any)})).rejects.toMatchObject({
+          code: 1,
+          stdout: expect.stringContaining(`Cannot depend on tasks of 'pkg-typo' from 'pkg-b': no workspace has this name`),
+        });
+      }),
+    );
+
+    test(
+      `it should fail when a dependency names a task that its workspace does not have`,
+      makeTemporaryMonorepoEnv({
+        name: `root`,
+        workspaces: [`packages/*`],
+      }, {
+        [`packages/pkg-a`]: {name: `pkg-a`},
+        [`packages/pkg-b`]: {name: `pkg-b`, dependencies: {[`pkg-a`]: `workspace:*`}},
+      }, async ({path, run}) => {
+        await xfs.writeFilePromise(ppath.join(path, `packages/pkg-a/taskfile` as any), [
+          `build:`,
+          `  echo building pkg-a`,
+        ].join(`\n`));
+
+        await xfs.writeFilePromise(ppath.join(path, `packages/pkg-b/taskfile` as any), [
+          `build: pkg-a:compile`,
+          `  echo building pkg-b`,
+        ].join(`\n`));
+
+        await run(`install`);
+
+        await expect(run(`debug`, `resolve-task`, `build`, {cwd: ppath.join(path, `packages/pkg-b` as any)})).rejects.toMatchObject({
+          code: 1,
+          stdout: expect.stringContaining(`Task 'compile' not found in workspace 'pkg-a'`),
+        });
+      }),
+    );
+
+    test(
+      `it should keep ignoring what a glob pattern does not match`,
+      makeTemporaryMonorepoEnv({
+        name: `root`,
+        workspaces: [`packages/*`],
+      }, {
+        [`packages/pkg-a`]: {name: `pkg-a`},
+        [`packages/pkg-b`]: {name: `pkg-b`},
+        [`packages/pkg-c`]: {name: `pkg-c`, dependencies: {[`pkg-a`]: `workspace:*`}},
+      }, async ({path, run}) => {
+        await xfs.writeFilePromise(ppath.join(path, `packages/pkg-a/taskfile` as any), [
+          `build:`,
+          `  echo building pkg-a`,
+        ].join(`\n`));
+
+        await xfs.writeFilePromise(ppath.join(path, `packages/pkg-b/taskfile` as any), [
+          `build:`,
+          `  echo building pkg-b`,
+        ].join(`\n`));
+
+        // pkg-b matches the first pattern but isn't a dependency; pkg-a has
+        // no test task; nothing matches the last pattern
+        await xfs.writeFilePromise(ppath.join(path, `packages/pkg-c/taskfile` as any), [
+          `build: pkg-*:build *:test @nothing/*:build`,
+          `  echo building pkg-c`,
+        ].join(`\n`));
+
+        await run(`install`);
+
+        const {stdout} = await run(`debug`, `resolve-task`, `build`, {cwd: ppath.join(path, `packages/pkg-c` as any)});
+        const result = JSON.parse(stdout);
+
+        expect(result).toEqual({
+          "pkg-a:build": [],
+          "pkg-c:build": [`pkg-a:build`],
+        });
+      }),
+    );
+
+    test(
       `it should not run a task if one of its ancestors fails`,
       makeTemporaryEnv({
         name: `test-package`,
