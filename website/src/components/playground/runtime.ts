@@ -109,8 +109,12 @@ exit 127
 // What every shell starts with. Reading a file in the terminal goes through
 // bat, for its content to be highlighted; it behaves like cat when its
 // output isn't a terminal.
+//
+// bat asks the terminal whether it's a dark or a light one. On a light one,
+// it's told to stick to the palette of the terminal, which is made for that
+// background and follows the theme when it changes (see lightTheme).
 const SHELL_PROFILE = `if command -v bat > /dev/null; then
-  alias cat='bat --paging=never --style=plain'
+  alias cat='bat --paging=never --style=plain --theme-light=ansi'
 fi
 `;
 
