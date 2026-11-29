@@ -1,4 +1,5 @@
 import {Filename, ppath, xfs} from '@yarnpkg/fslib';
+import {tests}                from 'pkg-tests-core';
 
 describe(`Commands`, () => {
   describe(`up`, () => {
@@ -206,6 +207,130 @@ describe(`Commands`, () => {
 
         expect(stdout).not.toContain(`no-deps-scripted@npm:1.0.0 must be built because it never has been before`);
         expect(stdout).not.toContain(`STDOUT preinstall out`);
+      }),
+    );
+
+    test(
+      `it should refresh the resolution of ranges that are kept as they are`,
+      makeTemporaryEnv({
+        dependencies: {
+          [`no-deps`]: `>=1.0.0`,
+        },
+      }, async ({path, run, source}) => {
+        await run(`install`);
+        await run(`set`, `resolution`, `no-deps@npm:>=1.0.0`, `npm:1.0.0`);
+
+        await expect(source(`require('no-deps/package.json').version`)).resolves.toEqual(`1.0.0`);
+
+        await run(`up`, `no-deps@>=1.0.0`);
+
+        await expect(xfs.readJsonPromise(ppath.join(path, Filename.manifest))).resolves.toStrictEqual({
+          dependencies: {
+            [`no-deps`]: `>=1.0.0`,
+          },
+        });
+
+        await expect(source(`require('no-deps/package.json').version`)).resolves.toEqual(`2.0.0`);
+      }),
+    );
+
+    test(
+      `it should upgrade aliased dependencies to the latest release of the package they point to`,
+      makeTemporaryEnv({
+        dependencies: {
+          [`my-alias`]: `npm:no-deps@^1.0.0`,
+        },
+      }, async ({path, run, source}) => {
+        await run(`install`);
+        await run(`up`, `my-alias`);
+
+        await expect(xfs.readJsonPromise(ppath.join(path, Filename.manifest))).resolves.toStrictEqual({
+          dependencies: {
+            [`my-alias`]: `npm:no-deps@^2.0.0`,
+          },
+        });
+
+        await expect(source(`require('my-alias/package.json')`)).resolves.toMatchObject({
+          name: `no-deps`,
+          version: `2.0.0`,
+        });
+      }),
+    );
+
+    test(
+      `it should upgrade each dependency within the protocol it's declared with`,
+      makeTemporaryMonorepoEnv({
+        workspaces: [`packages/*`],
+      }, {
+        [`packages/foo`]: {
+          dependencies: {
+            [`no-deps`]: `^1.0.0`,
+          },
+        },
+        [`packages/bar`]: {
+          dependencies: {
+            [`no-deps`]: `npm:one-fixed-dep@^1.0.0`,
+          },
+        },
+      }, async ({path, run, source}) => {
+        await run(`install`);
+        await run(`up`, `no-deps`);
+
+        await expect(xfs.readJsonPromise(ppath.join(path, `packages/foo`, Filename.manifest))).resolves.toMatchObject({
+          dependencies: {
+            [`no-deps`]: `^2.0.0`,
+          },
+        });
+
+        await expect(xfs.readJsonPromise(ppath.join(path, `packages/bar`, Filename.manifest))).resolves.toMatchObject({
+          dependencies: {
+            [`no-deps`]: `npm:one-fixed-dep@^2.0.0`,
+          },
+        });
+      }),
+    );
+
+    test(
+      `it should leave workspace ranges untouched`,
+      makeTemporaryMonorepoEnv({
+        workspaces: [`packages/*`],
+      }, {
+        [`packages/foo`]: {
+          name: `foo`,
+          version: `1.0.0`,
+        },
+        [`packages/bar`]: {
+          name: `bar`,
+          dependencies: {
+            [`foo`]: `workspace:*`,
+          },
+        },
+      }, async ({path, run, source}) => {
+        await run(`install`);
+        await run(`up`, `foo`);
+
+        await expect(xfs.readJsonPromise(ppath.join(path, `packages/bar`, Filename.manifest))).resolves.toMatchObject({
+          dependencies: {
+            [`foo`]: `workspace:*`,
+          },
+        });
+      }),
+    );
+
+    test(
+      `it shouldn't look for git dependencies on the npm registry`,
+      makeTemporaryEnv({
+        dependencies: {
+          [`has-prepack`]: tests.startPackageServer().then(url => `${url}/repositories/has-prepack.git`),
+        },
+      }, async ({path, run, source}) => {
+        await run(`install`);
+
+        const manifestBefore = await xfs.readFilePromise(ppath.join(path, Filename.manifest), `utf8`);
+
+        await run(`up`, `has-prepack`);
+
+        await expect(xfs.readFilePromise(ppath.join(path, Filename.manifest), `utf8`)).resolves.toEqual(manifestBefore);
       }),
     );
   });

@@ -4,7 +4,7 @@ use futures::{future::BoxFuture, FutureExt};
 use wax::{Glob, Program};
 use zpm_formats::{iter_ext::IterExt, tar, tar_iter};
 use zpm_macro_enum::zpm_enum;
-use zpm_primitives::{AnonymousSemverRange, AnonymousTagRange, Descriptor, FolderRange, Ident, JsrSemverRange, JsrTagRange, Locator, Range, RegistrySemverRange, RegistryTagRange, TarballRange, WorkspaceMagicRange};
+use zpm_primitives::{AnonymousSemverRange, AnonymousTagRange, BuiltinRange, Descriptor, FolderRange, Ident, JsrSemverRange, JsrTagRange, Locator, Range, RegistrySemverRange, RegistryTagRange, TarballRange, WorkspaceMagicRange};
 use zpm_semver::RangeKind;
 use zpm_utils::{DataType, FromFileString, Path, ToFileString};
 
@@ -122,6 +122,30 @@ impl LooseDescriptor {
             futures.push(future.boxed());
         }
 
+        LooseDescriptor::join_all(futures).await
+    }
+
+    /**
+     * Resolve the latest release of each of the given dependencies, as
+     * `resolve_latest` does.
+     */
+    pub async fn resolve_all_latest<'a>(context: &'a InstallContext<'a>, options: &'a ResolveOptions, descriptors: &[Descriptor]) -> Result<Vec<LooseResolution>, Error> {
+        let mut futures: Vec<BoxFuture<'a, Result<LooseResolution, Error>>> = vec![];
+
+        for descriptor in descriptors {
+            let descriptor
+                = descriptor.clone();
+
+            let future
+                = async move { LooseDescriptor::resolve_latest(context, &options, &descriptor).await };
+
+            futures.push(future.boxed());
+        }
+
+        LooseDescriptor::join_all(futures).await
+    }
+
+    async fn join_all<'a>(futures: Vec<BoxFuture<'a, Result<LooseResolution, Error>>>) -> Result<Vec<LooseResolution>, Error> {
         let report = StreamReport::new(StreamReportConfig {
             ..StreamReportConfig::default()
         });
@@ -277,6 +301,75 @@ impl LooseDescriptor {
                 LooseDescriptor::resolve_registry_tag(context, options, ident, None, "latest").await
             },
         }
+    }
+
+    /**
+     * Resolve the latest release of a dependency the project already
+     * declares, whatever the range it's currently declared with.
+     *
+     * The package name alone isn't enough to tell where its releases are
+     * (aliases point to other packages, and some packages don't exist on
+     * the npm registry at all), so we look for them within the protocol
+     * of the declared range. Protocols that don't have a notion of latest
+     * release (git, files, workspaces, ...) keep their range; the install
+     * will then resolve it again.
+     */
+    pub async fn resolve_latest(context: &InstallContext<'_>, options: &ResolveOptions, descriptor: &Descriptor) -> Result<LooseResolution, Error> {
+        let ident
+            = &descriptor.ident;
+
+        match &descriptor.range {
+            Range::AnonymousSemver(_) |
+            Range::AnonymousTag(_) |
+            Range::RegistrySemver(RegistrySemverRange {ident: None, ..}) |
+            Range::RegistryTag(RegistryTagRange {ident: None, ..}) => {
+                LooseDescriptor::Ident(IdentLooseDescriptor {ident: ident.clone()}).resolve(context, options).await
+            },
+
+            Range::RegistrySemver(RegistrySemverRange {ident: range_ident, ..}) |
+            Range::RegistryTag(RegistryTagRange {ident: range_ident, ..}) => {
+                LooseDescriptor::resolve_registry_tag(context, options, ident, range_ident.as_ref(), "latest").await
+            },
+
+            Range::JsrSemver(JsrSemverRange {ident: range_ident, ..}) |
+            Range::JsrTag(JsrTagRange {ident: range_ident, ..}) => {
+                LooseDescriptor::resolve_jsr_tag(context, options, ident, range_ident.as_ref(), "latest").await
+            },
+
+            Range::Builtin(_) => {
+                LooseDescriptor::resolve_builtin_latest(context, options, ident).await
+            },
+
+            _ => {
+                Ok(LooseResolution {
+                    descriptor: descriptor.clone(),
+                    locator: None,
+                })
+            },
+        }
+    }
+
+    async fn resolve_builtin_latest(context: &InstallContext<'_>, options: &ResolveOptions, ident: &Ident) -> Result<LooseResolution, Error> {
+        let any_descriptor
+            = Descriptor::new(ident.clone(), BuiltinRange {range: zpm_semver::Range::any()}.into());
+
+        let Range::Builtin(range_params) = &any_descriptor.range else {
+            panic!("Invalid range");
+        };
+
+        let resolution_result
+            = resolvers::builtin::resolve_builtin_descriptor(context, &any_descriptor, range_params).await?;
+
+        let range = resolution_result.resolution.version
+            .to_range(options.range_kind);
+
+        let descriptor
+            = Descriptor::new(ident.clone(), BuiltinRange {range}.into());
+
+        Ok(LooseResolution {
+            descriptor,
+            locator: Some(resolution_result.resolution.locator),
+        })
     }
 
     async fn resolve_registry_semver(context: &InstallContext<'_>, ident: &Ident, range_ident: Option<&Ident>, range: &zpm_semver::Range) -> Result<LooseResolution, Error> {

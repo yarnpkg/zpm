@@ -1,13 +1,13 @@
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use clipanion::cli;
 use zpm_parsers::{Document, JsonDocument, Value};
-use zpm_primitives::{Ident, IdentGlob};
+use zpm_primitives::{Descriptor, Ident, IdentGlob, Range};
 use zpm_semver::RangeKind;
 use zpm_utils::ToFileString;
 
 use crate::{
-    descriptor_loose::{self, LooseDescriptor},
+    descriptor_loose::{self, LooseDescriptor, LooseResolution},
     error::Error,
     install::InstallContext,
     project::{InstallMode, Project, RunInstallOptions, Workspace}
@@ -17,6 +17,14 @@ use crate::{
 ///
 /// This command upgrades packages matching the specified descriptors across the whole project. It updates `dependencies` and `devDependencies`;
 /// `peerDependencies` are left unchanged.
+///
+/// A descriptor with a range (`lodash@^4.17.0`, `@yarnpkg/node@builtin:^24`) replaces the ranges the workspaces declare for that package, and the
+/// lockfile is updated to the best match for this range, whatever its protocol.
+///
+/// A descriptor that is only a package name upgrades each dependency to the latest release available through the protocol it's declared with: the
+/// npm registry for semver ranges, tags and `npm:` aliases (which keep pointing to the same package), JSR for `jsr:` ranges, and the Node.js
+/// distributions for `builtin:` ranges. Dependencies declared through protocols that don't have a notion of latest release (`git`, `file:`,
+/// `portal:`, `workspace:`, `patch:`, `catalog:`, ...) keep their range and are resolved again.
 ///
 /// If `-R,--recursive` is set, Yarn refreshes all lockfile resolutions matching the selected packages without editing manifests. Depending on the
 /// goal, you may want to run both `yarn up` and `yarn up -R`.
@@ -100,6 +108,19 @@ pub struct Up {
     descriptors: Vec<LooseDescriptor>,
 }
 
+struct Upgrade {
+    /// Set when the upgrade only applies to the dependencies declared with this exact range
+    declared_range: Option<Range>,
+    resolution: LooseResolution,
+}
+
+impl Upgrade {
+    fn applies_to(&self, descriptor: &Descriptor) -> bool {
+        self.resolution.descriptor.ident == descriptor.ident
+            && self.declared_range.as_ref().is_none_or(|declared_range| declared_range == &descriptor.range)
+    }
+}
+
 impl Up {
     pub async fn execute(&self) -> Result<(), Error> {
         if self.recursive {
@@ -147,8 +168,32 @@ impl Up {
             .with_package_cache(Some(&package_cache))
             .with_project(Some(&project));
 
-        let loose_resolutions
-            = LooseDescriptor::resolve_all(&install_context, &resolve_options, &expanded_descriptors).await?;
+        // Descriptors that come with a range replace whatever the workspaces
+        // currently declare. Those that are only a name are upgraded within
+        // the protocol of each range they're declared with, since the name
+        // doesn't tell where to look for the releases of the package.
+        let (named_descriptors, ranged_descriptors): (Vec<_>, Vec<_>)
+            = expanded_descriptors.into_iter()
+                .partition(|descriptor| matches!(descriptor, LooseDescriptor::Ident(_)));
+
+        let declared_descriptors = project.workspaces.iter()
+            .flat_map(|workspace| workspace.manifest.iter_hard_dependencies())
+            .map(|dependency| dependency.descriptor)
+            .filter(|descriptor| named_descriptors.iter().any(|named| matches!(named, LooseDescriptor::Ident(params) if params.ident == descriptor.ident)))
+            .cloned()
+            .collect::<BTreeSet<_>>()
+            .into_iter()
+            .collect::<Vec<_>>();
+
+        let ranged_resolutions
+            = LooseDescriptor::resolve_all(&install_context, &resolve_options, &ranged_descriptors).await?;
+        let latest_resolutions
+            = LooseDescriptor::resolve_all_latest(&install_context, &resolve_options, &declared_descriptors).await?;
+
+        let upgrades = ranged_resolutions.into_iter()
+            .map(|resolution| Upgrade {declared_range: None, resolution})
+            .chain(declared_descriptors.into_iter().zip(latest_resolutions).map(|(declared, resolution)| Upgrade {declared_range: Some(declared.range), resolution}))
+            .collect::<Vec<_>>();
 
         for workspace in &project.workspaces {
             let manifest_path = workspace.path
@@ -160,21 +205,21 @@ impl Up {
             let mut document
                 = JsonDocument::new(manifest_content)?;
 
-            for resolution in loose_resolutions.iter() {
-                document.update_path(
-                    &zpm_parsers::Path::from_segments(vec!["dependencies".to_string(), resolution.descriptor.ident.to_file_string()]),
-                    Value::String(resolution.descriptor.range.to_anonymous_range().to_file_string()),
-                )?;
+            for dependency in workspace.manifest.iter_hard_dependencies() {
+                for upgrade in upgrades.iter().filter(|upgrade| upgrade.applies_to(dependency.descriptor)) {
+                    let upgraded_range
+                        = upgrade.resolution.descriptor.range.to_anonymous_range();
 
-                document.update_path(
-                    &zpm_parsers::Path::from_segments(vec!["devDependencies".to_string(), resolution.descriptor.ident.to_file_string()]),
-                    Value::String(resolution.descriptor.range.to_anonymous_range().to_file_string()),
-                )?;
+                    // Ranges that don't change keep the way they're written in the manifest
+                    if upgraded_range == dependency.descriptor.range.to_anonymous_range() {
+                        continue;
+                    }
 
-                document.update_path(
-                    &zpm_parsers::Path::from_segments(vec!["optionalDependencies".to_string(), resolution.descriptor.ident.to_file_string()]),
-                    Value::String(resolution.descriptor.range.to_anonymous_range().to_file_string()),
-                )?;
+                    document.update_path(
+                        &zpm_parsers::Path::from_segments(vec![dependency.kind.to_str().to_string(), dependency.ident.to_file_string()]),
+                        Value::String(upgraded_range.to_file_string()),
+                    )?;
+                }
             }
 
             manifest_path
@@ -188,10 +233,32 @@ impl Up {
             project.config.settings.disable_age_gate();
         }
 
-        let enforced_resolutions
-            = loose_resolutions.into_iter()
-                .filter_map(|resolution| resolution.locator.map(|locator| (resolution.descriptor, Some(locator))))
-                .collect();
+        let lockfile
+            = project.lockfile()?;
+
+        let mut enforced_resolutions
+            = BTreeMap::new();
+
+        for upgrade in upgrades {
+            let LooseResolution {descriptor, locator}
+                = upgrade.resolution;
+
+            if locator.is_some() {
+                enforced_resolutions.insert(descriptor, locator);
+                continue;
+            }
+
+            // Ranges that weren't resolved upfront are left to the install,
+            // which must resolve them again rather than reuse what the
+            // lockfile recorded for them (once per dependent for the ranges
+            // that are relative to the package declaring them).
+            let locked_descriptors = lockfile.resolutions.keys()
+                .filter(|locked| locked.ident == descriptor.ident && locked.range == descriptor.range);
+
+            for locked_descriptor in locked_descriptors {
+                enforced_resolutions.insert(locked_descriptor.clone(), None);
+            }
+        }
 
         project.run_install(RunInstallOptions {
             mode: self.mode,
