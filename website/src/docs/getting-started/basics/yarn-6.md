@@ -32,7 +32,7 @@ Previous Yarn versions offered two modes: regular installs (run `yarn install` a
 
 Yarn 6.x introduces a third option as the new default: **Lazy Installs**.
 
-Under this model, Yarn silently performs an install whenever it detects that the on-disk artifacts are out of sync with `package.json`. This check happens automatically before most commands - including `yarn run` - and has negligible overhead in the happy path thanks to the native Rust implementation.
+Under this model, Yarn silently performs an install whenever it detects that the on-disk artifacts are out of sync with the project: its `package.json` files, its lockfile, or its configuration. This check happens automatically before most commands - including `yarn run` - and has negligible overhead in the happy path thanks to the native Rust implementation.
 
 In practice, this means you no longer need to remember to run `yarn install` after switching branches or pulling changes. Yarn handles it for you, without bloating your repository with cached packages.
 

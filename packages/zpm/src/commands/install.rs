@@ -3,7 +3,7 @@ use zpm_config::Source;
 use zpm_parsers::JsonDocument;
 use zpm_utils::{DataType, is_terminal};
 
-use crate::{error::Error, immutable, project::{self, InstallMode, RunInstallOptions}, report::{self, StreamReport, StreamReportConfig, with_report_result}};
+use crate::{error::Error, immutable, project::{self, InstallCheck, InstallMode, InstallRequest, RunInstallOptions}, report::{self, StreamReport, StreamReportConfig, with_report_result}};
 
 /// Install dependencies
 ///
@@ -152,13 +152,27 @@ impl Install {
         // install is provably still current. Interactive runs skip this
         // fast path so that a manually damaged project (say, a deleted
         // package folder) heals when the user reaches for `yarn install`.
-        if !self.force
+        let can_skip_install = !self.force
             && !self.check_resolutions
             && !self.check_checksums
             && !refresh_lockfile
-            && self.mode.is_none()
-            && project.is_install_up_to_date()?
-        {
+            && self.mode.is_none();
+
+        // An explicit install is the one that brings everything up to date:
+        // every workspace, their devDependencies, and whatever the previous
+        // installs left to do.
+        let request = InstallRequest {
+            workspaces: None,
+            dev_dependencies: true,
+            complete: true,
+        };
+
+        let is_up_to_date = can_skip_install && {
+            project.refresh_install_state()?;
+            project.check_install(&request)? == InstallCheck::Satisfied
+        };
+
+        if is_up_to_date {
             let report = StreamReport::new(StreamReportConfig {
                 include_version: true,
                 json: self.json,

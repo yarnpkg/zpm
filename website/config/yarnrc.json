@@ -339,13 +339,13 @@
     "lazyInstallMode": {
       "_package": "@yarnpkg/core",
       "title": "Scope of lazy installs.",
-      "description": "Use `focused` to install only the active workspace and its dependencies, or `all` to install the entire project.",
+      "description": "With `all`, lazy installs always install the entire project, even after a focused install.\n\nWith `focused`, lazy installs keep a focused install focused: when the previous install was made by `yarn workspaces focus`, they install the workspaces it covered, plus the active workspace and the workspaces it depends on if they weren't part of it. A lazy install never starts a focus by itself: on a fresh clone, or when the previous install was a full one (`yarn install`), it installs the entire project in both modes. The same goes when the manifests no longer match the lockfile, or when a setting that affects installs changed, since Yarn then has to resolve the whole project.",
       "type": "string",
       "enum": ["focused", "all"],
       "default": "all",
       "_examples": [
         {
-          "description": "Only install the workspaces needed by the command being run.",
+          "description": "Let the commands extend a focused install with the workspaces they need, rather than install the entire project.",
           "value": "focused"
         }
       ]
@@ -1553,7 +1553,7 @@
     "npmMinimalAgeGate": {
       "_package": "@yarnpkg/plugin-npm",
       "title": "Minimum package version age required before installation.",
-      "description": "Versions newer than this duration won't be considered for installation unless they are preapproved. This can reduce exposure to newly-published supply-chain incidents.\n\nThe duration accepts the `ms`, `s`, `m`, `h`, `d`, and `w` units; values without unit are in minutes (as in Yarn 4), so `1440` is one day; `0` disables the gate. The value can be overridden per scope (`npmScopes`), per registry (`sourceRules`), and per package (`packageRules`), in increasing order of precedence; `--no-time-gate` on `yarn add` and `yarn up` disables all of them.",
+      "description": "Versions newer than this duration won't be considered for installation unless they are preapproved. This can reduce exposure to newly-published supply-chain incidents.\n\nWhen every version matching a request is too recent, the resolution fails with an error that names the newest of them and the date it was published, rather than reporting that nothing matched.\n\nThe duration accepts the `ms`, `s`, `m`, `h`, `d`, and `w` units; values without unit are in minutes (as in Yarn 4), so `1440` is one day; `0` disables the gate. The value can be overridden per scope (`npmScopes`), per registry (`sourceRules`), and per package (`packageRules`), in increasing order of precedence; `--no-time-gate` on `yarn add` and `yarn up` disables all of them.",
       "type": "string",
       "default": "1d",
       "_examples": [
