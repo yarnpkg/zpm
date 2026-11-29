@@ -559,6 +559,13 @@ pub enum Error {
     #[error("Missing target path")]
     MissingToPath,
 
+    #[error("The patch file for {} doesn't exist: {}{}", package.to_print_string(), path.to_print_string(), dependent.as_ref().map(|dependent| format!(" (referenced by {})", dependent.to_print_string())).unwrap_or_default())]
+    PatchFileNotFound {
+        path: Path,
+        package: Locator,
+        dependent: Option<Locator>,
+    },
+
     #[error("Patched file not found ({})", .0.to_print_string())]
     PatchedFileNotFound(Path),
 
