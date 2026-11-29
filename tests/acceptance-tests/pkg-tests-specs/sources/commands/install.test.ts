@@ -1354,6 +1354,71 @@ describe(`Commands`, () => {
           await expect(xfs.readFilePromise(pnpPath, `utf8`)).resolves.not.toEqual(`corrupted`);
         }),
       );
+
+      // Installs that leave part of the project out
+      const partialInstalls: Record<string, (run: tests.Run, path: PortablePath) => Promise<void>> = {
+        [`a focused install`]: async run => {
+          await run(`workspaces`, `focus`, `foo`);
+        },
+        [`a production install of every workspace`]: async run => {
+          await run(`workspaces`, `focus`, `--all`, `--production`);
+        },
+        [`a lazy install that follows a production focused install`]: async (run, path) => {
+          await run(`workspaces`, `focus`, `foo`, `--production`);
+
+          // By default lazy installs cover every workspace, but they keep
+          // the development dependencies out after a production install
+          await run(`node`, `-e`, `require('no-deps')`, {
+            cwd: ppath.join(path, `packages/foo` as PortablePath),
+          });
+        },
+      };
+
+      for (const [name, runPartialInstall] of Object.entries(partialInstalls)) {
+        test(
+          `it should run a full install after ${name}`,
+          makeTemporaryEnv({
+            private: true,
+            workspaces: [`packages/*`],
+          }, async ({path, run, source}) => {
+            await xfs.mkdirpPromise(ppath.join(path, `packages/foo` as PortablePath));
+            await xfs.writeJsonPromise(ppath.join(path, `packages/foo/package.json` as PortablePath), {
+              name: `foo`,
+              dependencies: {
+                [`no-deps`]: `1.0.0`,
+              },
+              devDependencies: {
+                [`one-fixed-dep`]: `1.0.0`,
+              },
+            });
+
+            await xfs.mkdirpPromise(ppath.join(path, `packages/bar` as PortablePath));
+            await xfs.writeJsonPromise(ppath.join(path, `packages/bar/package.json` as PortablePath), {
+              name: `bar`,
+              dependencies: {
+                [`no-deps`]: `2.0.0`,
+              },
+            });
+
+            await run(`install`);
+            await runPartialInstall(run, path);
+
+            const {stdout} = await run(`install`);
+            expect(stdout).not.toContain(`All dependencies are up-to-date`);
+
+            // We look at what the linker generated rather than going through
+            // `yarn node`, which would run a lazy install of its own
+            const pnp = await xfs.readFilePromise(ppath.join(path, Filename.pnpCjs), `utf8`);
+            expect(pnp).toContain(`one-fixed-dep`);
+            expect(pnp).toContain(`no-deps-npm-2.0.0-`);
+
+            // Now that everything is installed, there's nothing left to do
+            await expect(run(`install`)).resolves.toMatchObject({
+              stdout: expect.stringContaining(`All dependencies are up-to-date`),
+            });
+          }),
+        );
+      }
     });
 
     for (const nodeLinker of [`pnp`, `node-modules`, `pnpm`]) {
