@@ -12,7 +12,7 @@ use super::{
         PushTasksResult, StatsResult, StopTaskResult, TaskCompletionResult,
     },
     coordinator_state::{
-        now_ms, ContextualTaskId, CoordinatorState, TaskfileWatcher, TransitionEffects, LONG_LIVED_ATTRIBUTE,
+        now_ms, ContextualTaskId, CoordinatorState, LongLivedDependency, TaskfileWatcher, TransitionEffects, LONG_LIVED_ATTRIBUTE,
     },
     executor::ExecutorPool,
     ipc::{daemon_url, AttachedLongLivedTask, BufferedOutputLine, DaemonNotification, DeclaredTaskInfo, TaskEvent, TaskEventState, TaskSubscription, LONG_LIVED_CONTEXT_ID},
@@ -813,7 +813,7 @@ fn execute_push_tasks(
             only_workspaces.as_ref(),
             &mut state.contexts,
         ) {
-            Ok((ctx_task_id, resolved_ctx_task_ids)) => {
+            Ok((ctx_task_id, resolved_ctx_task_ids, long_lived_dependencies)) => {
                 record_scheduled_events(&resolved_ctx_task_ids, &mut state.event_history);
 
                 // After add_task, check is_long_lived from the prepared task
@@ -831,6 +831,15 @@ fn execute_push_tasks(
                 }
 
                 task_ids.push(ctx_task_id);
+
+                if let Err(e) = start_long_lived_dependencies(long_lived_dependencies, only_workspaces.as_ref(), state, project, &mut dependency_ids) {
+                    return PushTasksResult {
+                        task_ids: vec![],
+                        dependency_ids: vec![],
+                        attached_long_lived: vec![],
+                        error: Some(e.to_string()),
+                    };
+                }
             }
             Err(e) => {
                 return PushTasksResult {
@@ -848,7 +857,7 @@ fn execute_push_tasks(
             = context_id.expect("Batching requires a context id");
 
         match state.graph.add_tasks_batch(project, &batch, context_id, only, &mut state.contexts) {
-            Ok((target_ids, resolved_ctx_task_ids)) => {
+            Ok((target_ids, resolved_ctx_task_ids, long_lived_dependencies)) => {
                 record_scheduled_events(&resolved_ctx_task_ids, &mut state.event_history);
 
                 let target_set: HashSet<&ContextualTaskId>
@@ -861,6 +870,15 @@ fn execute_push_tasks(
                 }
 
                 task_ids.extend(target_ids);
+
+                if let Err(e) = start_long_lived_dependencies(long_lived_dependencies, only_workspaces.as_ref(), state, project, &mut dependency_ids) {
+                    return PushTasksResult {
+                        task_ids: vec![],
+                        dependency_ids: vec![],
+                        attached_long_lived: vec![],
+                        error: Some(e.to_string()),
+                    };
+                }
             }
             Err(e) => {
                 return PushTasksResult {
@@ -879,6 +897,71 @@ fn execute_push_tasks(
         attached_long_lived,
         error: None,
     }
+}
+
+/// Make sure that the long-lived tasks a push depends on are running, or
+/// about to be. A long-lived task is one instance shared by the whole
+/// project, whatever needs it: the one already registered is used as is;
+/// otherwise the task is started the way running it directly would, in the
+/// long-lived context, with its own dependencies, and registered so that it
+/// can be listed, attached to and stopped. It isn't tied to the run that
+/// happened to start it, which it outlives.
+///
+/// The ids of these tasks, and of what gets scheduled to start them, are
+/// added to `dependency_ids` so that the client pushing the tasks sees them.
+fn start_long_lived_dependencies(
+    dependencies: Vec<LongLivedDependency>,
+    only_workspaces: Option<&BTreeSet<Ident>>,
+    state: &mut CoordinatorState,
+    project: &Project,
+    dependency_ids: &mut Vec<ContextualTaskId>,
+) -> Result<(), Error> {
+    let mut pending
+        = dependencies;
+
+    while let Some(dependency) = pending.pop() {
+        if let Some(existing) = state.long_lived.get(&dependency.task_id) {
+            if !dependency_ids.contains(&existing.contextual_task_id) {
+                dependency_ids.push(existing.contextual_task_id.clone());
+            }
+
+            continue;
+        }
+
+        let task_id
+            = dependency.task_id;
+
+        prepare_long_lived_restart(&Some(task_id.clone()), state);
+
+        // The long-lived tasks it depends on itself come back from its own
+        // resolution, and are started the same way
+        let (ctx_task_id, resolved_ctx_task_ids, long_lived_dependencies) = state.graph.add_task(
+            project,
+            task_id.task_name.as_str(),
+            None,
+            vec![],
+            Some(&task_id.workspace.to_file_string()),
+            Some(LONG_LIVED_CONTEXT_ID),
+            only_workspaces,
+            &mut state.contexts,
+        )?;
+
+        state.graph.add_cross_context_prerequisites(&ctx_task_id, dependency.after);
+
+        record_scheduled_events(&resolved_ctx_task_ids, &mut state.event_history);
+
+        state.long_lived.register(task_id, ctx_task_id);
+
+        for resolved_id in resolved_ctx_task_ids {
+            if !dependency_ids.contains(&resolved_id) {
+                dependency_ids.push(resolved_id);
+            }
+        }
+
+        pending.extend(long_lived_dependencies);
+    }
+
+    Ok(())
 }
 
 /// Try to attach to an already-running long-lived task.

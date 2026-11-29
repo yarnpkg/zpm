@@ -1089,6 +1089,280 @@ describe(`Commands`, () => {
         })),
       );
 
+      describe(`as dependencies`, () => {
+        const longLivedContextId = `4d84fea4-e0d4-4df6-8190-f312b86968b3`;
+
+        const readLines = async (path: PortablePath, name: string) => {
+          const content = await xfs.readFilePromise(ppath.join(path, name as PortablePath), `utf8`).catch(() => ``);
+          return content.split(`\n`).filter(Boolean);
+        };
+
+        const listLongLived = async (runSwitch: any) => {
+          const {stdout} = await runSwitch(`tasks`, `--json`);
+          return stdout.trim().split(`\n`).filter(Boolean).map((line: string) => JSON.parse(line).taskName).sort();
+        };
+
+        const isAlive = (pid: number) => {
+          try {
+            process.kill(pid, 0);
+            return true;
+          } catch {
+            return false;
+          }
+        };
+
+        // The server counts how many times it was started
+        const serverTaskfile = [
+          `@long-lived`,
+          `server:`,
+          `  echo started >> server-starts`,
+          `  echo $$ > server.pid`,
+          `  sleep 60`,
+          ``,
+          `client: server`,
+          `  echo "client-done"`,
+        ];
+
+        const readServerPid = async (path: PortablePath) => {
+          return parseInt(await xfs.readFilePromise(ppath.join(path, `server.pid` as PortablePath), `utf8`), 10);
+        };
+
+        test(
+          `it should register a long-lived task started as a dependency, and let it be stopped`,
+          makeTemporaryEnv({
+            name: `test-package`,
+          }, cleanupDaemon(async ({path, run, runSwitch}) => {
+            await xfs.writeFilePromise(ppath.join(path, `taskfile`), serverTaskfile.join(`\n`));
+            await run(`install`);
+
+            const {stdout} = await runSwitch(`tasks`, `run`, `--no-standalone`, `client`);
+            expect(stdout).toContain(`client-done`);
+
+            // The server outlives the run that needed it, as the shared
+            // instance of the project
+            expect(await listLongLived(runSwitch)).toEqual([`server`]);
+
+            const {stdout: historyStdout} = await runSwitch(`tasks`, `history`, `--json`);
+            const scheduled = historyStdout.trim().split(`\n`).filter(Boolean)
+              .map((line: string) => JSON.parse(line))
+              .filter((event: any) => event.state.type === `scheduled`)
+              .map((event: any) => event.contextualTaskId);
+
+            expect(scheduled).toContain(`test-package:server@${longLivedContextId}`);
+            expect(scheduled.filter((id: string) => id.startsWith(`test-package:server@`))).toHaveLength(1);
+
+            const pid = await readServerPid(path);
+            expect(isAlive(pid)).toBe(true);
+
+            await expect(runSwitch(`tasks`, `stop`, `server`)).resolves.toMatchObject({
+              stdout: expect.stringContaining(`stopped successfully`),
+            });
+
+            await waitUntil(async () => !isAlive(pid));
+            expect(isAlive(pid)).toBe(false);
+            expect(await listLongLived(runSwitch)).toEqual([]);
+          })),
+        );
+
+        test(
+          `it should share a long-lived dependency between the runs that need it`,
+          makeTemporaryEnv({
+            name: `test-package`,
+          }, cleanupDaemon(async ({path, run, runSwitch}) => {
+            await xfs.writeFilePromise(ppath.join(path, `taskfile`), serverTaskfile.join(`\n`));
+            await run(`install`);
+
+            for (let t = 0; t < 3; ++t) {
+              const {stdout} = await runSwitch(`tasks`, `run`, `--no-standalone`, `client`);
+              expect(stdout).toContain(`client-done`);
+            }
+
+            expect(await readLines(path, `server-starts`)).toHaveLength(1);
+            expect(await listLongLived(runSwitch)).toEqual([`server`]);
+
+            // Once stopped, the next run that needs it starts it again
+            const pid = await readServerPid(path);
+            await runSwitch(`tasks`, `stop`, `server`);
+            await waitUntil(async () => !isAlive(pid) && (await listLongLived(runSwitch)).length === 0);
+
+            const {stdout} = await runSwitch(`tasks`, `run`, `--no-standalone`, `client`);
+            expect(stdout).toContain(`client-done`);
+
+            expect(await readLines(path, `server-starts`)).toHaveLength(2);
+            expect(await listLongLived(runSwitch)).toEqual([`server`]);
+
+            await runSwitch(`tasks`, `stop`, `server`).catch(() => {});
+          })),
+        );
+
+        test(
+          `it should use the long-lived task that is already running rather than start another one`,
+          makeTemporaryEnv({
+            name: `test-package`,
+          }, cleanupDaemon(async ({path, run, runSwitch}) => {
+            await xfs.writeFilePromise(ppath.join(path, `taskfile`), serverTaskfile.join(`\n`));
+            await run(`install`);
+
+            runSwitch(`tasks`, `run`, `--no-standalone`, `server`).catch(() => {});
+            await waitUntil(async () => (await readLines(path, `server-starts`)).length > 0);
+
+            const {stdout} = await runSwitch(`tasks`, `run`, `--no-standalone`, `client`);
+            expect(stdout).toContain(`client-done`);
+
+            expect(await readLines(path, `server-starts`)).toHaveLength(1);
+            expect(await listLongLived(runSwitch)).toEqual([`server`]);
+
+            await runSwitch(`tasks`, `stop`, `server`).catch(() => {});
+          })),
+        );
+
+        test(
+          `it should run what a long-lived dependency needs when starting it, not when it's already up`,
+          makeTemporaryEnv({
+            name: `test-package`,
+          }, cleanupDaemon(async ({path, run, runSwitch}) => {
+            await xfs.writeFilePromise(ppath.join(path, `taskfile`), [
+              `build:`,
+              `  echo build >> log`,
+              ``,
+              `@long-lived`,
+              `server: build`,
+              `  echo server >> log`,
+              `  sleep 60`,
+              ``,
+              `client: server`,
+              `  echo client >> log`,
+            ].join(`\n`));
+
+            await run(`install`);
+
+            await runSwitch(`tasks`, `run`, `--no-standalone`, `client`);
+            await runSwitch(`tasks`, `run`, `--no-standalone`, `client`);
+
+            expect(await readLines(path, `log`)).toEqual([`build`, `server`, `client`, `client`]);
+
+            await runSwitch(`tasks`, `stop`, `server`).catch(() => {});
+          })),
+        );
+
+        test(
+          `it should start a long-lived dependency after the dependencies listed before it`,
+          makeTemporaryEnv({
+            name: `test-package`,
+          }, cleanupDaemon(async ({path, run, runSwitch}) => {
+            await xfs.writeFilePromise(ppath.join(path, `taskfile`), [
+              `prepare:`,
+              `  sleep 0.5`,
+              `  echo prepare >> log`,
+              ``,
+              `@long-lived`,
+              `server:`,
+              `  echo server >> log`,
+              `  sleep 60`,
+              ``,
+              `client: prepare server`,
+              `  echo client >> log`,
+            ].join(`\n`));
+
+            await run(`install`);
+
+            await runSwitch(`tasks`, `run`, `--no-standalone`, `client`);
+            expect(await readLines(path, `log`)).toEqual([`prepare`, `server`, `client`]);
+
+            // The run's own dependencies still run every time
+            await runSwitch(`tasks`, `run`, `--no-standalone`, `client`);
+            expect(await readLines(path, `log`)).toEqual([`prepare`, `server`, `client`, `prepare`, `client`]);
+
+            await runSwitch(`tasks`, `stop`, `server`).catch(() => {});
+          })),
+        );
+
+        test(
+          `it should register the long-lived tasks a long-lived dependency itself depends on`,
+          makeTemporaryEnv({
+            name: `test-package`,
+          }, cleanupDaemon(async ({path, run, runSwitch}) => {
+            await xfs.writeFilePromise(ppath.join(path, `taskfile`), [
+              `@long-lived`,
+              `database:`,
+              `  echo database >> log`,
+              `  sleep 60`,
+              ``,
+              `@long-lived`,
+              `server: database`,
+              `  echo server >> log`,
+              `  sleep 60`,
+              ``,
+              `client: server`,
+              `  echo client >> log`,
+            ].join(`\n`));
+
+            await run(`install`);
+
+            await runSwitch(`tasks`, `run`, `--no-standalone`, `client`);
+            await runSwitch(`tasks`, `run`, `--no-standalone`, `client`);
+
+            expect(await readLines(path, `log`)).toEqual([`database`, `server`, `client`, `client`]);
+            expect(await listLongLived(runSwitch)).toEqual([`database`, `server`]);
+
+            // Each of them is a task of its own: stopping one leaves the other
+            await runSwitch(`tasks`, `stop`, `server`);
+            await waitUntil(async () => (await listLongLived(runSwitch)).length === 1);
+
+            expect(await listLongLived(runSwitch)).toEqual([`database`]);
+
+            await runSwitch(`tasks`, `stop`, `database`).catch(() => {});
+          })),
+        );
+
+        test(
+          `it should leave a long-lived dependency running when the run that started it is interrupted`,
+          makeTemporaryEnv({
+            name: `test-package`,
+          }, cleanupDaemon(async ({path, run, runSwitch}) => {
+            await xfs.writeFilePromise(ppath.join(path, `taskfile`), [
+              `@long-lived`,
+              `server:`,
+              `  echo $$ > server.pid`,
+              `  sleep 60`,
+              ``,
+              `client: server`,
+              `  echo $$ > client.pid`,
+              `  sleep 30`,
+            ].join(`\n`));
+
+            await run(`install`);
+
+            const daemon = await runSwitch(`switch`, `daemon`, `--open`);
+
+            const {child, closed} = spawnYarnBin(path, [`tasks`, `run`, `client`], {
+              [`YARN_DAEMON_SERVER`]: daemon.stdout.trim(),
+            });
+
+            await waitUntil(() => xfs.existsPromise(ppath.join(path, `client.pid`)));
+
+            const serverPid = await readServerPid(path);
+            const clientPid = parseInt(await xfs.readFilePromise(ppath.join(path, `client.pid`), `utf8`), 10);
+
+            child.kill(`SIGINT`);
+            expect((await closed).code).toBe(130);
+
+            // The run and its own tasks are cancelled; the server is shared
+            // with whatever else needs it, and only `tasks stop` ends it
+            await waitUntil(async () => !isAlive(clientPid));
+            expect(isAlive(clientPid)).toBe(false);
+
+            expect(isAlive(serverPid)).toBe(true);
+            expect(await listLongLived(runSwitch)).toEqual([`server`]);
+
+            await runSwitch(`tasks`, `stop`, `server`);
+            await waitUntil(async () => !isAlive(serverPid));
+
+            expect(isAlive(serverPid)).toBe(false);
+          })),
+        );
+      });
+
       test(
         `it should allow re-running a long-lived task after stopping it`,
         makeTemporaryEnv({

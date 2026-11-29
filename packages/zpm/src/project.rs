@@ -2074,6 +2074,13 @@ impl Project {
     /// is set, cross-workspace dependencies (`*:build`, `pkg:build`) pointing
     /// outside of it are ignored (turbo's `--only`).
     pub fn resolve_tasks(&self, root_tasks: &[TaskId], workspace_filter: Option<&BTreeSet<Ident>>) -> Result<ResolveTaskResult, Error> {
+        self.resolve_tasks_detached(root_tasks, workspace_filter, |_| false)
+    }
+
+    /// Like `resolve_tasks`, but the dependencies matching `is_detached`
+    /// are listed without their own dependencies (see
+    /// `zpm_tasks::resolve_many_detached`).
+    pub fn resolve_tasks_detached(&self, root_tasks: &[TaskId], workspace_filter: Option<&BTreeSet<Ident>>, is_detached: impl Fn(&Task) -> bool) -> Result<ResolveTaskResult, Error> {
         let source_files
             = std::cell::RefCell::new(Vec::<Path>::new());
 
@@ -2160,7 +2167,7 @@ impl Project {
                 || ws.manifest.dev_dependencies.contains_key(include_ident)
         };
 
-        let resolved = zpm_tasks::resolve_many(root_tasks, get_task_file, resolve_ident_glob, is_dependency)
+        let resolved = zpm_tasks::resolve_many_detached(root_tasks, get_task_file, resolve_ident_glob, is_dependency, is_detached)
             .map_err(Error::TaskResolveError)?;
 
         let mut source_files
