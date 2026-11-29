@@ -1430,6 +1430,37 @@ impl Project {
             .as_nanos()))
     }
 
+    /// Whether the given install state still describes the project as
+    /// it is on disk: no manifest or configuration file changed since,
+    /// the settings that affect installs are the same, the lockfile
+    /// wasn't replaced or edited out-of-band, and the cache is still
+    /// there.
+    ///
+    /// Both `yarn install` (to skip installs that are provably no-ops)
+    /// and lazy installs (to tell whether a command can run right away)
+    /// start from this answer, and each adds what only it cares about.
+    /// Lazy installs ask before every script, so this must remain a
+    /// handful of `stat` calls.
+    fn is_install_state_current(&self, install_state: &InstallState) -> Result<bool, Error> {
+        if self.last_modified_at.has_changed_since(install_state.last_installed_at) {
+            return Ok(false);
+        }
+
+        if install_state.install_config_hash.as_ref() != Some(&self.install_config_hash()) {
+            return Ok(false);
+        }
+
+        if install_state.lockfile_changed_at != self.lockfile_changed_at()? {
+            return Ok(false);
+        }
+
+        if !self.preferred_cache_path().fs_exists() {
+            return Ok(false);
+        }
+
+        Ok(true)
+    }
+
     /// Cheap check that the artifacts of the last install are still
     /// current: the install state is fresh, the configuration didn't
     /// change, the lockfile wasn't edited out-of-band, and the cache
@@ -1460,11 +1491,19 @@ impl Project {
             return Ok(false);
         }
 
-        if self.last_modified_at.has_changed_since(install_state.last_installed_at) {
+        if !self.is_install_state_current(install_state)? {
             return Ok(false);
         }
 
-        if install_state.install_config_hash.as_ref() != Some(&self.install_config_hash()) {
+        // Builds or constraints didn't go through; only another install
+        // can tell whether they now do.
+        if install_state.incomplete {
+            return Ok(false);
+        }
+
+        // Installs always leave a lockfile behind, so there's work to do
+        // for as long as the project doesn't have one.
+        if install_state.lockfile_changed_at.is_none() {
             return Ok(false);
         }
 
@@ -1485,16 +1524,6 @@ impl Project {
             .any(|workspace| !workspace.path.with_join_str(".venv/bin/python").fs_exists());
 
         if venvs_missing {
-            return Ok(false);
-        }
-
-        if install_state.lockfile_changed_at.is_none()
-            || install_state.lockfile_changed_at != self.lockfile_changed_at()?
-        {
-            return Ok(false);
-        }
-
-        if !self.preferred_cache_path().fs_exists() {
             return Ok(false);
         }
 
@@ -1706,26 +1735,24 @@ impl Project {
                 .map(|workspace| self.workspace_dependency_closure([workspace.name.clone()], include_dev_dependencies))
                 .transpose()?;
 
-        if cache_exists {
-            if let Some(install_state) = &self.install_state {
-                if !self.last_modified_at.has_changed_since(install_state.last_installed_at) {
-                    if install_state.install_config_hash.as_ref() == Some(&self.install_config_hash()) {
-                        match &required_workspaces {
+        // On top of an install state that is current, a lazy install only
+        // needs the workspaces the command is going to use to be installed
+        if let Some(install_state) = &self.install_state {
+            if self.is_install_state_current(install_state)? {
+                match &required_workspaces {
+                    None => return Ok(()),
+                    Some(required_workspaces) => {
+                        match &install_state.installed_workspaces {
                             None => return Ok(()),
-                            Some(required_workspaces) => {
-                                match &install_state.installed_workspaces {
-                                    None => return Ok(()),
-                                    Some(installed_workspaces) => {
-                                        if self.config.settings.lazy_install_mode.value == zpm_config::LazyInstallMode::All {
-                                            // When mode is All, only skip if all workspaces were installed
-                                        } else if required_workspaces.is_subset(installed_workspaces) {
-                                            return Ok(());
-                                        }
-                                    },
+                            Some(installed_workspaces) => {
+                                if self.config.settings.lazy_install_mode.value == zpm_config::LazyInstallMode::All {
+                                    // When mode is All, only skip if all workspaces were installed
+                                } else if required_workspaces.is_subset(installed_workspaces) {
+                                    return Ok(());
                                 }
                             },
                         }
-                    }
+                    },
                 }
             }
         }

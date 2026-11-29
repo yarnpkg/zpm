@@ -935,11 +935,21 @@ pub struct InstallState {
     pub nm_mode: Option<String>,
 
     /// Modification time of the lockfile as of when this install state
-    /// was written. The manifest mtime guard can't see out-of-band
-    /// lockfile edits (a `git pull` touching only `yarn.lock`), so the
-    /// up-to-date fast path compares against this instead.
+    /// was written; `None` when the project had no lockfile (focused
+    /// installs don't create it). The manifest mtime guard can't see
+    /// out-of-band lockfile edits (a `git pull` touching only
+    /// `yarn.lock`), so the checks that skip installs compare against
+    /// this instead.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub lockfile_changed_at: Option<u128>,
+
+    /// Whether the install still has work left past its link step: builds
+    /// that were skipped, interrupted, or that failed, or constraints
+    /// that aren't met. The packages are in place, so lazy installs carry
+    /// on, but `yarn install` must run again rather than report the
+    /// project as up-to-date.
+    #[serde(default)]
+    pub incomplete: bool,
 }
 
 impl Default for InstallState {
@@ -964,6 +974,7 @@ impl Default for InstallState {
             cache_checksums: BTreeMap::new(),
             nm_mode: None,
             lockfile_changed_at: None,
+            incomplete: false,
         }
     }
 }
@@ -1173,18 +1184,18 @@ impl Install {
                 project.write_lockfile(&self.lockfile)?;
             }
 
+            self.install_state.lockfile_changed_at
+                = project.lockfile_changed_at()?;
+
             let has_pending_builds
                 = !link_result.build_requests.entries.is_empty();
 
-            // The freshness marker only goes in once the builds went
-            // through: stamping earlier would let an interrupted (or
+            // The install only counts as complete once the builds went
+            // through: saying so earlier would let an interrupted (or
             // `--mode=skip-build`) install pass the fast path with
             // builds still pending.
-            self.install_state.lockfile_changed_at = if has_pending_builds {
-                None
-            } else {
-                project.lockfile_changed_at()?
-            };
+            self.install_state.incomplete
+                = has_pending_builds;
 
             project.attach_install_state(self.install_state)?;
 
@@ -1202,7 +1213,7 @@ impl Install {
 
                 if build_succeeded {
                     if let Some(mut install_state) = project.install_state.take() {
-                        install_state.lockfile_changed_at = project.lockfile_changed_at()?;
+                        install_state.incomplete = false;
                         project.attach_install_state(install_state)?;
                     }
                 }
@@ -1244,13 +1255,13 @@ impl Install {
     }
 }
 
-/// Drops the freshness marker from the persisted install state so the
-/// next `yarn install` can't take the up-to-date fast path — used when
-/// an install completed its link step but failed afterwards (builds,
-/// constraints), leaving the project in a state that needs another pass.
+/// Marks the persisted install state as incomplete so the next `yarn
+/// install` can't take the up-to-date fast path — used when an install
+/// completed its link step but failed afterwards (builds, constraints),
+/// leaving the project in a state that needs another pass.
 fn invalidate_install_freshness(project: &mut Project) -> Result<(), Error> {
     if let Some(mut install_state) = project.install_state.take() {
-        install_state.lockfile_changed_at = None;
+        install_state.incomplete = true;
         project.attach_install_state(install_state)?;
     }
 
