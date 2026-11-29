@@ -222,7 +222,7 @@ impl<'a> IslandDependencyProvider<'a> {
         resolution.dependencies = descriptors.clone();
 
         match crate::install::normalize_resolutions(&self.ctx, &resolution) {
-            Ok((dependencies, _)) => dependencies,
+            Ok((dependencies, _, _)) => dependencies,
             Err(_) => descriptors.clone(),
         }
     }
