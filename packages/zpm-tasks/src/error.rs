@@ -35,14 +35,42 @@ pub enum Error {
     #[error("Task '{}' not found in workspace '{}'", task_name.as_str(), workspace.as_str())]
     TaskNotFound { workspace: Ident, task_name: TaskName },
 
+    #[error("Cannot depend on tasks of '{}' from '{}': not listed as a dependency", dependency.as_str(), workspace.as_str())]
+    DependencyNotListed { workspace: Ident, dependency: Ident },
+
+    #[error("Cannot depend on tasks of '{}' from '{}': no workspace has this name", dependency.as_str(), workspace.as_str())]
+    DependencyWorkspaceNotFound { workspace: Ident, dependency: Ident },
+
     #[error("Cycle detected: {}", format_cycle(.0))]
     CycleDetected(Vec<TaskId>),
+
+    #[error("Task '{}' lists '{}' before '{}', but {}", task.to_file_string(), first.to_file_string(), second.to_file_string(), format_constraints(.constraints))]
+    OrderConflict { task: TaskId, first: TaskId, second: TaskId, constraints: Vec<OrderConstraint> },
 
     #[error("Cannot include '{}' from '{}': not listed as a dependency", include_ident.as_str(), workspace.as_str())]
     IncludeNotDependency { workspace: Ident, include_ident: Ident },
 
     #[error("Cannot load included taskfile '{}' from workspace '{}'", path, workspace.as_str())]
     IncludeLoadError { workspace: Ident, path: String },
+}
+
+/// A reason why `task` can only run after `after`: it depends on it, or the
+/// sequential dependencies of `listed_by` put it later.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OrderConstraint {
+    pub task: TaskId,
+    pub after: TaskId,
+    pub listed_by: Option<TaskId>,
+}
+
+fn format_constraints(constraints: &[OrderConstraint]) -> String {
+    let parts: Vec<String>
+        = constraints.iter().map(|constraint| match &constraint.listed_by {
+            Some(listed_by) => format!("'{}' lists '{}' before '{}'", listed_by.to_file_string(), constraint.after.to_file_string(), constraint.task.to_file_string()),
+            None => format!("'{}' depends on '{}'", constraint.task.to_file_string(), constraint.after.to_file_string()),
+        }).collect();
+
+    parts.join(" and ")
 }
 
 fn format_cycle(cycle: &[TaskId]) -> String {

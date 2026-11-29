@@ -606,7 +606,6 @@ describe(`Commands`, () => {
             name: `pkg`,
             version: `1.0.0`,
             main: `./lib/index.js`,
-            browser: {[`./lib/node.js`]: `./lib/browser.js`},
             exports: {[`.`]: {import: {default: `./lib/index.mjs`}}},
             bin: {pkg: `./lib/cli.js`},
             publishConfig: {
@@ -615,6 +614,8 @@ describe(`Commands`, () => {
               bin: {pkg: `./lib/cli.js`},
               browser: {[`./lib/node.js`]: `./lib/browser.js`},
             },
+            // Fields that only exist in publishConfig are added after the authored ones
+            browser: {[`./lib/node.js`]: `./lib/browser.js`},
           }, null, indent)}\n`);
         }),
       );

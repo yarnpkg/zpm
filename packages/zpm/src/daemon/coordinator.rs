@@ -3,7 +3,7 @@ use std::{collections::{BTreeMap, BTreeSet, HashSet}, io::Write, sync::Arc, time
 use base64::Engine;
 use tokio::sync::{mpsc, oneshot};
 use zpm_primitives::Ident;
-use zpm_tasks::{parse as parse_taskfile, Task, TaskId, TaskName};
+use zpm_tasks::{parse as parse_taskfile, Task, TaskFile, TaskId, TaskName};
 use zpm_utils::{FromFileString, Path, ToFileString};
 
 use super::{
@@ -12,7 +12,7 @@ use super::{
         PushTasksResult, StatsResult, StopTaskResult, TaskCompletionResult,
     },
     coordinator_state::{
-        now_ms, ContextualTaskId, CoordinatorState, TaskGraph, TaskfileWatcher, TransitionEffects, LONG_LIVED_ATTRIBUTE,
+        now_ms, ContextualTaskId, CoordinatorState, LongLivedDependency, TaskfileWatcher, TransitionEffects, LONG_LIVED_ATTRIBUTE,
     },
     executor::ExecutorPool,
     ipc::{daemon_url, AttachedLongLivedTask, BufferedOutputLine, DaemonNotification, DeclaredTaskInfo, TaskEvent, TaskEventState, TaskSubscription, LONG_LIVED_CONTEXT_ID},
@@ -22,7 +22,7 @@ use super::{
 };
 use crate::{
     error::Error,
-    project::Project,
+    project::{Project, Workspace},
 };
 
 /// Handles needed to trigger a graceful shutdown from outside.
@@ -234,6 +234,7 @@ async fn run_coordinator_loop(
             | CoordinatorCommand::ReadFile { .. }
             | CoordinatorCommand::WatchFile { .. }
             | CoordinatorCommand::NotifyFileEvent { .. }
+            | CoordinatorCommand::NotifyTaskfileEvent { .. }
         );
 
         let should_shutdown = handle_command(
@@ -768,11 +769,10 @@ fn execute_push_tasks(
             };
         }
 
-        // Check if this is a long-lived task. Use filesystem fallback on first
-        // push when the graph cache hasn't been populated yet.
+        // Check if this is a long-lived task, as currently declared on disk
         let is_long_lived = task_id
             .as_ref()
-            .map(|tid| resolve_is_long_lived(&state.graph, project, tid, &defaults))
+            .map(|tid| resolve_is_long_lived(project, tid, &defaults))
             .unwrap_or(false);
 
         // For long-lived tasks, try to attach to an already-running instance
@@ -813,17 +813,7 @@ fn execute_push_tasks(
             only_workspaces.as_ref(),
             &mut state.contexts,
         ) {
-            Ok((ctx_task_id, resolved_ctx_task_ids, source_files)) => {
-                // Register source files with the watcher for hot-reload
-                if !source_files.is_empty() {
-                    if let Some(ref tid) = task_id {
-                        state.taskfile_watcher.register_sources(
-                            tid.workspace.clone(),
-                            source_files,
-                        );
-                    }
-                }
-
+            Ok((ctx_task_id, resolved_ctx_task_ids, long_lived_dependencies)) => {
                 record_scheduled_events(&resolved_ctx_task_ids, &mut state.event_history);
 
                 // After add_task, check is_long_lived from the prepared task
@@ -841,6 +831,15 @@ fn execute_push_tasks(
                 }
 
                 task_ids.push(ctx_task_id);
+
+                if let Err(e) = start_long_lived_dependencies(long_lived_dependencies, only_workspaces.as_ref(), state, project, &mut dependency_ids) {
+                    return PushTasksResult {
+                        task_ids: vec![],
+                        dependency_ids: vec![],
+                        attached_long_lived: vec![],
+                        error: Some(e.to_string()),
+                    };
+                }
             }
             Err(e) => {
                 return PushTasksResult {
@@ -858,9 +857,7 @@ fn execute_push_tasks(
             = context_id.expect("Batching requires a context id");
 
         match state.graph.add_tasks_batch(project, &batch, context_id, only, &mut state.contexts) {
-            Ok((target_ids, resolved_ctx_task_ids, source_files)) => {
-                register_batch_sources(&source_files, &batch, state, project);
-
+            Ok((target_ids, resolved_ctx_task_ids, long_lived_dependencies)) => {
                 record_scheduled_events(&resolved_ctx_task_ids, &mut state.event_history);
 
                 let target_set: HashSet<&ContextualTaskId>
@@ -873,6 +870,15 @@ fn execute_push_tasks(
                 }
 
                 task_ids.extend(target_ids);
+
+                if let Err(e) = start_long_lived_dependencies(long_lived_dependencies, only_workspaces.as_ref(), state, project, &mut dependency_ids) {
+                    return PushTasksResult {
+                        task_ids: vec![],
+                        dependency_ids: vec![],
+                        attached_long_lived: vec![],
+                        error: Some(e.to_string()),
+                    };
+                }
             }
             Err(e) => {
                 return PushTasksResult {
@@ -893,36 +899,69 @@ fn execute_push_tasks(
     }
 }
 
-/// Register the taskfiles read while resolving a batch with the watcher,
-/// grouped by the workspace they belong to.
-fn register_batch_sources(
-    source_files: &[Path],
-    batch: &[(TaskId, Vec<String>)],
+/// Make sure that the long-lived tasks a push depends on are running, or
+/// about to be. A long-lived task is one instance shared by the whole
+/// project, whatever needs it: the one already registered is used as is;
+/// otherwise the task is started the way running it directly would, in the
+/// long-lived context, with its own dependencies, and registered so that it
+/// can be listed, attached to and stopped. It isn't tied to the run that
+/// happened to start it, which it outlives.
+///
+/// The ids of these tasks, and of what gets scheduled to start them, are
+/// added to `dependency_ids` so that the client pushing the tasks sees them.
+fn start_long_lived_dependencies(
+    dependencies: Vec<LongLivedDependency>,
+    only_workspaces: Option<&BTreeSet<Ident>>,
     state: &mut CoordinatorState,
     project: &Project,
-) {
-    if source_files.is_empty() {
-        return;
-    }
+    dependency_ids: &mut Vec<ContextualTaskId>,
+) -> Result<(), Error> {
+    let mut pending
+        = dependencies;
 
-    let workspaces: HashSet<&Ident>
-        = batch.iter().map(|(task_id, _)| &task_id.workspace).collect();
+    while let Some(dependency) = pending.pop() {
+        if let Some(existing) = state.long_lived.get(&dependency.task_id) {
+            if !dependency_ids.contains(&existing.contextual_task_id) {
+                dependency_ids.push(existing.contextual_task_id.clone());
+            }
 
-    for ident in workspaces {
-        let Ok(workspace) = project.workspace_by_ident(ident) else {
             continue;
-        };
-
-        let sources: Vec<Path>
-            = source_files.iter()
-                .filter(|path| workspace.path.contains(path) || **path == project.root_workspace().taskfile_path())
-                .cloned()
-                .collect();
-
-        if !sources.is_empty() {
-            state.taskfile_watcher.register_sources(ident.clone(), sources);
         }
+
+        let task_id
+            = dependency.task_id;
+
+        prepare_long_lived_restart(&Some(task_id.clone()), state);
+
+        // The long-lived tasks it depends on itself come back from its own
+        // resolution, and are started the same way
+        let (ctx_task_id, resolved_ctx_task_ids, long_lived_dependencies) = state.graph.add_task(
+            project,
+            task_id.task_name.as_str(),
+            None,
+            vec![],
+            Some(&task_id.workspace.to_file_string()),
+            Some(LONG_LIVED_CONTEXT_ID),
+            only_workspaces,
+            &mut state.contexts,
+        )?;
+
+        state.graph.add_cross_context_prerequisites(&ctx_task_id, dependency.after);
+
+        record_scheduled_events(&resolved_ctx_task_ids, &mut state.event_history);
+
+        state.long_lived.register(task_id, ctx_task_id);
+
+        for resolved_id in resolved_ctx_task_ids {
+            if !dependency_ids.contains(&resolved_id) {
+                dependency_ids.push(resolved_id);
+            }
+        }
+
+        pending.extend(long_lived_dependencies);
     }
+
+    Ok(())
 }
 
 /// Try to attach to an already-running long-lived task.
@@ -950,14 +989,21 @@ fn try_attach_long_lived(
     })
 }
 
-/// Clear stale graph state for a long-lived task restart.
+/// Clear stale graph state for a long-lived task restart. An instance that
+/// finished is forgotten altogether, so that the task gets scheduled anew
+/// with what the push resolves rather than with what it last ran with.
 fn prepare_long_lived_restart(task_id: &Option<TaskId>, state: &mut CoordinatorState) {
     if let Some(tid) = task_id {
         let ctx_tid = ContextualTaskId::new(
             tid.clone(),
             LONG_LIVED_CONTEXT_ID.to_string(),
         );
-        state.graph.clear_task_state(&ctx_tid);
+
+        if state.graph.is_terminal(&ctx_tid) {
+            state.graph.evict_closed_task(&ctx_tid);
+        } else {
+            state.graph.clear_task_state(&ctx_tid);
+        }
     }
 }
 
@@ -1029,15 +1075,9 @@ fn build_task_id(task_name: &str, workspace: Option<&str>, project: &Project) ->
     Some(TaskId { workspace, task_name })
 }
 
-/// Check if a task is long-lived, with filesystem fallback for first push.
-fn resolve_is_long_lived(graph: &TaskGraph, project: &Project, task_id: &TaskId, defaults: &BTreeMap<TaskName, Task>) -> bool {
-    // Fast path: check graph cache (populated after first add_task)
-    if check_if_long_lived_from_graph(graph, task_id) {
-        return true;
-    }
-
-    // Slow path: read the task definition from disk (only needed on first
-    // push per task). No need to resolve the whole dependency graph here.
+/// Check if a task is long-lived, reading its definition from disk like the
+/// push that follows will. No need to resolve the whole dependency graph here.
+fn resolve_is_long_lived(project: &Project, task_id: &TaskId, defaults: &BTreeMap<TaskName, Task>) -> bool {
     let Ok(workspace) = project.workspace_by_ident(&task_id.workspace) else {
         return false;
     };
@@ -1047,42 +1087,51 @@ fn resolve_is_long_lived(graph: &TaskGraph, project: &Project, task_id: &TaskId,
         .unwrap_or(false)
 }
 
-/// Check if a task is long-lived by examining already-resolved task files in the graph.
-fn check_if_long_lived_from_graph(graph: &TaskGraph, task_id: &TaskId) -> bool {
-    if let Some(task_file) = graph.resolved.task_files.get(&task_id.workspace) {
-        if let Some(task) = task_file.tasks.get(task_id.task_name.as_str()) {
-            return task.attributes.iter().any(|attr| attr.name == LONG_LIVED_ATTRIBUTE);
-        }
-    }
-    false
-}
-
 /// Initialize the taskfile watcher with all workspace taskfiles at daemon startup.
 fn initialize_taskfile_watcher(watcher: &mut TaskfileWatcher, project: &Project) {
     for workspace in &project.workspaces {
-        let task_file_path = workspace.taskfile_path();
+        let task_file
+            = project.get_workspace_taskfile(workspace)
+                .map(|(task_file, _)| task_file);
 
-        // Always watch the default taskfile path, even if it doesn't exist
-        // yet, and the root taskfile, whose `@defaultTask` defaults apply to
-        // every other workspace
-        let mut sources = vec![task_file_path];
-
-        if workspace.rel_path != Path::new() {
-            sources.push(project.root_workspace().taskfile_path());
-        }
-
-        if let Some((task_file, extra_sources)) = project.get_workspace_taskfile(workspace) {
-            // Extend sources with the full list (main + root defaults + includes)
-            for source in extra_sources {
-                if !sources.contains(&source) {
-                    sources.push(source);
-                }
-            }
-            watcher.update_cached_taskfile(workspace.name.clone(), task_file);
-        }
-
-        watcher.register_sources(workspace.name.clone(), sources);
+        watcher.register_sources(
+            workspace.name.clone(),
+            taskfile_sources(project, workspace, task_file.as_ref()),
+        );
     }
+}
+
+/// The files the tasks of a workspace come from, whether they exist yet or
+/// not: its own taskfile, the root one (non-root workspaces inherit its
+/// `@defaultTask` defaults, which may be added at any time), and the ones
+/// its taskfile includes.
+fn taskfile_sources(project: &Project, workspace: &Workspace, task_file: Option<&TaskFile>) -> Vec<Path> {
+    let mut sources
+        = vec![workspace.taskfile_path()];
+
+    if workspace.rel_path != Path::new() {
+        sources.push(project.root_workspace().taskfile_path());
+    }
+
+    let includes
+        = task_file.map(|task_file| task_file.includes.as_slice()).unwrap_or_default();
+
+    for include in includes {
+        let Ok(included_workspace) = project.workspace_by_ident(&include.ident) else {
+            continue;
+        };
+
+        let source = match &include.path {
+            Some(path) => included_workspace.path.with_join_str(path),
+            None => included_workspace.taskfile_path(),
+        };
+
+        if !sources.contains(&source) {
+            sources.push(source);
+        }
+    }
+
+    sources
 }
 
 /// Bridge native file-system events from a notify watcher into coordinator commands.
@@ -1121,7 +1170,15 @@ fn read_file_content(path: &Path) -> Option<(String, String)> {
     }
 }
 
-/// Reload a workspace's taskfile after a change is detected.
+/// Follow the sources of a workspace again after one of them changed, since
+/// its includes may have changed with it.
+///
+/// Nothing else is refreshed: each run reads the taskfiles from disk when it
+/// starts. The tasks already scheduled or running keep the definition they
+/// were pushed with, including when it was since removed from the taskfile:
+/// the file may be read halfway through a rewrite, when it looks empty, and
+/// an edit isn't a request to stop what is running anyway (`yarn tasks stop`
+/// is).
 fn reload_taskfile(
     workspace_ident: &Ident,
     state: &mut CoordinatorState,
@@ -1132,111 +1189,20 @@ fn reload_taskfile(
         Err(_) => return,
     };
 
-    let task_file_path = workspace.taskfile_path();
-
     let new_taskfile = match project.try_get_workspace_taskfile(workspace) {
         // Parse error in the workspace taskfile or in the root one providing
-        // its defaults: keep the old version
+        // its defaults: keep following the previous sources
         Err(()) => return,
 
-        Ok(Some((tf, _))) => tf,
-        Ok(None) => {
-            // File deleted (and no root defaults): treat as empty taskfile — purge all tasks
-            if let Some(old_taskfile) = state.taskfile_watcher.cached_taskfiles().get(workspace_ident).cloned() {
-                for task_name in old_taskfile.tasks.keys() {
-                    purge_task_from_graph(workspace_ident, task_name.as_str(), state);
-                }
-                state.taskfile_watcher.remove_cached_taskfile(workspace_ident);
-                state.graph.resolved.task_files.remove(workspace_ident);
-            }
-            return;
-        }
+        // No taskfile (and no root defaults) is `None`
+        Ok(result) => result.map(|(task_file, _)| task_file),
     };
 
-    // Determine removed tasks by comparing with old cached taskfile
-    if let Some(old_taskfile) = state.taskfile_watcher.cached_taskfiles().get(workspace_ident).cloned() {
-        let old_task_names: HashSet<&str> = old_taskfile.tasks.keys()
-            .map(|n| n.as_str()).collect();
-        let new_task_names: HashSet<&str> = new_taskfile.tasks.keys()
-            .map(|n| n.as_str()).collect();
-
-        for removed_name in old_task_names.difference(&new_task_names) {
-            purge_task_from_graph(workspace_ident, removed_name, state);
-        }
-    }
-
-    // Update caches
-    state.taskfile_watcher.update_cached_taskfile(
+    // Re-register source files (includes may have changed)
+    state.taskfile_watcher.register_sources(
         workspace_ident.clone(),
-        new_taskfile.clone(),
+        taskfile_sources(project, workspace, new_taskfile.as_ref()),
     );
-    state.graph.resolved.task_files.insert(
-        workspace_ident.clone(),
-        new_taskfile.clone(),
-    );
-
-    // Re-register source files (includes may have changed). Non-root
-    // workspaces always watch the root taskfile, since `@defaultTask`
-    // defaults may be added to it at any time.
-    let mut sources = vec![task_file_path];
-    if workspace.rel_path != Path::new() {
-        sources.push(project.root_workspace().taskfile_path());
-    }
-    for include in &new_taskfile.includes {
-        if let Ok(inc_ws) = project.workspace_by_ident(&include.ident) {
-            let inc_path = match &include.path {
-                Some(p) => inc_ws.path.with_join_str(p),
-                None => inc_ws.taskfile_path(),
-            };
-            sources.push(inc_path);
-        }
-    }
-    state.taskfile_watcher.register_sources(workspace_ident.clone(), sources);
-}
-
-/// Purge a task that has been removed from a taskfile.
-/// Running tasks are sent SIGTERM; non-running tasks are evicted directly.
-fn purge_task_from_graph(
-    workspace_ident: &Ident,
-    task_name_str: &str,
-    state: &mut CoordinatorState,
-) {
-    let task_name = match TaskName::new(task_name_str) {
-        Ok(tn) => tn,
-        Err(_) => return,
-    };
-
-    let task_id = TaskId {
-        workspace: workspace_ident.clone(),
-        task_name,
-    };
-
-    // Remove from resolved.tasks (the dependency graph)
-    state.graph.resolved.tasks.remove(&task_id);
-    for prerequisites in state.graph.context_prerequisites.values_mut() {
-        prerequisites.remove(&task_id);
-    }
-
-    // Find all contextual instances of this task (across all contexts)
-    let ctx_task_ids_to_remove: Vec<ContextualTaskId> = state.graph.tasks.keys()
-        .filter(|ctx_id| ctx_id.task_id == task_id)
-        .cloned()
-        .collect();
-
-    for ctx_task_id in &ctx_task_ids_to_remove {
-        // If the task is actively running, send SIGTERM for graceful shutdown.
-        // The normal TaskCompleted path will handle cleanup when it exits.
-        if let Some(pid) = state.processes.get_pid_for_task(ctx_task_id) {
-            platform::kill_process_group(pid);
-            continue;
-        }
-
-        // Non-running: evict directly
-        state.graph.evict_closed_task(ctx_task_id);
-    }
-
-    // Also remove from long-lived registry if present
-    state.long_lived.remove(&task_id);
 }
 
 /// Build the declared tasks list by reading taskfiles from disk.

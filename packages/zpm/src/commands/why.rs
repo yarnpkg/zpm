@@ -3,7 +3,7 @@ use std::collections::BTreeSet;
 use clipanion::cli;
 use indexmap::IndexMap;
 use itertools::Itertools;
-use zpm_primitives::{DescriptorResolution, Locator, VersionFilter};
+use zpm_primitives::{Descriptor, DescriptorResolution, Locator, Reference, VersionFilter};
 use zpm_utils::{AbstractValue, ToFileString, tree};
 
 use crate::{
@@ -20,6 +20,10 @@ use crate::{
 /// satisfies the range are reported. This is particularly useful when trying to find out why your project depends on older versions of a package.
 /// The range must be a valid semver range; protocols (`npm:^1.0.0`) and tags (`latest`) aren't accepted. The package name itself can be a glob
 /// pattern (`@babel/*`).
+///
+/// A dependency is reported when the name matches the one it is declared under or the one of the package it resolved to. The two differ for
+/// aliases (`my-lodash@npm:lodash@^4`) and for packages installed through a platform-specific variant (`@yarnpkg/node`, which resolves to
+/// `@yarnpkg/node-linux-x64` and the like).
 ///
 /// By default, it will print all packages that directly depend on the specified package. If you want to see all transitive
 /// paths that lead to the package (going through all workspaces), use the `-R,--recursive` flag.
@@ -92,10 +96,30 @@ impl Why {
         Ok(())
     }
 
-    fn is_target(&self, locator: &Locator, install_state: &InstallState) -> bool {
-        install_state.resolution_tree.locator_resolutions
-            .get(locator)
-            .is_some_and(|resolution| self.pattern.check(&locator.ident, &resolution.version))
+    /// Whether a dependency is one the user asked about, be it by the name
+    /// it is declared under or by the name of the package it resolved to.
+    /// The resolved package alone isn't enough: one that has platform
+    /// variants is replaced in the tree by the variant for this system
+    /// (`@yarnpkg/node` by `@yarnpkg/node-linux-x64`), and the name the
+    /// project depends on would never match.
+    fn is_target(&self, descriptor: Option<&Descriptor>, locator: &Locator, install_state: &InstallState) -> bool {
+        let Some(resolution) = install_state.resolution_tree.locator_resolutions.get(locator) else {
+            return false;
+        };
+
+        // An alias keeps the name it was declared under once resolved; the
+        // package it points to is only named by its reference.
+        let aliased_ident = match locator.reference.physical_reference() {
+            Reference::Registry(params) => Some(&params.ident),
+            _ => None,
+        };
+
+        let declared_ident
+            = descriptor.map(|descriptor| &descriptor.ident);
+
+        [Some(&locator.ident), aliased_ident, declared_ident].into_iter()
+            .flatten()
+            .any(|ident| self.pattern.check(ident, &resolution.version))
     }
 
     fn why_simple(&self, project: &Project, install_state: &InstallState) -> Result<tree::Node<'_>, Error> {
@@ -125,7 +149,7 @@ impl Why {
                         .get(descriptor);
 
                 if let Some(dep_locator) = dep_locator {
-                    if self.is_target(dep_locator, install_state) {
+                    if self.is_target(Some(descriptor), dep_locator, install_state) {
                         let display_dep_locator
                             = project.displayable_locator(dep_locator);
 
@@ -164,11 +188,17 @@ impl Why {
         let mut dependents
             = BTreeSet::new();
 
-        let targets: BTreeSet<Locator> = install_state
-            .resolution_tree
-            .locator_resolutions
-            .keys()
-            .filter(|locator| self.is_target(locator, install_state))
+        let resolution_tree
+            = &install_state.resolution_tree;
+
+        // The packages that match by themselves (which is the only way for
+        // a workspace nothing depends on), then those that match through
+        // the name a dependent declares them under.
+        let targets: BTreeSet<Locator> = resolution_tree.locator_resolutions.keys()
+            .filter(|locator| self.is_target(None, locator, install_state))
+            .chain(resolution_tree.descriptor_to_locator.iter()
+                .filter(|(descriptor, locator)| self.is_target(Some(descriptor), locator, install_state))
+                .map(|(_, locator)| locator))
             .cloned()
             .collect();
 

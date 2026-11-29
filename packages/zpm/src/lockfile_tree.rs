@@ -73,7 +73,7 @@ impl<'a> LockfileTree<'a> {
         let entry
             = self.lockfile.recorded_entry(locator)?;
 
-        let (dependencies, _)
+        let (dependencies, _, _)
             = normalize_resolutions_with(&self.normalizer, &entry.resolution).ok()?;
 
         let dependencies = dependencies.into_values()

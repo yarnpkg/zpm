@@ -6,6 +6,6 @@ mod resolver;
 
 pub use ast::*;
 pub use defaults::*;
-pub use error::Error;
+pub use error::{Error, OrderConstraint};
 pub use parser::parse;
-pub use resolver::{resolve, resolve_many, ResolvedTasks};
+pub use resolver::{resolve, resolve_many, resolve_many_detached, ResolvedTasks};

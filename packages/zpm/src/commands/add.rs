@@ -1,8 +1,8 @@
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 use clipanion::cli;
 use zpm_parsers::{Document, JsonDocument, Value};
-use zpm_primitives::{AnonymousSemverRange, Descriptor, Range};
+use zpm_primitives::{AnonymousSemverRange, Descriptor, Ident, Range};
 use zpm_semver::RangeKind;
 use zpm_utils::{FromFileString, ToFileString, ToHumanString};
 
@@ -11,6 +11,7 @@ use crate::{
     descriptor_loose::{self, DescriptorLooseDescriptor, LooseDescriptor},
     error::Error,
     install::InstallContext,
+    manifest_update::ManifestUpdate,
     project::{self, InstallMode}
 };
 
@@ -135,13 +136,17 @@ async fn expand_with_types<'a>(install_context: &InstallContext<'a>, _resolve_op
 
 /// Add new dependencies to the project
 ///
-/// This command adds packages to the nearest workspace manifest and then runs an install.
+/// This command adds packages to the nearest workspace manifest and then runs an install. If the install fails before the lockfile is updated (for
+/// example because a package can't be resolved), the manifest is restored to what it was before the command.
 ///
 /// - If a package wasn't listed before, it is added to `dependencies` by default. Use `-D,--dev` to add it to `devDependencies`, or `-P,--peer` to
 ///   add it to `peerDependencies`.
 ///
 /// - If a package is already listed in `dependencies` or `devDependencies`, it is upgraded in place. Peer dependencies are only changed when
 ///   `-P,--peer` is used.
+///
+/// - If a package is already listed through the `patch:` protocol, it keeps its patch: only the range of the patched package is replaced, unless the
+///   added range is itself a `patch:` range.
 ///
 /// - `--prefer-dev` behaves like a flexible `-D,--dev`: it adds new packages to `devDependencies`, but upgrades an existing `dependencies` entry in
 ///   place instead of failing.
@@ -340,17 +345,29 @@ impl Add {
                 return Err(Error::ConflictingOptions(format!("{} is already listed as a peer dependency of this workspace", descriptor.ident.to_print_string())));
             }
 
+            // A dependency that's already listed is upgraded in place; the
+            // patch it may be declared with must keep being applied
+            let range_replacing = |existing_dependencies: &BTreeMap<Ident, Descriptor>| {
+                let range
+                    = descriptor.range.to_anonymous_range();
+
+                match existing_dependencies.get(&descriptor.ident) {
+                    Some(existing_descriptor) => range.replacing(&existing_descriptor.range),
+                    None => range,
+                }
+            };
+
             if request.dev {
                 document.set_path(
                     &zpm_parsers::Path::from_segments(vec!["devDependencies".to_string(), descriptor.ident.to_file_string()]),
-                    Value::String(descriptor.range.to_anonymous_range().to_file_string()),
+                    Value::String(range_replacing(&active_workspace.manifest.dev_dependencies).to_file_string()),
                 )?;
             }
 
             if request.optional {
                 document.set_path(
                     &zpm_parsers::Path::from_segments(vec!["optionalDependencies".to_string(), descriptor.ident.to_file_string()]),
-                    Value::String(descriptor.range.to_anonymous_range().to_file_string()),
+                    Value::String(range_replacing(&active_workspace.manifest.remote.optional_dependencies).to_file_string()),
                 )?;
             }
 
@@ -371,13 +388,16 @@ impl Add {
             if request.prod {
                 document.set_path(
                     &zpm_parsers::Path::from_segments(vec!["dependencies".to_string(), descriptor.ident.to_file_string()]),
-                    Value::String(descriptor.range.to_anonymous_range().to_file_string()),
+                    Value::String(range_replacing(&active_workspace.manifest.remote.dependencies).to_file_string()),
                 )?;
             }
         }
 
-        manifest_path
-            .fs_change(&document.input, false)?;
+        let mut manifest_update
+            = ManifestUpdate::new();
+
+        manifest_update
+            .write(&manifest_path, &document.input)?;
 
         let mut project
             = project::Project::new(None).await?;
@@ -391,7 +411,7 @@ impl Add {
                 .filter_map(|resolution| resolution.locator.map(|locator| (resolution.descriptor, Some(locator))))
                 .collect();
 
-        project.run_install(project::RunInstallOptions {
+        manifest_update.install(&mut project, project::RunInstallOptions {
             mode: self.mode,
             enforced_resolutions,
             silent_or_error: self.silent,

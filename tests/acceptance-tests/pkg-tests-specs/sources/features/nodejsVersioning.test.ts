@@ -341,6 +341,144 @@ describe(`Features`, () => {
       );
     });
 
+    describe(`Upgrades`, () => {
+      const env = {
+        YARN_CPU_OVERRIDE: `x64`,
+        YARN_OS_OVERRIDE: `linux`,
+      };
+
+      test(
+        `it should move the lockfile to the best release when running 'yarn up' with a builtin range`,
+        makeTemporaryEnv({
+          dependencies: {
+            [`@yarnpkg/node`]: `builtin:>=20.0.0`,
+          },
+        }, async ({path, run, source}) => {
+          await run(`install`, {env});
+
+          // Simulates a lockfile generated back when 20.0.0 was the latest release
+          const lockfilePath = ppath.join(path, Filename.lockfile);
+          const lockfile = await xfs.readFilePromise(lockfilePath, `utf8`);
+          await xfs.writeFilePromise(lockfilePath, lockfile.replaceAll(`22.0.0`, `20.0.0`));
+
+          await run(`install`, {env});
+          await expect(run(`node`, `--version`)).resolves.toMatchObject({
+            stdout: `node-v20.0.0-linux-x64\n`,
+          });
+
+          await run(`up`, `@yarnpkg/node@builtin:>=20.0.0`, {env});
+
+          await expect(yarn.readManifest(path)).resolves.toMatchObject({
+            dependencies: {
+              [`@yarnpkg/node`]: `builtin:>=20.0.0`,
+            },
+          });
+
+          await expect(run(`node`, `--version`)).resolves.toMatchObject({
+            stdout: `node-v22.0.0-linux-x64\n`,
+          });
+        }),
+      );
+
+      test(
+        `it should upgrade to the latest release when running 'yarn up' with the package name only`,
+        makeTemporaryEnv({
+          dependencies: {
+            [`@yarnpkg/node`]: `builtin:^20.0.0`,
+          },
+        }, async ({path, run, source}) => {
+          await run(`install`, {env});
+
+          await run(`up`, `@yarnpkg/node`, {env});
+
+          await expect(yarn.readManifest(path)).resolves.toMatchObject({
+            dependencies: {
+              [`@yarnpkg/node`]: `builtin:^22.0.0`,
+            },
+          });
+
+          await expect(run(`node`, `--version`)).resolves.toMatchObject({
+            stdout: `node-v22.0.0-linux-x64\n`,
+          });
+        }),
+      );
+
+      test(
+        `it should honor the range modifiers when running 'yarn up' with the package name only`,
+        makeTemporaryEnv({
+          devDependencies: {
+            [`@yarnpkg/node`]: `builtin:^20.0.0`,
+          },
+        }, async ({path, run, source}) => {
+          await run(`install`, {env});
+
+          await run(`up`, `@yarnpkg/node`, `--exact`, {env});
+
+          await expect(yarn.readManifest(path)).resolves.toMatchObject({
+            devDependencies: {
+              [`@yarnpkg/node`]: `builtin:22.0.0`,
+            },
+          });
+        }),
+      );
+
+      test(
+        `it should keep using the builtin releases when running 'yarn up' with a bare semver range`,
+        makeTemporaryEnv({
+          dependencies: {
+            [`@yarnpkg/node`]: `builtin:^20.0.0`,
+          },
+        }, async ({path, run, source}) => {
+          await run(`install`, {env});
+
+          await run(`up`, `@yarnpkg/node@^21.0.0`, {env});
+
+          await expect(yarn.readManifest(path)).resolves.toMatchObject({
+            dependencies: {
+              [`@yarnpkg/node`]: `builtin:^21.0.0`,
+            },
+          });
+
+          await expect(run(`node`, `--version`)).resolves.toMatchObject({
+            stdout: `node-v21.0.0-linux-x64\n`,
+          });
+        }),
+      );
+
+      test(
+        `it should upgrade the Node.js release provided by a workspace profile`,
+        makeTemporaryEnv({}, async ({path, run, source}) => {
+          await xfs.writeFilePromise(ppath.join(path, Filename.rc), [
+            `workspaceProfiles:`,
+            `  default:`,
+            `    devDependencies:`,
+            `      "@yarnpkg/node": builtin:^20.0.0`,
+            ``,
+          ].join(`\n`));
+
+          await run(`install`, {env});
+
+          await expect(run(`node`, `--version`)).resolves.toMatchObject({
+            stdout: `node-v20.0.0-linux-x64\n`,
+          });
+
+          await run(`up`, `@yarnpkg/node`, {env});
+
+          await expect(xfs.readFilePromise(ppath.join(path, Filename.rc), `utf8`)).resolves.toEqual([
+            `workspaceProfiles:`,
+            `  default:`,
+            `    devDependencies:`,
+            `      "@yarnpkg/node": "builtin:^22.0.0"`,
+            ``,
+          ].join(`\n`));
+
+          await expect(run(`node`, `--version`)).resolves.toMatchObject({
+            stdout: `node-v22.0.0-linux-x64\n`,
+          });
+        }),
+      );
+    });
+
     describe(`Platform support`, () => {
       test(
         `it should by default only fetch the @yarnpkg/node package for the current platform`,

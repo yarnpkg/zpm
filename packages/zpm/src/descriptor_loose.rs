@@ -4,7 +4,7 @@ use futures::{future::BoxFuture, FutureExt};
 use wax::{Glob, Program};
 use zpm_formats::{iter_ext::IterExt, tar, tar_iter};
 use zpm_macro_enum::zpm_enum;
-use zpm_primitives::{AnonymousSemverRange, AnonymousTagRange, Descriptor, FolderRange, Ident, JsrSemverRange, JsrTagRange, Locator, Range, RegistrySemverRange, RegistryTagRange, TarballRange, WorkspaceMagicRange};
+use zpm_primitives::{AnonymousSemverRange, AnonymousTagRange, BuiltinRange, Descriptor, FolderRange, Ident, JsrSemverRange, JsrTagRange, Locator, Range, RegistrySemverRange, RegistryTagRange, TarballRange, WorkspaceMagicRange, WorkspaceSemverRange};
 use zpm_semver::RangeKind;
 use zpm_utils::{DataType, FromFileString, Path, ToFileString};
 
@@ -22,6 +22,18 @@ pub struct ResolveOptions {
 pub struct LooseResolution {
     pub descriptor: Descriptor,
     pub locator: Option<Locator>,
+}
+
+/**
+ * What `yarn up` is asked to do with a dependency the project declares.
+ */
+#[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum UpgradeRequest {
+    /// Only the name of the package was given: go to its latest release
+    Latest,
+
+    /// A range was given along with the name
+    Range(Range),
 }
 
 #[zpm_enum(or_else = |s| Err(Error::InvalidRange(s.to_string())))]
@@ -65,30 +77,10 @@ pub enum LooseDescriptor {
 }
 
 impl LooseDescriptor {
-    pub fn expand(&self, all_idents: &BTreeSet<Ident>) -> Vec<LooseDescriptor> {
-        match self {
-            LooseDescriptor::Descriptor(descriptor_loose_descriptor) =>
-                self.expand_ident(&descriptor_loose_descriptor.descriptor.ident, all_idents)
-                    .into_iter()
-                    .map(|ident| LooseDescriptor::Descriptor(DescriptorLooseDescriptor {descriptor: Descriptor::new(ident, descriptor_loose_descriptor.descriptor.range.clone())}))
-                    .collect(),
-
-            LooseDescriptor::Ident(ident_loose_descriptor) =>
-                self.expand_ident(&ident_loose_descriptor.ident, all_idents)
-                    .into_iter()
-                    .map(|ident| LooseDescriptor::Ident(IdentLooseDescriptor {ident}))
-                    .collect(),
-
-            LooseDescriptor::Range(_) |
-            LooseDescriptor::Jsr(_) =>
-                vec![self.clone()],
-        }
-    }
-
     // Glob expansion doesn't work amazingly well with scoped packages since
     // they stop at slashes. To avoid that we just replace all slashes with
     // an arbitrary symbol that doesn't appear in valid identifiers.
-    fn expand_ident(&self, ident: &Ident, all_idents: &BTreeSet<Ident>) -> Vec<Ident> {
+    pub fn expand_ident(ident: &Ident, all_idents: &BTreeSet<Ident>) -> Vec<Ident> {
         let noslash_glob = ident.as_str()
             .replace("/", "&");
 
@@ -122,6 +114,28 @@ impl LooseDescriptor {
             futures.push(future.boxed());
         }
 
+        LooseDescriptor::join_all(futures).await
+    }
+
+    pub async fn resolve_all_upgrades<'a>(context: &'a InstallContext<'a>, options: &'a ResolveOptions, upgrades: &[(Descriptor, UpgradeRequest)]) -> Result<Vec<LooseResolution>, Error> {
+        let mut futures: Vec<BoxFuture<'a, Result<LooseResolution, Error>>> = vec![];
+
+        for (declared, request) in upgrades {
+            let declared
+                = declared.clone();
+            let request
+                = request.clone();
+
+            let future
+                = async move { LooseDescriptor::resolve_upgrade(context, &options, &declared, &request).await };
+
+            futures.push(future.boxed());
+        }
+
+        LooseDescriptor::join_all(futures).await
+    }
+
+    async fn join_all<'a>(futures: Vec<BoxFuture<'a, Result<LooseResolution, Error>>>) -> Result<Vec<LooseResolution>, Error> {
         let report = StreamReport::new(StreamReportConfig {
             ..StreamReportConfig::default()
         });
@@ -277,6 +291,172 @@ impl LooseDescriptor {
                 LooseDescriptor::resolve_registry_tag(context, options, ident, None, "latest").await
             },
         }
+    }
+
+    /**
+     * Resolve what a dependency the project declares becomes once upgraded.
+     * The declared descriptor is the one of the package itself (patches are
+     * a concern of the caller: they wrap whatever we return).
+     *
+     * The name of a dependency isn't enough to tell where its releases are,
+     * nor what the range the user typed means: `^2.0.0` is a version of an
+     * npm package for most dependencies, but of another npm package for an
+     * alias, of a JSR package for a `jsr:` range, and of Node.js for
+     * `@yarnpkg/node`. The upgrade is thus resolved from the range the
+     * dependency is declared with:
+     *
+     * - References to a catalog stay as they are; the range they stand for
+     *   is declared by the catalog, and upgraded there. Only another catalog
+     *   reference replaces them.
+     *
+     * - Ranges that select versions of a package published somewhere (npm
+     *   ranges and tags, with or without an alias; `jsr:` ranges and tags;
+     *   `builtin:` ranges) go to the latest release of that same package
+     *   when no range is requested, and take the requested versions of that
+     *   same package when the request is a bare semver range or tag.
+     *
+     * - Everything else (`workspace:`, git repositories, urls, files,
+     *   folders, `link:`, `portal:`, `exec:`, `pypi:`) has no latest release
+     *   to go to and keeps its range when none is requested; the install
+     *   will resolve it again. A bare semver range still selects versions
+     *   of the workspace for the `workspace:` ranges that accept one.
+     *
+     * - In every other case the requested range replaces the declared one:
+     *   either it names its own protocol, which says where the package must
+     *   come from, or the declared range has no versions to select from.
+     */
+    pub async fn resolve_upgrade(context: &InstallContext<'_>, options: &ResolveOptions, declared: &Descriptor, request: &UpgradeRequest) -> Result<LooseResolution, Error> {
+        let ident
+            = &declared.ident;
+
+        let keep = || Ok(LooseResolution {
+            descriptor: declared.clone(),
+            locator: None,
+        });
+
+        match (&declared.range, request) {
+            (Range::Catalog(_), UpgradeRequest::Latest) => {
+                keep()
+            },
+
+            (Range::Catalog(_), UpgradeRequest::Range(range)) if !matches!(range, Range::Catalog(_)) => {
+                keep()
+            },
+
+            (
+                Range::AnonymousSemver(_) |
+                Range::AnonymousTag(_) |
+                Range::RegistrySemver(RegistrySemverRange {ident: None, ..}) |
+                Range::RegistryTag(RegistryTagRange {ident: None, ..}),
+                UpgradeRequest::Latest,
+            ) => {
+                LooseDescriptor::Ident(IdentLooseDescriptor {ident: ident.clone()}).resolve(context, options).await
+            },
+
+            (
+                Range::RegistrySemver(RegistrySemverRange {ident: target, ..}) |
+                Range::RegistryTag(RegistryTagRange {ident: target, ..}),
+                UpgradeRequest::Latest,
+            ) => {
+                LooseDescriptor::resolve_registry_tag(context, options, ident, target.as_ref(), "latest").await
+            },
+
+            (
+                Range::RegistrySemver(RegistrySemverRange {ident: target @ Some(_), ..}) |
+                Range::RegistryTag(RegistryTagRange {ident: target @ Some(_), ..}),
+                UpgradeRequest::Range(Range::AnonymousSemver(AnonymousSemverRange {range})),
+            ) => {
+                LooseDescriptor::resolve_registry_semver(context, ident, target.as_ref(), range).await
+            },
+
+            (
+                Range::RegistrySemver(RegistrySemverRange {ident: target @ Some(_), ..}) |
+                Range::RegistryTag(RegistryTagRange {ident: target @ Some(_), ..}),
+                UpgradeRequest::Range(Range::AnonymousTag(AnonymousTagRange {tag})),
+            ) => {
+                LooseDescriptor::resolve_registry_tag(context, options, ident, target.as_ref(), tag.as_str()).await
+            },
+
+            (
+                Range::JsrSemver(JsrSemverRange {ident: target, ..}) |
+                Range::JsrTag(JsrTagRange {ident: target, ..}),
+                UpgradeRequest::Latest,
+            ) => {
+                LooseDescriptor::resolve_jsr_tag(context, options, ident, target.as_ref(), "latest").await
+            },
+
+            (
+                Range::JsrSemver(JsrSemverRange {ident: target, ..}) |
+                Range::JsrTag(JsrTagRange {ident: target, ..}),
+                UpgradeRequest::Range(Range::AnonymousSemver(AnonymousSemverRange {range})),
+            ) => {
+                LooseDescriptor::resolve_jsr_semver(context, ident, target.as_ref(), range).await
+            },
+
+            (
+                Range::JsrSemver(JsrSemverRange {ident: target, ..}) |
+                Range::JsrTag(JsrTagRange {ident: target, ..}),
+                UpgradeRequest::Range(Range::AnonymousTag(AnonymousTagRange {tag})),
+            ) => {
+                LooseDescriptor::resolve_jsr_tag(context, options, ident, target.as_ref(), tag.as_str()).await
+            },
+
+            (Range::Builtin(_), UpgradeRequest::Latest) => {
+                LooseDescriptor::resolve_builtin_latest(context, options, ident).await
+            },
+
+            (Range::Builtin(_), UpgradeRequest::Range(Range::AnonymousSemver(AnonymousSemverRange {range}))) => {
+                Ok(LooseResolution {
+                    descriptor: Descriptor::new(ident.clone(), BuiltinRange {range: range.clone()}.into()),
+                    locator: None,
+                })
+            },
+
+            (
+                Range::WorkspaceMagic(_) |
+                Range::WorkspaceSemver(_),
+                UpgradeRequest::Range(Range::AnonymousSemver(AnonymousSemverRange {range})),
+            ) => {
+                Ok(LooseResolution {
+                    descriptor: Descriptor::new(ident.clone(), WorkspaceSemverRange {range: range.clone()}.into()),
+                    locator: None,
+                })
+            },
+
+            (_, UpgradeRequest::Latest) => {
+                keep()
+            },
+
+            (_, UpgradeRequest::Range(range)) => {
+                let descriptor
+                    = Descriptor::new(ident.clone(), range.clone());
+
+                LooseDescriptor::Descriptor(DescriptorLooseDescriptor {descriptor}).resolve(context, options).await
+            },
+        }
+    }
+
+    async fn resolve_builtin_latest(context: &InstallContext<'_>, options: &ResolveOptions, ident: &Ident) -> Result<LooseResolution, Error> {
+        let any_descriptor
+            = Descriptor::new(ident.clone(), BuiltinRange {range: zpm_semver::Range::any()}.into());
+
+        let Range::Builtin(range_params) = &any_descriptor.range else {
+            panic!("Invalid range");
+        };
+
+        let resolution_result
+            = resolvers::builtin::resolve_builtin_descriptor(context, &any_descriptor, range_params).await?;
+
+        let range = resolution_result.resolution.version
+            .to_range(options.range_kind);
+
+        let descriptor
+            = Descriptor::new(ident.clone(), BuiltinRange {range}.into());
+
+        Ok(LooseResolution {
+            descriptor,
+            locator: Some(resolution_result.resolution.locator),
+        })
     }
 
     async fn resolve_registry_semver(context: &InstallContext<'_>, ident: &Ident, range_ident: Option<&Ident>, range: &zpm_semver::Range) -> Result<LooseResolution, Error> {

@@ -125,14 +125,22 @@ jobs:
     - name: Prepare Node
       uses: ./.github/actions/prepare-node
 
+    # The benchmarks only measure the highest release line of each package
+    # manager (Yarn excepted: 1.x, 4.x and 6.x each get their own series).
+    # The runner image ships with whatever npm its Node bundles, which lags
+    # behind the latest npm major
+    - name: Install the latest npm
+      if: matrix.packageManager[1] == 'npm'
+      run: |
+        npm install --global npm@latest
+        cd "$RUNNER_TEMP" && npm --version
+
     # prepare-node installs the pnpm version the test suite expects; the
     # benchmarks compare against the current pnpm release instead
     - name: Install the latest pnpm
       if: matrix.packageManager[1] == 'pnpm'
       run: |
         npm install --global pnpm@latest
-        # Outside of the checkout: pnpm refuses to run (even `--version`) in
-        # a project whose packageManager field names another package manager
         cd "$RUNNER_TEMP" && pnpm --version
 
     - name: 'Run the performance test'

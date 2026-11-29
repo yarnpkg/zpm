@@ -1,4 +1,4 @@
-use std::{collections::{BTreeMap, BTreeSet, HashSet}, sync::{Arc, LazyLock, Mutex}};
+use std::{collections::{BTreeMap, BTreeSet, HashSet, btree_map}, sync::{Arc, LazyLock, Mutex}};
 
 use chrono::{DateTime, Utc};
 use colored::Colorize;
@@ -248,11 +248,12 @@ impl IntoResolutionResult for FetchResult {
 
         let original_resolution = resolution.clone();
 
-        let (dependencies, peer_dependencies)
+        let (dependencies, peer_dependencies, optional_peer_dependencies)
             = normalize_resolutions(context, &resolution)?;
 
         resolution.dependencies = dependencies;
         resolution.peer_dependencies = peer_dependencies;
+        resolution.optional_peer_dependencies = optional_peer_dependencies;
 
         Ok(ResolutionResult {
             resolution,
@@ -935,11 +936,22 @@ pub struct InstallState {
     pub nm_mode: Option<String>,
 
     /// Modification time of the lockfile as of when this install state
-    /// was written. The manifest mtime guard can't see out-of-band
-    /// lockfile edits (a `git pull` touching only `yarn.lock`), so the
-    /// up-to-date fast path compares against this instead.
+    /// was written; `None` when the project had no lockfile (focused
+    /// installs don't create it). The manifest mtime guard can't see
+    /// out-of-band lockfile edits (a `git pull` touching only
+    /// `yarn.lock`), so `Project::check_install` compares against this
+    /// instead.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub lockfile_changed_at: Option<u128>,
+
+    /// Whether the install went through everything a full install does
+    /// after linking: the builds, and the constraints when they're
+    /// enabled. It's only set once those steps actually ran and passed,
+    /// so it stays off when they were skipped (`--mode=skip-build`, lazy
+    /// installs don't check constraints), interrupted, or when they
+    /// failed. The packages are in place either way.
+    #[serde(default)]
+    pub complete: bool,
 }
 
 impl Default for InstallState {
@@ -964,6 +976,7 @@ impl Default for InstallState {
             cache_checksums: BTreeMap::new(),
             nm_mode: None,
             lockfile_changed_at: None,
+            complete: false,
         }
     }
 }
@@ -984,6 +997,7 @@ pub struct Install {
     pub constraints_check: bool,
     pub inline_builds: bool,
     pub force: bool,
+    pub refused_manifest_changes: Option<String>,
     pub rule_usage: Arc<Mutex<RuleUsage>>,
 }
 
@@ -1120,6 +1134,13 @@ impl Install {
     pub async fn link_and_build(mut self, project: &mut Project) -> Result<InstallResult, Error> {
         self.report_package_extension_diagnostics(project).await;
 
+        // The steps that follow the link step; the install is only recorded
+        // as complete once they all went through.
+        let mut builds_done
+            = false;
+        let mut constraints_done
+            = !project.config.settings.enable_constraints_checks.value;
+
         if !self.skip_lockfile_update {
             let resolutions
                 = self.lockfile.entries.values()
@@ -1129,9 +1150,24 @@ impl Install {
                 = LockfileProject::from_project(project, resolutions)?;
         }
 
+        // The lockfile won't change anymore, so this is where we find out
+        // whether the install is allowed to write it: an install that isn't
+        // (see `--immutable`) must fail before it changes the project
+        let lockfile_update = if self.skip_lockfile_update {
+            None
+        } else {
+            Some(project.prepare_lockfile(&self.lockfile)?)
+        };
+
+        // Same for the manifests, which the lockfile error takes precedence
+        // over: fixing the lockfile sorts them too
+        if let Some(refused_manifest_changes) = self.refused_manifest_changes.take() {
+            return Err(Error::ImmutablePackageManifest(refused_manifest_changes));
+        }
+
         if self.skip_link_step {
-            if !self.skip_lockfile_update {
-                project.write_lockfile(&self.lockfile)?;
+            if let Some(lockfile_update) = lockfile_update {
+                project.write_lockfile(lockfile_update)?;
             }
         } else {
             self.install_state.last_installed_at
@@ -1169,22 +1205,24 @@ impl Install {
             // The lockfile must hit the disk before we record its mtime
             // in the install state, so the state is only persisted once
             // everything it vouches for actually exists.
-            if !self.skip_lockfile_update {
-                project.write_lockfile(&self.lockfile)?;
+            if let Some(lockfile_update) = lockfile_update {
+                project.write_lockfile(lockfile_update)?;
             }
+
+            self.install_state.lockfile_changed_at
+                = project.lockfile_changed_at()?;
 
             let has_pending_builds
                 = !link_result.build_requests.entries.is_empty();
 
-            // The freshness marker only goes in once the builds went
-            // through: stamping earlier would let an interrupted (or
-            // `--mode=skip-build`) install pass the fast path with
-            // builds still pending.
-            self.install_state.lockfile_changed_at = if has_pending_builds {
-                None
-            } else {
-                project.lockfile_changed_at()?
-            };
+            builds_done
+                = !has_pending_builds;
+
+            // Saying that the install is complete before its last steps
+            // went through would let an interrupted (or `--mode=skip-build`)
+            // install pass for one that has nothing left to do.
+            self.install_state.complete
+                = builds_done && constraints_done;
 
             project.attach_install_state(self.install_state)?;
 
@@ -1195,28 +1233,18 @@ impl Install {
                 let build_result
                     = async_section("Building packages", build_future).await;
 
-                let build_succeeded = match &build_result {
-                    Ok(build) => build.build_errors.is_empty(),
-                    Err(_) => false,
-                };
-
-                if build_succeeded {
-                    if let Some(mut install_state) = project.install_state.take() {
-                        install_state.lockfile_changed_at = project.lockfile_changed_at()?;
-                        project.attach_install_state(install_state)?;
-                    }
-                }
-
                 match build_result {
                     Err(e) => return Err(e),
                     Ok(build) if !build.build_errors.is_empty() => return Err(Error::SilentError),
                     Ok(_) => {},
                 }
+
+                builds_done = true;
             }
         }
 
         if self.constraints_check {
-            let constraints_result = async_section("Checking constraints", async {
+            async_section("Checking constraints", async {
                 let output
                     = check_constraints(project, false).await?;
 
@@ -1225,11 +1253,17 @@ impl Install {
                 }
 
                 Ok(())
-            }).await;
+            }).await?;
 
-            if let Err(e) = constraints_result {
-                invalidate_install_freshness(project)?;
-                return Err(e);
+            constraints_done = true;
+        }
+
+        // Without a link step the state is still the one of the previous
+        // install, which this one has nothing to say about.
+        if !self.skip_link_step && builds_done && constraints_done {
+            if let Some(mut install_state) = project.install_state.take_if(|install_state| !install_state.complete) {
+                install_state.complete = true;
+                project.attach_install_state(install_state)?;
             }
         }
 
@@ -1242,19 +1276,6 @@ impl Install {
             package_data: self.package_data,
         })
     }
-}
-
-/// Drops the freshness marker from the persisted install state so the
-/// next `yarn install` can't take the up-to-date fast path — used when
-/// an install completed its link step but failed afterwards (builds,
-/// constraints), leaving the project in a state that needs another pass.
-fn invalidate_install_freshness(project: &mut Project) -> Result<(), Error> {
-    if let Some(mut install_state) = project.install_state.take() {
-        install_state.lockfile_changed_at = None;
-        project.attach_install_state(install_state)?;
-    }
-
-    Ok(())
 }
 
 pub struct InstallManager<'a> {
@@ -1308,6 +1329,11 @@ impl<'a> InstallManager<'a> {
 
     pub fn with_constraints_check(mut self, constraints_check: bool) -> Self {
         self.result.constraints_check = constraints_check;
+        self
+    }
+
+    pub fn with_refused_manifest_changes(mut self, refused_manifest_changes: Option<String>) -> Self {
+        self.result.refused_manifest_changes = refused_manifest_changes;
         self
     }
 
@@ -2073,7 +2099,12 @@ static BUILTIN_EXTENSIONS: LazyLock<BTreeMap<SemverDescriptor, PackageExtension>
     extension_map
 });
 
-pub fn normalize_resolutions(context: &InstallContext<'_>, resolution: &Resolution) -> Result<(BTreeMap<Ident, Descriptor>, BTreeMap<Ident, PeerRange>), Error> {
+/// The dependencies of a package once the project's rules are applied to
+/// them, along with its peer dependencies and those of them that are
+/// optional.
+pub type NormalizedDependencies = (BTreeMap<Ident, Descriptor>, BTreeMap<Ident, PeerRange>, BTreeSet<Ident>);
+
+pub fn normalize_resolutions(context: &InstallContext<'_>, resolution: &Resolution) -> Result<NormalizedDependencies, Error> {
     normalize_resolutions_with(&DependencyNormalizer::from_context(context), resolution)
 }
 
@@ -2089,12 +2120,18 @@ fn is_removed_dependency(normalizer: &DependencyNormalizer<'_>, resolution: &Res
     true
 }
 
-pub fn normalize_resolutions_with(normalizer: &DependencyNormalizer<'_>, resolution: &Resolution) -> Result<(BTreeMap<Ident, Descriptor>, BTreeMap<Ident, PeerRange>), Error> {
+pub fn normalize_resolutions_with(normalizer: &DependencyNormalizer<'_>, resolution: &Resolution) -> Result<NormalizedDependencies, Error> {
     let mut dependencies
         = resolution.dependencies.clone();
 
     let mut peer_dependencies
         = resolution.peer_dependencies.clone();
+
+    // Peers get added below, and some are made optional; whoever asks
+    // whether a peer is required must get the answer from here rather than
+    // from what the package declared.
+    let mut optional_peer_dependencies
+        = resolution.optional_peer_dependencies.clone();
 
     if let Reference::Git(params) = &resolution.locator.reference {
         for descriptor in resolution.dependencies.values() {
@@ -2173,8 +2210,7 @@ pub fn normalize_resolutions_with(normalizer: &DependencyNormalizer<'_>, resolut
                     if resolution.optional_peer_dependencies.contains(peer_dependency) {
                         usage.record_extension(descriptor, key, RuleEffect::Redundant);
                     } else {
-                        // Flag-only: `optional_peer_dependencies` comes
-                        // from the original manifest and isn't mutated here.
+                        optional_peer_dependencies.insert(peer_dependency.clone());
                         usage.record_extension(descriptor, key, RuleEffect::Used);
                     }
                 }
@@ -2193,6 +2229,12 @@ pub fn normalize_resolutions_with(normalizer: &DependencyNormalizer<'_>, resolut
             for (peer_dependency, range) in extension.peer_dependencies.iter() {
                 if !peer_dependencies.contains_key(peer_dependency) {
                     peer_dependencies.insert(peer_dependency.clone(), range.value.clone());
+                }
+            }
+
+            for (peer_dependency, meta) in extension.peer_dependencies_meta.iter() {
+                if meta.optional.value == Some(true) {
+                    optional_peer_dependencies.insert(peer_dependency.clone());
                 }
             }
         }
@@ -2250,11 +2292,19 @@ pub fn normalize_resolutions_with(normalizer: &DependencyNormalizer<'_>, resolut
             continue;
         }
 
-        peer_dependencies.entry(types_ident)
-            .or_insert(SemverPeerRange {range: zpm_semver::Range::from_file_string("*").unwrap()}.into());
+        // The types of a peer dependency are there for the packages that
+        // need them to type-check; nothing requires them, unless the
+        // package asks for them itself.
+        if let btree_map::Entry::Vacant(entry) = peer_dependencies.entry(types_ident.clone()) {
+            entry.insert(SemverPeerRange {range: zpm_semver::Range::from_file_string("*").unwrap()}.into());
+            optional_peer_dependencies.insert(types_ident);
+        }
     }
 
     peer_dependencies.retain(&mut retain_peer);
 
-    Ok((dependencies, peer_dependencies))
+    optional_peer_dependencies
+        .retain(|ident| peer_dependencies.contains_key(ident));
+
+    Ok((dependencies, peer_dependencies, optional_peer_dependencies))
 }

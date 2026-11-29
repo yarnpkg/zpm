@@ -1,4 +1,4 @@
-import {xfs, ppath, Filename} from '@yarnpkg/fslib';
+import {xfs, npath, ppath, Filename} from '@yarnpkg/fslib';
 
 const {
   tests: {getPackageDirectoryPath},
@@ -186,6 +186,77 @@ describe(`Protocols`, () => {
           await expect(run(`install`)).rejects.toMatchObject({
             code: 1,
             stdout: expect.stringContaining(`Unable to parse patch file: No changes found`),
+          });
+        },
+      ),
+    );
+
+    test(
+      `it should name the missing file and the package it patches when the patch file doesn't exist (relative to the parent)`,
+      makeTemporaryEnv(
+        {
+          name: `my-project`,
+          dependencies: {[`no-deps`]: `patch:no-deps@1.0.0#./patches/${PATCH_NAME}`},
+        },
+        async ({path, run, source}) => {
+          const error = await run(`install`).then(() => {
+            throw new Error(`The install should have failed`);
+          }, error => error);
+
+          expect(error).toMatchObject({code: 1});
+
+          // Paths inside the home folder are printed relative to it
+          expect(error.stdout).toMatch(new RegExp(`The patch file for no-deps@npm:1\\.0\\.0 doesn't exist: \\S*/${ppath.basename(path)}/patches/${PATCH_NAME} \\(referenced by my-project@workspace:my-project\\)`));
+
+          expect(error.stdout).not.toContain(`Format error`);
+          expect(error.stdout).not.toContain(`No such file or directory`);
+        },
+      ),
+    );
+
+    test(
+      `it should name the missing file and the package it patches when the patch file doesn't exist (relative to the project)`,
+      makeTemporaryEnv(
+        {
+          dependencies: {[`no-deps`]: `patch:no-deps@1.0.0#~/.yarn/patches/${PATCH_NAME}`},
+        },
+        async ({path, run, source}) => {
+          const error = await run(`install`).then(() => {
+            throw new Error(`The install should have failed`);
+          }, error => error);
+
+          expect(error).toMatchObject({code: 1});
+
+          expect(error.stdout).toMatch(new RegExp(`The patch file for no-deps@npm:1\\.0\\.0 doesn't exist: \\S*/${ppath.basename(path)}/\\.yarn/patches/${PATCH_NAME}\\n`));
+
+          expect(error.stdout).not.toContain(`Format error`);
+          expect(error.stdout).not.toContain(`No such file or directory`);
+        },
+      ),
+    );
+
+    test(
+      `it should name the missing file and the package it patches when the patch file doesn't exist (absolute path)`,
+      makeTemporaryEnv(
+        {},
+        async ({path, run, source}) => {
+          await xfs.mktempPromise(async patchFolder => {
+            const patchPath = npath.fromPortablePath(ppath.join(patchFolder, PATCH_NAME));
+
+            await xfs.writeJsonPromise(ppath.join(path, Filename.manifest), {
+              dependencies: {[`no-deps`]: `patch:no-deps@1.0.0#${patchPath}`},
+            });
+
+            const error = await run(`install`).then(() => {
+              throw new Error(`The install should have failed`);
+            }, error => error);
+
+            expect(error).toMatchObject({code: 1});
+
+            expect(error.stdout).toContain(`The patch file for no-deps@npm:1.0.0 doesn't exist: ${patchPath}`);
+
+            expect(error.stdout).not.toContain(`Format error`);
+            expect(error.stdout).not.toContain(`No such file or directory`);
           });
         },
       ),

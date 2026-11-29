@@ -58,6 +58,110 @@ describe(`Commands`, () => {
     );
 
     test(
+      `it should print the intersection of the requested ranges as combined range`,
+      makeTemporaryMonorepoEnv(
+        {
+          workspaces: [`packages/*`],
+          dependencies: {
+            [`first`]: `workspace:*`,
+            [`second`]: `workspace:*`,
+            [`no-deps`]: `1.0.0`,
+          },
+        },
+        {
+          [`packages/first`]: {
+            name: `first`,
+            peerDependencies: {[`no-deps`]: `^1.0.1 || ^2.0.0`},
+          },
+          [`packages/second`]: {
+            name: `second`,
+            peerDependencies: {[`no-deps`]: `^1.1.0 || ^3.0.0`},
+          },
+        },
+        async ({path, run}) => {
+          const {stdout: installOut} = await run(`install`);
+          const match = installOut.match(/\((p[a-f0-9]{6})\)/);
+          if (!match)
+            throw new Error(`Expected a peer-requirement hash in install output: ${installOut}`);
+
+          const {stdout} = await run(`explain`, `peer-requirements`, match[1]!);
+
+          expect(stdout).toContain(`(wants ^1.0.1 || ^2.0.0)`);
+          expect(stdout).toContain(`(wants ^1.1.0 || ^3.0.0)`);
+          expect(stdout).toMatch(/The combined requested range is \^1\.1\.0\n/);
+        },
+      ),
+    );
+
+    test(
+      `it should say when the requested ranges have no version in common`,
+      makeTemporaryMonorepoEnv(
+        {
+          workspaces: [`packages/*`],
+          dependencies: {
+            [`first`]: `workspace:*`,
+            [`second`]: `workspace:*`,
+            [`no-deps`]: `1.0.0`,
+          },
+        },
+        {
+          [`packages/first`]: {
+            name: `first`,
+            peerDependencies: {[`no-deps`]: `^1.1.0 || ^2.0.0`},
+          },
+          [`packages/second`]: {
+            name: `second`,
+            peerDependencies: {[`no-deps`]: `^3.0.0`},
+          },
+        },
+        async ({path, run}) => {
+          const {stdout: installOut} = await run(`install`);
+          const match = installOut.match(/\((p[a-f0-9]{6})\)/);
+          if (!match)
+            throw new Error(`Expected a peer-requirement hash in install output: ${installOut}`);
+
+          const {stdout} = await run(`explain`, `peer-requirements`, match[1]!);
+
+          expect(stdout).toContain(`Unfortunately, the requested ranges have no overlap`);
+          expect(stdout).not.toContain(`The combined requested range`);
+        },
+      ),
+    );
+
+    test(
+      `it should only list the '@types' peer requirements that packages declare themselves`,
+      makeTemporaryMonorepoEnv(
+        {
+          workspaces: [`packages/*`],
+          dependencies: {
+            [`first`]: `workspace:*`,
+            [`peer-deps`]: `1.0.0`,
+            [`no-deps`]: `1.0.0`,
+          },
+        },
+        {
+          [`packages/first`]: {
+            name: `first`,
+            peerDependencies: {
+              [`no-deps`]: `*`,
+              [`@types/no-deps`]: `*`,
+            },
+          },
+        },
+        async ({path, run}) => {
+          await run(`install`);
+
+          const {stdout} = await run(`explain`, `peer-requirements`);
+          const typesRequirements = stdout.split(`\n`).filter(line => line.includes(`@types/no-deps`));
+
+          // `peer-deps` only gets its peer on the types from Yarn
+          expect(typesRequirements).toHaveLength(1);
+          expect(typesRequirements[0]).toMatch(/p[a-f0-9]{6} → ✘ .* doesn't provide @types\/no-deps to first/);
+        },
+      ),
+    );
+
+    test(
       `it should reject an unknown hash`,
       makeTemporaryEnv({}, async ({path, run}) => {
         await run(`install`);
