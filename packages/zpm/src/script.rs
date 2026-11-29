@@ -1,4 +1,4 @@
-use std::{collections::BTreeMap, ffi::OsStr, io::Read, process::{ExitStatus, Output}, sync::{Arc, LazyLock}};
+use std::{collections::BTreeMap, ffi::OsStr, io::Read, ops::ControlFlow, process::{ExitStatus, Output}, sync::{Arc, LazyLock}};
 
 use serde::{Deserialize, Serialize};
 use zpm_parsers::JsonDocument;
@@ -6,9 +6,10 @@ use zpm_primitives::Locator;
 use zpm_utils::{exit_status_from_code, FromFileString, Hash64, Path, ToFileString, PATH_LIST_SEPARATOR, shell_escape, to_shell_line};
 use itertools::Itertools;
 use regex::Regex;
-use tokio::process::Command;
+use tokio::{io::{AsyncBufReadExt, BufReader}, process::{ChildStderr, ChildStdout, Command}};
 
 use crate::{
+    daemon::Stream,
     error::Error,
     project::Project,
     shims::{make_cmd_shim, make_sh_shim},
@@ -437,6 +438,54 @@ impl RunningScript {
         } else {
             ScriptResult::Failure(output, self.program.clone(), self.program)
         })
+    }
+}
+
+/// Reads what a child process writes to its stdout and stderr, line by line
+/// and as it comes, until both pipes are closed or `on_line` breaks.
+///
+/// Lines of one stream are reported in the order they were written. Two
+/// pipes don't tell how their contents interleave, so lines of different
+/// streams are reported in the order they became readable: the order a
+/// terminal would have shown, unless the child wrote to both streams
+/// before we got to read either.
+///
+/// A stream that can't be read (typically because it isn't valid UTF-8) is
+/// reported once, then treated as closed.
+pub async fn read_output_lines<F>(stdout: ChildStdout, stderr: ChildStderr, mut on_line: F) where F: FnMut(Stream, std::io::Result<String>) -> ControlFlow<()> {
+    let mut stdout_lines
+        = BufReader::new(stdout).lines();
+    let mut stderr_lines
+        = BufReader::new(stderr).lines();
+
+    let mut is_stdout_open
+        = true;
+    let mut is_stderr_open
+        = true;
+
+    while is_stdout_open || is_stderr_open {
+        let (stream, line) = tokio::select! {
+            line = stdout_lines.next_line(), if is_stdout_open => (Stream::Stdout, line),
+            line = stderr_lines.next_line(), if is_stderr_open => (Stream::Stderr, line),
+        };
+
+        let is_open = match stream {
+            Stream::Stdout => &mut is_stdout_open,
+            Stream::Stderr => &mut is_stderr_open,
+        };
+
+        let Some(line) = line.transpose() else {
+            *is_open = false;
+            continue;
+        };
+
+        if line.is_err() {
+            *is_open = false;
+        }
+
+        if on_line(stream, line).is_break() {
+            return;
+        }
     }
 }
 

@@ -20,6 +20,13 @@ impl DescriptorResolution {
 
 impl ToHumanString for DescriptorResolution {
     fn to_print_string(&self) -> String {
-        format!("{} (via {})", self.locator.to_print_string(), self.descriptor.range.to_print_string())
+        // The range says it all when it's a range of the package it resolved
+        // to. It doesn't for a dependency that resolved to a package of
+        // another name (the platform variant of the one it declares).
+        if self.descriptor.ident == self.locator.ident {
+            format!("{} (via {})", self.locator.to_print_string(), self.descriptor.range.to_print_string())
+        } else {
+            format!("{} (via {})", self.locator.to_print_string(), self.descriptor.to_print_string())
+        }
     }
 }
