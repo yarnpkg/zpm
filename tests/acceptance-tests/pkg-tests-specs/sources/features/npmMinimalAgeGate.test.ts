@@ -3,6 +3,17 @@ const {
   tests: {startPackageServer},
 } = require(`pkg-tests-core`);
 
+// The error reported when the age gate is what left a request without candidate
+const ageGateError = (range: string, newestVersion: string, gate: string) => {
+  const escape = (str: string) => str.replace(/[.*+?^${}()|[\]\\]/g, `\\$&`);
+
+  return new RegExp([
+    `No candidates old enough for ${escape(range)}: npmMinimalAgeGate requires versions to be at least ${gate} old, `,
+    `and the newest one that matches, ${escape(newestVersion)}, was published on \\d{4}-\\d{2}-\\d{2} \\d{2}:\\d{2} UTC\\. `,
+    `To install it anyway, add it to npmPreapprovedPackages, or pass --no-time-gate to yarn add or yarn up\\.`,
+  ].join(``));
+};
+
 describe(`Features`, () => {
   describe(`npmMinimalAgeGate and npmPreapprovedPackages`, () => {
     describe(`add`, () => {
@@ -24,7 +35,53 @@ describe(`Features`, () => {
         makeTemporaryEnv({}, {
           npmMinimalAgeGate: `1d`,
         }, async ({run}) => {
-          await expect(run(`add`, `release-date@1.1.1`)).rejects.toThrowError(`No candidates found`);
+          await expect(run(`add`, `release-date@1.1.1`)).rejects.toThrowError(ageGateError(`npm:1.1.1`, `release-date@1.1.1`, `1d`));
+        }),
+      );
+
+      test(
+        `it should name the newest version of a range when the minimum release age disallows all of them`,
+        makeTemporaryEnv({}, {
+          npmMinimalAgeGate: `30d`,
+        }, async ({run}) => {
+          await expect(run(`add`, `release-date@^1.0.0`)).rejects.toThrowError(ageGateError(`npm:^1.0.0`, `release-date@1.1.1`, `30d`));
+        }),
+      );
+
+      test(
+        `it should name the version of a tag when the minimum release age disallows it and all the versions before it`,
+        makeTemporaryEnv({}, {
+          npmMinimalAgeGate: `30d`,
+        }, async ({run}) => {
+          await expect(run(`add`, `release-date@latest`)).rejects.toThrowError(ageGateError(`npm:latest`, `release-date@1.1.1`, `30d`));
+        }),
+      );
+
+      test(
+        `it shouldn't blame the minimum release age when no version matches at all`,
+        makeTemporaryEnv({}, {
+          npmMinimalAgeGate: `30d`,
+        }, async ({run}) => {
+          const promise = run(`add`, `release-date@^5.0.0`);
+
+          await expect(promise).rejects.toThrowError(`No candidates found`);
+          await expect(promise).rejects.not.toThrowError(`npmMinimalAgeGate`);
+        }),
+      );
+
+      test(
+        `it should let --no-time-gate install what the error was about`,
+        makeTemporaryEnv({}, {
+          npmMinimalAgeGate: `30d`,
+        }, async ({run, source}) => {
+          await expect(run(`add`, `release-date@^1.0.0`)).rejects.toThrowError(ageGateError(`npm:^1.0.0`, `release-date@1.1.1`, `30d`));
+
+          await run(`add`, `release-date@^1.0.0`, `--no-time-gate`);
+
+          await expect(source(`require('release-date/package.json')`)).resolves.toMatchObject({
+            name: `release-date`,
+            version: `1.1.1`,
+          });
         }),
       );
 
@@ -97,7 +154,7 @@ describe(`Features`, () => {
         makeTemporaryEnv({}, {
           npmMinimalAgeGate: `1d`,
         }, async ({run}) => {
-          await expect(run(`add`, `@scoped/release-date@1.1.1`)).rejects.toThrowError(`No candidates found`);
+          await expect(run(`add`, `@scoped/release-date@1.1.1`)).rejects.toThrowError(ageGateError(`npm:1.1.1`, `@scoped/release-date@1.1.1`, `1d`));
         }),
       );
 
@@ -170,7 +227,7 @@ describe(`Features`, () => {
         }, {
           npmMinimalAgeGate: `1d`,
         }, async ({run}) => {
-          await expect(run(`install`)).rejects.toThrowError(`No candidates found`);
+          await expect(run(`install`)).rejects.toThrowError(ageGateError(`npm:1.1.1`, `release-date@1.1.1`, `1d`));
         }),
       );
 
@@ -339,7 +396,7 @@ describe(`Features`, () => {
             npmMinimalAgeGate: `0`,
           }]));
 
-          await expect(run(`install`)).rejects.toThrowError(`No candidates found`);
+          await expect(run(`install`)).rejects.toThrowError(ageGateError(`npm:1.1.1`, `release-date@1.1.1`, `1d`));
         }),
       );
 
@@ -392,7 +449,7 @@ describe(`Features`, () => {
         }, {
           npmMinimalAgeGate: `1d`,
         }, async ({run}) => {
-          await expect(run(`install`)).rejects.toThrowError(`No candidates found`);
+          await expect(run(`install`)).rejects.toThrowError(ageGateError(`npm:1.1.1`, `@scoped/release-date@1.1.1`, `1d`));
         }),
       );
 
@@ -538,7 +595,7 @@ describe(`Features`, () => {
             },
           });
 
-          await expect(run(`add`, `@scoped/release-date@1.1.1`)).rejects.toThrowError(`No candidates found`);
+          await expect(run(`add`, `@scoped/release-date@1.1.1`)).rejects.toThrowError(ageGateError(`npm:1.1.1`, `@scoped/release-date@1.1.1`, `1d`));
         }),
       );
 
@@ -601,7 +658,7 @@ describe(`Features`, () => {
             },
           });
 
-          await expect(run(`add`, `@scoped/release-date@1.1.1`)).rejects.toThrowError(`No candidates found`);
+          await expect(run(`add`, `@scoped/release-date@1.1.1`)).rejects.toThrowError(ageGateError(`npm:1.1.1`, `@scoped/release-date@1.1.1`, `1d`));
         }),
       );
 
@@ -620,7 +677,7 @@ describe(`Features`, () => {
             },
           });
 
-          await expect(run(`add`, `@scoped/release-date@1.1.1`)).rejects.toThrowError(`No candidates found`);
+          await expect(run(`add`, `@scoped/release-date@1.1.1`)).rejects.toThrowError(ageGateError(`npm:1.1.1`, `@scoped/release-date@1.1.1`, `1d`));
         }),
       );
 
@@ -706,7 +763,7 @@ describe(`Features`, () => {
             }],
           });
 
-          await expect(run(`add`, `@scoped/release-date@1.1.1`)).rejects.toThrowError(`No candidates found`);
+          await expect(run(`add`, `@scoped/release-date@1.1.1`)).rejects.toThrowError(ageGateError(`npm:1.1.1`, `@scoped/release-date@1.1.1`, `1d`));
         }),
       );
     });
@@ -724,7 +781,7 @@ describe(`Features`, () => {
             }],
           });
 
-          await expect(run(`add`, `@scoped/release-date@1.1.1`)).rejects.toThrowError(`No candidates found`);
+          await expect(run(`add`, `@scoped/release-date@1.1.1`)).rejects.toThrowError(ageGateError(`npm:1.1.1`, `@scoped/release-date@1.1.1`, `1d`));
         }),
       );
 
@@ -782,7 +839,7 @@ describe(`Features`, () => {
             }],
           });
 
-          await expect(run(`add`, `@scoped/release-date@1.1.1`)).rejects.toThrowError(`No candidates found`);
+          await expect(run(`add`, `@scoped/release-date@1.1.1`)).rejects.toThrowError(ageGateError(`npm:1.1.1`, `@scoped/release-date@1.1.1`, `1d`));
         }),
       );
 
@@ -798,7 +855,7 @@ describe(`Features`, () => {
             }],
           });
 
-          await expect(run(`add`, `@scoped/release-date@1.1.1`)).rejects.toThrowError(`No candidates found`);
+          await expect(run(`add`, `@scoped/release-date@1.1.1`)).rejects.toThrowError(ageGateError(`npm:1.1.1`, `@scoped/release-date@1.1.1`, `1d`));
         }),
       );
 

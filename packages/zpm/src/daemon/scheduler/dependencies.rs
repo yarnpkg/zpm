@@ -142,3 +142,74 @@ pub fn find_tasks_to_fail(
 
     to_fail
 }
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeMap;
+
+    use zpm_primitives::Ident;
+    use zpm_tasks::TaskName;
+    use zpm_utils::Path;
+
+    use super::*;
+    use crate::daemon::scheduler::PreparedTask;
+
+    fn task_id(name: &str) -> TaskId {
+        TaskId {
+            workspace: Ident::new("test-package"),
+            task_name: TaskName::new(name).unwrap(),
+        }
+    }
+
+    /// Schedule a task in a context, waiting for the given tasks there.
+    fn schedule(graph: &mut TaskGraph, context_id: &str, name: &str, prerequisites: &[&str]) -> ContextualTaskId {
+        let ctx_task_id
+            = ContextualTaskId::new(task_id(name), context_id.to_string());
+
+        graph.context_prerequisites
+            .entry(context_id.to_string())
+            .or_default()
+            .insert(task_id(name), prerequisites.iter().map(|name| task_id(name)).collect());
+
+        graph.prepared.insert(ctx_task_id.clone(), PreparedTask {
+            script: "true".to_string(),
+            cwd: Path::new(),
+            env: BTreeMap::new(),
+            prefix: String::new(),
+            args: vec![],
+            is_long_lived: false,
+        });
+
+        ctx_task_id
+    }
+
+    #[test]
+    fn prerequisites_only_apply_to_the_context_that_resolved_them() {
+        let mut graph
+            = TaskGraph::new();
+
+        // A run of `x: a b` orders `b` after `a`; a run of `b` alone doesn't
+        // schedule `a`, and must not wait for it
+        let a_in_first
+            = schedule(&mut graph, "first", "a", &[]);
+        let b_in_first
+            = schedule(&mut graph, "first", "b", &["a"]);
+        let b_in_second
+            = schedule(&mut graph, "second", "b", &[]);
+
+        schedule(&mut graph, "first", "x", &["a", "b"]);
+
+        let ready
+            = find_ready_tasks(&graph, &HashSet::new(), 10);
+
+        assert_eq!(ready, vec![a_in_first.clone(), b_in_second.clone()]);
+
+        graph.mark_failed(&a_in_first);
+
+        let to_fail
+            = find_tasks_to_fail(&graph, &HashSet::new());
+
+        assert!(to_fail.contains(&b_in_first));
+        assert!(!to_fail.contains(&b_in_second));
+    }
+}
