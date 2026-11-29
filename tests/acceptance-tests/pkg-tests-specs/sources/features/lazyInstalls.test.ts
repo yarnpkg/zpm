@@ -180,6 +180,39 @@ describe(`Features`, () => {
     );
 
     test(
+      `it should leave the project alone when the install isn't allowed to change the lockfile`,
+      makeTemporaryEnv({
+        dependencies: {
+          [`no-deps`]: `1.0.0`,
+        },
+      }, async ({path, run, source}) => {
+        await run(`install`);
+
+        await yarn.writeConfiguration(path, {
+          enableImmutableInstalls: true,
+        });
+
+        // The configuration changed, but the install it triggers changes nothing
+        await run(`node`, `-e`, `require('no-deps')`);
+
+        const pnpPath = ppath.join(path, Filename.pnpCjs);
+        const pnp = await xfs.readFilePromise(pnpPath, `utf8`);
+
+        const manifestPath = ppath.join(path, Filename.manifest);
+        const manifest = await xfs.readJsonPromise(manifestPath);
+        manifest.dependencies[`one-fixed-dep`] = `1.0.0`;
+        await xfs.writeJsonPromise(manifestPath, manifest);
+
+        await expect(run(`node`, `-e`, `require('one-fixed-dep')`)).rejects.toMatchObject({
+          code: 1,
+          stdout: expect.stringContaining(`The lockfile would have been modified by this install`),
+        });
+
+        await expect(xfs.readFilePromise(pnpPath, `utf8`)).resolves.toEqual(pnp);
+      }),
+    );
+
+    test(
       `it should not run install when the active workspace is covered by a focused install`,
       makeTemporaryEnv({}, async ({path, run}) => {
         await setupMonorepo(path);

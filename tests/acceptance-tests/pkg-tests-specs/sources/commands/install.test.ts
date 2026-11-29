@@ -179,6 +179,61 @@ describe(`Commands`, () => {
     );
 
     test(
+      `it should leave the project alone when refusing to create a lockfile when using --immutable`,
+      makeTemporaryEnv({
+        dependencies: {
+          [`no-deps`]: `1.0.0`,
+        },
+      }, async ({path, run, source}) => {
+        await expect(run(`install`, `--immutable`)).rejects.toThrow(/The lockfile would have been created by this install/);
+
+        await expect(xfs.existsPromise(ppath.join(path, Filename.pnpCjs))).resolves.toEqual(false);
+        await expect(xfs.existsPromise(ppath.join(path, `.yarn/ignore/install` as PortablePath))).resolves.toEqual(false);
+      }),
+    );
+
+    for (const nodeLinker of [`pnp`, `node-modules`, `pnpm`]) {
+      test(
+        `it should leave the project alone when refusing to change the lockfile when using --immutable (${nodeLinker})`,
+        makeTemporaryEnv({
+          dependencies: {
+            [`no-deps`]: `1.0.0`,
+          },
+        }, {
+          nodeLinker,
+        }, async ({path, run, source}) => {
+          await run(`install`);
+
+          // Nothing would change, so nothing is refused
+          await run(`install`, `--immutable`, `--force`);
+
+          const linkerOutputPath = ppath.join(path, nodeLinker === `pnp` ? Filename.pnpCjs : `node_modules` as PortablePath);
+          const getLinkerOutput = async () => nodeLinker === `pnp`
+            ? await xfs.readFilePromise(linkerOutputPath, `utf8`)
+            : (await xfs.readdirPromise(linkerOutputPath)).filter(name => !name.startsWith(`.`));
+
+          const linkerOutput = await getLinkerOutput();
+
+          const installStatePath = ppath.join(path, `.yarn/ignore/install` as PortablePath);
+          const installState = await xfs.readFilePromise(installStatePath);
+
+          const manifestPath = ppath.join(path, Filename.manifest);
+          const manifest = await xfs.readJsonPromise(manifestPath);
+          manifest.dependencies[`one-fixed-dep`] = `1.0.0`;
+          await xfs.writeJsonPromise(manifestPath, manifest);
+
+          await expect(run(`install`, `--immutable`)).rejects.toMatchObject({
+            code: 1,
+            stdout: expect.stringMatching(/The lockfile would have been modified by this install[^]*Lockfile changes[^]*\+ +"one-fixed-dep": "1\.0\.0"/),
+          });
+
+          await expect(getLinkerOutput()).resolves.toEqual(linkerOutput);
+          await expect(xfs.readFilePromise(installStatePath)).resolves.toEqual(installState);
+        }),
+      );
+    }
+
+    test(
       `it should update the lockfile when using --refresh-lockfile`,
       makeTemporaryEnv({
         dependencies: {

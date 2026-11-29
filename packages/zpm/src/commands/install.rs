@@ -21,7 +21,8 @@ use crate::{error::Error, immutable, project::{self, InstallMode, RunInstallOpti
 /// checked into the repository.
 ///
 /// If `--immutable` is set, Yarn aborts if the lockfile or any configured immutable pattern would be modified. `--frozen-lockfile` is accepted as
-/// an alias for compatibility.
+/// an alias for compatibility. The lockfile is checked before the link step, so an install that would have modified it leaves the install
+/// artifacts untouched (the packages it had to fetch to compute the new lockfile stay in the cache).
 ///
 /// If the `--immutable-cache` option is set, Yarn will abort with an error exit code if the cache folder was to be modified (either because files would be added, or because they'd be removed).
 ///
