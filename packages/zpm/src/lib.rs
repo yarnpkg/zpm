@@ -30,6 +30,7 @@ pub mod lockfile_classic;
 pub mod lockfile_migration;
 pub mod lockfile_tree;
 pub mod manifest;
+pub mod manifest_update;
 pub mod misc;
 pub mod npm;
 pub mod otel;

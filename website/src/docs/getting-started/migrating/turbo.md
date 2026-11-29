@@ -47,7 +47,7 @@ The dependency builds matched by `*:build` run concurrently, with or without `&`
 | `"dependsOn": ["lint", "build"]` | `test: lint& build&` |
 | `"dependsOn": ["utils#build"]` | `build: utils:build` |
 
-In Yarn, `utils:build` and `*:build` only match workspaces declared in the current workspace's `dependencies` or `devDependencies`. Turbo's explicit `package#task` references can point outside those dependency relationships, so check those references during migration.
+In Yarn, `utils:build` and `*:build` only refer to workspaces declared in the current workspace's `dependencies` or `devDependencies`: `*:build` skips the other workspaces, and `utils:build` is an error if `utils` isn't one of them. Turbo's explicit `package#task` references can point outside those dependency relationships, so check those references during migration.
 
 Yarn uses `*:build` for dependency workspace builds. The `^build` syntax belongs in `turbo.json` and isn't accepted in a taskfile.
 

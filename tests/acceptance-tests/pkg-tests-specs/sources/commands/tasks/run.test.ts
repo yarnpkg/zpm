@@ -416,7 +416,15 @@ describe(`Commands`, () => {
         await run(`install`);
 
         await expect(runSwitch(`tasks`, `run`, `--standalone`, `--silent-dependencies`, `build`)).rejects.toMatchObject({
-          stdout: `[test-package:setup]: Process started\n[test-package:setup]: setup-failure-output\n[test-package:setup]: Process exited (exit code 1)\n`,
+          stdout: [
+            `[test-package:setup]: Process started`,
+            `[test-package:setup]: setup-failure-output`,
+            `[test-package:setup]: Process exited (exit code 1)`,
+            `0 tasks succeeded, 1 failed, 1 cancelled`,
+            `  failed: test-package:setup (exit code 1)`,
+            `  not started: test-package:build`,
+            ``,
+          ].join(`\n`),
           code: 1,
         });
       }),
@@ -480,9 +488,69 @@ describe(`Commands`, () => {
         await run(`install`);
 
         await expect(runSwitch(`run`, `build`)).rejects.toMatchObject({
-          stdout: `[test-package:setup]: Process started\n[test-package:setup]: setup-failure-output\n[test-package:setup]: Process exited (exit code 1)\n`,
+          stdout: [
+            `[test-package:setup]: Process started`,
+            `[test-package:setup]: setup-failure-output`,
+            `[test-package:setup]: Process exited (exit code 1)`,
+            `0 tasks succeeded, 1 failed, 1 cancelled`,
+            `  failed: test-package:setup (exit code 1)`,
+            `  not started: test-package:build`,
+            ``,
+          ].join(`\n`),
           code: 1,
         });
+      })),
+    );
+
+    test(
+      `it should forward yarn run to a task inherited from a root @defaultTask`,
+      makeTemporaryMonorepoEnv({
+        name: `root`,
+        workspaces: [`packages/*`],
+      }, {
+        [`packages/pkg-a`]: {name: `pkg-a`},
+      }, cleanupDaemon(async ({path, run, runSwitch}) => {
+        await xfs.writeFilePromise(ppath.join(path, `taskfile`), [
+          `@defaultTask`,
+          `hello:`,
+          `  echo "hello-from-default"`,
+        ].join(`\n`));
+
+        await run(`install`);
+
+        const {stdout} = await runSwitch(`run`, `hello`, {cwd: ppath.join(path, `packages/pkg-a`)});
+        expect(stdout).toEqual(`hello-from-default\n`);
+
+        // The defaults are templates for the other workspaces, not root tasks
+        await expect(runSwitch(`run`, `hello`)).rejects.toMatchObject({
+          stdout: expect.stringContaining(`Couldn't find a script named "hello"`),
+          code: 1,
+        });
+      })),
+    );
+
+    test(
+      `it should forward yarn run to a task included from another workspace`,
+      makeTemporaryMonorepoEnv({
+        name: `root`,
+        workspaces: [`packages/*`],
+      }, {
+        [`packages/pkg-a`]: {name: `pkg-a`},
+        [`packages/pkg-b`]: {name: `pkg-b`, dependencies: {[`pkg-a`]: `workspace:*`}},
+      }, cleanupDaemon(async ({path, run, runSwitch}) => {
+        await xfs.writeFilePromise(ppath.join(path, `packages/pkg-a/taskfile`), [
+          `lint:`,
+          `  echo "lint-from-include"`,
+        ].join(`\n`));
+
+        await xfs.writeFilePromise(ppath.join(path, `packages/pkg-b/taskfile`), [
+          `include pkg-a`,
+        ].join(`\n`));
+
+        await run(`install`);
+
+        const {stdout} = await runSwitch(`run`, `lint`, {cwd: ppath.join(path, `packages/pkg-b`)});
+        expect(stdout).toEqual(`lint-from-include\n`);
       })),
     );
 
@@ -1205,6 +1273,81 @@ describe(`Commands`, () => {
 
     describe(`dependency resolution`, () => {
       test(
+        `it should fail rather than hang when a sequential list contradicts the dependencies of its tasks`,
+        makeTemporaryMonorepoEnv({
+          name: `root`,
+          workspaces: [`packages/*`],
+        }, {
+          [`packages/pkg-a`]: {name: `pkg-a`},
+          [`packages/pkg-b`]: {name: `pkg-b`, dependencies: {[`pkg-a`]: `workspace:*`}},
+          [`packages/pkg-c`]: {name: `pkg-c`, dependencies: {[`pkg-a`]: `workspace:*`, [`pkg-b`]: `workspace:*`}},
+        }, async ({path, run, runSwitch}) => {
+          await xfs.writeFilePromise(ppath.join(path, `packages/pkg-a/taskfile`), [
+            `build:`,
+            `  echo "build-a"`,
+          ].join(`\n`));
+
+          await xfs.writeFilePromise(ppath.join(path, `packages/pkg-b/taskfile`), [
+            `build: pkg-a:build`,
+            `  echo "build-b"`,
+          ].join(`\n`));
+
+          // pkg-b:build can't run before pkg-a:build, which it depends on
+          await xfs.writeFilePromise(ppath.join(path, `packages/pkg-c/taskfile`), [
+            `build: pkg-b:build pkg-a:build`,
+            `  echo "build-c"`,
+            ``,
+            `ordered: pkg-a:build pkg-b:build`,
+            `  echo "ordered-c"`,
+          ].join(`\n`));
+
+          await run(`install`);
+
+          const cwd = ppath.join(path, `packages/pkg-c`);
+
+          const result = await runSwitch(`tasks`, `run`, `--standalone`, `build`, {cwd}).catch(e => e);
+
+          expect(result.code).toBe(1);
+          expect(result.stdout).toContain(`Task 'pkg-c:build' lists 'pkg-b:build' before 'pkg-a:build', but 'pkg-b:build' depends on 'pkg-a:build'`);
+          expect(result.stdout).not.toContain(`build-a`);
+
+          // The same list in an order that the dependencies allow
+          const {stdout} = await runSwitch(`tasks`, `run`, `--standalone`, `ordered`, {cwd});
+          expect(stdout).toEqual(`build-a\nbuild-b\nordered-c\n`);
+        }),
+      );
+
+      test(
+        `it should refuse to run a task whose dependency names a workspace that can't be used`,
+        makeTemporaryMonorepoEnv({
+          name: `root`,
+          workspaces: [`packages/*`],
+        }, {
+          [`packages/pkg-a`]: {name: `pkg-a`},
+          [`packages/pkg-b`]: {name: `pkg-b`},
+        }, async ({path, run, runSwitch}) => {
+          await xfs.writeFilePromise(ppath.join(path, `packages/pkg-a/taskfile`), [
+            `build:`,
+            `  echo "build-a"`,
+          ].join(`\n`));
+
+          // pkg-b doesn't list pkg-a in its dependencies
+          await xfs.writeFilePromise(ppath.join(path, `packages/pkg-b/taskfile`), [
+            `build: pkg-a:build`,
+            `  echo "build-b"`,
+          ].join(`\n`));
+
+          await run(`install`);
+
+          const result = await runSwitch(`tasks`, `run`, `--standalone`, `build`, {cwd: ppath.join(path, `packages/pkg-b`)}).catch(e => e);
+
+          expect(result.code).toBe(1);
+          expect(result.stdout).toContain(`Cannot depend on tasks of 'pkg-a' from 'pkg-b': not listed as a dependency`);
+          expect(result.stdout).not.toContain(`build-b`);
+        }),
+      );
+
+      test(
         `it should handle diamond dependency pattern correctly`,
         makeTemporaryEnv({
           name: `test-package`,
@@ -1505,6 +1648,30 @@ describe(`Commands`, () => {
           await expect(runSwitch(`tasks`, `run`, `--standalone`, `target`)).rejects.toMatchObject({
             code: 1,
           });
+        }),
+      );
+
+      test(
+        `it should report a missing task, not a missing workspace, when the workspace has no taskfile`,
+        makeTemporaryMonorepoEnv({
+          name: `root`,
+          workspaces: [`packages/*`],
+        }, {
+          [`packages/pkg-a`]: {name: `pkg-a`},
+          [`packages/pkg-b`]: {name: `pkg-b`},
+        }, async ({path, run, runSwitch}) => {
+          await xfs.writeFilePromise(ppath.join(path, `packages/pkg-a/taskfile`), [
+            `build:`,
+            `  echo "build-a"`,
+          ].join(`\n`));
+
+          await run(`install`);
+
+          const result = await runSwitch(`tasks`, `run`, `--standalone`, `build`, {cwd: ppath.join(path, `packages/pkg-b`)}).catch(e => e);
+
+          expect(result.code).toBe(1);
+          expect(result.stdout).toContain(`Task 'build' not found in workspace 'pkg-b'`);
+          expect(result.stdout).not.toContain(`Workspace not found`);
         }),
       );
     });
@@ -2953,6 +3120,152 @@ describe(`Commands`, () => {
           // we should not print any framing for it
           expect(result.stdout).not.toContain(`Process started`);
           expect(result.stdout).not.toContain(`Process exited`);
+        }),
+      );
+    });
+
+    describe(`failure summary`, () => {
+      const summary = [
+        `0 tasks succeeded, 1 failed, 2 cancelled`,
+        `  failed: test-package:failing-dep (exit code 3)`,
+        `  not started: test-package:middle, test-package:target`,
+        ``,
+      ];
+
+      for (const {mode, flags, output} of [
+        {mode: `the default mode`, flags: [], output: [`failing-output`]},
+        {mode: `--buffered`, flags: [`--buffered`], output: [`failing-output`]},
+        {mode: `--silent-dependencies`, flags: [`--silent-dependencies`], output: [
+          `[test-package:failing-dep]: Process started`,
+          `[test-package:failing-dep]: failing-output`,
+          `[test-package:failing-dep]: Process exited (exit code 3)`,
+        ]},
+        {mode: `--errors-only`, flags: [`--errors-only`], output: [
+          `[test-package:failing-dep]: failing-output`,
+          `[test-package:failing-dep]: Process exited (exit code 3)`,
+        ]},
+      ]) {
+        test(
+          `it should tell which tasks failed and which were cancelled in ${mode}`,
+          makeTemporaryEnv({
+            name: `test-package`,
+          }, async ({path, run, runSwitch}) => {
+            await xfs.writeFilePromise(ppath.join(path, `taskfile`), [
+              `failing-dep:`,
+              `  echo "failing-output"`,
+              `  exit 3`,
+              ``,
+              `middle: failing-dep`,
+              `  echo "middle-should-not-run"`,
+              ``,
+              `target: middle`,
+              `  echo "target-should-not-run"`,
+            ].join(`\n`));
+
+            await run(`install`);
+
+            const result = await runSwitch(`tasks`, `run`, `--standalone`, ...flags, `target`).catch(e => e);
+
+            expect(result.code).toBe(1);
+            expect(result.stdout).toEqual([...output, ...summary].join(`\n`));
+          }),
+        );
+      }
+
+      for (const {mode, flags, output} of [
+        {mode: `the default mode`, flags: [], output: [
+          `[test-package:slow]: slow-started`,
+        ]},
+        {mode: `the default mode when verbose`, flags: [`-vv`], output: [
+          `[test-package:slow]: Process started`,
+          `[test-package:slow]: slow-started`,
+          `[test-package:slow]: Process cancelled`,
+        ]},
+        {mode: `--buffered`, flags: [`--buffered`], output: [
+          `[test-package:slow]: slow-started`,
+        ]},
+        {mode: `--errors-only`, flags: [`--errors-only`], output: []},
+      ]) {
+        test(
+          `it should tell which running tasks were cancelled in ${mode}`,
+          makeTemporaryEnv({
+            name: `test-package`,
+          }, async ({path, run, runSwitch}) => {
+            // The "failing" task only fails once "slow" is running
+            await xfs.writeFilePromise(ppath.join(path, `taskfile`), [
+              `slow:`,
+              `  echo "slow-started"`,
+              `  touch started`,
+              `  sleep 30`,
+              `  echo "slow-should-not-finish"`,
+              ``,
+              `failing:`,
+              `  while [ ! -f started ]; do sleep 0.05; done`,
+              `  sleep 0.3`,
+              `  exit 2`,
+            ].join(`\n`));
+
+            await run(`install`);
+
+            const result = await runSwitch(`tasks`, `run`, `--standalone`, ...flags, `slow,failing`, {
+              env: {YARN_TASK_CONCURRENCY: `2`},
+            }).catch(e => e);
+
+            expect(result.code).toBe(2);
+
+            // What the failing task prints depends on the mode; it isn't the point here
+            const lines = result.stdout.split(`\n`).filter((line: string) => !line.startsWith(`[test-package:failing]`));
+
+            expect(lines).toEqual([
+              ...output,
+              `0 tasks succeeded, 1 failed, 1 cancelled`,
+              `  failed: test-package:failing (exit code 2)`,
+              `  cancelled while running: test-package:slow`,
+              ``,
+            ]);
+          }),
+        );
+      }
+
+      test(
+        `it should stay quiet when the run is a single task that fails`,
+        makeTemporaryEnv({
+          name: `test-package`,
+        }, async ({path, run, runSwitch}) => {
+          await xfs.writeFilePromise(ppath.join(path, `taskfile`), [
+            `build:`,
+            `  echo "build-output"`,
+            `  exit 2`,
+          ].join(`\n`));
+
+          await run(`install`);
+
+          await expect(runSwitch(`tasks`, `run`, `--standalone`, `build`)).rejects.toMatchObject({
+            code: 2,
+            stdout: `build-output\n`,
+          });
+        }),
+      );
+
+      test(
+        `it should stay quiet when every task succeeds`,
+        makeTemporaryEnv({
+          name: `test-package`,
+        }, async ({path, run, runSwitch}) => {
+          await xfs.writeFilePromise(ppath.join(path, `taskfile`), [
+            `setup:`,
+            `  echo "setup-output"`,
+            ``,
+            `build: setup`,
+            `  echo "build-output"`,
+          ].join(`\n`));
+
+          await run(`install`);
+
+          for (const flags of [[], [`--buffered`], [`--silent-dependencies`]]) {
+            const {stdout} = await runSwitch(`tasks`, `run`, `--standalone`, ...flags, `build`);
+            expect(stdout).not.toContain(`succeeded`);
+          }
         }),
       );
     });

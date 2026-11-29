@@ -7,13 +7,9 @@ use super::runner::{TaskRunConfig, TaskRunContext, TaskRunHandler};
 use crate::daemon::{ContextualTaskId, SubscriptionScope};
 
 /// Only prints the (buffered) output of the tasks that failed, prefixed by
-/// their task id, followed by a summary line. Equivalent to turbo's
-/// `--output-logs=errors-only`.
-pub(super) struct ErrorsOnlyHandler {
-    pub succeeded: usize,
-    pub failed: Vec<String>,
-    pub cancelled: usize,
-}
+/// their task id, followed by a summary (even when everything succeeded).
+/// Equivalent to turbo's `--output-logs=errors-only`.
+pub(super) struct ErrorsOnlyHandler;
 
 #[async_trait]
 impl TaskRunHandler for ErrorsOnlyHandler {
@@ -36,11 +32,8 @@ impl TaskRunHandler for ErrorsOnlyHandler {
         _is_target: bool,
     ) {
         if exit_code == 0 {
-            self.succeeded += 1;
             return;
         }
-
-        self.failed.push(format_task_id(task_id));
 
         let lines
             = ctx.client.get_task_output(task_id).await.unwrap_or_default();
@@ -55,14 +48,13 @@ impl TaskRunHandler for ErrorsOnlyHandler {
         writeln!(stdout, "[{}]: Process exited (exit code {})", format_task_id(task_id), exit_code).ok();
     }
 
+    // Cancelled tasks didn't fail: the summary is where they are reported
     async fn on_task_cancelled(
         &mut self,
         _ctx: &mut TaskRunContext,
         _task_id: &ContextualTaskId,
         _is_target: bool,
-    ) {
-        self.cancelled += 1;
-    }
+    ) {}
 
     fn on_ctrl_c(&mut self) {}
 
@@ -70,19 +62,11 @@ impl TaskRunHandler for ErrorsOnlyHandler {
         println!("No task matched the selection");
     }
 
-    fn on_finished(&mut self, _ctx: &TaskRunContext) {
-        let mut stdout
-            = std::io::stdout().lock();
-
-        if self.failed.is_empty() {
-            writeln!(stdout, "{} tasks succeeded", self.succeeded).ok();
-            return;
-        }
-
-        writeln!(stdout, "{} tasks succeeded, {} failed, {} cancelled", self.succeeded, self.failed.len(), self.cancelled).ok();
-
-        for task in &self.failed {
-            writeln!(stdout, "  failed: {}", task).ok();
+    fn on_finished(&mut self, ctx: &TaskRunContext) {
+        if ctx.outcome.has_failures() {
+            ctx.outcome.print_summary();
+        } else {
+            println!("{} tasks succeeded", ctx.outcome.succeeded);
         }
     }
 }

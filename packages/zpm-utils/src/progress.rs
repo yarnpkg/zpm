@@ -65,12 +65,20 @@ where
     result
 }
 
+/// The frames of the spinner.
+pub const SPINNER_FRAMES: [char; 6]
+    = ['⠾', '⠷', '⠯', '⠟', '⠻', '⠽'];
+
+/// How long each frame of the spinner stays on screen.
+pub const SPINNER_FRAME_DURATION: Duration
+    = Duration::from_millis(50);
+
 fn run_progress_thread<F>(write_progress: F, stop_rx: mpsc::Receiver<()>)
 where
     F: Fn(usize) -> String,
 {
-    let spinner_chars: [char; 6]
-        = ['⠾', '⠷', '⠯', '⠟', '⠻', '⠽'];
+    let spinner_chars
+        = SPINNER_FRAMES;
 
     let mut frame_idx: usize
         = 0;
@@ -84,7 +92,7 @@ where
     }
 
     loop {
-        match stop_rx.recv_timeout(Duration::from_millis(50)) {
+        match stop_rx.recv_timeout(SPINNER_FRAME_DURATION) {
             Ok(()) | Err(mpsc::RecvTimeoutError::Disconnected) => break,
             Err(mpsc::RecvTimeoutError::Timeout) => {}
         }

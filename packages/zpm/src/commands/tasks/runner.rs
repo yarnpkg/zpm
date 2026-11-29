@@ -8,7 +8,7 @@ use zpm_primitives::Ident;
 use zpm_tasks::TaskName;
 use zpm_utils::ToFileString;
 
-use super::helpers::{is_long_lived_task, print_attach_header, print_detach_footer};
+use super::helpers::{format_task_id, is_long_lived_task, print_attach_header, print_detach_footer};
 use crate::daemon::{
     ContextualTaskId, DaemonClient, DaemonNotification, PushTasksOptions, PushTasksResult, StandaloneDaemonHandle,
     SubscriptionScope, TaskSubscription, CURRENT_TASK_ENV_NAME,
@@ -22,11 +22,84 @@ pub struct TaskRunConfig {
     pub status_subscription: SubscriptionScope,
 }
 
+/// What became of the tasks of a run (targets and dependencies), as reported
+/// by the daemon. The output modes share it rather than each keeping its own
+/// account, so that they all report failures and cancellations the same way.
+#[derive(Default)]
+pub struct TaskRunOutcome {
+    started: HashSet<ContextualTaskId>,
+    pub succeeded: usize,
+    pub failed: Vec<(ContextualTaskId, i32)>,
+    pub cancelled_while_running: Vec<ContextualTaskId>,
+    pub not_started: Vec<ContextualTaskId>,
+}
+
+impl TaskRunOutcome {
+    fn record_started(&mut self, task_id: &ContextualTaskId) {
+        self.started.insert(task_id.clone());
+    }
+
+    fn record_completed(&mut self, task_id: &ContextualTaskId, exit_code: i32) {
+        match exit_code {
+            0 => self.succeeded += 1,
+            _ => self.failed.push((task_id.clone(), exit_code)),
+        }
+    }
+
+    fn record_cancelled(&mut self, task_id: &ContextualTaskId) {
+        match self.was_started(task_id) {
+            true => self.cancelled_while_running.push(task_id.clone()),
+            false => self.not_started.push(task_id.clone()),
+        }
+    }
+
+    /// Whether a process was started for the task (tasks cancelled before
+    /// their turn, and tasks without commands, never have one).
+    pub fn was_started(&self, task_id: &ContextualTaskId) -> bool {
+        self.started.contains(task_id)
+    }
+
+    pub fn cancelled_count(&self) -> usize {
+        self.cancelled_while_running.len() + self.not_started.len()
+    }
+
+    pub fn task_count(&self) -> usize {
+        self.succeeded + self.failed.len() + self.cancelled_count()
+    }
+
+    pub fn has_failures(&self) -> bool {
+        !self.failed.is_empty() || self.cancelled_count() > 0
+    }
+
+    /// Print the tasks that failed, and the ones that were cancelled
+    /// because of them.
+    pub fn print_summary(&self) {
+        let mut stdout
+            = std::io::stdout().lock();
+
+        writeln!(stdout, "{} tasks succeeded, {} failed, {} cancelled", self.succeeded, self.failed.len(), self.cancelled_count()).ok();
+
+        for (task_id, exit_code) in &self.failed {
+            writeln!(stdout, "  failed: {} (exit code {})", format_task_id(task_id), exit_code).ok();
+        }
+
+        for (label, task_ids) in [("cancelled while running", &self.cancelled_while_running), ("not started", &self.not_started)] {
+            if !task_ids.is_empty() {
+                let names: Vec<String>
+                    = task_ids.iter().map(format_task_id).collect();
+
+                writeln!(stdout, "  {}: {}", label, names.join(", ")).ok();
+            }
+        }
+    }
+}
+
 pub struct TaskRunContext {
     pub client: DaemonClient,
     pub result: PushTasksResult,
     pub target_task_ids: HashSet<ContextualTaskId>,
     pub completed_tasks: HashSet<ContextualTaskId>,
+    pub outcome: TaskRunOutcome,
     pub exit_code: i32,
     pub is_first_line: bool,
     pub verbose_level: u8,
@@ -68,6 +141,14 @@ impl TaskRunContext {
     pub fn all_completed(&self) -> bool {
         self.completed_tasks.len() >= self.target_task_ids.len()
     }
+
+    /// Summarize the failures of the run, if any. The summary would only
+    /// repeat the exit code when the run is a single task that failed.
+    pub fn print_failure_summary(&self) {
+        if self.outcome.has_failures() && self.outcome.task_count() > 1 {
+            self.outcome.print_summary();
+        }
+    }
 }
 
 #[async_trait]
@@ -90,14 +171,14 @@ pub trait TaskRunHandler: Send {
         is_target: bool,
     );
 
+    /// Called when a task is cancelled, whether it was running (see
+    /// `TaskRunOutcome::was_started`) or still waiting for its turn.
     async fn on_task_cancelled(
         &mut self,
         ctx: &mut TaskRunContext,
         task_id: &ContextualTaskId,
         is_target: bool,
-    ) {
-        let _ = (ctx, task_id, is_target);
-    }
+    );
 
     fn on_ctrl_c(&mut self);
 
@@ -106,9 +187,10 @@ pub trait TaskRunHandler: Send {
         eprintln!("No task matched the selection");
     }
 
-    /// Called once all target tasks have completed.
+    /// Called once all target tasks have completed. Nothing is printed
+    /// unless something failed.
     fn on_finished(&mut self, ctx: &TaskRunContext) {
-        let _ = ctx;
+        ctx.print_failure_summary();
     }
 }
 
@@ -266,6 +348,7 @@ pub async fn run_tasks(
         client,
         target_task_ids: HashSet::new(),
         completed_tasks: HashSet::new(),
+        outcome: TaskRunOutcome::default(),
         exit_code: 0,
         is_first_line: true,
         verbose_level: options.verbose_level,
@@ -387,12 +470,16 @@ pub async fn run_tasks(
                 let is_target
                     = ctx.is_target(&task_id);
 
+                ctx.outcome.record_started(&task_id);
+
                 handler.on_task_started(&mut ctx, &task_id, is_target).await;
             }
 
             DaemonNotification::TaskCompleted { task_id, exit_code, .. } => {
                 let is_target
                     = ctx.is_target(&task_id);
+
+                ctx.outcome.record_completed(&task_id, exit_code);
 
                 handler
                     .on_task_completed(&mut ctx, &task_id, exit_code, is_target)
@@ -423,6 +510,8 @@ pub async fn run_tasks(
             DaemonNotification::TaskCancelled { task_id } => {
                 let is_target
                     = ctx.is_target(&task_id);
+
+                ctx.outcome.record_cancelled(&task_id);
 
                 handler
                     .on_task_cancelled(&mut ctx, &task_id, is_target)
