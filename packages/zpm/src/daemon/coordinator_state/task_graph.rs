@@ -11,7 +11,6 @@ use super::{
     },
     context_registry::ContextRegistry,
 };
-use zpm_utils::Path;
 
 use crate::{
     error::Error,
@@ -129,7 +128,7 @@ impl TaskGraph {
         context_id: Option<&str>,
         only: Option<&BTreeSet<Ident>>,
         context_registry: &mut ContextRegistry,
-    ) -> Result<(ContextualTaskId, Vec<ContextualTaskId>, Vec<Path>), Error> {
+    ) -> Result<(ContextualTaskId, Vec<ContextualTaskId>), Error> {
         let task_name = TaskName::new(task_name)
             .map_err(|_| Error::TaskNameParseError(task_name.to_string()))?;
 
@@ -177,7 +176,7 @@ impl TaskGraph {
                         .insert(parent_ctx_id);
                 }
             }
-            return Ok((ctx_task_id, vec![], vec![]));
+            return Ok((ctx_task_id, vec![]));
         }
 
         let resolve_result = match only {
@@ -186,7 +185,6 @@ impl TaskGraph {
         };
 
         let new_resolved = resolve_result.resolved;
-        let source_files = resolve_result.source_files;
 
         let mut resolved_ctx_task_ids: Vec<ContextualTaskId> = Vec::new();
 
@@ -235,7 +233,7 @@ impl TaskGraph {
             }
         }
 
-        Ok((ctx_task_id, resolved_ctx_task_ids, source_files))
+        Ok((ctx_task_id, resolved_ctx_task_ids))
     }
 
     /// Add a batch of tasks (typically the same task across many workspaces)
@@ -249,7 +247,7 @@ impl TaskGraph {
         context_id: &str,
         only: bool,
         context_registry: &mut ContextRegistry,
-    ) -> Result<(Vec<ContextualTaskId>, Vec<ContextualTaskId>, Vec<Path>), Error> {
+    ) -> Result<(Vec<ContextualTaskId>, Vec<ContextualTaskId>), Error> {
         let root_tasks: Vec<TaskId>
             = targets.iter()
                 .map(|(task_id, _)| task_id.clone())
@@ -313,7 +311,7 @@ impl TaskGraph {
             }
         }
 
-        Ok((target_ctx_ids, resolved_ctx_task_ids, resolve_result.source_files))
+        Ok((target_ctx_ids, resolved_ctx_task_ids))
     }
 
     /// Prepare only the specific tasks that were resolved for this context.
