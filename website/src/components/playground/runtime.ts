@@ -158,6 +158,9 @@ for file in ${INIT_FILES.join(` `)}; do
   [ -e "$file" ] || cp "${INIT_PATH}/$file" .
 done
 
+# The release in the image predates yarn init ignoring the Plug'n'Play files.
+grep -qxF '.pnp.*' .gitignore || echo '.pnp.*' >> .gitignore
+
 # The one change yarn init makes to an existing manifest.
 if ! grep -q '"packageManager"' package.json; then
   field=$(grep '"packageManager"' ${INIT_PATH}/package.json)

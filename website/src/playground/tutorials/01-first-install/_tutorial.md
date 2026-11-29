@@ -21,6 +21,8 @@ Like every project in this playground, this one is a git repository, set up the 
 git status --short
 ```
 
-The lockfile was modified, and the Plug'n'Play files are new. All of them are meant to be committed: with the map in the repository, a fresh clone knows where its packages are before anything is installed.
+Only the lockfile shows up: that's the file to commit. The Plug'n'Play files aren't listed because `yarn init` puts them in [.gitignore](file:.gitignore): they're generated from the lockfile, and point into the cache of the machine that wrote them.
 
-What git ignores shows dimmed in the file tree, like the `.yarn` folder here: it holds data that's specific to this machine.
+What git ignores shows dimmed in the file tree: the Plug'n'Play files, and the `.yarn` folder, which holds data that's specific to this machine.
+
+> Committing the Plug'n'Play files along with the cache itself, so that a fresh clone works without an install, is known as [zero-installs](/concepts/zero-installs). It's opt-in.
