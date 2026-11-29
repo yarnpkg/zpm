@@ -3,7 +3,7 @@ use zpm_config::Source;
 use zpm_parsers::JsonDocument;
 use zpm_utils::{DataType, Path, ToHumanString, is_terminal};
 
-use crate::{error::Error, immutable, install, project::{self, InstallMode, RunInstallOptions}, report::{self, StreamReport, StreamReportConfig, with_report_result}};
+use crate::{error::Error, immutable, project::{self, InstallCheck, InstallMode, InstallRequest, RunInstallOptions}, report::{self, StreamReport, StreamReportConfig, with_report_result}};
 
 /// Install dependencies
 ///
@@ -21,7 +21,8 @@ use crate::{error::Error, immutable, install, project::{self, InstallMode, RunIn
 /// checked into the repository.
 ///
 /// If `--immutable` is set, Yarn aborts if the lockfile or any configured immutable pattern would be modified. `--frozen-lockfile` is accepted as
-/// an alias for compatibility.
+/// an alias for compatibility. The lockfile is checked before the link step, so an install that would have modified it leaves the install
+/// artifacts untouched (the packages it had to fetch to compute the new lockfile stay in the cache).
 ///
 /// If the `--immutable-cache` option is set, Yarn will abort with an error exit code if the cache folder was to be modified (either because files would be added, or because they'd be removed).
 ///
@@ -156,10 +157,10 @@ impl Install {
         // itself went through: when the lockfile is out of sync as well
         // (say, after adding a dependency by hand), that's what we want to
         // report, and fixing it fixes the manifests too.
-        let immutable_manifest_error = if project.config.settings.enable_immutable_installs.value {
-            let unsorted_manifests
-                = find_unsorted_manifests(&project)?;
+        let unsorted_manifests
+            = find_unsorted_manifests(&project)?;
 
+        let immutable_manifest_error = if project.config.settings.enable_immutable_installs.value {
             (!unsorted_manifests.is_empty())
                 .then(|| Error::ImmutablePackageManifest(describe_unsorted_manifests(&unsorted_manifests)))
         } else {
@@ -170,14 +171,31 @@ impl Install {
         // install is provably still current. Interactive runs skip this
         // fast path so that a manually damaged project (say, a deleted
         // package folder) heals when the user reaches for `yarn install`.
-        if !self.force
+        let can_skip_install = !self.force
             && !self.check_resolutions
             && !self.check_checksums
             && !refresh_lockfile
             && self.mode.is_none()
-            && immutable_manifest_error.is_none()
-            && project.is_install_up_to_date()?
-        {
+            // The install state doesn't know about manifests left unsorted
+            // (lazy installs don't sort them, immutable installs refuse to),
+            // and a project that still needs them sorted isn't up-to-date
+            && unsorted_manifests.is_empty();
+
+        // An explicit install is the one that brings everything up to date:
+        // every workspace, their devDependencies, and whatever the previous
+        // installs left to do.
+        let request = InstallRequest {
+            workspaces: None,
+            dev_dependencies: true,
+            complete: true,
+        };
+
+        let is_up_to_date = can_skip_install && {
+            project.refresh_install_state()?;
+            project.check_install(&request)? == InstallCheck::Satisfied
+        };
+
+        if is_up_to_date {
             let report = StreamReport::new(StreamReportConfig {
                 include_version: true,
                 json: self.json,
@@ -197,7 +215,7 @@ impl Install {
         }
 
         if !project.config.settings.enable_immutable_installs.value {
-            for manifest in find_unsorted_manifests(&project)? {
+            for manifest in &unsorted_manifests {
                 project.project_cwd
                     .with_join(&manifest.rel_path)
                     .fs_change(&manifest.sorted_content, false)?;
@@ -249,10 +267,6 @@ impl Install {
         }
 
         if let Some(immutable_manifest_error) = immutable_manifest_error {
-            // The manifests still have to be sorted, so the next install
-            // mustn't find the project up-to-date
-            install::invalidate_install_freshness(&mut project)?;
-
             return Err(immutable_manifest_error);
         }
 

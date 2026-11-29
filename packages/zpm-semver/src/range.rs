@@ -1,10 +1,11 @@
-use std::borrow::Borrow;
+use std::{borrow::Borrow, ops::Bound};
 
+use version_ranges::Ranges;
 use zpm_utils::{EcoString, EcoVec};
 use rkyv::Archive;
 use zpm_utils::{DataType, FromFileString, ToFileString, ToHumanString, impl_file_string_from_str, impl_file_string_serialization};
 
-use crate::{Error, VersionRc};
+use crate::{pubgrub::{PubgrubVersion, ToRanges}, Error, VersionRc};
 
 use super::{extract, Version};
 
@@ -118,12 +119,17 @@ impl Range {
         }
     }
 
-    pub fn caret(version: Version) -> Range {
-        let upper_bound = match (version.major, version.minor) {
+    fn caret_upper_bound(version: &Version) -> Version {
+        match (version.major, version.minor) {
             (0, 0) => version.next_patch_rc(),
             (0, _) => version.next_minor_rc(),
             _ => version.next_major_rc(),
-        };
+        }
+    }
+
+    pub fn caret(version: Version) -> Range {
+        let upper_bound
+            = Range::caret_upper_bound(&version);
 
         Range {
             source: EcoString::from(format!("^{}", version.to_file_string())),
@@ -251,6 +257,81 @@ impl Range {
             _ => {
                 unreachable!();
             }
+        }
+    }
+
+    /// The range of the versions that all the given ranges accept, or `None`
+    /// when they have no version in common.
+    ///
+    /// Each range is a union of intervals (its `||` alternatives), and the
+    /// intersection distributes over them. What's left is written with one
+    /// alternative per interval, in increasing order, overlapping ones being
+    /// merged: `^1.0.0 || ^2.0.0` and `>=1.5.0 <2.3.0` give
+    /// `^1.5.0 || >=2.0.0 <2.3.0`.
+    ///
+    /// Prereleases are only handled as far as the bounds go: the rule that
+    /// restricts them to the comparators that mention one (cf. `check`) is
+    /// applied to the result as a whole, not to each range it comes from.
+    pub fn intersection<'a>(ranges: impl IntoIterator<Item = &'a Range>) -> Option<Range> {
+        let intersection = ranges.into_iter()
+            .fold(Ranges::full(), |intersection, range| intersection.intersection(&range.to_ranges()));
+
+        if intersection.is_empty() {
+            return None;
+        }
+
+        let source = intersection.iter()
+            .map(|(lower, upper)| Range::stringify_interval(lower, upper))
+            .collect::<Vec<_>>()
+            .join(" || ");
+
+        let range = Range::from_file_string(&source)
+            .expect("Comparators applied to valid versions should make a valid range");
+
+        Some(range)
+    }
+
+    /// Writes an interval the way one would by hand: as a version, as a
+    /// caret or tilde range when one of them covers exactly the interval,
+    /// and as a pair of comparators otherwise.
+    fn stringify_interval(lower: &Bound<PubgrubVersion>, upper: &Bound<PubgrubVersion>) -> String {
+        match (lower, upper) {
+            (Bound::Included(lower), Bound::Included(upper)) if lower == upper => {
+                return lower.to_file_string();
+            },
+
+            // What `*` is parsed into
+            (Bound::Included(lower), Bound::Unbounded) if lower.0 == Version::new() => {
+                return "*".to_string();
+            },
+
+            (Bound::Included(lower), Bound::Excluded(upper)) if upper.0 == Range::caret_upper_bound(lower) => {
+                return format!("^{}", lower.to_file_string());
+            },
+
+            (Bound::Included(lower), Bound::Excluded(upper)) if upper.0 == lower.next_minor_rc() => {
+                return format!("~{}", lower.to_file_string());
+            },
+
+            _ => {},
+        }
+
+        let lower = match lower {
+            Bound::Included(version) => Some(format!(">={}", version.to_file_string())),
+            Bound::Excluded(version) => Some(format!(">{}", version.to_file_string())),
+            Bound::Unbounded => None,
+        };
+
+        let upper = match upper {
+            Bound::Included(version) => Some(format!("<={}", version.to_file_string())),
+            Bound::Excluded(version) => Some(format!("<{}", version.to_file_string())),
+            Bound::Unbounded => None,
+        };
+
+        match (lower, upper) {
+            (Some(lower), Some(upper)) => format!("{lower} {upper}"),
+            (Some(bound), None) | (None, Some(bound)) => bound,
+            (None, None) => "*".to_string(),
         }
     }
 

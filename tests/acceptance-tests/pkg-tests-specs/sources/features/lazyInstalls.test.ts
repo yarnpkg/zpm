@@ -180,6 +180,255 @@ describe(`Features`, () => {
     );
 
     test(
+      `it should leave the project alone when the install isn't allowed to change the lockfile`,
+      makeTemporaryEnv({
+        dependencies: {
+          [`no-deps`]: `1.0.0`,
+        },
+      }, async ({path, run, source}) => {
+        await run(`install`);
+
+        await yarn.writeConfiguration(path, {
+          enableImmutableInstalls: true,
+        });
+
+        // The configuration changed, but the install it triggers changes nothing
+        await run(`node`, `-e`, `require('no-deps')`);
+
+        const pnpPath = ppath.join(path, Filename.pnpCjs);
+        const pnp = await xfs.readFilePromise(pnpPath, `utf8`);
+
+        const manifestPath = ppath.join(path, Filename.manifest);
+        const manifest = await xfs.readJsonPromise(manifestPath);
+        manifest.dependencies[`one-fixed-dep`] = `1.0.0`;
+        await xfs.writeJsonPromise(manifestPath, manifest);
+
+        await expect(run(`node`, `-e`, `require('one-fixed-dep')`)).rejects.toMatchObject({
+          code: 1,
+          stdout: expect.stringContaining(`The lockfile would have been modified by this install`),
+        });
+
+        await expect(xfs.readFilePromise(pnpPath, `utf8`)).resolves.toEqual(pnp);
+      }),
+    );
+
+    test(
+      `it should run install when the lockfile alone is modified`,
+      makeTemporaryEnv({
+        dependencies: {
+          [`no-deps`]: `^1.0.0`,
+        },
+      }, async ({path, run, source}) => {
+        await run(`install`);
+
+        const lockfilePath = ppath.join(path, Filename.lockfile);
+        const originalLockfile = await xfs.readFilePromise(lockfilePath, `utf8`);
+
+        // Gives us a second lockfile for the same manifest
+        await run(`set`, `resolution`, `no-deps@npm:^1.0.0`, `npm:1.0.0`);
+
+        await expect(source(`require('no-deps')`)).resolves.toMatchObject({
+          name: `no-deps`,
+          version: `1.0.0`,
+        });
+
+        // What pulling changes or switching branches often comes down to
+        await xfs.writeFilePromise(lockfilePath, originalLockfile);
+
+        await expect(source(`require('no-deps')`)).resolves.toMatchObject({
+          name: `no-deps`,
+          version: `1.1.0`,
+        });
+      }),
+    );
+
+    test(
+      `it should run install only once when the lockfile is touched`,
+      makeTemporaryEnv({
+        dependencies: {
+          [`no-deps`]: `1.0.0`,
+        },
+      }, async ({path, run, source}) => {
+        await run(`install`);
+
+        const installStatePath = ppath.join(path, `.yarn/ignore/install` as PortablePath);
+        const stateBefore = await xfs.statPromise(installStatePath);
+
+        const lockfilePath = ppath.join(path, Filename.lockfile);
+        const newTime = new Date(Date.now() + 5000);
+        await xfs.utimesPromise(lockfilePath, newTime, newTime);
+
+        await run(`node`, `-e`, `console.log('hello')`);
+
+        const stateAfter = await xfs.statPromise(installStatePath);
+        expect(stateAfter.mtimeMs).toBeGreaterThan(stateBefore.mtimeMs);
+
+        await new Promise(resolve => setTimeout(resolve, 10));
+
+        await run(`node`, `-e`, `console.log('hello')`);
+
+        const stateEventually = await xfs.statPromise(installStatePath);
+        expect(stateEventually.mtimeMs).toEqual(stateAfter.mtimeMs);
+      }),
+    );
+
+    test(
+      `it should run install when the lockfile is modified while builds are pending`,
+      makeTemporaryEnv({
+        dependencies: {
+          [`no-deps`]: `^1.0.0`,
+          [`no-deps-scripted`]: `1.0.0`,
+        },
+      }, async ({path, run, source}) => {
+        await run(`install`);
+
+        const lockfilePath = ppath.join(path, Filename.lockfile);
+        const originalLockfile = await xfs.readFilePromise(lockfilePath, `utf8`);
+
+        await run(`set`, `resolution`, `no-deps@npm:^1.0.0`, `npm:1.0.0`);
+        await run(`install`, `--mode=skip-build`, `--force`);
+
+        const installStatePath = ppath.join(path, `.yarn/ignore/install` as PortablePath);
+        const stateBefore = await xfs.statPromise(installStatePath);
+
+        await new Promise(resolve => setTimeout(resolve, 10));
+
+        // The pending builds are left to the next `yarn install`; they
+        // don't make every command reinstall the project
+        await expect(source(`require('no-deps')`)).resolves.toMatchObject({
+          name: `no-deps`,
+          version: `1.0.0`,
+        });
+
+        const stateAfter = await xfs.statPromise(installStatePath);
+        expect(stateAfter.mtimeMs).toEqual(stateBefore.mtimeMs);
+
+        await xfs.writeFilePromise(lockfilePath, originalLockfile);
+
+        await expect(source(`require('no-deps')`)).resolves.toMatchObject({
+          name: `no-deps`,
+          version: `1.1.0`,
+        });
+      }),
+    );
+
+    test(
+      `it should keep a focused install focused when the lockfile alone is modified`,
+      makeTemporaryEnv({}, async ({path, run, source}) => {
+        await setupMonorepo(path);
+
+        await xfs.writeJsonPromise(ppath.join(path, `packages/foo/package.json` as PortablePath), {
+          name: `foo`,
+          dependencies: {
+            [`no-deps`]: `^1.0.0`,
+          },
+        });
+
+        await run(`install`);
+
+        const lockfilePath = ppath.join(path, Filename.lockfile);
+        const originalLockfile = await xfs.readFilePromise(lockfilePath, `utf8`);
+
+        await run(`set`, `resolution`, `no-deps@npm:^1.0.0`, `npm:1.0.0`);
+
+        const cacheFolder = ppath.join(path, `.yarn/cache` as PortablePath);
+        await xfs.removePromise(cacheFolder);
+
+        await run(`workspaces`, `focus`, `foo`, {cwd: ppath.join(path, `packages/foo` as PortablePath)});
+
+        await expect(getCacheContent(cacheFolder)).resolves.toEqual([
+          expect.stringContaining(`no-deps-npm-1.0.0-`),
+        ]);
+
+        await xfs.writeFilePromise(lockfilePath, originalLockfile);
+
+        await expect(source(`require('no-deps')`, {
+          cwd: ppath.join(path, `packages/foo` as PortablePath),
+        })).resolves.toMatchObject({
+          name: `no-deps`,
+          version: `1.1.0`,
+        });
+
+        // The other workspaces are still left out
+        const cacheContent = await getCacheContent(cacheFolder);
+        expect(cacheContent).toContainEqual(expect.stringContaining(`no-deps-npm-1.1.0-`));
+        expect(cacheContent).not.toContainEqual(expect.stringContaining(`no-deps-npm-2.0.0-`));
+        expect(cacheContent).not.toContainEqual(expect.stringContaining(`one-fixed-dep-npm-1.0.0-`));
+      }),
+    );
+
+    test(
+      `it should keep devDependencies out when the lockfile alone is modified after a production focused install`,
+      makeTemporaryEnv({}, async ({path, run, source}) => {
+        await setupMonorepo(path, false);
+
+        await xfs.writeJsonPromise(ppath.join(path, `packages/foo/package.json` as PortablePath), {
+          name: `foo`,
+          dependencies: {
+            [`no-deps`]: `^1.0.0`,
+          },
+          devDependencies: {
+            [`no-deps-bins`]: `1.0.0`,
+          },
+        });
+
+        await run(`install`);
+
+        const lockfilePath = ppath.join(path, Filename.lockfile);
+        const originalLockfile = await xfs.readFilePromise(lockfilePath, `utf8`);
+
+        await run(`set`, `resolution`, `no-deps@npm:^1.0.0`, `npm:1.0.0`);
+        await run(`workspaces`, `focus`, `foo`, `--production`, {cwd: ppath.join(path, `packages/foo` as PortablePath)});
+
+        await xfs.writeFilePromise(lockfilePath, originalLockfile);
+
+        // By default the lazy install covers the whole project ...
+        await expect(source(`require('no-deps')`, {
+          cwd: ppath.join(path, `packages/foo` as PortablePath),
+        })).resolves.toMatchObject({
+          name: `no-deps`,
+          version: `1.1.0`,
+        });
+
+        const pnpPath = ppath.join(path, Filename.pnpCjs);
+        await expect(xfs.readFilePromise(pnpPath, `utf8`)).resolves.toContain(`one-fixed-dep-npm-1.0.0-`);
+
+        // ... but not what the production install left out on purpose
+        await expect(xfs.readFilePromise(pnpPath, `utf8`)).resolves.not.toContain(`no-deps-bins`);
+
+        // Which only an explicit install brings back
+        const {stdout} = await run(`install`);
+        expect(stdout).not.toContain(`All dependencies are up-to-date`);
+
+        await expect(xfs.readFilePromise(pnpPath, `utf8`)).resolves.toContain(`no-deps-bins-npm-1.0.0-`);
+        await expect(xfs.readFilePromise(lockfilePath, `utf8`)).resolves.toEqual(originalLockfile);
+      }),
+    );
+
+    test(
+      `it should not run install when the project still has no lockfile after a focused install`,
+      makeTemporaryEnv({}, async ({path, run}) => {
+        await setupMonorepo(path);
+
+        // Focused installs don't write the lockfile
+        await run(`workspaces`, `focus`, `foo`, {cwd: ppath.join(path, `packages/foo` as PortablePath)});
+        await expect(xfs.existsPromise(ppath.join(path, Filename.lockfile))).resolves.toEqual(false);
+
+        const installStatePath = ppath.join(path, `.yarn/ignore/install` as PortablePath);
+        const stateBefore = await xfs.statPromise(installStatePath);
+
+        await new Promise(resolve => setTimeout(resolve, 10));
+
+        await run(`node`, `-e`, `require('no-deps')`, {
+          cwd: ppath.join(path, `packages/foo` as PortablePath),
+        });
+
+        const stateAfter = await xfs.statPromise(installStatePath);
+        expect(stateAfter.mtimeMs).toEqual(stateBefore.mtimeMs);
+      }),
+    );
+
+    test(
       `it should not run install when the active workspace is covered by a focused install`,
       makeTemporaryEnv({}, async ({path, run}) => {
         await setupMonorepo(path);

@@ -63,6 +63,64 @@ describe(`Features`, () => {
     );
 
     test(
+      `it should report the intersection of the ranges when the requests of a mismatched peerDependency differ`,
+      makeTemporaryMonorepoEnv(
+        {
+          workspaces: [`packages/*`],
+          dependencies: {
+            [`first`]: `workspace:*`,
+            [`second`]: `workspace:*`,
+            [`no-deps`]: `1.0.0`,
+          },
+        },
+        {
+          [`packages/first`]: {
+            name: `first`,
+            peerDependencies: {[`no-deps`]: `^1.0.1 || ^2.0.0`},
+          },
+          [`packages/second`]: {
+            name: `second`,
+            peerDependencies: {[`no-deps`]: `^1.1.0 || ^3.0.0`},
+          },
+        },
+        async ({path, run, source}) => {
+          const {stdout} = await run(`install`);
+
+          expect(stdout).toMatch(/no-deps is listed by your project with version 1\.0\.0 \(p[a-f0-9]{6}\), which doesn't satisfy what first and other dependencies request \(\^1\.1\.0\)\./);
+        },
+      ),
+    );
+
+    test(
+      `it should report that the ranges don't overlap when no version can satisfy the requests of a mismatched peerDependency`,
+      makeTemporaryMonorepoEnv(
+        {
+          workspaces: [`packages/*`],
+          dependencies: {
+            [`first`]: `workspace:*`,
+            [`second`]: `workspace:*`,
+            [`no-deps`]: `1.0.0`,
+          },
+        },
+        {
+          [`packages/first`]: {
+            name: `first`,
+            peerDependencies: {[`no-deps`]: `^1.1.0 || ^2.0.0`},
+          },
+          [`packages/second`]: {
+            name: `second`,
+            peerDependencies: {[`no-deps`]: `^3.0.0`},
+          },
+        },
+        async ({path, run, source}) => {
+          const {stdout} = await run(`install`);
+
+          expect(stdout).toMatch(/no-deps is listed by your project with version 1\.0\.0 \(p[a-f0-9]{6}\), which doesn't satisfy what first and other dependencies request \(but they have non-overlapping ranges!\)\./);
+        },
+      ),
+    );
+
+    test(
       `it should be able to access an implicit peer dependency`,
       makeTemporaryEnv(
         {
