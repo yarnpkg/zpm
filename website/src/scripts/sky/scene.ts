@@ -1,6 +1,7 @@
 import {CONSTELLATION_LIBRARY} from '../../data/constellations';
 
 import type {SkyQuality}       from './quality';
+import {createWorlds}          from './worlds';
 
 import {
   BufferAttribute,
@@ -11,7 +12,6 @@ import {
   DynamicDrawUsage,
   Group,
   LinearFilter,
-  LinearMipmapLinearFilter,
   LineSegments,
   Matrix3,
   Matrix4,
@@ -23,27 +23,18 @@ import {
   Quaternion,
   Scene,
   ShaderMaterial,
-  Texture,
-  TextureLoader,
   Vector2,
   Vector3,
-  Vector4,
-  ZeroFactor,
   WebGLRenderTarget,
   WebGLRenderer,
 } from 'three';
 
 import {
-  CAT_FRAGMENT,
-  CAT_VERTEX,
   FULLSCREEN_VERTEX,
   LINES_FRAGMENT,
   LINES_VERTEX,
   METEOR_FRAGMENT,
   METEOR_VERTEX,
-  MOON_ERASE_FRAGMENT,
-  MOON_FRAGMENT,
-  MOON_VERTEX,
   NEBULA_COMPOSITE_FRAGMENT,
   NEBULA_FRAGMENT,
   STARS_FRAGMENT,
@@ -56,14 +47,12 @@ export interface SkySceneOptions {
   quality: SkyQuality;
   theme: string;
 
-  // Element the moon is drawn over; the scene follows it around the page
-  moonAnchor: HTMLElement | null;
+  // Element the little worlds are laid out around; the scene follows it as
+  // the page scrolls
+  stage: HTMLElement | null;
 
-  // Picture whose outline is cut out of the sky
-  catImage: HTMLImageElement | null;
-
-  // Called the first time the moon is drawn
-  onMoonRise: () => void;
+  // Called the first time the worlds are drawn
+  onWorldsReady: () => void;
 
   // Called when even the lowest settings can't hold a decent frame rate
   onStruggle: () => void;
@@ -83,19 +72,6 @@ const GALACTIC_POLE = new Vector3(0.42, 0.38, 0.82).normalize();
 
 // How far the stars travel when the page scrolls, relative to the content
 const SCROLL_PARALLAX = 0.11;
-
-const MOON_HALO_EXTENT = 2.0;
-
-// Where the Sun is, as seen from the page: up and to the left, far enough
-// behind us to leave the moon a few days short of full
-const MOON_LIGHT = new Vector3(-0.50, 0.40, 0.77).normalize();
-
-// How much the terrain slopes are exaggerated, so that relief still reads
-// on a moon a few hundred pixels wide
-const MOON_BUMP = 3.2;
-
-// The moon leans to one side, as it does when it's low above the horizon
-const MOON_LEAN = -0.30;
 
 // Frame time above which the scene starts shedding work
 const SLOW_FRAME_MS = 26;
@@ -139,19 +115,6 @@ function premultiplied(material: ShaderMaterial) {
   material.blendSrc = OneFactor;
   material.blendDst = OneMinusSrcAlphaFactor;
   material.blendSrcAlpha = OneFactor;
-  material.blendDstAlpha = OneMinusSrcAlphaFactor;
-
-  return material;
-}
-
-// Removes what's underneath instead of painting over it, in proportion to
-// the alpha of the fragment
-function erasing(material: ShaderMaterial) {
-  flat(material);
-  material.blending = CustomBlending;
-  material.blendSrc = ZeroFactor;
-  material.blendDst = OneMinusSrcAlphaFactor;
-  material.blendSrcAlpha = ZeroFactor;
   material.blendDstAlpha = OneMinusSrcAlphaFactor;
 
   return material;
@@ -322,7 +285,7 @@ interface Meteor {
   duration: number;
 }
 
-export function createSkyScene({canvas, context, quality, theme, moonAnchor, catImage, onMoonRise, onStruggle}: SkySceneOptions): SkyScene {
+export function createSkyScene({canvas, context, quality, theme, stage, onWorldsReady, onStruggle}: SkySceneOptions): SkyScene {
   const animated = quality.tier !== `static`;
 
   const renderer = new WebGLRenderer({canvas, context, alpha: true, antialias: false, depth: false, stencil: false});
@@ -441,7 +404,7 @@ export function createSkyScene({canvas, context, quality, theme, moonAnchor, cat
   const nebulaCompositeScene = new Scene();
   nebulaCompositeScene.add(nebulaComposite);
 
-  /* Overlay: everything positioned in CSS pixels (meteors and the moon) */
+  /* Overlay: everything positioned in CSS pixels (meteors and the worlds) */
 
   const overlayScene = new Scene();
 
@@ -475,128 +438,10 @@ export function createSkyScene({canvas, context, quality, theme, moonAnchor, cat
     meteors.push({mesh, head, velocity, life: 0, duration: 1});
   }
 
-  const moonCenter = new Vector2();
-  const moonRadius = {value: 1};
-  const moonOpacity = {value: 0};
-  const moonRotationMatrix = new Matrix3();
+  const worlds = createWorlds({quality, viewport, pixelRatio, theme: themeMix, time, animated});
+  worlds.object.visible = false;
 
-  const quadGeometry = new BufferGeometry();
-  quadGeometry.setAttribute(`position`, new BufferAttribute(new Float32Array([-1, -1, 0, 1, -1, 0, 1, 1, 0, -1, -1, 0, 1, 1, 0, -1, 1, 0]), 3));
-
-  // The moon only shows up once both of its maps have arrived
-  const textureLoader = new TextureLoader();
-  let moonMapsPending = 2;
-
-  const loadMoonMap = (path: string, mipmaps: boolean) => {
-    const texture = textureLoader.load(path, () => {
-      moonMapsPending -= 1;
-      requestRender();
-    });
-
-    texture.generateMipmaps = mipmaps;
-    texture.minFilter = mipmaps ? LinearMipmapLinearFilter : LinearFilter;
-    texture.magFilter = LinearFilter;
-    texture.anisotropy = Math.min(4, renderer.capabilities.getMaxAnisotropy());
-
-    return texture;
-  };
-
-  // Both maps come from NASA's CGI Moon Kit (svs.gsfc.nasa.gov/4720, public
-  // domain), cropped to the 210 degrees of longitude centered on the near
-  // side: the albedo from the LROC WAC color mosaic, and the relief from
-  // the LOLA elevation model, stored as the eastward and northward slopes
-  // of the terrain (0.5 being flat ground, and 1.3 the scale applied).
-  //
-  // The relief holds its two maps side by side, which mipmaps would blend
-  const moonAlbedo = loadMoonMap(`/moon/albedo.webp`, true);
-  const moonRelief = loadMoonMap(`/moon/relief.webp`, false);
-
-  const moonUniforms = {
-    uCenter: {value: moonCenter},
-    uViewport: {value: viewport},
-    uRadius: moonRadius,
-    uOpacity: moonOpacity,
-  };
-
-  const moonErase = new Mesh(quadGeometry, erasing(new ShaderMaterial({
-    vertexShader: MOON_VERTEX,
-    fragmentShader: MOON_ERASE_FRAGMENT,
-    uniforms: {
-      ...moonUniforms,
-      uExtent: {value: 1.05},
-    },
-  })));
-
-  const moonSurface = new Mesh(quadGeometry, premultiplied(new ShaderMaterial({
-    vertexShader: MOON_VERTEX,
-    fragmentShader: MOON_FRAGMENT,
-    uniforms: {
-      ...moonUniforms,
-      uExtent: {value: MOON_HALO_EXTENT},
-      uAlbedo: {value: moonAlbedo},
-      uRelief: {value: moonRelief},
-      uRotation: {value: moonRotationMatrix},
-      uLight: {value: MOON_LIGHT},
-      uTheme: themeMix,
-      uBump: {value: MOON_BUMP},
-    },
-  })));
-
-  const moon = new Group();
-  moon.add(moonErase, moonSurface);
-  moon.visible = false;
-
-  moonErase.frustumCulled = false;
-  moonErase.renderOrder = 1;
-
-  moonSurface.frustumCulled = false;
-  moonSurface.renderOrder = 2;
-
-  overlayScene.add(moon);
-
-  /* Cat: its outline is removed from everything drawn so far */
-
-  const catRect = new Vector4();
-  const catTexture = new Texture();
-
-  const catGeometry = new BufferGeometry();
-  catGeometry.setAttribute(`position`, new BufferAttribute(new Float32Array([0, 0, 0, 1, 0, 0, 1, 1, 0, 0, 0, 0, 1, 1, 0, 0, 1, 0]), 3));
-
-  const cat = new Mesh(catGeometry, erasing(new ShaderMaterial({
-    vertexShader: CAT_VERTEX,
-    fragmentShader: CAT_FRAGMENT,
-    uniforms: {
-      uCat: {value: catTexture},
-      uRect: {value: catRect},
-      uViewport: {value: viewport},
-      uOpacity: {value: 1},
-    },
-  })));
-
-  cat.frustumCulled = false;
-  cat.renderOrder = 3;
-  cat.visible = false;
-
-  overlayScene.add(cat);
-
-  let catReady = false;
-
-  function onCatLoaded() {
-    if (!catImage || catImage.naturalWidth === 0)
-      return;
-
-    catTexture.image = catImage;
-    catTexture.needsUpdate = true;
-
-    catReady = true;
-    requestRender();
-  }
-
-  if (catImage?.complete)
-    onCatLoaded();
-  else
-    catImage?.addEventListener(`load`, onCatLoaded, {once: true});
-
+  overlayScene.add(worlds.object);
 
   /* Layout */
 
@@ -638,85 +483,38 @@ export function createSkyScene({canvas, context, quality, theme, moonAnchor, cat
     resetSampling();
   }
 
-  /* Moon tracking */
+  /* Worlds */
 
-  let moonInView = false;
-  let moonAge = 0;
+  let stageInView = false;
+  let worldsReady = false;
 
-  const moonTilt = new Vector2();
-  const moonTiltTarget = new Vector2();
-  const moonQuaternion = new Quaternion();
-  const moonStepQuaternion = new Quaternion();
-  const moonMatrix = new Matrix4();
-  const axisX = new Vector3(1, 0, 0);
-  const axisY = new Vector3(0, 1, 0);
-  const axisZ = new Vector3(0, 0, 1);
+  const stageFrame = {left: 0, top: 0, size: 1};
 
-  const moonObserver = moonAnchor && new IntersectionObserver(([entry]) => {
-    moonInView = entry?.isIntersecting ?? false;
+  const stageObserver = stage && new IntersectionObserver(([entry]) => {
+    stageInView = entry?.isIntersecting ?? false;
     requestRender();
-  }, {rootMargin: `40% 40% 40% 40%`});
+  }, {rootMargin: `60% 60% 60% 60%`});
 
-  if (moonAnchor)
-    moonObserver?.observe(moonAnchor);
+  if (stage)
+    stageObserver?.observe(stage);
 
-  function updateMoon(dt: number) {
-    moon.visible = moonInView && moonAnchor !== null && moonMapsPending === 0;
-    if (!moon.visible || !moonAnchor)
+  function updateWorlds(dt: number) {
+    worlds.object.visible = stageInView && stage !== null;
+    if (!worlds.object.visible || !stage)
       return;
 
-    const rect = moonAnchor.getBoundingClientRect();
-    const radius = rect.width / 2;
-
-    // The moon rises into place the first time it shows up
-    if (moonAge === 0)
-      onMoonRise();
-
-    moonAge += Math.max(dt, 0.001);
-    const risen = animated ? easeOutCubic(clamp01(moonAge / 2.2)) : 1;
-
-    moonCenter.set(rect.left + rect.width / 2, rect.top + rect.height / 2 + (1 - risen) * radius * 0.10);
-    moonRadius.value = radius;
-    moonOpacity.value = animated ? clamp01(moonAge / 1.4) : 1;
-
-    if (pointerInside) {
-      moonTiltTarget.set(
-        clamp01(Math.abs(pointerPixels.x - moonCenter.x) / width) * Math.sign(pointerPixels.x - moonCenter.x),
-        clamp01(Math.abs(pointerPixels.y - moonCenter.y) / height) * Math.sign(pointerPixels.y - moonCenter.y),
-      );
-    } else {
-      moonTiltTarget.set(0, 0);
+    if (!worldsReady) {
+      worldsReady = true;
+      onWorldsReady();
     }
 
-    moonTilt.lerp(moonTiltTarget, 1 - Math.exp(-dt * 3));
+    const rect = stage.getBoundingClientRect();
 
-    // The Moon always shows the same face, but not quite from the same
-    // angle: it rocks slowly (its libration), which is all the motion it
-    // gets here, along with a nudge toward the pointer
-    const swayEast = Math.sin(elapsed * 0.11) * 0.075 + moonTilt.x * 0.10;
-    const swayNorth = Math.sin(elapsed * 0.083 + 1.3) * 0.055 + moonTilt.y * 0.08;
+    stageFrame.left = rect.left;
+    stageFrame.top = rect.top;
+    stageFrame.size = rect.width;
 
-    moonQuaternion.setFromAxisAngle(axisZ, MOON_LEAN);
-    moonQuaternion.multiply(moonStepQuaternion.setFromAxisAngle(axisX, swayNorth));
-    moonQuaternion.multiply(moonStepQuaternion.setFromAxisAngle(axisY, swayEast));
-
-    moonRotationMatrix.setFromMatrix4(moonMatrix.makeRotationFromQuaternion(moonQuaternion));
-  }
-
-  // Where the picture of the cat actually is: it's fitted inside its element
-  // without being stretched, and follows whatever transform applies to it
-  function updateCat() {
-    cat.visible = catReady && moonInView && catImage !== null;
-    if (!cat.visible || !catImage)
-      return;
-
-    const rect = catImage.getBoundingClientRect();
-    const scale = Math.min(rect.width / catImage.naturalWidth, rect.height / catImage.naturalHeight);
-
-    const drawnWidth = catImage.naturalWidth * scale;
-    const drawnHeight = catImage.naturalHeight * scale;
-
-    catRect.set(rect.left + (rect.width - drawnWidth) / 2, rect.top + (rect.height - drawnHeight) / 2, drawnWidth, drawnHeight);
+    worlds.update(dt, elapsed, stageFrame, pointerInside ? pointerPixels : null, pointer);
   }
 
   /* Pointer */
@@ -915,6 +713,8 @@ export function createSkyScene({canvas, context, quality, theme, moonAnchor, cat
 
   /* Rendering */
 
+  const axisX = new Vector3(1, 0, 0);
+  const axisY = new Vector3(0, 1, 0);
   const skyAxisQuaternion = new Quaternion();
   const pitchQuaternion = new Quaternion();
   const yawQuaternion = new Quaternion();
@@ -957,8 +757,7 @@ export function createSkyScene({canvas, context, quality, theme, moonAnchor, cat
 
     updateConstellations(dt, elapsed);
     updateMeteors(dt, elapsed);
-    updateMoon(dt);
-    updateCat();
+    updateWorlds(dt);
 
     // Past the first downgrades, the clouds are only refreshed every other frame
     if (degradation < 2 || frame % 2 === 0) {
@@ -990,7 +789,7 @@ export function createSkyScene({canvas, context, quality, theme, moonAnchor, cat
 
     // Once the hero is out of sight the sky is only a backdrop seen through
     // the page's sections, and half the frame rate is plenty for it
-    if (!moonInView && window.scrollY > height && frame % 2 === 1)
+    if (!stageInView && window.scrollY > height && frame % 2 === 1)
       return;
 
     renderFrame(Math.min(0.1, pendingTime));
@@ -1016,7 +815,7 @@ export function createSkyScene({canvas, context, quality, theme, moonAnchor, cat
   }
 
   function onScroll() {
-    if (moonInView) {
+    if (stageInView) {
       requestRender();
     }
   }
@@ -1048,7 +847,7 @@ export function createSkyScene({canvas, context, quality, theme, moonAnchor, cat
   if (animated) {
     handle = requestAnimationFrame(tick);
   } else {
-    // Fonts and images may still shift the moon's anchor after the first frame
+    // Fonts and images may still shift the stage after the first frame
     renderFrame(0);
     window.addEventListener(`load`, requestRender, {once: true});
     document.fonts?.ready.then(requestRender);
@@ -1066,19 +865,15 @@ export function createSkyScene({canvas, context, quality, theme, moonAnchor, cat
     document.removeEventListener(`visibilitychange`, onVisibilityChange);
     document.documentElement.removeEventListener(`pointerleave`, onPointerLeave);
 
-    moonObserver?.disconnect();
+    stageObserver?.disconnect();
 
-    catImage?.removeEventListener(`load`, onCatLoaded);
-
-    for (const geometry of [starGeometry, lineGeometry, triangle, meteorGeometry, quadGeometry, catGeometry])
+    for (const geometry of [starGeometry, lineGeometry, triangle, meteorGeometry])
       geometry.dispose();
 
-    for (const material of [starMaterial, lineMaterial, nebulaMaterial, nebulaCompositeMaterial, moonErase.material, moonSurface.material, cat.material, ...meteors.map(meteor => meteor.mesh.material)])
+    for (const material of [starMaterial, lineMaterial, nebulaMaterial, nebulaCompositeMaterial, ...meteors.map(meteor => meteor.mesh.material)])
       material.dispose();
 
-    for (const texture of [moonAlbedo, moonRelief, catTexture])
-      texture.dispose();
-
+    worlds.dispose();
     nebulaTarget.dispose();
     renderer.dispose();
   }

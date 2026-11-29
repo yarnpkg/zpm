@@ -53,35 +53,38 @@
   display: block;
 }
 
-/* ─────────────────────────── Moon ─────────────────────────── */
+/* ─────────────────────────── Hero stage ─────────────────────────── */
 
-/* Where the moon stands: larger than the cat and a little higher, so that
-   its head and back stand out against it. The scene reads this box to know
-   where to draw; until it does (and for as long as it can't), the circle
-   outlined here is all the moon there is */
-.moon-box {
-  position: absolute;
-  top: -14%;
-  left: -3%;
-  width: 106%;
-  aspect-ratio: 1;
-  pointer-events: none;
-}
-
-.moon-outline,
-.cat {
+/* The rings stand in for the little worlds until the scene has drawn them
+   (and for as long as it can't): they'd otherwise be ruled across them */
+.hero-rings {
   transition: opacity 1.4s ease;
 }
 
-html[data-moon] .moon-outline {
+html[data-worlds] .hero-rings {
   opacity: 0;
 }
 
-/* At night the cat is negative space: the scene carves its outline out of
-   the moon and the stars, and the picture itself only remains as a hint of
-   the parts of it the moon doesn't reach */
-html[data-moon]:not([data-theme="light"]) .cat {
-  opacity: var(--cat-opacity, 0);
+/* Fog the cat sits in. Its lower body dissolves into it instead of being
+   cut off by the edge of the picture, and the fog itself has no edge: it
+   thins out into the darker corner of the sky it's drawn over */
+.cat-fog {
+  --fog: #060817;
+
+  position: absolute;
+  left: -42%;
+  right: -42%;
+  bottom: -24%;
+  height: 82%;
+  pointer-events: none;
+  background:
+    radial-gradient(ellipse 46% 48% at 50% 76%, var(--fog) 0%, var(--fog) 38%, color-mix(in oklch, var(--fog) 60%, transparent) 58%, transparent 78%),
+    radial-gradient(ellipse 30% 34% at 23% 82%, var(--fog) 0%, color-mix(in oklch, var(--fog) 50%, transparent) 45%, transparent 74%),
+    radial-gradient(ellipse 34% 38% at 79% 78%, var(--fog) 0%, color-mix(in oklch, var(--fog) 50%, transparent) 45%, transparent 74%);
+}
+
+html[data-theme="light"] .cat-fog {
+  --fog: oklch(0.955 0.035 80);
 }
 
 /* ─────────────────────────── Orbits ─────────────────────────── */
@@ -151,8 +154,8 @@ html[data-moon]:not([data-theme="light"]) .cat {
 
 /* ─────────────────────────── Tip card ─────────────────────────── */
 
-/* The card now sits in front of a lit moon rather than an empty sky, and
-   needs a denser backdrop to stay readable */
+/* The card overlaps the fog and whatever drifts behind it, and needs a
+   denser backdrop than the other cards to stay readable */
 html:not([data-theme="light"]) #tip-card {
   background: rgb(9 12 34 / 0.74);
 }
@@ -372,11 +375,11 @@ html:not([data-theme="light"]) #tip-card {
     transition: transform 0.75s cubic-bezier(0.22, 1, 0.36, 1);
   }
 
-  /* Pointer parallax: the cat sits a little closer to us than the moon */
+  /* Pointer parallax: the cat sits much closer to us than the worlds */
 
   .cat {
     transform: translate3d(calc(var(--parallax-x, 0) * -7px), calc(var(--parallax-y, 0) * -5px), 0);
-    transition: opacity 1.4s ease, transform 0.6s cubic-bezier(0.22, 1, 0.36, 1);
+    transition: transform 0.6s cubic-bezier(0.22, 1, 0.36, 1);
   }
 
   /* Scroll reveals: armed by the script, so that nothing stays hidden if
@@ -452,8 +455,8 @@ html:not([data-theme="light"]) #tip-card {
       to { opacity: 0; transform: translateY(-56px); }
     }
 
-    /* The illustration stays opaque: the cat is what hides the moon behind
-       it, and would let it show through if it faded */
+    /* The illustration stays opaque: the cat is what hides the worlds
+       behind it, and would let them show through if it faded */
     @keyframes hero-visual-recede {
       to { transform: translateY(48px) scale(0.965); }
     }

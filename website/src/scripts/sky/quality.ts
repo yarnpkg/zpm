@@ -2,7 +2,8 @@
  * Decides how much of the animated sky a device gets.
  *
  *   high    Full WebGL scene at up to 2x pixel density
- *   low     Same scene with fewer stars and a coarser nebula
+ *   low     Same scene with fewer stars, a coarser nebula, and no shadows
+ *           on the little worlds
  *   static  WebGL scene rendered on demand only (no animation loop)
  *   2d      The original canvas starfield; no WebGL involved
  *
@@ -22,6 +23,11 @@ export interface SkyQuality {
 
   // Width in pixels of the offscreen buffer the nebula is rendered into
   nebulaWidth: number;
+
+  // How many steps rays may take to find the surface of the little worlds,
+  // and whether what stands on them casts shadows
+  worldSteps: number;
+  worldShadows: boolean;
 
   // Whether the scene reacts to the pointer
   pointer: boolean;
@@ -122,6 +128,8 @@ export function getQuality(tier: SkyTier): SkyQuality {
       maxPixelRatio: 2,
       starCount: 12000,
       nebulaWidth: 384,
+      worldSteps: 48,
+      worldShadows: true,
       pointer: finePointer,
     };
 
@@ -130,6 +138,8 @@ export function getQuality(tier: SkyTier): SkyQuality {
       maxPixelRatio: 1.5,
       starCount: 6500,
       nebulaWidth: 224,
+      worldSteps: 32,
+      worldShadows: false,
       pointer: finePointer,
     };
 
@@ -138,6 +148,8 @@ export function getQuality(tier: SkyTier): SkyQuality {
       maxPixelRatio: 1.5,
       starCount: 6500,
       nebulaWidth: 224,
+      worldSteps: 32,
+      worldShadows: false,
       pointer: false,
     };
   }
