@@ -29,6 +29,78 @@ describe(`Features`, () => {
     );
 
     test(
+      `it should not report a warning for the '@types' peer dependencies that are added automatically`,
+      makeTemporaryEnv(
+        {
+          dependencies: {[`peer-deps`]: `1.0.0`},
+        },
+        async ({path, run, source}) => {
+          const {stdout} = await run(`install`);
+
+          expect(stdout).toContain(`doesn't provide no-deps`);
+          expect(stdout).not.toContain(`@types/no-deps`);
+        },
+      ),
+    );
+
+    test(
+      `it should report a warning when omitting an '@types' peer dependency that a package declares itself`,
+      makeTemporaryMonorepoEnv(
+        {
+          workspaces: [`packages/*`],
+          dependencies: {
+            [`first`]: `workspace:*`,
+            [`no-deps`]: `1.0.0`,
+          },
+        },
+        {
+          [`packages/first`]: {
+            name: `first`,
+            peerDependencies: {
+              [`no-deps`]: `*`,
+              [`@types/no-deps`]: `*`,
+            },
+          },
+        },
+        async ({path, run, source}) => {
+          const {stdout} = await run(`install`);
+
+          expect(stdout).toMatch(/doesn't provide @types\/no-deps \(p[a-f0-9]{6}\), requested by first\./);
+        },
+      ),
+    );
+
+    test(
+      `it should not report a warning when omitting an '@types' peer dependency that a package declares as optional`,
+      makeTemporaryMonorepoEnv(
+        {
+          workspaces: [`packages/*`],
+          dependencies: {
+            [`first`]: `workspace:*`,
+            [`no-deps`]: `1.0.0`,
+          },
+        },
+        {
+          [`packages/first`]: {
+            name: `first`,
+            peerDependencies: {
+              [`no-deps`]: `*`,
+              [`@types/no-deps`]: `*`,
+            },
+            peerDependenciesMeta: {
+              [`@types/no-deps`]: {optional: true},
+            },
+          },
+        },
+        async ({path, run, source}) => {
+          const {stdout} = await run(`install`);
+
+          expect(stdout).not.toContain(`doesn't provide`);
+        },
+      ),
+    );
+
+    test(
       `it should report collapsed a peer dependency warning when a direct peerDependency request is mismatched`,
       makeTemporaryEnv(
         {

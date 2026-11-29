@@ -48,7 +48,35 @@ You can extend multiple profiles, and they will all be merged together. The `def
 
 ## Profile inheritance
 
-Profiles can extend other profiles, allowing you to build up complex configurations from simpler building blocks. When a profile extends another, all of its dev dependencies are inherited. If multiple profiles define the same dependency, the workspace's own `devDependencies` take precedence, followed by profiles applied later in the resolution order.
+Profiles can extend other profiles, allowing you to build up complex configurations from simpler building blocks. When a profile extends another, all of its dev dependencies are inherited.
+
+## Precedence
+
+When the same dependency is defined in several places, the most specific definition wins. From the most to the least specific:
+
+1. The workspace's own `devDependencies`.
+
+2. The profiles listed in the `extends` field of the workspace. When two of them define the dependency, the one listed last wins.
+
+3. The profiles those profiles extend, then the profiles these ones extend, and so on. A profile always wins over the profiles it extends, and what a profile inherits never wins over a profile the workspace lists itself, whatever the order. Between two profiles at the same distance from the workspace, the one listed last wins (and what it extends wins over what the other extends).
+
+4. The `default` profile, followed by the profiles it extends. It only provides what nothing else defines, even when it's named in an `extends` list.
+
+For instance, with the following configuration:
+
+```yaml
+workspaceProfiles:
+  default:
+    devDependencies:
+      "@yarnpkg/node": "builtin:^24.0.0"
+      "typescript": "^5.0.0"
+
+  legacy:
+    devDependencies:
+      "@yarnpkg/node": "builtin:^22.0.0"
+```
+
+A workspace declaring `"extends": ["legacy"]` uses Node.js 22 and TypeScript 5, and the other workspaces Node.js 24 and TypeScript 5. A workspace that lists `@yarnpkg/node` in its own `devDependencies` uses that version, whatever the profiles say.
 
 ## Limitations
 

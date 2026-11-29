@@ -65,6 +65,11 @@ use crate::workspace_selection::{FollowedDependencies, WorkspaceSelection};
 /// (`--standalone`), which can be toggled with `--standalone`/`--no-standalone`.
 /// Runs started from within a task always reuse the daemon running it.
 ///
+/// A run uses the taskfiles as they are when it starts. Editing them later
+/// doesn't affect the tasks already scheduled or running, even when they are
+/// removed from their taskfile: long-lived tasks keep running until stopped
+/// with `yarn tasks stop`.
+///
 /// ## Examples
 ///
 /// Run the `build` task of the current workspace (and its dependencies)
