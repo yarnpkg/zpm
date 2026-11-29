@@ -169,7 +169,8 @@ const COMMAND_ALIASES: Record<string, string> = {
 };
 
 function normalizeCommand(line: string) {
-  const words = line.trim().split(/\s+/).map(word => COMMAND_ALIASES[word] ?? word);
+  // The shell reports its arguments once it's done with their quotes.
+  const words = line.trim().split(/\s+/).map(word => COMMAND_ALIASES[word] ?? word.replace(/^(["'])(.*)\1$/, `$2`));
 
   // Installing is what Yarn does when it isn't asked for anything.
   return words.join(` `) === `yarn` ? `yarn install` : words.join(` `);

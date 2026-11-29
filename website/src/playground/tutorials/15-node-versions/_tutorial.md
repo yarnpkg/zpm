@@ -35,19 +35,19 @@ Then install. Node.js weighs over a hundred megabytes, so this takes longer than
 yarn install
 ```
 
-Yarn resolved seven packages, and fetched one. The seven are `@yarnpkg/node` and the six builds of the release it picked: for Linux, macOS and Windows, each on x64 and arm64 processors. All of them are recorded in [yarn.lock](file:yarn.lock), so that the lockfile is the same on every machine; only the build made for this one was downloaded.
+Yarn resolved several packages, and fetched one. What it resolved is `@yarnpkg/node` and the builds of the release it picked, one for each system it runs on: Linux, macOS and Windows, on x64 and arm64 processors. All of them are recorded in [yarn.lock](file:yarn.lock), so that the lockfile is the same on every machine; only the build made for this one was downloaded.
 
 > In a project made of a single package, `yarn add --dev @yarnpkg/node@builtin:^24` does all of this in one command. The dependency is then listed in `package.json`.
 
 ## See who depends on it
 
-Neither workspace had its `package.json` changed: [packages/api/package.json](file:packages/api/package.json) still doesn't mention Node.js. Ask Yarn what depends on the build it installed here, the one for Linux on arm64.
+Neither workspace had its `package.json` changed: [packages/api/package.json](file:packages/api/package.json) still doesn't mention Node.js. Ask Yarn what depends on the build it installed; the pattern stands for whichever one that is.
 
 ```sh
-yarn why @yarnpkg/node-linux-arm64
+yarn why "@yarnpkg/node-*"
 ```
 
-The three workspaces of the project, root included, each of them `via builtin:^24`: the range of the profile, as if they had all declared it.
+The build for Linux on arm64, which is what this sandbox runs on, and the three workspaces of the project that depend on it, root included. Each of them does through `builtin:^24`: the range of the profile, as if they had all declared it.
 
 They also share the exact release shown here, the one recorded in the lockfile. Everyone installing the project gets that one, on a laptop as on CI, until someone decides to upgrade it.
 

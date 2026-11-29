@@ -108,7 +108,7 @@ Old doesn't mean safe, though. Vulnerabilities have been found in lodash 4.17.21
 yarn add lodash@4.18.1
 ```
 
-`No candidates found`: the release exists, but it's too recent for this project. The message doesn't mention the gate; it's the same one you would get with the default delay when asking for a version published an hour ago.
+Yarn finds no candidate: the release exists, but it's too recent for this project. That's also what you would get with the default delay when asking for a version published an hour ago.
 
 ## Approve that release
 
