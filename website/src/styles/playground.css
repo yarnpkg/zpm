@@ -1,0 +1,1726 @@
+/*
+  The playground reads left to right: the list of tutorials, the text of the
+  current one, then a small code editor to follow it in (file tree, editor
+  tabs, and a terminal panel), all between a title bar and a status bar.
+
+  It follows the theme of the site. The tokens of theme.css apply as they
+  are; the ones of the playground are defined here, once for each theme, and
+  are the only place where the rules below get their colors from. The editor
+  and the terminal have palettes of their own (see setupMonaco and
+  PlaygroundTerminal.tsx), which are to be kept in line with these.
+*/
+.pg-shell {
+  --pg-chrome: #080a17;
+  --pg-surface: #0c0f20;
+  --pg-editor: #0a0c1a;
+  --pg-hover: rgba(168, 176, 212, 0.08);
+  --pg-selected: oklch(0.78 0.16 var(--accent-h) / 0.16);
+  --pg-success: oklch(0.80 0.15 150);
+  --pg-warning: oklch(0.82 0.12 80);
+  --pg-danger: oklch(0.72 0.17 25);
+
+  --pg-accent-hover: oklch(0.84 0.14 var(--accent-h));
+  --pg-brand: #2c8ebb;
+
+  /* Fills, from the faintest to the strongest. */
+  --pg-raised: rgba(168, 176, 212, 0.04);
+  --pg-quote: rgba(168, 176, 212, 0.05);
+  --pg-field: rgba(168, 176, 212, 0.06);
+  --pg-code: rgba(168, 176, 212, 0.1);
+  --pg-well: rgba(0, 0, 0, 0.3);
+
+  --pg-diff-add: color-mix(in oklab, var(--pg-success) 14%, transparent);
+  --pg-diff-remove: color-mix(in oklab, var(--pg-danger) 16%, transparent);
+
+  --pg-shadow: rgba(0, 0, 0, 0.5);
+  --pg-backdrop: rgba(5, 6, 15, 0.7);
+
+  /* The status bar is the same in both themes. */
+  --pg-status: oklch(0.42 0.16 var(--accent-h));
+  --pg-status-fg: #fff;
+  --pg-status-hover: rgba(255, 255, 255, 0.14);
+  --pg-status-remote: rgba(0, 0, 0, 0.28);
+  --pg-status-error: oklch(0.55 0.2 25);
+
+  /* How much is left of what's dimmed rather than given a color. */
+  --pg-ignored-opacity: 0.45;
+  --pg-context-opacity: 0.7;
+
+  --pg-badge-blue: #519aba;
+  --pg-badge-green: #8dc149;
+  --pg-badge-orange: #e37933;
+  --pg-badge-purple: #a074c4;
+  --pg-badge-yellow: #cbcb41;
+
+  --pg-mono: 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+
+  box-sizing: border-box;
+  height: calc(100dvh - var(--playground-nav-height, 73px));
+  min-height: 0;
+}
+
+html[data-theme="light"] .pg-shell {
+  --pg-chrome: #e7ecf9;
+  --pg-surface: #f2f5fc;
+  --pg-editor: #fcfdff;
+  --pg-hover: rgba(12, 16, 48, 0.06);
+  --pg-selected: oklch(0.45 0.18 var(--accent-h) / 0.12);
+  --pg-success: oklch(0.46 0.13 150);
+  --pg-warning: oklch(0.50 0.12 70);
+  --pg-danger: oklch(0.50 0.19 25);
+
+  --pg-accent-hover: oklch(0.38 0.17 var(--accent-h));
+  --pg-brand: #20759c;
+
+  --pg-raised: rgba(12, 16, 48, 0.03);
+  --pg-quote: rgba(12, 16, 48, 0.04);
+  --pg-field: rgba(255, 255, 255, 0.6);
+  --pg-code: rgba(12, 16, 48, 0.07);
+  --pg-well: rgba(255, 255, 255, 0.75);
+
+  --pg-diff-add: color-mix(in oklab, var(--pg-success) 10%, transparent);
+  --pg-diff-remove: color-mix(in oklab, var(--pg-danger) 10%, transparent);
+
+  --pg-shadow: rgba(12, 16, 48, 0.25);
+  --pg-backdrop: rgba(12, 16, 48, 0.35);
+
+  --pg-ignored-opacity: 0.7;
+  --pg-context-opacity: 0.9;
+
+  --pg-badge-blue: #00608c;
+  --pg-badge-green: #296818;
+  --pg-badge-orange: #993f00;
+  --pg-badge-purple: #6d389e;
+  --pg-badge-yellow: #6a5600;
+
+  /* The comments of the site are too faint for the snippets shown here. */
+  --shiki-token-comment: #545d82;
+}
+
+html:has(.pg-shell),
+body:has(.pg-shell) {
+  overflow: hidden;
+}
+
+/*
+  On short viewports the 100dvh lock would leave no room for the editor; fall
+  back to a fixed height and regular page scrolling.
+*/
+@media (max-height: 520px) {
+  html:has(.pg-shell),
+  body:has(.pg-shell) {
+    overflow: auto;
+  }
+
+  .pg-shell {
+    height: 520px;
+  }
+}
+
+.pg-ide {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  min-height: 0;
+  border-top: 1px solid var(--line);
+  background: var(--pg-editor);
+  color: var(--fg-dim);
+  font-size: 13px;
+  line-height: 1.4;
+  /* Inherited by everything that scrolls, the terminal included. */
+  scrollbar-color: var(--line-strong) transparent;
+}
+
+.pg-ide [hidden] {
+  display: none !important;
+}
+
+.pg-ide button {
+  font: inherit;
+  color: inherit;
+}
+
+.pg-ide :focus-visible {
+  outline: 1px solid var(--accent);
+  outline-offset: -1px;
+}
+
+.pg-visually-hidden {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+/* --- Title bar ----------------------------------------------------------- */
+
+.pg-titlebar {
+  display: grid;
+  flex: none;
+  grid-template-columns: minmax(0, 1fr) minmax(0, auto) minmax(0, 1fr);
+  align-items: center;
+  gap: 12px;
+  height: 36px;
+  padding: 0 8px 0 14px;
+  border-bottom: 1px solid var(--line);
+  background: var(--pg-chrome);
+}
+
+.pg-titlebar-brand {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  overflow: hidden;
+  color: var(--fg);
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.pg-titlebar-logo {
+  display: inline-flex;
+  color: var(--pg-brand);
+}
+
+.pg-titlebar-center {
+  display: flex;
+  grid-column: 2;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+}
+
+.pg-command-center {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  width: min(420px, 100%);
+  min-width: 0;
+  height: 24px;
+  padding: 0 12px;
+  border: 1px solid var(--line-strong);
+  border-radius: 6px;
+  background: var(--pg-field);
+  color: var(--fg-dim);
+  font-size: 12px;
+}
+
+.pg-command-center-label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.pg-icon-button {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  width: 26px;
+  height: 26px;
+  padding: 0;
+  border: 0;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--fg-mute);
+  cursor: pointer;
+}
+
+.pg-icon-button:hover:not(:disabled) {
+  background: var(--pg-hover);
+  color: var(--fg);
+}
+
+.pg-icon-button:disabled {
+  cursor: default;
+  opacity: 0.35;
+}
+
+.pg-icon-button[aria-pressed='true'] {
+  color: var(--fg);
+}
+
+/* --- Body ---------------------------------------------------------------- */
+
+.pg-body {
+  position: relative;
+  display: flex;
+  flex: 1;
+  min-height: 0;
+}
+
+.pg-activitybar {
+  display: flex;
+  flex: none;
+  flex-direction: column;
+  align-items: stretch;
+  width: 48px;
+  border-right: 1px solid var(--line);
+  background: var(--pg-chrome);
+}
+
+.pg-activitybar-spacer {
+  flex: 1;
+}
+
+.pg-activity {
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  height: 48px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--fg-mute);
+  cursor: pointer;
+}
+
+.pg-activity:hover {
+  color: var(--fg);
+}
+
+.pg-activity[aria-pressed='true'] {
+  color: var(--fg);
+}
+
+.pg-activity[aria-pressed='true']::before {
+  content: '';
+  position: absolute;
+  inset: 0 auto 0 0;
+  width: 2px;
+  background: var(--accent);
+}
+
+/* --- Side panes ---------------------------------------------------------- */
+
+.pg-side {
+  position: relative;
+  display: flex;
+  flex: none;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  border-right: 1px solid var(--line);
+  background: var(--pg-surface);
+}
+
+.pg-side-header {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 8px;
+  height: 35px;
+  padding: 0 8px 0 16px;
+  border-bottom: 1px solid var(--line);
+  color: var(--fg-dim);
+}
+
+.pg-side-title {
+  flex: 1;
+  overflow: hidden;
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  text-overflow: ellipsis;
+  text-transform: uppercase;
+  white-space: nowrap;
+}
+
+.pg-side-meta {
+  padding-right: 8px;
+  color: var(--fg-mute);
+  font-family: var(--pg-mono);
+  font-size: 11px;
+}
+
+.pg-side-body {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  padding: 6px 0 8px;
+  scrollbar-width: thin;
+}
+
+.pg-side-body-timeline {
+  padding: 10px 10px 10px 12px;
+}
+
+/* --- Tutorial timeline --------------------------------------------------- */
+
+.pg-timeline {
+  display: flex;
+  flex-direction: column;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.pg-timeline-step {
+  position: relative;
+  margin: 0;
+  padding: 0;
+}
+
+/* The line joining a step's marker to the next one. */
+.pg-timeline-step:not(:last-child)::before {
+  content: '';
+  position: absolute;
+  top: 24px;
+  bottom: -4px;
+  left: 14px;
+  width: 1px;
+  background: var(--line-strong);
+}
+
+.pg-timeline-step[data-done]:not(:last-child)::before {
+  background: var(--accent-line);
+}
+
+.pg-timeline-button {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  width: 100%;
+  padding: 5px 6px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--fg-dim);
+  cursor: pointer;
+  text-align: left;
+}
+
+.pg-timeline-button:hover {
+  background: var(--pg-hover);
+  color: var(--fg);
+}
+
+.pg-timeline-step[data-current] .pg-timeline-button {
+  background: var(--pg-selected);
+  color: var(--fg);
+}
+
+.pg-timeline-marker {
+  position: relative;
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  width: 18px;
+  height: 18px;
+  border: 1px solid var(--line-strong);
+  border-radius: 50%;
+  background: var(--pg-surface);
+  color: var(--fg-mute);
+  font-family: var(--pg-mono);
+  font-size: 10px;
+  font-weight: 600;
+}
+
+.pg-timeline-step[data-current] .pg-timeline-marker {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+
+.pg-timeline-step[data-done] .pg-timeline-marker {
+  border-color: var(--accent);
+  background: var(--accent);
+  color: var(--pg-chrome);
+}
+
+.pg-timeline-text {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+  padding-top: 1px;
+}
+
+.pg-timeline-title {
+  font-size: 12.5px;
+  font-weight: 500;
+}
+
+.pg-timeline-description {
+  color: var(--fg-mute);
+  font-size: 11.5px;
+  line-height: 1.35;
+}
+
+/* --- File tree ----------------------------------------------------------- */
+
+.pg-tree,
+.pg-tree ul {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.pg-tree-item {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: 100%;
+  height: 22px;
+  padding: 0 8px 0 0;
+  border: 0;
+  background: transparent;
+  color: var(--fg-dim);
+  cursor: pointer;
+  text-align: left;
+  white-space: nowrap;
+}
+
+.pg-tree-item:hover:not(:disabled) {
+  background: var(--pg-hover);
+  color: var(--fg);
+}
+
+.pg-tree-item:disabled {
+  cursor: default;
+}
+
+.pg-tree-item[aria-selected='true'] {
+  background: var(--pg-selected);
+  color: var(--fg);
+}
+
+/* What git ignores is still there, just not as prominent. */
+.pg-tree-item[data-ignored] {
+  opacity: var(--pg-ignored-opacity);
+}
+
+.pg-tree-chevron {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  width: 16px;
+  color: var(--fg-mute);
+}
+
+.pg-tree-label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.pg-file-icon {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  width: 16px;
+  color: var(--fg-mute);
+}
+
+.pg-file-icon-yarn {
+  color: var(--pg-brand);
+}
+
+.pg-file-badge {
+  font-family: var(--pg-mono);
+  font-size: 9.5px;
+  font-weight: 700;
+  letter-spacing: -0.04em;
+}
+
+/* --- Workbench ----------------------------------------------------------- */
+
+/*
+  The file tree sits left of the tabs and of the editor; the terminal panel
+  spans the whole width under them. When the terminal is shown as a tab, the
+  very same panel is laid out in place of the editor instead.
+*/
+.pg-workbench {
+  display: grid;
+  flex: 1;
+  grid-template-rows: auto minmax(0, 1fr) auto;
+  grid-template-columns: var(--pg-explorer-width) minmax(0, 1fr);
+  min-width: 0;
+  min-height: 0;
+  background: var(--pg-editor);
+}
+
+.pg-explorer {
+  grid-row: 1 / span 2;
+  grid-column: 1;
+}
+
+.pg-editor {
+  display: flex;
+  grid-row: 2;
+  grid-column: 2;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+}
+
+.pg-tabs {
+  display: flex;
+  grid-row: 1;
+  grid-column: 2;
+  min-width: 0;
+  overflow-x: auto;
+  border-bottom: 1px solid var(--line);
+  background: var(--pg-surface);
+  scrollbar-width: none;
+}
+
+.pg-tab {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 4px;
+  height: 35px;
+  padding: 0 6px 0 12px;
+  border-right: 1px solid var(--line);
+  color: var(--fg-mute);
+}
+
+.pg-tab:hover {
+  color: var(--fg-dim);
+}
+
+.pg-tab[data-active] {
+  background: var(--pg-editor);
+  box-shadow: inset 0 1px 0 var(--accent);
+  color: var(--fg);
+}
+
+.pg-tab:not(:has(.pg-tab-close)) {
+  padding-right: 14px;
+}
+
+.pg-tab-select {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  height: 100%;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  cursor: pointer;
+}
+
+.pg-tab-label {
+  max-width: 180px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.pg-tab-detail {
+  max-width: 140px;
+  overflow: hidden;
+  color: var(--fg-mute);
+  font-size: 12px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.pg-tab-close {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 20px;
+  padding: 0;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  cursor: pointer;
+  opacity: 0;
+}
+
+.pg-tab:hover .pg-tab-close,
+.pg-tab[data-active] .pg-tab-close,
+.pg-tab-close:focus-visible {
+  opacity: 1;
+}
+
+.pg-tab-close:hover {
+  background: var(--pg-hover);
+}
+
+.pg-breadcrumbs {
+  display: flex;
+  flex: none;
+  align-items: center;
+  height: 24px;
+  padding: 0 14px;
+  overflow: hidden;
+  color: var(--fg-mute);
+  font-size: 12px;
+  white-space: nowrap;
+}
+
+.pg-breadcrumb {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.pg-breadcrumb svg {
+  margin: 0 2px;
+}
+
+.pg-editor-body {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+}
+
+.pg-editor-mount {
+  position: absolute;
+  inset: 0;
+}
+
+.pg-editor-mount .monaco-editor,
+.pg-editor-mount .monaco-editor-background,
+.pg-editor-mount .monaco-editor .margin {
+  background-color: transparent !important;
+}
+
+.pg-editor-loading {
+  padding: 14px 18px;
+  color: var(--fg-mute);
+  font-family: var(--pg-mono);
+  font-size: 12px;
+}
+
+.pg-editor-empty {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  padding: 24px;
+  color: var(--fg-mute);
+  text-align: center;
+}
+
+.pg-editor-empty p {
+  margin: 0;
+}
+
+/* --- Panel (terminal) ---------------------------------------------------- */
+
+.pg-panel {
+  position: relative;
+  display: flex;
+  grid-row: 3;
+  grid-column: 1 / -1;
+  flex-direction: column;
+  min-width: 0;
+  max-height: calc(100dvh - var(--playground-nav-height, 73px) - 180px);
+  border-top: 1px solid var(--line);
+  background: var(--pg-editor);
+}
+
+.pg-workbench[data-terminal-maximized] .pg-panel {
+  grid-row: 2;
+  grid-column: 2;
+  height: auto !important;
+  max-height: none;
+  border-top: 0;
+}
+
+.pg-workbench[data-terminal-maximized] .pg-panel-header,
+.pg-workbench[data-terminal-maximized] .pg-panel > .pg-resizer {
+  display: none;
+}
+
+.pg-workbench[data-terminal-maximized] .pg-terminal-mount {
+  top: 12px;
+}
+
+.pg-panel-header {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 4px;
+  height: 34px;
+  padding: 0 8px 0 16px;
+}
+
+.pg-panel-tab {
+  display: inline-flex;
+  align-items: center;
+  height: 100%;
+  margin-right: auto;
+  border-bottom: 1px solid transparent;
+  color: var(--fg);
+  font-size: 11px;
+  font-weight: 500;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+}
+
+.pg-panel-tab[data-active] {
+  border-bottom-color: var(--accent);
+}
+
+.pg-panel-body {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+}
+
+.pg-terminal-mount {
+  position: absolute;
+  inset: 4px 6px 6px 16px;
+}
+
+.pg-terminal-mount .xterm {
+  height: 100%;
+}
+
+/* The background of the panel shows through, whatever the palette says. */
+.pg-terminal-mount .xterm,
+.pg-terminal-mount .xterm-viewport,
+.pg-terminal-mount .xterm-scrollable-element,
+.pg-terminal-mount .xterm-screen {
+  background: transparent !important;
+}
+
+/* --- Tutorial pane ------------------------------------------------------- */
+
+.pg-tutorial {
+  background: var(--pg-editor);
+}
+
+.pg-tutorial-scroll {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  container-type: size;
+  scrollbar-width: thin;
+}
+
+.pg-tutorial-article {
+  padding: 18px 20px 0;
+}
+
+.pg-tutorial-title {
+  margin: 0 0 14px;
+  color: var(--fg);
+  font-size: 21px;
+  font-weight: 600;
+  line-height: 1.25;
+  text-wrap: balance;
+}
+
+.pg-prose {
+  color: var(--fg-dim);
+  font-size: 14px;
+  line-height: 1.6;
+}
+
+.pg-prose > * {
+  margin: 0 0 12px;
+}
+
+.pg-prose h3 {
+  margin-top: 22px;
+  color: var(--fg);
+  font-size: 15px;
+  font-weight: 600;
+}
+
+.pg-prose strong {
+  color: var(--fg);
+  font-weight: 600;
+}
+
+.pg-prose a {
+  color: var(--accent);
+  text-decoration: underline;
+  text-decoration-color: var(--accent-line);
+  text-underline-offset: 2px;
+}
+
+.pg-prose a:hover {
+  text-decoration-color: var(--accent);
+}
+
+.pg-prose ul,
+.pg-prose ol {
+  padding-left: 20px;
+}
+
+.pg-prose ul {
+  list-style: disc;
+}
+
+.pg-prose ol {
+  list-style: decimal;
+}
+
+.pg-prose li {
+  margin-bottom: 4px;
+}
+
+.pg-prose :not(pre) > code {
+  padding: 1px 5px;
+  border-radius: 4px;
+  background: var(--pg-code);
+  color: var(--fg);
+  font-family: var(--pg-mono);
+  font-size: 12.5px;
+}
+
+.pg-prose a.pg-file-link {
+  padding: 1px 5px;
+  border-radius: 4px;
+  background: var(--accent-soft);
+  font-family: var(--pg-mono);
+  font-size: 12.5px;
+  text-decoration: none;
+}
+
+.pg-prose a.pg-file-link:hover {
+  background: var(--accent-line);
+}
+
+.pg-prose blockquote {
+  padding: 8px 12px;
+  border-left: 2px solid var(--accent-line);
+  border-radius: 0 6px 6px 0;
+  background: var(--pg-quote);
+  font-size: 13px;
+}
+
+.pg-prose blockquote > :last-child {
+  margin-bottom: 0;
+}
+
+.pg-prose pre {
+  margin: 0;
+  overflow-x: auto;
+  font-family: var(--pg-mono);
+  font-size: 12.5px;
+  line-height: 1.55;
+  scrollbar-width: thin;
+}
+
+.pg-prose pre.pg-snippet {
+  margin-bottom: 12px;
+  padding: 10px 12px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--pg-well);
+  color: var(--syn-fg);
+}
+
+/*
+  A tutorial is a list of steps, shown as cards: the one to work on stands
+  out, those that were completed fold down to a line (the last one keeps
+  showing what it led to), and the ones to come are only listed.
+*/
+.pg-progress {
+  margin: 0 0 16px;
+}
+
+.pg-progress-track {
+  height: 4px;
+  border-radius: 2px;
+  background: var(--line);
+  overflow: hidden;
+}
+
+.pg-progress-fill {
+  height: 100%;
+  border-radius: 2px;
+  background: var(--pg-success);
+  transition: width 0.3s;
+}
+
+.pg-progress-label {
+  margin: 6px 0 0;
+  color: var(--fg-mute);
+  font-size: 12px;
+}
+
+.pg-tutorial-intro {
+  margin-bottom: 16px;
+}
+
+.pg-cards {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.pg-card {
+  margin: 0 0 8px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+}
+
+/*
+  Any step can be scrolled to the top of the pane, however little follows
+  it: the last one reserves the height of the pane, counted from its own top.
+*/
+.pg-card:last-child {
+  position: relative;
+}
+
+.pg-card:last-child::after {
+  content: '';
+  position: absolute;
+  top: 0;
+  left: 0;
+  width: 1px;
+  height: calc(100cqh - 12px);
+  pointer-events: none;
+  visibility: hidden;
+}
+
+.pg-card .pg-prose > :last-child {
+  margin-bottom: 0;
+}
+
+.pg-card-title {
+  min-width: 0;
+}
+
+.pg-card-number,
+.pg-card-marker {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  box-sizing: border-box;
+  border-radius: 50%;
+}
+
+.pg-card-number {
+  width: 20px;
+  height: 20px;
+  border: 1.5px solid var(--line-strong);
+  font-size: 11px;
+  font-weight: 600;
+}
+
+.pg-card-marker {
+  width: 18px;
+  height: 18px;
+}
+
+.pg-card-marker[data-kind='done'] {
+  background: var(--pg-success);
+  color: var(--pg-chrome);
+}
+
+.pg-card-marker[data-kind='skipped'] {
+  border: 1px solid var(--line-strong);
+  color: var(--fg-mute);
+}
+
+.pg-card-label {
+  margin: 0 0 4px;
+  color: var(--fg-mute);
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+}
+
+/*
+  The steps to come. Each one can be jumped to: the steps before it are
+  then done on behalf of the user.
+*/
+.pg-card[data-state='upcoming'] {
+  margin-bottom: 2px;
+  border-color: transparent;
+}
+
+.pg-card-jump {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  min-height: 34px;
+  padding: 0 13px;
+  border: 0;
+  border-radius: 10px;
+  background: transparent;
+  color: var(--fg-mute) !important;
+  cursor: pointer;
+  font-size: 13.5px !important;
+  text-align: left;
+}
+
+.pg-card-jump .pg-card-title {
+  flex: 1;
+}
+
+.pg-card-jump:hover:not(:disabled),
+.pg-card-jump:focus-visible {
+  background: var(--pg-hover);
+  color: var(--fg) !important;
+}
+
+.pg-card-jump:disabled {
+  cursor: default;
+}
+
+/* Always hinted at, spelled out when pointed at. */
+.pg-card-jump-hint {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: 4px;
+  font-size: 12px;
+  font-weight: 600;
+  opacity: 0.6;
+}
+
+.pg-card-jump-label {
+  display: none;
+}
+
+.pg-card-jump:hover:not(:disabled) .pg-card-jump-hint,
+.pg-card-jump:focus-visible .pg-card-jump-hint,
+.pg-card-jump-hint[data-active] {
+  color: var(--accent);
+  opacity: 1;
+}
+
+.pg-card-jump:hover:not(:disabled) .pg-card-jump-label,
+.pg-card-jump:focus-visible .pg-card-jump-label,
+.pg-card-jump-hint[data-active] .pg-card-jump-label {
+  display: inline;
+}
+
+/* The step to work on. */
+.pg-card[data-state='current'] {
+  padding: 14px 14px 12px;
+  border-color: var(--accent);
+  background: color-mix(in oklab, var(--accent) 7%, transparent);
+  animation: pg-card-reveal 0.35s ease-out;
+}
+
+.pg-card-header {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-bottom: 10px;
+}
+
+.pg-card[data-state='current'] .pg-card-number {
+  width: 22px;
+  height: 22px;
+  border: 0;
+  background: var(--accent);
+  color: var(--pg-chrome);
+  font-size: 12px;
+  font-weight: 700;
+}
+
+.pg-card[data-state='current'] .pg-card-title {
+  margin: 0;
+  color: var(--fg);
+  font-size: 15.5px;
+  font-weight: 600;
+  line-height: 1.3;
+}
+
+.pg-card[data-state='current'] .pg-card-lead {
+  margin-bottom: 14px;
+  color: color-mix(in oklab, var(--fg) 70%, var(--fg-dim));
+}
+
+/* A change to make to a file, with the lines around it. */
+.pg-prose pre.pg-diff {
+  padding: 8px 0;
+}
+
+.pg-diff code {
+  display: block;
+  width: max-content;
+  min-width: 100%;
+}
+
+.pg-diff-line {
+  display: block;
+  position: relative;
+  min-height: 1lh;
+  padding: 0 12px 0 26px;
+}
+
+.pg-diff-line::before {
+  position: absolute;
+  left: 10px;
+  user-select: none;
+}
+
+.pg-diff-line[data-kind='add'] {
+  background: var(--pg-diff-add);
+}
+
+.pg-diff-line[data-kind='add']::before {
+  content: '+';
+  color: var(--pg-success);
+}
+
+.pg-diff-line[data-kind='remove'] {
+  background: var(--pg-diff-remove);
+}
+
+.pg-diff-line[data-kind='remove']::before {
+  content: '−';
+  color: var(--pg-danger);
+}
+
+.pg-diff-line[data-kind='context'] {
+  opacity: var(--pg-context-opacity);
+}
+
+.pg-command {
+  display: flex;
+  align-items: stretch;
+  border: 1px solid var(--accent-line);
+  border-radius: 10px;
+  background: var(--pg-chrome);
+  overflow: hidden;
+}
+
+/* Long commands wrap: what's about to be run has to be readable in full. */
+.pg-command pre {
+  flex: 1;
+  min-width: 0;
+  margin: 0;
+  padding: 12px 14px;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+  color: var(--fg);
+  font-family: var(--pg-mono);
+  font-size: 14px;
+  font-weight: 500;
+  line-height: 1.55;
+  scrollbar-width: thin;
+}
+
+.pg-command pre::before,
+.pg-command-done code::before {
+  content: '$ ';
+  color: var(--fg-mute);
+  user-select: none;
+}
+
+.pg-command-run {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: 7px;
+  min-height: 44px;
+  padding: 0 16px;
+  border: 0;
+  background: var(--accent);
+  color: var(--pg-chrome) !important;
+  cursor: pointer;
+  font-size: 13px !important;
+  font-weight: 700 !important;
+}
+
+.pg-command-run:hover:not(:disabled) {
+  background: var(--pg-accent-hover);
+}
+
+.pg-command-run:disabled {
+  cursor: default;
+  opacity: 0.5;
+}
+
+/* The steps that were completed. */
+.pg-card[data-state='done']:not([data-view='collapsed']) {
+  background: var(--pg-raised);
+}
+
+.pg-card-toggle {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  min-height: 40px;
+  padding: 0 12px;
+  border: 0;
+  border-radius: 10px;
+  background: transparent;
+  color: var(--fg-dim) !important;
+  cursor: pointer;
+  font-size: 13px !important;
+  text-align: left;
+}
+
+.pg-card-toggle:hover {
+  color: var(--fg) !important;
+}
+
+.pg-card-toggle .pg-card-title {
+  flex: 1;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.pg-card:not([data-view='collapsed']) .pg-card-toggle .pg-card-title {
+  color: var(--fg);
+  font-size: 14px;
+  font-weight: 600;
+}
+
+.pg-card-command-name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  font-family: var(--pg-mono);
+  font-size: 12.5px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* Next to its command, the title of a folded step only is a reminder. */
+.pg-card-command-name + .pg-card-title {
+  flex: 0 1 auto;
+  max-width: 45%;
+  color: var(--fg-mute);
+  font-size: 12px;
+}
+
+.pg-card-chevron {
+  flex: none;
+  color: var(--fg-mute);
+}
+
+.pg-card-body {
+  padding: 2px 14px 14px;
+}
+
+.pg-card[data-view='summary'] .pg-card-body {
+  animation: pg-card-reveal 0.35s ease-out;
+}
+
+.pg-card[data-state='done'] .pg-card-lead {
+  margin-bottom: 12px;
+  opacity: 0.75;
+}
+
+.pg-command-done {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 2px 10px;
+  margin-bottom: 12px;
+  padding: 8px 12px;
+  border-radius: 8px;
+  background: var(--pg-well);
+}
+
+.pg-command-done:last-child {
+  margin-bottom: 0;
+}
+
+/* Its status moves under a command that leaves no room for it. */
+.pg-command-done code {
+  flex: 1 1 auto;
+  max-width: 100%;
+  overflow-wrap: anywhere;
+  color: var(--fg-dim);
+  font-family: var(--pg-mono);
+  font-size: 12.5px;
+}
+
+.pg-command-done span {
+  flex: none;
+  color: var(--fg-mute);
+  font-size: 11.5px;
+  font-weight: 600;
+}
+
+.pg-command-done span[data-status='ran'] {
+  color: var(--pg-success);
+}
+
+.pg-command-done span[data-status='failed'] {
+  color: var(--pg-warning);
+}
+
+.pg-card-outcome {
+  color: var(--fg);
+}
+
+@keyframes pg-card-reveal {
+  from {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .pg-progress-fill {
+    transition: none;
+  }
+
+  .pg-card[data-state='current'],
+  .pg-card[data-view='summary'] .pg-card-body {
+    animation: none;
+  }
+}
+
+/*
+  A change the step waits for, ticked once the project reflects it. Clicking
+  it makes the change.
+*/
+.pg-check {
+  display: flex;
+  align-items: flex-start;
+  gap: 9px;
+  width: 100%;
+  padding: 8px 12px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--pg-raised);
+  color: var(--fg-dim) !important;
+  cursor: pointer;
+  font-size: 13px !important;
+  line-height: 1.5;
+  text-align: left;
+}
+
+.pg-check:hover:not([data-passed]) {
+  border-color: var(--accent-line);
+  background: var(--accent-soft);
+}
+
+.pg-check[data-passed] {
+  color: var(--fg) !important;
+}
+
+.pg-check-label {
+  flex: 1;
+  min-width: 0;
+}
+
+.pg-check-marker {
+  position: relative;
+  flex: none;
+  width: 16px;
+  height: 16px;
+  margin-top: 2px;
+  border: 1px solid var(--line-strong);
+  border-radius: 50%;
+}
+
+.pg-check[data-passed] .pg-check-marker {
+  border-color: var(--pg-success);
+  background: var(--pg-success);
+}
+
+.pg-check[data-passed] .pg-check-marker::after {
+  content: '';
+  position: absolute;
+  top: 2px;
+  left: 5px;
+  width: 4px;
+  height: 8px;
+  border: solid var(--pg-chrome);
+  border-width: 0 2px 2px 0;
+  transform: rotate(45deg);
+}
+
+/*
+  What an edit made on the user's behalf changed, pointed out in the editor
+  the way the steps show their diffs: the new lines tinted, the lines that
+  are gone shown between them.
+*/
+.pg-editor-added {
+  background: var(--pg-diff-add);
+}
+
+.pg-editor-added-margin,
+.pg-editor-removed-margin {
+  font-family: var(--pg-mono, ui-monospace, monospace);
+  font-size: 13px;
+  line-height: 20px;
+  text-align: center;
+}
+
+.pg-editor-added-margin {
+  background: var(--pg-diff-add);
+}
+
+.pg-editor-added-margin::after {
+  content: '+';
+  color: var(--pg-success);
+}
+
+.pg-editor-removed,
+.pg-editor-removed-margin {
+  background: var(--pg-diff-remove);
+}
+
+.pg-editor-removed {
+  color: var(--fg-dim);
+  font-family: 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: 13px;
+  line-height: 20px;
+  white-space: pre;
+}
+
+.pg-editor-removed-margin {
+  color: var(--pg-danger);
+  text-align: right;
+  padding-right: 9px;
+}
+
+.pg-step-hint {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 10px;
+  margin: 10px 0 0;
+  color: var(--fg-mute);
+  font-size: 12.5px;
+}
+
+.pg-step-skip {
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--fg-mute) !important;
+  cursor: pointer;
+  font-size: 12.5px !important;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+.pg-step-skip:hover {
+  color: var(--fg-dim) !important;
+}
+
+.pg-tutorial-done {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 14px 0 0;
+  color: var(--pg-success);
+  font-size: 13px;
+  font-weight: 500;
+}
+
+.pg-tutorial-nav {
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+  margin-top: 22px;
+}
+
+.pg-button {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 30px;
+  padding: 0 12px;
+  border: 1px solid var(--line-strong);
+  border-radius: 7px;
+  background: transparent;
+  color: var(--fg-dim);
+  cursor: pointer;
+  font-size: 12.5px;
+  font-weight: 500;
+}
+
+.pg-button:hover:not(:disabled) {
+  background: var(--pg-hover);
+  color: var(--fg);
+}
+
+.pg-button:disabled {
+  cursor: default;
+  opacity: 0.35;
+}
+
+.pg-button[data-primary]:not(:disabled) {
+  border-color: var(--accent);
+  background: var(--accent);
+  color: var(--pg-chrome);
+}
+
+.pg-button[data-primary]:hover:not(:disabled) {
+  background: var(--pg-accent-hover);
+  color: var(--pg-chrome);
+}
+
+/* --- Resizers ------------------------------------------------------------ */
+
+.pg-resizer {
+  position: absolute;
+  z-index: 5;
+  touch-action: none;
+}
+
+.pg-resizer:hover,
+.pg-resizer:active {
+  background: var(--accent-line);
+}
+
+.pg-resizer[data-axis='x'] {
+  top: 0;
+  bottom: 0;
+  width: 5px;
+  cursor: col-resize;
+}
+
+.pg-resizer[data-axis='y'] {
+  right: 0;
+  left: 0;
+  height: 5px;
+  cursor: row-resize;
+}
+
+.pg-resizer[data-edge='right'] {
+  right: -3px;
+}
+
+.pg-resizer[data-edge='left'] {
+  left: -3px;
+}
+
+.pg-resizer[data-edge='top'] {
+  top: -3px;
+}
+
+/* --- Welcome dialog ------------------------------------------------------ */
+
+.pg-welcome {
+  width: min(540px, calc(100vw - 32px));
+  max-height: calc(100dvh - 32px);
+  /* The site resets margins, which is what centers a modal dialog. */
+  margin: auto;
+  padding: 0;
+  border: 1px solid var(--line-strong);
+  border-radius: 14px;
+  background: var(--pg-surface);
+  color: var(--fg-dim);
+  box-shadow: 0 24px 64px var(--pg-shadow);
+}
+
+.pg-welcome::backdrop {
+  background: var(--pg-backdrop);
+}
+
+.pg-welcome-content {
+  padding: 26px 28px 22px;
+}
+
+.pg-welcome-title {
+  margin: 0 0 14px;
+  color: var(--fg);
+  font-size: 21px;
+  font-weight: 600;
+  line-height: 1.25;
+  text-wrap: balance;
+}
+
+.pg-welcome-actions {
+  display: flex;
+  justify-content: flex-end;
+  margin-top: 20px;
+}
+
+.pg-welcome-actions .pg-button {
+  height: 36px;
+  padding: 0 18px;
+  font-size: 13.5px;
+  font-weight: 600;
+}
+
+/* --- Status bar ---------------------------------------------------------- */
+
+.pg-statusbar {
+  display: flex;
+  flex: none;
+  align-items: stretch;
+  height: 24px;
+  overflow: hidden;
+  background: var(--pg-status);
+  color: var(--pg-status-fg);
+  font-size: 12px;
+  white-space: nowrap;
+}
+
+.pg-statusbar-spacer {
+  flex: 1;
+}
+
+.pg-status-item {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: 6px;
+  padding: 0 10px;
+  color: inherit;
+  text-decoration: none;
+}
+
+button.pg-status-item {
+  border: 0;
+  background: transparent;
+  cursor: pointer;
+}
+
+a.pg-status-item:hover,
+button.pg-status-item:hover {
+  background: var(--pg-status-hover);
+}
+
+.pg-status-remote {
+  background: var(--pg-status-remote);
+  font-weight: 600;
+}
+
+.pg-status-item[data-stage='error'] {
+  background: var(--pg-status-error);
+}
+
+/* --- Narrow screens ------------------------------------------------------ */
+
+/*
+  The side panes don't fit next to the editor anymore: they turn into
+  overlays covering it, toggled from the activity bar.
+*/
+.pg-ide[data-narrow] .pg-side {
+  position: absolute;
+  z-index: 10;
+  inset: 0 0 0 44px;
+  width: auto !important;
+  border: 0;
+}
+
+.pg-ide[data-narrow] .pg-activitybar {
+  width: 44px;
+}
+
+.pg-ide[data-narrow] .pg-resizer[data-axis='x'],
+.pg-ide[data-narrow] .pg-titlebar-brand span:last-child,
+.pg-ide[data-narrow] .pg-status-optional {
+  display: none;
+}
+
+.pg-ide[data-narrow] .pg-titlebar {
+  grid-template-columns: auto minmax(0, 1fr);
+}
+
+.pg-ide[data-narrow] .pg-command-center {
+  flex: 1;
+  width: auto;
+}

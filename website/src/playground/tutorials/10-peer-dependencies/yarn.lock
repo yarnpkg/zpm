@@ -1,0 +1,35 @@
+{
+  "__metadata": {
+    "version": 10
+  },
+  "entries": {
+    "my-app@workspace:^": {
+      "checksum": null,
+      "resolution": {
+        "resolution": "my-app@workspace:my-app",
+        "version": "0.0.0",
+        "dependencies": {
+          "unstated-next": "^1.1.0",
+          "use-sync-external-store": "^1.2.0"
+        }
+      }
+    },
+    "unstated-next@npm:^1.1.0": {
+      "checksum": "784bc6663520ea116f2357bece43f4eaf1f4301da8e5c3fb7c626e188006fd9f7198b9a1eb91184a801f0afa14053ef439fa8cfd85ca8fb8c1562f496fd53f54",
+      "resolution": {
+        "resolution": "unstated-next@npm:1.1.0",
+        "version": "1.1.0"
+      }
+    },
+    "use-sync-external-store@npm:^1.2.0": {
+      "checksum": "a62c72e53f09126a16bb698cd8c20752dc26bad08240dc4bc306efbf3a2658bc74d55201b5974f7d3e87f18a06b4e8bcdd90e0fe3db65792cec4cc5eb44f1930",
+      "resolution": {
+        "resolution": "use-sync-external-store@npm:1.2.0",
+        "version": "1.2.0",
+        "peerDependencies": {
+          "react": "^16.8.0 || ^17.0.0 || ^18.0.0"
+        }
+      }
+    }
+  }
+}

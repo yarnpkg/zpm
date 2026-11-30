@@ -17,7 +17,8 @@
     "src/**/*"
   ],
   "exclude": [
-    "src/playground/templates/**"
+    "public/playground/**",
+    "src/playground/tutorials/**"
   ],
   "files": [
     "config/manifest.json",

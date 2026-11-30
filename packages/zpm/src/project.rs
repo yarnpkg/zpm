@@ -8,7 +8,7 @@ use zpm_parsers::JsonDocument;
 use zpm_primitives::{Descriptor, Ident, Locator, Range, Reference, WorkspaceIdentReference, WorkspaceMagicRange, WorkspacePathReference};
 use zpm_switch::get_bin_version;
 use zpm_tasks::{apply_workspace_defaults, extract_workspace_defaults, parse as parse_taskfile, strip_workspace_defaults, ResolvedTasks, Task, TaskFile, TaskId, TaskName};
-use zpm_utils::{DataType, Glob, Hash64, Hash64Writer, IoResultExt, LastModifiedAt, Path, ToFileString, ToHumanString, is_terminal};
+use zpm_utils::{DataType, Glob, Hash64, Hash64Writer, IoResultExt, LastModifiedAt, Path, System, ToFileString, ToHumanString, is_terminal};
 use serde::Deserialize;
 use zpm_formats::zip::ZipSupport;
 
@@ -1218,6 +1218,11 @@ impl Project {
         // layouts, and install fix-ups can all change across releases
         // in ways the other freshness checks can't see.
         writer.update(get_bin_version().as_bytes());
+
+        // The system decides which variants of the packages get installed,
+        // and a same folder can be shared between different ones (think of
+        // a project mounted into an Alpine container).
+        writer.update(System::current().to_file_string().as_bytes());
 
         let mut settings
             = serde_json::to_value(&self.config.settings)

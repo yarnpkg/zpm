@@ -1,0 +1,7 @@
+{
+  "name": "@acme/utils",
+  "version": "1.0.0",
+  "scripts": {
+    "build": "echo Bundling utils && sleep 1 && cp index.js bundle.js"
+  }
+}

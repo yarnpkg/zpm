@@ -1,0 +1,35 @@
+{
+  "title": "Tasks",
+  "description": "Run builds and tests across workspaces, in the right order and in parallel.",
+  "open": [
+    "taskfile",
+    "packages/app/package.json"
+  ],
+  "checks": [
+    {
+      "id": "build-task",
+      "label": "Give every workspace a build task",
+      "add": {
+        "path": "taskfile",
+        "text": "@defaultTask\nbuild: *:build&"
+      }
+    },
+    {
+      "id": "test-task",
+      "label": "Add a test task that depends on the build",
+      "add": {
+        "path": "taskfile",
+        "text": "@defaultTask\ntest: build\n  echo \"Looking for leftovers\"\n  ! grep -n FIXME bundle.js"
+      }
+    },
+    {
+      "id": "leftover",
+      "label": "Remove the leftover from the ui package",
+      "replace": {
+        "path": "packages/ui/index.js",
+        "line": "const debug = true; // FIXME: disable",
+        "with": "const debug = false;"
+      }
+    }
+  ]
+}

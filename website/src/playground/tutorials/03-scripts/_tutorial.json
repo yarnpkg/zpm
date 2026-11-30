@@ -1,0 +1,21 @@
+{
+  "title": "Running scripts",
+  "description": "Run the commands of a project, and write your own.",
+  "open": [
+    "package.json"
+  ],
+  "checks": [
+    {
+      "id": "clean-script",
+      "label": "Add a clean script to package.json",
+      "set": {
+        "path": "package.json",
+        "key": [
+          "scripts",
+          "clean"
+        ],
+        "value": "rm -rf tmp"
+      }
+    }
+  ]
+}

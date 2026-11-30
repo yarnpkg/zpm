@@ -6780,7 +6780,9 @@
           "@yarnpkg/node-darwin-x64@builtin:24.12.0",
           "@yarnpkg/node-darwin-arm64@builtin:24.12.0",
           "@yarnpkg/node-win-x64@builtin:24.12.0",
-          "@yarnpkg/node-win-arm64@builtin:24.12.0"
+          "@yarnpkg/node-win-arm64@builtin:24.12.0",
+          "@yarnpkg/node-linux-x64-musl@builtin:24.12.0",
+          "@yarnpkg/node-linux-arm64-musl@builtin:24.12.0"
         ]
       }
     },
@@ -6825,6 +6827,27 @@
           ],
           "os": [
             "linux"
+          ],
+          "libc": [
+            "glibc"
+          ]
+        }
+      }
+    },
+    "@yarnpkg/node-linux-arm64-musl@builtin:24.12.0": {
+      "checksum": null,
+      "resolution": {
+        "resolution": "@yarnpkg/node-linux-arm64-musl@builtin:24.12.0",
+        "version": "24.12.0",
+        "requirements": {
+          "cpu": [
+            "arm64"
+          ],
+          "os": [
+            "linux"
+          ],
+          "libc": [
+            "musl"
           ]
         }
       }
@@ -6840,6 +6863,27 @@
           ],
           "os": [
             "linux"
+          ],
+          "libc": [
+            "glibc"
+          ]
+        }
+      }
+    },
+    "@yarnpkg/node-linux-x64-musl@builtin:24.12.0": {
+      "checksum": null,
+      "resolution": {
+        "resolution": "@yarnpkg/node-linux-x64-musl@builtin:24.12.0",
+        "version": "24.12.0",
+        "requirements": {
+          "cpu": [
+            "x64"
+          ],
+          "os": [
+            "linux"
+          ],
+          "libc": [
+            "musl"
           ]
         }
       }
@@ -18122,6 +18166,13 @@
         "version": "7.0.3"
       }
     },
+    "unkernel@npm:0.2.0-261126-fd204d3": {
+      "checksum": "758dbe1f28e15f004454791cd30c1e34f16b276284ab57153b1377473f2ebd1ee75715ac1e4b825ec957a0081d4050b90025960c9ba52e8c39fc78894eddbbff",
+      "resolution": {
+        "resolution": "unkernel@npm:0.2.0-261126-fd204d3",
+        "version": "0.2.0-261126-fd204d3"
+      }
+    },
     "unpipe@npm:~1.0.0": {
       "checksum": "5c8c0e6ebef2f14d1b57f28708fd462c8cb4aa93671dc19e17e732cfd36e3c83ecffe742a19493c1d3463b4ba01d74fff5e8bde2b17b2b1281894eb4af08f2bd",
       "resolution": {
@@ -18761,6 +18812,13 @@
       "resolution": {
         "resolution": "yallist@npm:5.0.0",
         "version": "5.0.0"
+      }
+    },
+    "yaml@npm:^2.9.1": {
+      "checksum": "aaa3c7b78335ecc4800caadd093079ba93b963e5ffbb7510a4fe9480fff2f10cc51d5797eec0e2273a2e608a686b89eb653390bd9456202cd900303d58fe1d69",
+      "resolution": {
+        "resolution": "yaml@npm:2.9.1",
+        "version": "2.9.1"
       }
     },
     "yargs@npm:^17.3.1, yargs@npm:^17.7.2": {

@@ -68,7 +68,39 @@ fn detect_libc() -> Option<Libc> {
         }
     }
 
-    LIBC
+    detect_libc_from_loaders().or(LIBC)
+}
+
+/// Minimal systems don't always ship `ldd`. Our own libc doesn't tell much
+/// about the one of the system (release builds are statically linked against
+/// musl, wherever they run), so we first look at which dynamic loaders are
+/// installed, and only conclude when they all belong to the same libc: glibc
+/// systems can have musl installed on the side, and musl ones a glibc
+/// compatibility layer.
+fn detect_libc_from_loaders() -> Option<Libc> {
+    if !cfg!(target_os = "linux") {
+        return None;
+    }
+
+    let has_loader = |dir: &str, prefix: &str| {
+        std::fs::read_dir(dir).ok().is_some_and(|entries| {
+            entries.flatten().any(|entry| {
+                entry.file_name().to_str().is_some_and(|name| name.starts_with(prefix) && name.contains(".so"))
+            })
+        })
+    };
+
+    let has_musl
+        = has_loader("/lib", "ld-musl-");
+
+    let has_glibc
+        = ["/lib", "/lib64"].iter().any(|dir| has_loader(dir, "ld-linux"));
+
+    match (has_musl, has_glibc) {
+        (true, false) => Some(Libc::Musl),
+        (false, true) => Some(Libc::Glibc),
+        _ => None,
+    }
 }
 
 #[derive(Debug)]

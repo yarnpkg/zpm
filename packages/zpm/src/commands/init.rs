@@ -388,8 +388,13 @@ pub async fn init_project(init_cwd: &Path, params: InitParams) -> Result<Project
                 .with_join_str(".gitignore");
 
         if !gitignore_path.fs_exists() {
+            // The Plug'n'Play files are generated from the lockfile and
+            // refer to the cache of the machine that wrote them, global by
+            // default; a project that commits them (zero-installs) removes
+            // the entry.
             let gitignore_content = [
                 "node_modules\n",
+                ".pnp.*\n",
             ];
 
             gitignore_path

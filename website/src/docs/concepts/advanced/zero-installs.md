@@ -27,6 +27,8 @@ Those loaders are one key to Zero Installs, but not the only one. The `.pnp.cjs`
 
 With this setting set to `false`, Yarn will keep your project's cache into your project, in the `.yarn/cache` directory. Thanks to that, any package you add to your project will be stored as a separate unique zip file in that directory. And while you might think keeping binary files into your repository is an unfathomable idea, it turns out Git providers are perfectly fine with this pattern.
 
+The loaders are only worth committing along with that cache, so `yarn init` lists them in the `.gitignore` it creates. Remove the `.pnp.*` entry when you opt in.
+
 It also solves the issues we discussed with checking-in `node_modules` folders:
 
 - The Yarn Plug'n'Play dependency tree is guaranteed to be perfectly flat, so no package will ever be updated just because you add or remove unrelated dependencies.

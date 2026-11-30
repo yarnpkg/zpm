@@ -49,9 +49,13 @@ pub async fn check_constraints(project: &Project, fix: bool) -> Result<Constrain
     script_path
         .fs_write_text(&script)?;
 
+    // Attaching the root workspace exposes its binaries, which is what makes
+    // the constraints run on the Node.js release the project pins through
+    // `@yarnpkg/node` rather than on whichever one happens to be in the PATH.
     ScriptEnvironment::new()?
-        .with_cwd(project.project_cwd.clone())
         .with_project(&project)
+        .with_package(&project, &project.root_workspace().locator())?
+        .with_cwd(project.project_cwd.clone())
         .enable_shell_forwarding()
         .run_exec("node", &vec![script_path.to_file_string(), result_path.to_file_string()])
         .await?
