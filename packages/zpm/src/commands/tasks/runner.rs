@@ -462,7 +462,7 @@ pub async fn run_tasks(
             };
 
         match notification {
-            DaemonNotification::TaskOutputLine { task_id, line, stream } => {
+            DaemonNotification::TaskOutputLine { task_id, line, stream, .. } => {
                 handler.on_output_line(&mut ctx, &task_id, &line, &stream).await;
             }
 

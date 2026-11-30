@@ -11,8 +11,8 @@ use super::{
     coordinator_commands::CoordinatorCommand,
     ipc::{
         AttachedLongLivedTask, BufferedOutputLine, DaemonMessage, DaemonNotification, DaemonRequest,
-        DaemonMeta, DaemonRequestEnvelope, DaemonResponse, LongLivedTaskInfo, SubscriptionScope, TaskEvent,
-        TaskSubscription, DAEMON_SERVER_ENV_NAME, daemon_url,
+        DaemonMeta, DaemonRequestEnvelope, DaemonResponse, DeclaredTaskInfo, LongLivedTaskInfo,
+        SubscriptionScope, TaskEvent, TaskSubscription, TaskfileError, DAEMON_SERVER_ENV_NAME, daemon_url,
     },
     scheduler::ContextualTaskId,
 };
@@ -476,6 +476,32 @@ impl DaemonClient {
         self.request(
             DaemonRequest::GetTaskHistory,
             |r| match r { DaemonResponse::TaskHistory { events } => Some(events), _ => None },
+        ).await
+    }
+
+    /// List the tasks declared in the taskfiles of the project, along with
+    /// the errors of the taskfiles that couldn't be parsed
+    pub async fn list_declared_tasks(&mut self) -> Result<(Vec<DeclaredTaskInfo>, Vec<TaskfileError>), Error> {
+        self.request(
+            DaemonRequest::ListDeclaredTasks,
+            |r| match r { DaemonResponse::DeclaredTaskList { tasks, errors } => Some((tasks, errors)), _ => None },
+        ).await
+    }
+
+    /// Receive the status notifications of every task the daemon runs
+    /// (whoever pushed them), and their output lines when `output` is set
+    pub async fn watch_tasks(&mut self, output: bool) -> Result<(), Error> {
+        self.request(
+            DaemonRequest::WatchTasks { output },
+            |r| match r { DaemonResponse::TasksWatched => Some(()), _ => None },
+        ).await
+    }
+
+    /// Request a graceful shutdown of the daemon
+    pub async fn shutdown(&mut self) -> Result<(), Error> {
+        self.request(
+            DaemonRequest::Shutdown,
+            |r| match r { DaemonResponse::ShuttingDown => Some(()), _ => None },
         ).await
     }
 }

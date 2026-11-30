@@ -23,9 +23,15 @@ only?: boolean,
 /**
  * Task running the command that pushes these tasks (nested `yarn tasks run`); it doesn't hold a concurrency slot while they run.
  */
-callerTaskId?: string, } | { "type": "getTaskOutput", taskId: string, } | { "type": "stopTask", taskName: string, workspace: string | null, } | { "type": "listLongLivedTasks" } | { "type": "listDeclaredTasks" } | { "type": "cancelContext", contextId: string, } | { "type": "getStats" } | { "type": "getTaskHistory" } | { "type": "getAuthUrl" } | { "type": "shutdown" } | { "type": "readFile", path: string, } | { "type": "watchFile", path: string, };
+callerTaskId?: string, } | { "type": "getTaskOutput", taskId: string, } | { "type": "stopTask", taskName: string, workspace: string | null, } | { "type": "listLongLivedTasks" } | { "type": "listDeclaredTasks" } | { "type": "cancelContext", contextId: string, } | { "type": "getStats" } | { "type": "getTaskHistory" } | { "type": "getAuthUrl" } | { "type": "shutdown" } | { "type": "readFile", path: string, } | { "type": "watchFile", path: string, } | { "type": "watchTasks", output: boolean, };
 
-export type BufferedOutputLine = { line: string, stream: string, };
+export type BufferedOutputLine = { line: string, stream: string, 
+/**
+ * Position of the line among all the lines the task printed; the same
+ * as in the `taskOutputLine` notification of the line, so that clients
+ * can tell which notifications the buffer already contains.
+ */
+index: number, };
 
 export type AttachedLongLivedTask = { taskId: string, startedAtMs: number, };
 
@@ -103,9 +109,13 @@ closedTasksCount: number,
 /**
  * Number of files being watched for taskfile changes
  */
-watchedFilesCount: number, } | { "type": "authUrl", url: string, } | { "type": "shuttingDown" } | { "type": "fileContent", path: string, content: string | null, encoding: string, } | { "type": "fileWatched" } | { "type": "error", message: string, };
+watchedFilesCount: number, } | { "type": "authUrl", url: string, } | { "type": "shuttingDown" } | { "type": "fileContent", path: string, content: string | null, encoding: string, } | { "type": "fileWatched" } | { "type": "tasksWatched" } | { "type": "error", message: string, };
 
-export type DaemonNotification = { "type": "taskOutputLine", taskId: string, line: string, stream: string, } | { "type": "taskStarted", taskId: string, } | { "type": "taskCompleted", taskId: string, exitCode: number, signal: number | null, } | { "type": "taskCancelled", taskId: string, } | { "type": "taskWarmUpComplete", taskId: string, } | { "type": "declaredTasksChanged", tasks: Array<DeclaredTaskInfo>, errors: Array<TaskfileError>, } | { "type": "fileChanged", path: string, };
+export type DaemonNotification = { "type": "taskOutputLine", taskId: string, line: string, stream: string, 
+/**
+ * Position of the line among all the lines the task printed
+ */
+index: number, } | { "type": "taskStarted", taskId: string, } | { "type": "taskCompleted", taskId: string, exitCode: number, signal: number | null, } | { "type": "taskCancelled", taskId: string, } | { "type": "taskWarmUpComplete", taskId: string, } | { "type": "declaredTasksChanged", tasks: Array<DeclaredTaskInfo>, errors: Array<TaskfileError>, } | { "type": "fileChanged", path: string, };
 
 export type DaemonMessage = { "kind": "response", requestId: number, response: DaemonResponse, } | { "kind": "notification", notification: DaemonNotification, };
 

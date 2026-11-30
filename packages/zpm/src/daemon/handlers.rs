@@ -102,6 +102,14 @@ pub async fn dispatch_request(
         DaemonRequest::WatchFile { path } => {
             handle_watch_file(path, command_tx).await
         }
+
+        // The connection sets up the subscription before dispatching
+        DaemonRequest::WatchTasks { .. } => match subscription_id {
+            Some(_) => DaemonResponse::TasksWatched,
+            None => DaemonResponse::Error {
+                message: "Failed to watch the tasks".to_string(),
+            },
+        },
     }
 }
 

@@ -97,11 +97,13 @@ function CurrentStep({hasPendingChecks, icons, isFastForwarding, number, onRunCo
   const {command} = step;
 
   const hint = command
-    ? hasPendingChecks
-      ? `Make the change above, then run the command.`
-      : command.mayFail
-        ? `This one is expected to fail. Run it here, or type it in the terminal.`
-        : `Run it here, or type it in the terminal.`
+    ? command.interactive
+      ? `It keeps running until you stop it, as told above.`
+      : hasPendingChecks
+        ? `Make the change above, then run the command.`
+        : command.mayFail
+          ? `This one is expected to fail. Run it here, or type it in the terminal.`
+          : `Run it here, or type it in the terminal.`
     : `Make the change above to continue.`;
 
   return (

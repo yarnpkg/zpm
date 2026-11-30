@@ -85,6 +85,8 @@ fn guess_mime(path: &str) -> &'static str {
         "font/woff2"
     } else if path.ends_with(".woff") {
         "font/woff"
+    } else if path.ends_with(".wasm") {
+        "application/wasm"
     } else {
         "application/octet-stream"
     }

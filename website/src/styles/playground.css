@@ -777,16 +777,77 @@ body:has(.pg-shell) {
   inset: 4px 6px 6px 16px;
 }
 
-.pg-terminal-mount .xterm {
+/*
+  The terminal is wterm, on the core of Ghostty. It takes its font and its
+  colors from these variables, the palettes being the ones of each theme of
+  the site: Yarn and git only print with these sixteen colors, so what they
+  printed follows the theme when it changes. Each of them is readable on the
+  background, the "white" ones included (they are what programs use for text
+  that should stand out).
+
+  The background is the one of the panel, spelled out for the programs that
+  ask for it to tell whether the terminal is a dark or a light one.
+*/
+.pg-terminal.wterm {
+  --term-font-family: var(--pg-mono);
+  --term-font-size: 13px;
+  --term-line-height: 1.35;
+
+  --term-bg: var(--pg-editor);
+  --term-fg: #e8ecff;
+  --term-cursor: #f8fafc;
+
+  --term-color-0: #0f172a;
+  --term-color-1: #fca5a5;
+  --term-color-2: #86efac;
+  --term-color-3: #fde047;
+  --term-color-4: #7dd3fc;
+  --term-color-5: #d8b4fe;
+  --term-color-6: #67e8f9;
+  --term-color-7: #e2e8f0;
+  --term-color-8: #64748b;
+  --term-color-9: #fecaca;
+  --term-color-10: #bbf7d0;
+  --term-color-11: #fef08a;
+  --term-color-12: #bae6fd;
+  --term-color-13: #e9d5ff;
+  --term-color-14: #a5f3fc;
+  --term-color-15: #f8fafc;
+
   height: 100%;
+  padding: 0;
+  border-radius: 0;
+  box-shadow: none;
 }
 
-/* The background of the panel shows through, whatever the palette says. */
-.pg-terminal-mount .xterm,
-.pg-terminal-mount .xterm-viewport,
-.pg-terminal-mount .xterm-scrollable-element,
-.pg-terminal-mount .xterm-screen {
-  background: transparent !important;
+html[data-theme="light"] .pg-terminal.wterm {
+  --term-fg: #0c1030;
+  --term-cursor: #0c1030;
+
+  --term-color-0: #0c1030;
+  --term-color-1: #b71824;
+  --term-color-2: #006b2d;
+  --term-color-3: #845b00;
+  --term-color-4: #0859ac;
+  --term-color-5: #86269b;
+  --term-color-6: #006b79;
+  --term-color-7: #515a7a;
+  --term-color-8: #5c6588;
+  --term-color-9: #d40924;
+  --term-color-10: #008433;
+  --term-color-11: #966800;
+  --term-color-12: #2763d7;
+  --term-color-13: #a32ebb;
+  --term-color-14: #007e8f;
+  --term-color-15: #0c1030;
+}
+
+.pg-terminal.wterm ::selection {
+  background: #7dd3fc44;
+}
+
+html[data-theme="light"] .pg-terminal.wterm ::selection {
+  background: #2763d733;
 }
 
 /* --- Tutorial pane ------------------------------------------------------- */

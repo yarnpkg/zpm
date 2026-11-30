@@ -355,6 +355,15 @@ Either way, `dev` isn't tied to the run that needed it: it keeps running once `e
 
 Runs that don't go through the background daemon (`--standalone`, the default on CI) can't leave anything behind: their long-lived tasks are stopped when the command exits.
 
+## Watching tasks
+
+The background daemon comes with two interfaces listing the tasks of the project and streaming the output of their runs as they happen, whatever started them: `yarn tasks run`, the other interface, or the interface itself. Both can run, stop, and restart tasks, and browse their previous runs.
+
+- `yarn daemon` opens the web panel in your browser. It also shows the `README.md` of the project, and the history of the runs.
+- `yarn tasks ui` opens the same panel in the terminal. Press `?` in it for the list of keys.
+
+Closing either interface doesn't stop the tasks it started: they keep running in the daemon.
+
 ## Cycle detection
 
 Yarn detects circular dependencies and reports an error:
