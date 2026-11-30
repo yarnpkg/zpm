@@ -4,7 +4,7 @@ use itertools::Itertools;
 use zpm_primitives::{Descriptor, Ident, Locator, Reference, WorkspaceIdentRange, WorkspaceIdentReference, WorkspacePathRange, WorkspacePathReference};
 
 use crate::{
-    error::Error, install::{InstallContext, IntoResolutionResult, ResolutionResult}, manifest::Manifest, resolvers::Resolution
+    error::Error, install::{InstallContext, IntoResolutionResult, ResolutionResult}, lockfile::LockfileWorkspaceProfiles, manifest::Manifest, resolvers::Resolution
 };
 
 /// The profile that applies to every workspace, whether they extend it or not.
@@ -21,13 +21,59 @@ const DEFAULT_PROFILE: &str = "default";
 /// - the default profile comes after all of them, followed by what it
 ///   extends, even when one of the profiles above extends it: it's the
 ///   fallback of the whole project.
-fn resolve_extends<'a>(settings: &'a zpm_config::Settings, extends: Vec<&'a str>) -> Result<Vec<&'a str>, Error> {
+fn resolve_extends<'a>(profiles: &'a LockfileWorkspaceProfiles, extends: Vec<&'a str>) -> Result<Vec<&'a str>, Error> {
     order_profiles(extends, |name| {
         let profile
-            = settings.workspace_profiles.get(name)?;
+            = profiles.get(name)?;
 
-        Some(profile.extends.iter().map(|s| s.value.as_str()).collect_vec())
+        Some(profile.extends.iter().map(|s| s.as_str()).collect_vec())
     })
+}
+
+/// Lists the profiles that apply to the workspace described by the given
+/// manifest, in the order `resolve_extends` documents.
+pub fn applicable_profiles<'a>(profiles: &'a LockfileWorkspaceProfiles, manifest: &'a Manifest) -> Result<Vec<&'a str>, Error> {
+    let base_extends
+        = manifest.extends.iter()
+            .map(|s| s.as_str())
+            .collect_vec();
+
+    resolve_extends(profiles, base_extends)
+}
+
+/// Turns the manifest of a workspace into the resolution the install works
+/// with, ie. with the dependencies brought by the workspace profiles but
+/// before any normalization (catalogs, overrides, ...) took place.
+///
+/// The profiles are taken as data rather than from the configuration, so
+/// that the dependencies of a workspace can be computed the exact same way
+/// for the project we're in and for the one a past lockfile describes.
+pub fn workspace_resolution(profiles: &LockfileWorkspaceProfiles, locator: Locator, mut manifest: Manifest, include_dev_dependencies: bool) -> Result<Resolution, Error> {
+    let extended_profiles = applicable_profiles(profiles, &manifest)?
+        .into_iter()
+        .map(|name| name.to_string())
+        .collect_vec();
+
+    // The workspace's own devDependencies win over every profile, and a
+    // profile over the ones that come after it.
+    for profile_name in &extended_profiles {
+        if let Some(profile) = profiles.get(profile_name) {
+            for (ident, range) in &profile.dev_dependencies {
+                if !manifest.dev_dependencies.contains_key(ident) {
+                    manifest.dev_dependencies.insert(ident.clone(), Descriptor::new_bound(ident.clone(), range.clone(), None));
+                }
+            }
+        }
+    }
+
+    let mut resolution
+        = Resolution::from_remote_manifest(locator, manifest.remote);
+
+    if include_dev_dependencies {
+        resolution.dependencies.extend(manifest.dev_dependencies);
+    }
+
+    Ok(resolution)
 }
 
 /// `resolve_extends`, given what each profile extends (`None` for a profile
@@ -79,38 +125,9 @@ fn order_profiles<'a>(extends: Vec<&'a str>, get_profile_extends: impl Fn(&'a st
     Ok(precedence)
 }
 
-fn resolve_workspace(context: &InstallContext<'_>, locator: Locator, mut manifest: Manifest) -> Result<ResolutionResult, Error> {
-    let project = context.project
-        .expect("The project is required for resolving a workspace package");
-
-    let base_extends
-        = manifest.extends.iter()
-            .map(|s| s.as_str())
-            .collect_vec();
-
-    let extended_profiles
-        = resolve_extends(&project.config.settings, base_extends)?;
-
-    // The workspace's own devDependencies win over every profile, and a
-    // profile over the ones that come after it.
-    for profile_name in extended_profiles {
-        if let Some(profile) = project.config.settings.workspace_profiles.get(profile_name) {
-            for (ident, range) in &profile.dev_dependencies {
-                if !manifest.dev_dependencies.contains_key(ident) {
-                    manifest.dev_dependencies.insert(ident.clone(), Descriptor::new_bound(ident.clone(), range.value.clone(), None));
-                }
-            }
-        }
-    }
-
-    let mut resolution
-        = Resolution::from_remote_manifest(locator, manifest.remote);
-
-    if !context.prune_dev_dependencies {
-        resolution.dependencies.extend(manifest.dev_dependencies);
-    }
-
-    resolution.into_resolution_result(context)
+fn resolve_workspace(context: &InstallContext<'_>, locator: Locator, manifest: Manifest) -> Result<ResolutionResult, Error> {
+    workspace_resolution(&context.workspace_profiles, locator, manifest, !context.prune_dev_dependencies)?
+        .into_resolution_result(context)
 }
 
 pub fn resolve_name_descriptor(context: &InstallContext<'_>, descriptor: &Descriptor, params: &WorkspaceIdentRange) -> Result<ResolutionResult, Error> {

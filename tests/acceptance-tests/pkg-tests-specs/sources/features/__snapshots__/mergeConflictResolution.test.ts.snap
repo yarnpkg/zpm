@@ -3,7 +3,7 @@
 exports[`Features Merge Conflict Resolution it shouldn't re-fetch the lockfile metadata when performing simple merge conflict resolutions 1`] = `
 "{
   "__metadata": {
-    "version": 10
+    "version": 11
   },
   "entries": {
     "no-deps@npm:*": {
@@ -18,16 +18,6 @@ exports[`Features Merge Conflict Resolution it shouldn't re-fetch the lockfile m
         "resolution": "no-deps@npm:2.0.0",
         "version": "2.0.0"
 >>>>>>> 2.0.0
-      }
-    },
-    "root-workspace@workspace:^": {
-      "checksum": null,
-      "resolution": {
-        "resolution": "root-workspace@workspace:root-workspace",
-        "version": "0.0.0",
-        "dependencies": {
-          "no-deps": "*"
-        }
       }
     }
   }

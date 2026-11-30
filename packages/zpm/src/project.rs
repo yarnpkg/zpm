@@ -1,7 +1,7 @@
 use std::{collections::{BTreeMap, BTreeSet, HashSet}, io::ErrorKind, sync::{Arc, mpsc}, time::{Duration, UNIX_EPOCH}};
 
 use colored::Colorize;
-use globset::{GlobBuilder, GlobSetBuilder};
+use globset::{GlobBuilder, GlobSet, GlobSetBuilder};
 use zpm_config::{Configuration, ConfigurationContext, IslandLinker, Settings, Source};
 use zpm_macro_enum::zpm_enum;
 use zpm_parsers::JsonDocument;
@@ -879,48 +879,15 @@ impl Project {
     }
 
     pub fn try_workspace_by_descriptor(&self, descriptor: &Descriptor) -> Result<Option<&Workspace>, Error> {
-        match &descriptor.range {
-            Range::WorkspaceIdent(params) => {
-                Ok(Some(self.workspace_by_ident(&params.ident)?))
-            },
+        self.workspace_set().try_by_descriptor(descriptor, self.config.settings.enable_transparent_workspaces.value, |workspace| Some(&workspace.manifest))
+    }
 
-            Range::WorkspacePath(params) => {
-                Ok(Some(self.workspace_by_rel_path(&params.path)?))
-            },
-
-            Range::WorkspaceSemver(_) => {
-                Ok(Some(self.workspace_by_ident(&descriptor.ident)?))
-            },
-
-            Range::WorkspaceMagic(_) => {
-                Ok(Some(self.workspace_by_ident(&descriptor.ident)?))
-            },
-
-            Range::RegistryTag(_) if self.config.settings.enable_transparent_workspaces.value => {
-                let workspace
-                    = self.workspaces_by_ident.get(&descriptor.ident)
-                        .map(|idx| &self.workspaces[*idx]);
-
-                Ok(workspace)
-            },
-
-            Range::RegistrySemver(params) if self.config.settings.enable_transparent_workspaces.value => {
-                let workspace
-                    = self.workspaces_by_ident.get(params.ident.as_ref().unwrap_or(&descriptor.ident))
-                        .map(|idx| &self.workspaces[*idx]);
-
-                if let Some(workspace) = workspace {
-                    if params.range.check(&workspace.manifest.remote.version.clone().unwrap_or_default()) {
-                        return Ok(Some(workspace));
-                    }
-                }
-
-                Ok(None)
-            },
-
-            _ => {
-                Ok(None)
-            },
+    /// The workspaces of the project, without anything else from it.
+    pub fn workspace_set(&self) -> WorkspaceSet<'_> {
+        WorkspaceSet {
+            workspaces: &self.workspaces,
+            by_ident: &self.workspaces_by_ident,
+            by_rel_path: &self.workspaces_by_rel_path,
         }
     }
 
@@ -1139,13 +1106,6 @@ impl Project {
         let mut used_entries
             = BTreeSet::<Locator>::new();
 
-        // The workspaces are stored in the lockfile, starting with the
-        // descriptors the install uses to reach them from the roots
-        let mut used_workspace_resolutions
-            = self.workspaces.iter()
-                .map(|workspace| (workspace.descriptor(), workspace.locator()))
-                .collect::<BTreeMap<_, _>>();
-
         let mut process_queue
             = self.workspaces.iter()
                 .map(|workspace| workspace.locator())
@@ -1191,10 +1151,6 @@ impl Project {
                 normalize_lockfile_descriptor(&mut descriptor);
 
                 if let Some(workspace) = self.try_workspace_by_descriptor(&descriptor)? {
-                    let workspace_locator
-                        = descriptor.resolve_with(WorkspaceIdentReference {ident: workspace.name.clone()}.into());
-
-                    used_workspace_resolutions.insert(descriptor, workspace_locator);
                     process_queue.push(workspace.locator());
                     continue;
                 }
@@ -1233,36 +1189,6 @@ impl Project {
 
         if lockfile.entries.keys().cloned().collect::<BTreeSet<_>>() != used_entries {
             return Ok(false);
-        }
-
-        let workspace_resolutions
-            = lockfile.transient_resolutions.iter()
-                .filter(|(_, locator)| locator.reference.is_workspace_reference())
-                .map(|(descriptor, locator)| (descriptor.clone(), locator.clone()))
-                .collect::<BTreeMap<_, _>>();
-
-        if workspace_resolutions != used_workspace_resolutions {
-            return Ok(false);
-        }
-
-        // The workspace entries are never used by the install, but they still
-        // have to describe the manifests as they currently are
-        let context
-            = InstallContext::default()
-                .with_project(Some(self));
-
-        for locator in used_workspace_resolutions.values().collect::<BTreeSet<_>>() {
-            let Reference::WorkspaceIdent(params) = &locator.reference else {
-                return Ok(false);
-            };
-
-            let Ok(result) = resolve_locator_ident(&context, locator, params) else {
-                return Ok(false);
-            };
-
-            if lockfile.transient_entries.get(locator).map(|entry| &entry.resolution) != Some(&result.original_resolution) {
-                return Ok(false);
-            }
         }
 
         // If we can't compute the project section the install won't go
@@ -2284,6 +2210,143 @@ pub struct Workspace {
     pub last_changed_at: u128,
 }
 
+/// The workspaces of a project, and nothing more. Whoever holds this can
+/// tell which workspace a descriptor points to, but can't look at the
+/// configuration; that's what the code reconstructing past dependency trees
+/// is given, so that it can't come to depend on settings that only exist in
+/// the working tree.
+#[derive(Clone, Copy)]
+pub struct WorkspaceSet<'a> {
+    workspaces: &'a [Workspace],
+    by_ident: &'a BTreeMap<Ident, usize>,
+    by_rel_path: &'a BTreeMap<Path, usize>,
+}
+
+impl<'a> WorkspaceSet<'a> {
+    pub fn root(&self) -> &'a Workspace {
+        &self.workspaces[0]
+    }
+
+    pub fn iter(&self) -> std::slice::Iter<'a, Workspace> {
+        self.workspaces.iter()
+    }
+
+    pub fn try_by_ident(&self, ident: &Ident) -> Option<&'a Workspace> {
+        self.by_ident.get(ident)
+            .map(|idx| &self.workspaces[*idx])
+    }
+
+    fn by_ident(&self, ident: &Ident) -> Result<&'a Workspace, Error> {
+        self.try_by_ident(ident)
+            .ok_or_else(|| Error::WorkspaceNotFound(ident.clone()))
+    }
+
+    fn by_rel_path(&self, rel_path: &Path) -> Result<&'a Workspace, Error> {
+        self.by_rel_path.get(rel_path)
+            .map(|idx| &self.workspaces[*idx])
+            .ok_or_else(|| Error::WorkspacePathNotFound(rel_path.clone()))
+    }
+
+    /// Returns the workspace a descriptor resolves to, if any.
+    ///
+    /// The manifests are the ones returned by the callback, which aren't
+    /// always the ones from the working tree; `None` means that the
+    /// workspace doesn't exist as far as the caller is concerned.
+    ///
+    /// `transparent_workspaces` tells whether registry ranges can resolve
+    /// to workspaces whose version match. It's a parameter rather than
+    /// something we'd read from the configuration: the install passes the
+    /// setting, and those who work from a lockfile don't need it (a range
+    /// that went to the registry has an entry there).
+    pub fn try_by_descriptor<'m>(&self, descriptor: &Descriptor, transparent_workspaces: bool, manifest_of: impl Fn(&'a Workspace) -> Option<&'m Manifest>) -> Result<Option<&'a Workspace>, Error> {
+        let workspace = match &descriptor.range {
+            Range::WorkspaceIdent(params) => {
+                Some(self.by_ident(&params.ident)?)
+            },
+
+            Range::WorkspacePath(params) => {
+                Some(self.by_rel_path(&params.path)?)
+            },
+
+            Range::WorkspaceSemver(_) => {
+                Some(self.by_ident(&descriptor.ident)?)
+            },
+
+            Range::WorkspaceMagic(_) => {
+                Some(self.by_ident(&descriptor.ident)?)
+            },
+
+            Range::RegistryTag(_) if transparent_workspaces => {
+                self.try_by_ident(&descriptor.ident)
+            },
+
+            Range::RegistrySemver(params) if transparent_workspaces => {
+                let Some(workspace) = self.try_by_ident(params.ident.as_ref().unwrap_or(&descriptor.ident)) else {
+                    return Ok(None);
+                };
+
+                let Some(manifest) = manifest_of(workspace) else {
+                    return Ok(None);
+                };
+
+                return Ok(params.range.check(&manifest.remote.version.clone().unwrap_or_default()).then_some(workspace));
+            },
+
+            _ => {
+                None
+            },
+        };
+
+        Ok(workspace.filter(|workspace| manifest_of(workspace).is_some()))
+    }
+}
+
+/// Tells which folders are covered by the `workspaces` patterns of a
+/// workspace. The project loader goes through it to list the workspaces,
+/// and so does whoever needs to know which folders were workspaces in a
+/// past revision of the project; they can't disagree on what a pattern
+/// means.
+pub struct WorkspacePatterns {
+    positive: GlobSet,
+    negative: GlobSet,
+}
+
+impl WorkspacePatterns {
+    /// `base_path` is the folder of the workspace declaring the patterns,
+    /// relative to the project root (as are the paths later matched).
+    pub fn new(base_path: &Path, patterns: &[String]) -> Result<Self, Error> {
+        let mut positive
+            = GlobSetBuilder::new();
+        let mut negative
+            = GlobSetBuilder::new();
+
+        for pattern in patterns {
+            let (pattern, builder) = match pattern.strip_prefix('!') {
+                Some(pattern) => (pattern, &mut negative),
+                None => (pattern.as_str(), &mut positive),
+            };
+
+            let pattern_path
+                = base_path.with_join_str(pattern);
+
+            let glob = GlobBuilder::new(pattern_path.as_str())
+                .literal_separator(true)
+                .build()?;
+
+            builder.add(glob);
+        }
+
+        Ok(Self {
+            positive: positive.build()?,
+            negative: negative.build()?,
+        })
+    }
+
+    pub fn is_match(&self, rel_path: &Path) -> bool {
+        self.positive.is_match(rel_path.as_str()) && !self.negative.is_match(rel_path.as_str())
+    }
+}
+
 pub struct WorkspaceInfo {
     pub rel_path: Path,
     pub manifest: Manifest,
@@ -2421,46 +2484,8 @@ impl Workspace {
                 = HashSet::new();
 
             while let Some((base_path, current_patterns)) = workspace_queue.pop() {
-                let glob_patterns
-                    = current_patterns.into_iter()
-                        .map(|pattern| {
-                            let (pattern, is_positive)
-                                = if pattern.starts_with('!') {
-                                    (&pattern[1..], false)
-                                } else {
-                                    (pattern.as_ref(), true)
-                                };
-
-                            let pattern_path
-                                = base_path.with_join_str(pattern);
-
-                            GlobBuilder::new(pattern_path.as_str())
-                                .literal_separator(true)
-                                .build()
-                                .map(|glob| (glob, is_positive))
-                        })
-                        .collect::<Result<Vec<_>, _>>()?;
-
-                let (positive_patterns, negative_patterns): (Vec<_>, Vec<_>)
-                    = glob_patterns.into_iter()
-                        .partition(|(_, is_positive)| *is_positive);
-
-                let mut positive_builder
-                    = GlobSetBuilder::new();
-                for (glob, _) in positive_patterns {
-                    positive_builder.add(glob);
-                }
-
-                let mut negative_builder
-                    = GlobSetBuilder::new();
-                for (glob, _) in negative_patterns {
-                    negative_builder.add(glob);
-                }
-
-                let positive_glob_set
-                    = positive_builder.build()?;
-                let negative_glob_set
-                    = negative_builder.build()?;
+                let workspace_patterns
+                    = WorkspacePatterns::new(&base_path, &current_patterns)?;
 
                 let workspace_paths
                     = lookup_state.cache.iter()
@@ -2472,10 +2497,7 @@ impl Workspace {
                                 = p.dirname()
                                     .expect("Expected this path to have a parent directory, since it's supposed to be the relative path to a package.json file");
 
-                            let dir_str
-                                = candidate_workspace_rel_dir.as_str();
-
-                            positive_glob_set.is_match(dir_str) && !negative_glob_set.is_match(dir_str)
+                            workspace_patterns.is_match(&candidate_workspace_rel_dir)
                         })
                         .collect::<Vec<_>>();
 

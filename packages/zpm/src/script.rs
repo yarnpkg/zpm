@@ -978,12 +978,25 @@ impl ScriptEnvironment {
         let mut child = cmd.spawn()
             .map_err(|e| Error::SpawnFailed { name: program.to_string(), path: self.cwd.clone(), error: Arc::new(Box::new(e)) })?;
 
-        if let Some(stdin) = &self.stdin {
-            if let Some(mut child_stdin) = child.stdin.take() {
-                use tokio::io::AsyncWriteExt;
-                child_stdin.write_all(stdin.as_bytes()).await.unwrap();
-            }
-        }
+        // The input is written while the output is being read: a process
+        // that answers as it reads (`git cat-file --batch`, say) stops
+        // reading once nobody drains what it writes, and writing the whole
+        // input upfront would then wait forever for it to resume.
+        let stdin_writer = match (&self.stdin, child.stdin.take()) {
+            (Some(stdin), Some(mut child_stdin)) => {
+                let stdin
+                    = stdin.clone().into_bytes();
+
+                Some(tokio::spawn(async move {
+                    use tokio::io::AsyncWriteExt;
+
+                    // The process is free to exit without reading everything
+                    let _ = child_stdin.write_all(&stdin).await;
+                }))
+            },
+
+            _ => None,
+        };
 
         // If signal delegation is enabled, ignore SIGINT/SIGTERM while waiting
         // for the child. This allows the child to handle signals and exit gracefully.
@@ -1006,6 +1019,10 @@ impl ScriptEnvironment {
                 child.wait_with_output().await.unwrap()
             },
         };
+
+        if let Some(stdin_writer) = stdin_writer {
+            let _ = stdin_writer.await;
+        }
 
         Ok(ScriptResult::new(output, cmd.as_std()))
     }

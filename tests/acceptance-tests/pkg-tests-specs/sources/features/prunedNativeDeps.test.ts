@@ -324,6 +324,12 @@ describe(`Features`, () => {
 
       delete dependencies.__metadata;
 
+      // The JSON lockfile doesn't store the workspaces; their manifests
+      // are the only place where they're described.
+      const workspaceKeys = tests.FEATURE_CHECKS.jsonLockfile
+        ? []
+        : [expect.stringMatching(/^root-workspace.*/)];
+
       expect(Object.keys(dependencies)).toEqual(expect.arrayContaining([
         `native-bar-x64@npm:1.0.0`,
         `native-foo-x64@npm:1.0.0`,
@@ -331,9 +337,9 @@ describe(`Features`, () => {
         `native-libc-glibc@npm:1.0.0`,
         `native-libc-musl@npm:1.0.0`,
         `optional-native@npm:1.0.0`,
-        expect.stringMatching(/^root-workspace.*/),
+        ...workspaceKeys,
       ]));
-      expect(Object.keys(dependencies)).toHaveLength(7);
+      expect(Object.keys(dependencies)).toHaveLength(6 + workspaceKeys.length);
     }));
 
     it(`shouldn't fetch packages that it won't need`, makeTemporaryEnv({
