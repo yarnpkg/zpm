@@ -1,11 +1,23 @@
 <!doctype html>
-<html lang="en">
+<html lang="en" data-theme="dark">
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>Yarn Project Panel</title>
+    <meta name="color-scheme" content="dark light" />
+    <link rel="icon" href="./favicon.svg" type="image/svg+xml" />
+    <title>Yarn</title>
+    <script>
+      (function () {
+        try {
+          var theme = localStorage.getItem(`yarn-theme`);
+          if (theme !== `light` && theme !== `dark`)
+            theme = window.matchMedia(`(prefers-color-scheme: light)`).matches ? `light` : `dark`;
+          document.documentElement.setAttribute(`data-theme`, theme);
+        } catch {}
+      })();
+    </script>
   </head>
-  <body class="bg-slate-50">
+  <body>
     <div id="root"></div>
     <script type="module" src="/src/main.tsx"></script>
   </body>

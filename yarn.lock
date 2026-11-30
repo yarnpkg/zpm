@@ -1198,13 +1198,13 @@
         }
       }
     },
-    "@emnapi/core@npm:^1.5.0": {
-      "checksum": "9089ce70035c923f3eef9b5daf4a3fb186bd01a4af2fed20759ac904e6282103fa020e18aee88d29c86ff508dd644ec5a758b30bd6ee3c651ce68be0b6bfaa0d",
+    "@emnapi/core@npm:^1.11.3": {
+      "checksum": "4af696ef47228ebda7f89ba51284020f3f34dd8248a1a557657256eb825480f00f5c8de5717315c3919ca87494e1eb832d7af63989c84d8e2bcd8f7bffb24d4a",
       "resolution": {
-        "resolution": "@emnapi/core@npm:1.5.0",
-        "version": "1.5.0",
+        "resolution": "@emnapi/core@npm:1.11.3",
+        "version": "1.11.3",
         "dependencies": {
-          "@emnapi/wasi-threads": "1.1.0",
+          "@emnapi/wasi-threads": "1.2.3",
           "tslib": "^2.4.0"
         }
       }
@@ -1214,6 +1214,16 @@
       "resolution": {
         "resolution": "@emnapi/runtime@npm:1.10.0",
         "version": "1.10.0",
+        "dependencies": {
+          "tslib": "^2.4.0"
+        }
+      }
+    },
+    "@emnapi/runtime@npm:^1.11.3": {
+      "checksum": "13ea33f26be6d99c04457ceca815e746716c81420e360bd59b18eddd2a186e432c2c6783da153abffd5994b389a6f5d779ae0516d3e9c6aea1de2dba6d6df5c8",
+      "resolution": {
+        "resolution": "@emnapi/runtime@npm:1.11.3",
+        "version": "1.11.3",
         "dependencies": {
           "tslib": "^2.4.0"
         }
@@ -1229,21 +1239,21 @@
         }
       }
     },
-    "@emnapi/wasi-threads@npm:1.1.0, @emnapi/wasi-threads@npm:^1.1.0": {
-      "checksum": "7a7622413825bdbe9fc7b92c729faed79106f8eaf25133bad346309845a8b7c0e94957a54d376c4e43dd4fc09846e405890d4002684af20b9e68acea4711d5ee",
-      "resolution": {
-        "resolution": "@emnapi/wasi-threads@npm:1.1.0",
-        "version": "1.1.0",
-        "dependencies": {
-          "tslib": "^2.4.0"
-        }
-      }
-    },
     "@emnapi/wasi-threads@npm:1.2.1, @emnapi/wasi-threads@npm:^1.2.1": {
       "checksum": "7e268f11d89c2f018c6027fc882269ae89c071aa5ce14d87f259631c38ef63216de147d982ebf41021e85570a26c642c126404cac7033d01ad6b558186f7040f",
       "resolution": {
         "resolution": "@emnapi/wasi-threads@npm:1.2.1",
         "version": "1.2.1",
+        "dependencies": {
+          "tslib": "^2.4.0"
+        }
+      }
+    },
+    "@emnapi/wasi-threads@npm:1.2.3, @emnapi/wasi-threads@npm:^1.2.3": {
+      "checksum": "676c29734fa812a6fc4a06ddedddede3be426e5d49b756f05cd6aa1914327e9ebd002410aded80699a043c5c01b1b5d8681244c471ba4bbb2a9001d67dd846d6",
+      "resolution": {
+        "resolution": "@emnapi/wasi-threads@npm:1.2.3",
+        "version": "1.2.3",
         "dependencies": {
           "tslib": "^2.4.0"
         }
@@ -2511,6 +2521,20 @@
         }
       }
     },
+    "@fontsource-variable/jetbrains-mono@npm:^5.3.0": {
+      "checksum": "c488f8a47c43214ad1a5f4cac789a95bd4c18e2a70f3533f8063fb067c93e2e9daef9cd08f1024d73391c631b2afd5906c8c6151233a2d6dd7011c236a9f29bb",
+      "resolution": {
+        "resolution": "@fontsource-variable/jetbrains-mono@npm:5.3.0",
+        "version": "5.3.0"
+      }
+    },
+    "@fontsource-variable/space-grotesk@npm:^5.3.0": {
+      "checksum": "2b1ad97aa15b39f9f4fb4e5e2ad2be82352871d9dd66b57d5c1e0f5e5a3747f73bbcbbe9ccd204751d82919763b49203820a47d29cf77a8a0a50b55476145945",
+      "resolution": {
+        "resolution": "@fontsource-variable/space-grotesk@npm:5.3.0",
+        "version": "5.3.0"
+      }
+    },
     "@humanfs/core@npm:^0.19.1": {
       "checksum": "39898d89ef412870f7fe12150f3e5455f1a6f3a69cb08ee1ad3de8758b685c25b1b9dc6683c62055c4a2a90b153fff6230a674985cd486bc9264ca611f50bed0",
       "resolution": {
@@ -3335,7 +3359,7 @@
         }
       }
     },
-    "@jridgewell/remapping@npm:^2.3.4, @jridgewell/remapping@npm:^2.3.5": {
+    "@jridgewell/remapping@npm:^2.3.5": {
       "checksum": "522ec8ade3cdf6a5a3093711c81877a35a3b08df3acc401e24e7532be06dff3b5e1f6f0bb8a2715c056225ab7a23c955c9b6465785a1e0e93216f77d4e9f4a9b",
       "resolution": {
         "resolution": "@jridgewell/remapping@npm:2.3.5",
@@ -3358,6 +3382,13 @@
       "resolution": {
         "resolution": "@jridgewell/sourcemap-codec@npm:1.5.5",
         "version": "1.5.5"
+      }
+    },
+    "@jridgewell/sourcemap-codec@npm:^1.6.0": {
+      "checksum": "d07eb5637edd0b0c42c3595f268f72fcaf8a573f53543f374da1a7d666686006eded6ea6364e8878747ac1f164fce8adae0fb630d9cf422dda9f2448907b10eb",
+      "resolution": {
+        "resolution": "@jridgewell/sourcemap-codec@npm:1.6.0",
+        "version": "1.6.0"
       }
     },
     "@jridgewell/trace-mapping@npm:^0.3.12, @jridgewell/trace-mapping@npm:^0.3.18, @jridgewell/trace-mapping@npm:^0.3.24, @jridgewell/trace-mapping@npm:^0.3.28": {
@@ -3406,18 +3437,6 @@
         }
       }
     },
-    "@napi-rs/wasm-runtime@npm:^1.0.5": {
-      "checksum": "49e7f776ecb767659ff87a62de0b5ea6a65a06c5b51685fb95b67f8958dc2361eb41bfc7c064f09567eb6d0fe454bcbb5587119d7f5b4d651e41b74b994a6de7",
-      "resolution": {
-        "resolution": "@napi-rs/wasm-runtime@npm:1.0.6",
-        "version": "1.0.6",
-        "dependencies": {
-          "@emnapi/core": "^1.5.0",
-          "@emnapi/runtime": "^1.5.0",
-          "@tybys/wasm-util": "^0.10.1"
-        }
-      }
-    },
     "@napi-rs/wasm-runtime@npm:^1.1.4": {
       "checksum": "926debc87428027249ac4954537ba4ec9bdb3dcd12ec0da8c097d840e927aeefb83da152278146f2ea7e4a28139b950c214c84e046d8742a4c554d7a948b4527",
       "resolution": {
@@ -3429,6 +3448,20 @@
         "peerDependencies": {
           "@emnapi/core": "^1.7.1",
           "@emnapi/runtime": "^1.7.1"
+        }
+      }
+    },
+    "@napi-rs/wasm-runtime@npm:^1.2.2": {
+      "checksum": "118d35962e5cc3dd3c66aeb29a166bed656778f59ab80197aca94aa4ebb8023bacc9dbe08f9c0016b6a3195cde1e1c903939c54049f526c7c2e4969ca7cd803c",
+      "resolution": {
+        "resolution": "@napi-rs/wasm-runtime@npm:1.2.7",
+        "version": "1.2.7",
+        "dependencies": {
+          "@tybys/wasm-util": "^0.10.3"
+        },
+        "peerDependencies": {
+          "@emnapi/core": "^1.7.1 || 2.0.0-beta.2 || 2.0.0-beta.3",
+          "@emnapi/runtime": "^1.7.1 || 2.0.0-beta.2 || 2.0.0-beta.3"
         }
       }
     },
@@ -3817,6 +3850,13 @@
         "version": "1.1.0"
       }
     },
+    "@oxc-project/types@npm:0.160.0, @oxc-project/types@npm:=0.160.0": {
+      "checksum": "70eed10eb5f9cff4e5558aa4990ccd376f154be7b7e3130d3cd2763dd745e937cf15dbf34fb92c06daf545c581d0212cfb927ac7047b8d5858f6ee5abbadc6cf",
+      "resolution": {
+        "resolution": "@oxc-project/types@npm:0.160.0",
+        "version": "0.160.0"
+      }
+    },
     "@oxc-project/types@npm:=0.130.0": {
       "checksum": "a9258f1a06a69823a0f3040eb61ecab2a99eef3474154cf661d374e7200aad421ef4ce9cfe78a62756fd690659c0a416288907285d101f54883b31f588dba85c",
       "resolution": {
@@ -3847,27 +3887,44 @@
         }
       }
     },
-    "@reduxjs/toolkit@npm:^2.11.2": {
-      "checksum": "340227cebc70cf7334de03d578f2fdd7f64772e9e3cadeb219d1affd12224c951e7302cd420b547e7e6519c5246463a80a027756ed42579e2acdabd97268aa2e",
+    "@reduxjs/toolkit@npm:^2.15.0": {
+      "checksum": "50d43534d05468bd2df57c727a58e5666f2c25dcd282c543d9a6e1d0ac3bd112485ad2ef17fab37b2d638cbb97de8b34044d3a8666a04c3f12200a27e2c25e82",
       "resolution": {
-        "resolution": "@reduxjs/toolkit@npm:2.11.2",
-        "version": "2.11.2",
+        "resolution": "@reduxjs/toolkit@npm:2.15.0",
+        "version": "2.15.0",
         "dependencies": {
           "@standard-schema/spec": "^1.0.0",
           "@standard-schema/utils": "^0.3.0",
-          "immer": "^11.0.0",
+          "immer": "^11.2.9",
           "redux": "^5.0.1",
           "redux-thunk": "^3.1.0",
           "reselect": "^5.1.0"
         },
         "peerDependencies": {
+          "@types/react": "*",
           "react": "^16.9.0 || ^17.0.0 || ^18 || ^19",
           "react-redux": "^7.2.1 || ^8.1.3 || ^9.0.0"
         },
         "optionalPeerDependencies": [
+          "@types/react",
           "react",
           "react-redux"
         ]
+      }
+    },
+    "@rolldown/binding-android-arm-eabi@npm:1.3.4": {
+      "checksum": null,
+      "resolution": {
+        "resolution": "@rolldown/binding-android-arm-eabi@npm:1.3.4",
+        "version": "1.3.4",
+        "requirements": {
+          "cpu": [
+            "arm"
+          ],
+          "os": [
+            "android"
+          ]
+        }
       }
     },
     "@rolldown/binding-android-arm64@npm:1.0.1": {
@@ -3875,6 +3932,21 @@
       "resolution": {
         "resolution": "@rolldown/binding-android-arm64@npm:1.0.1",
         "version": "1.0.1",
+        "requirements": {
+          "cpu": [
+            "arm64"
+          ],
+          "os": [
+            "android"
+          ]
+        }
+      }
+    },
+    "@rolldown/binding-android-arm64@npm:1.3.4": {
+      "checksum": null,
+      "resolution": {
+        "resolution": "@rolldown/binding-android-arm64@npm:1.3.4",
+        "version": "1.3.4",
         "requirements": {
           "cpu": [
             "arm64"
@@ -3900,11 +3972,41 @@
         }
       }
     },
+    "@rolldown/binding-darwin-arm64@npm:1.3.4": {
+      "checksum": null,
+      "resolution": {
+        "resolution": "@rolldown/binding-darwin-arm64@npm:1.3.4",
+        "version": "1.3.4",
+        "requirements": {
+          "cpu": [
+            "arm64"
+          ],
+          "os": [
+            "darwin"
+          ]
+        }
+      }
+    },
     "@rolldown/binding-darwin-x64@npm:1.0.1": {
       "checksum": null,
       "resolution": {
         "resolution": "@rolldown/binding-darwin-x64@npm:1.0.1",
         "version": "1.0.1",
+        "requirements": {
+          "cpu": [
+            "x64"
+          ],
+          "os": [
+            "darwin"
+          ]
+        }
+      }
+    },
+    "@rolldown/binding-darwin-x64@npm:1.3.4": {
+      "checksum": null,
+      "resolution": {
+        "resolution": "@rolldown/binding-darwin-x64@npm:1.3.4",
+        "version": "1.3.4",
         "requirements": {
           "cpu": [
             "x64"
@@ -3930,6 +4032,21 @@
         }
       }
     },
+    "@rolldown/binding-freebsd-x64@npm:1.3.4": {
+      "checksum": null,
+      "resolution": {
+        "resolution": "@rolldown/binding-freebsd-x64@npm:1.3.4",
+        "version": "1.3.4",
+        "requirements": {
+          "cpu": [
+            "x64"
+          ],
+          "os": [
+            "freebsd"
+          ]
+        }
+      }
+    },
     "@rolldown/binding-linux-arm-gnueabihf@npm:1.0.1": {
       "checksum": null,
       "resolution": {
@@ -3945,11 +4062,44 @@
         }
       }
     },
+    "@rolldown/binding-linux-arm-gnueabihf@npm:1.3.4": {
+      "checksum": null,
+      "resolution": {
+        "resolution": "@rolldown/binding-linux-arm-gnueabihf@npm:1.3.4",
+        "version": "1.3.4",
+        "requirements": {
+          "cpu": [
+            "arm"
+          ],
+          "os": [
+            "linux"
+          ]
+        }
+      }
+    },
     "@rolldown/binding-linux-arm64-gnu@npm:1.0.1": {
       "checksum": null,
       "resolution": {
         "resolution": "@rolldown/binding-linux-arm64-gnu@npm:1.0.1",
         "version": "1.0.1",
+        "requirements": {
+          "cpu": [
+            "arm64"
+          ],
+          "os": [
+            "linux"
+          ],
+          "libc": [
+            "glibc"
+          ]
+        }
+      }
+    },
+    "@rolldown/binding-linux-arm64-gnu@npm:1.3.4": {
+      "checksum": null,
+      "resolution": {
+        "resolution": "@rolldown/binding-linux-arm64-gnu@npm:1.3.4",
+        "version": "1.3.4",
         "requirements": {
           "cpu": [
             "arm64"
@@ -3981,11 +4131,47 @@
         }
       }
     },
+    "@rolldown/binding-linux-arm64-musl@npm:1.3.4": {
+      "checksum": null,
+      "resolution": {
+        "resolution": "@rolldown/binding-linux-arm64-musl@npm:1.3.4",
+        "version": "1.3.4",
+        "requirements": {
+          "cpu": [
+            "arm64"
+          ],
+          "os": [
+            "linux"
+          ],
+          "libc": [
+            "musl"
+          ]
+        }
+      }
+    },
     "@rolldown/binding-linux-ppc64-gnu@npm:1.0.1": {
       "checksum": null,
       "resolution": {
         "resolution": "@rolldown/binding-linux-ppc64-gnu@npm:1.0.1",
         "version": "1.0.1",
+        "requirements": {
+          "cpu": [
+            "ppc64"
+          ],
+          "os": [
+            "linux"
+          ],
+          "libc": [
+            "glibc"
+          ]
+        }
+      }
+    },
+    "@rolldown/binding-linux-ppc64-gnu@npm:1.3.4": {
+      "checksum": null,
+      "resolution": {
+        "resolution": "@rolldown/binding-linux-ppc64-gnu@npm:1.3.4",
+        "version": "1.3.4",
         "requirements": {
           "cpu": [
             "ppc64"
@@ -4017,11 +4203,47 @@
         }
       }
     },
+    "@rolldown/binding-linux-s390x-gnu@npm:1.3.4": {
+      "checksum": null,
+      "resolution": {
+        "resolution": "@rolldown/binding-linux-s390x-gnu@npm:1.3.4",
+        "version": "1.3.4",
+        "requirements": {
+          "cpu": [
+            "s390x"
+          ],
+          "os": [
+            "linux"
+          ],
+          "libc": [
+            "glibc"
+          ]
+        }
+      }
+    },
     "@rolldown/binding-linux-x64-gnu@npm:1.0.1": {
       "checksum": null,
       "resolution": {
         "resolution": "@rolldown/binding-linux-x64-gnu@npm:1.0.1",
         "version": "1.0.1",
+        "requirements": {
+          "cpu": [
+            "x64"
+          ],
+          "os": [
+            "linux"
+          ],
+          "libc": [
+            "glibc"
+          ]
+        }
+      }
+    },
+    "@rolldown/binding-linux-x64-gnu@npm:1.3.4": {
+      "checksum": null,
+      "resolution": {
+        "resolution": "@rolldown/binding-linux-x64-gnu@npm:1.3.4",
+        "version": "1.3.4",
         "requirements": {
           "cpu": [
             "x64"
@@ -4053,11 +4275,44 @@
         }
       }
     },
+    "@rolldown/binding-linux-x64-musl@npm:1.3.4": {
+      "checksum": null,
+      "resolution": {
+        "resolution": "@rolldown/binding-linux-x64-musl@npm:1.3.4",
+        "version": "1.3.4",
+        "requirements": {
+          "cpu": [
+            "x64"
+          ],
+          "os": [
+            "linux"
+          ],
+          "libc": [
+            "musl"
+          ]
+        }
+      }
+    },
     "@rolldown/binding-openharmony-arm64@npm:1.0.1": {
       "checksum": null,
       "resolution": {
         "resolution": "@rolldown/binding-openharmony-arm64@npm:1.0.1",
         "version": "1.0.1",
+        "requirements": {
+          "cpu": [
+            "arm64"
+          ],
+          "os": [
+            "openharmony"
+          ]
+        }
+      }
+    },
+    "@rolldown/binding-openharmony-arm64@npm:1.3.4": {
+      "checksum": null,
+      "resolution": {
+        "resolution": "@rolldown/binding-openharmony-arm64@npm:1.3.4",
+        "version": "1.3.4",
         "requirements": {
           "cpu": [
             "arm64"
@@ -4085,11 +4340,41 @@
         }
       }
     },
+    "@rolldown/binding-wasm32-wasi@npm:1.3.4": {
+      "checksum": null,
+      "resolution": {
+        "resolution": "@rolldown/binding-wasm32-wasi@npm:1.3.4",
+        "version": "1.3.4",
+        "requirements": {
+          "cpu": [
+            "wasm32"
+          ]
+        },
+        "dependencies": {
+          "@oxc-project/types": "0.160.0"
+        }
+      }
+    },
     "@rolldown/binding-win32-arm64-msvc@npm:1.0.1": {
       "checksum": null,
       "resolution": {
         "resolution": "@rolldown/binding-win32-arm64-msvc@npm:1.0.1",
         "version": "1.0.1",
+        "requirements": {
+          "cpu": [
+            "arm64"
+          ],
+          "os": [
+            "win32"
+          ]
+        }
+      }
+    },
+    "@rolldown/binding-win32-arm64-msvc@npm:1.3.4": {
+      "checksum": null,
+      "resolution": {
+        "resolution": "@rolldown/binding-win32-arm64-msvc@npm:1.3.4",
+        "version": "1.3.4",
         "requirements": {
           "cpu": [
             "arm64"
@@ -4115,6 +4400,21 @@
         }
       }
     },
+    "@rolldown/binding-win32-x64-msvc@npm:1.3.4": {
+      "checksum": null,
+      "resolution": {
+        "resolution": "@rolldown/binding-win32-x64-msvc@npm:1.3.4",
+        "version": "1.3.4",
+        "requirements": {
+          "cpu": [
+            "x64"
+          ],
+          "os": [
+            "win32"
+          ]
+        }
+      }
+    },
     "@rolldown/pluginutils@npm:1.0.0-rc.3": {
       "checksum": "5fe72e69eab36e9dac089241e360a8f04ab10e26fad12c61aae6b4ea5a80c5044bc7547c446454ae52e0916372d1150902b15e0fbcb5169088477cd2932cc29f",
       "resolution": {
@@ -4127,6 +4427,13 @@
       "resolution": {
         "resolution": "@rolldown/pluginutils@npm:1.0.1",
         "version": "1.0.1"
+      }
+    },
+    "@rolldown/pluginutils@npm:^1.0.1": {
+      "checksum": "a0576815f62fcb68e16ef44308dba100f2c2e4db54414329e270456d688c7dc49988407cf0aafd1fb25ea558fb81e205a3b8b9f4fca603009c5c9904320ff33d",
+      "resolution": {
+        "resolution": "@rolldown/pluginutils@npm:1.1.1",
+        "version": "1.1.1"
       }
     },
     "@rollup/pluginutils@npm:^5.3.0": {
@@ -4880,22 +5187,6 @@
         }
       }
     },
-    "@tailwindcss/node@npm:4.1.14": {
-      "checksum": "e303fddc6589d5fbc166e4e30973a8b7fee40aef10b8a59a9a3d9779a24f7270a9bfdc4b1b093342930d7af66c353c560a705a720813b801c004530613ca80d6",
-      "resolution": {
-        "resolution": "@tailwindcss/node@npm:4.1.14",
-        "version": "4.1.14",
-        "dependencies": {
-          "@jridgewell/remapping": "^2.3.4",
-          "enhanced-resolve": "^5.18.3",
-          "jiti": "^2.6.0",
-          "lightningcss": "1.30.1",
-          "magic-string": "^0.30.19",
-          "source-map-js": "^1.2.1",
-          "tailwindcss": "4.1.14"
-        }
-      }
-    },
     "@tailwindcss/node@npm:4.3.0": {
       "checksum": "898054e430e59aab84aa3851c0b63c1c6687b4799b205e386de78bc9018ce780c004bac784a041854e47b200fe276614821f419db4c45a773af8f06f7aefa642",
       "resolution": {
@@ -4912,41 +5203,20 @@
         }
       }
     },
-    "@tailwindcss/oxide@npm:4.1.14": {
-      "checksum": "180bcb90ad3c6367891b49966497feadd9ee7863eac9058a9aa12ca614bbfde79607f14ec2a5dbd10abd79fcae375b7068275aca860fb798b423ad26a5e864b9",
+    "@tailwindcss/node@npm:4.3.5": {
+      "checksum": "1da5416d3d0f1b17f8200a115946d69c5093010fe98fc9a5aef62555063f20424e395d1efba2390394a6e41a040617349800f4eac9b36eec1ca7c1dba7cae458",
       "resolution": {
-        "resolution": "@tailwindcss/oxide@npm:4.1.14",
-        "version": "4.1.14",
+        "resolution": "@tailwindcss/node@npm:4.3.5",
+        "version": "4.3.5",
         "dependencies": {
-          "@tailwindcss/oxide-android-arm64": "4.1.14",
-          "@tailwindcss/oxide-darwin-arm64": "4.1.14",
-          "@tailwindcss/oxide-darwin-x64": "4.1.14",
-          "@tailwindcss/oxide-freebsd-x64": "4.1.14",
-          "@tailwindcss/oxide-linux-arm-gnueabihf": "4.1.14",
-          "@tailwindcss/oxide-linux-arm64-gnu": "4.1.14",
-          "@tailwindcss/oxide-linux-arm64-musl": "4.1.14",
-          "@tailwindcss/oxide-linux-x64-gnu": "4.1.14",
-          "@tailwindcss/oxide-linux-x64-musl": "4.1.14",
-          "@tailwindcss/oxide-wasm32-wasi": "4.1.14",
-          "@tailwindcss/oxide-win32-arm64-msvc": "4.1.14",
-          "@tailwindcss/oxide-win32-x64-msvc": "4.1.14",
-          "detect-libc": "^2.0.4",
-          "tar": "^7.5.1"
-        },
-        "optionalDependencies": [
-          "@tailwindcss/oxide-android-arm64",
-          "@tailwindcss/oxide-darwin-arm64",
-          "@tailwindcss/oxide-darwin-x64",
-          "@tailwindcss/oxide-freebsd-x64",
-          "@tailwindcss/oxide-linux-arm-gnueabihf",
-          "@tailwindcss/oxide-linux-arm64-gnu",
-          "@tailwindcss/oxide-linux-arm64-musl",
-          "@tailwindcss/oxide-linux-x64-gnu",
-          "@tailwindcss/oxide-linux-x64-musl",
-          "@tailwindcss/oxide-wasm32-wasi",
-          "@tailwindcss/oxide-win32-arm64-msvc",
-          "@tailwindcss/oxide-win32-x64-msvc"
-        ]
+          "@jridgewell/remapping": "^2.3.5",
+          "enhanced-resolve": "^5.24.5",
+          "jiti": "^2.7.0",
+          "lightningcss": "1.33.0",
+          "magic-string": "^1.1.0",
+          "source-map-js": "^1.2.1",
+          "tailwindcss": "4.3.5"
+        }
       }
     },
     "@tailwindcss/oxide@npm:4.3.0": {
@@ -4984,19 +5254,39 @@
         ]
       }
     },
-    "@tailwindcss/oxide-android-arm64@npm:4.1.14": {
-      "checksum": null,
+    "@tailwindcss/oxide@npm:4.3.5": {
+      "checksum": "662362cda4f7cb244be4a1a3ccb31560511c431ed6999abc63e5e72dc65836839f944deba0dc79f1d56fb81d62e1b4625ebe749d26fbcd068e6a495918118663",
       "resolution": {
-        "resolution": "@tailwindcss/oxide-android-arm64@npm:4.1.14",
-        "version": "4.1.14",
-        "requirements": {
-          "cpu": [
-            "arm64"
-          ],
-          "os": [
-            "android"
-          ]
-        }
+        "resolution": "@tailwindcss/oxide@npm:4.3.5",
+        "version": "4.3.5",
+        "dependencies": {
+          "@tailwindcss/oxide-android-arm64": "4.3.5",
+          "@tailwindcss/oxide-darwin-arm64": "4.3.5",
+          "@tailwindcss/oxide-darwin-x64": "4.3.5",
+          "@tailwindcss/oxide-freebsd-x64": "4.3.5",
+          "@tailwindcss/oxide-linux-arm-gnueabihf": "4.3.5",
+          "@tailwindcss/oxide-linux-arm64-gnu": "4.3.5",
+          "@tailwindcss/oxide-linux-arm64-musl": "4.3.5",
+          "@tailwindcss/oxide-linux-x64-gnu": "4.3.5",
+          "@tailwindcss/oxide-linux-x64-musl": "4.3.5",
+          "@tailwindcss/oxide-wasm32-wasi": "4.3.5",
+          "@tailwindcss/oxide-win32-arm64-msvc": "4.3.5",
+          "@tailwindcss/oxide-win32-x64-msvc": "4.3.5"
+        },
+        "optionalDependencies": [
+          "@tailwindcss/oxide-android-arm64",
+          "@tailwindcss/oxide-darwin-arm64",
+          "@tailwindcss/oxide-darwin-x64",
+          "@tailwindcss/oxide-freebsd-x64",
+          "@tailwindcss/oxide-linux-arm-gnueabihf",
+          "@tailwindcss/oxide-linux-arm64-gnu",
+          "@tailwindcss/oxide-linux-arm64-musl",
+          "@tailwindcss/oxide-linux-x64-gnu",
+          "@tailwindcss/oxide-linux-x64-musl",
+          "@tailwindcss/oxide-wasm32-wasi",
+          "@tailwindcss/oxide-win32-arm64-msvc",
+          "@tailwindcss/oxide-win32-x64-msvc"
+        ]
       }
     },
     "@tailwindcss/oxide-android-arm64@npm:4.3.0": {
@@ -5014,17 +5304,17 @@
         }
       }
     },
-    "@tailwindcss/oxide-darwin-arm64@npm:4.1.14": {
+    "@tailwindcss/oxide-android-arm64@npm:4.3.5": {
       "checksum": null,
       "resolution": {
-        "resolution": "@tailwindcss/oxide-darwin-arm64@npm:4.1.14",
-        "version": "4.1.14",
+        "resolution": "@tailwindcss/oxide-android-arm64@npm:4.3.5",
+        "version": "4.3.5",
         "requirements": {
           "cpu": [
             "arm64"
           ],
           "os": [
-            "darwin"
+            "android"
           ]
         }
       }
@@ -5044,14 +5334,14 @@
         }
       }
     },
-    "@tailwindcss/oxide-darwin-x64@npm:4.1.14": {
+    "@tailwindcss/oxide-darwin-arm64@npm:4.3.5": {
       "checksum": null,
       "resolution": {
-        "resolution": "@tailwindcss/oxide-darwin-x64@npm:4.1.14",
-        "version": "4.1.14",
+        "resolution": "@tailwindcss/oxide-darwin-arm64@npm:4.3.5",
+        "version": "4.3.5",
         "requirements": {
           "cpu": [
-            "x64"
+            "arm64"
           ],
           "os": [
             "darwin"
@@ -5074,17 +5364,17 @@
         }
       }
     },
-    "@tailwindcss/oxide-freebsd-x64@npm:4.1.14": {
+    "@tailwindcss/oxide-darwin-x64@npm:4.3.5": {
       "checksum": null,
       "resolution": {
-        "resolution": "@tailwindcss/oxide-freebsd-x64@npm:4.1.14",
-        "version": "4.1.14",
+        "resolution": "@tailwindcss/oxide-darwin-x64@npm:4.3.5",
+        "version": "4.3.5",
         "requirements": {
           "cpu": [
             "x64"
           ],
           "os": [
-            "freebsd"
+            "darwin"
           ]
         }
       }
@@ -5104,17 +5394,17 @@
         }
       }
     },
-    "@tailwindcss/oxide-linux-arm-gnueabihf@npm:4.1.14": {
+    "@tailwindcss/oxide-freebsd-x64@npm:4.3.5": {
       "checksum": null,
       "resolution": {
-        "resolution": "@tailwindcss/oxide-linux-arm-gnueabihf@npm:4.1.14",
-        "version": "4.1.14",
+        "resolution": "@tailwindcss/oxide-freebsd-x64@npm:4.3.5",
+        "version": "4.3.5",
         "requirements": {
           "cpu": [
-            "arm"
+            "x64"
           ],
           "os": [
-            "linux"
+            "freebsd"
           ]
         }
       }
@@ -5134,20 +5424,17 @@
         }
       }
     },
-    "@tailwindcss/oxide-linux-arm64-gnu@npm:4.1.14": {
+    "@tailwindcss/oxide-linux-arm-gnueabihf@npm:4.3.5": {
       "checksum": null,
       "resolution": {
-        "resolution": "@tailwindcss/oxide-linux-arm64-gnu@npm:4.1.14",
-        "version": "4.1.14",
+        "resolution": "@tailwindcss/oxide-linux-arm-gnueabihf@npm:4.3.5",
+        "version": "4.3.5",
         "requirements": {
           "cpu": [
-            "arm64"
+            "arm"
           ],
           "os": [
             "linux"
-          ],
-          "libc": [
-            "glibc"
           ]
         }
       }
@@ -5170,11 +5457,11 @@
         }
       }
     },
-    "@tailwindcss/oxide-linux-arm64-musl@npm:4.1.14": {
+    "@tailwindcss/oxide-linux-arm64-gnu@npm:4.3.5": {
       "checksum": null,
       "resolution": {
-        "resolution": "@tailwindcss/oxide-linux-arm64-musl@npm:4.1.14",
-        "version": "4.1.14",
+        "resolution": "@tailwindcss/oxide-linux-arm64-gnu@npm:4.3.5",
+        "version": "4.3.5",
         "requirements": {
           "cpu": [
             "arm64"
@@ -5183,7 +5470,7 @@
             "linux"
           ],
           "libc": [
-            "musl"
+            "glibc"
           ]
         }
       }
@@ -5206,20 +5493,20 @@
         }
       }
     },
-    "@tailwindcss/oxide-linux-x64-gnu@npm:4.1.14": {
+    "@tailwindcss/oxide-linux-arm64-musl@npm:4.3.5": {
       "checksum": null,
       "resolution": {
-        "resolution": "@tailwindcss/oxide-linux-x64-gnu@npm:4.1.14",
-        "version": "4.1.14",
+        "resolution": "@tailwindcss/oxide-linux-arm64-musl@npm:4.3.5",
+        "version": "4.3.5",
         "requirements": {
           "cpu": [
-            "x64"
+            "arm64"
           ],
           "os": [
             "linux"
           ],
           "libc": [
-            "glibc"
+            "musl"
           ]
         }
       }
@@ -5242,11 +5529,11 @@
         }
       }
     },
-    "@tailwindcss/oxide-linux-x64-musl@npm:4.1.14": {
+    "@tailwindcss/oxide-linux-x64-gnu@npm:4.3.5": {
       "checksum": null,
       "resolution": {
-        "resolution": "@tailwindcss/oxide-linux-x64-musl@npm:4.1.14",
-        "version": "4.1.14",
+        "resolution": "@tailwindcss/oxide-linux-x64-gnu@npm:4.3.5",
+        "version": "4.3.5",
         "requirements": {
           "cpu": [
             "x64"
@@ -5255,7 +5542,7 @@
             "linux"
           ],
           "libc": [
-            "musl"
+            "glibc"
           ]
         }
       }
@@ -5278,23 +5565,21 @@
         }
       }
     },
-    "@tailwindcss/oxide-wasm32-wasi@npm:4.1.14": {
+    "@tailwindcss/oxide-linux-x64-musl@npm:4.3.5": {
       "checksum": null,
       "resolution": {
-        "resolution": "@tailwindcss/oxide-wasm32-wasi@npm:4.1.14",
-        "version": "4.1.14",
+        "resolution": "@tailwindcss/oxide-linux-x64-musl@npm:4.3.5",
+        "version": "4.3.5",
         "requirements": {
           "cpu": [
-            "wasm32"
+            "x64"
+          ],
+          "os": [
+            "linux"
+          ],
+          "libc": [
+            "musl"
           ]
-        },
-        "dependencies": {
-          "@emnapi/core": "^1.5.0",
-          "@emnapi/runtime": "^1.5.0",
-          "@emnapi/wasi-threads": "^1.1.0",
-          "@napi-rs/wasm-runtime": "^1.0.5",
-          "@tybys/wasm-util": "^0.10.1",
-          "tslib": "^2.4.0"
         }
       }
     },
@@ -5318,18 +5603,18 @@
         }
       }
     },
-    "@tailwindcss/oxide-win32-arm64-msvc@npm:4.1.14": {
-      "checksum": null,
+    "@tailwindcss/oxide-wasm32-wasi@npm:4.3.5": {
+      "checksum": "57c21e7f5568d6e7c6847bc274da63654e1a89ff293e6e822257ae8de700c4a9881e113db208c4fa47b45edb23622ad3d734b27ddc4efdab9e1151e7661102b3",
       "resolution": {
-        "resolution": "@tailwindcss/oxide-win32-arm64-msvc@npm:4.1.14",
-        "version": "4.1.14",
-        "requirements": {
-          "cpu": [
-            "arm64"
-          ],
-          "os": [
-            "win32"
-          ]
+        "resolution": "@tailwindcss/oxide-wasm32-wasi@npm:4.3.5",
+        "version": "4.3.5",
+        "dependencies": {
+          "@emnapi/core": "^1.11.3",
+          "@emnapi/runtime": "^1.11.3",
+          "@emnapi/wasi-threads": "^1.2.3",
+          "@napi-rs/wasm-runtime": "^1.2.2",
+          "@tybys/wasm-util": "^0.10.3",
+          "tslib": "^2.8.1"
         }
       }
     },
@@ -5348,14 +5633,14 @@
         }
       }
     },
-    "@tailwindcss/oxide-win32-x64-msvc@npm:4.1.14": {
+    "@tailwindcss/oxide-win32-arm64-msvc@npm:4.3.5": {
       "checksum": null,
       "resolution": {
-        "resolution": "@tailwindcss/oxide-win32-x64-msvc@npm:4.1.14",
-        "version": "4.1.14",
+        "resolution": "@tailwindcss/oxide-win32-arm64-msvc@npm:4.3.5",
+        "version": "4.3.5",
         "requirements": {
           "cpu": [
-            "x64"
+            "arm64"
           ],
           "os": [
             "win32"
@@ -5378,18 +5663,18 @@
         }
       }
     },
-    "@tailwindcss/vite@npm:^4.1.11": {
-      "checksum": "0bff386ab160741019a794e18330f0c378c87248431d892a801838930ce97fcbeb851c1fa13e9dfd399a1ac48b54231c0fd91ea2e3e5bc13d42ccdb62f78e2f8",
+    "@tailwindcss/oxide-win32-x64-msvc@npm:4.3.5": {
+      "checksum": null,
       "resolution": {
-        "resolution": "@tailwindcss/vite@npm:4.1.14",
-        "version": "4.1.14",
-        "dependencies": {
-          "@tailwindcss/node": "4.1.14",
-          "@tailwindcss/oxide": "4.1.14",
-          "tailwindcss": "4.1.14"
-        },
-        "peerDependencies": {
-          "vite": "^5.2.0 || ^6 || ^7"
+        "resolution": "@tailwindcss/oxide-win32-x64-msvc@npm:4.3.5",
+        "version": "4.3.5",
+        "requirements": {
+          "cpu": [
+            "x64"
+          ],
+          "os": [
+            "win32"
+          ]
         }
       }
     },
@@ -5408,11 +5693,19 @@
         }
       }
     },
-    "@tanstack/history@npm:1.161.6": {
-      "checksum": "560eb61e17560c83c94aa2b7eda2674eef96b5f9d6a21080a07bfb387deb07fe18a532f9bd8a1972c269958eb517f6dea26f87634359b83cbf940964e52bfa40",
+    "@tailwindcss/vite@npm:^4.3.5": {
+      "checksum": "5f92ea2fb17b859f397f76935e07dd76344e7cc2ebcd38b41e76c82f549d1d1f54ded62e6eb665f6e4be774eccb7435e917234dcec199982fa50f17086063c05",
       "resolution": {
-        "resolution": "@tanstack/history@npm:1.161.6",
-        "version": "1.161.6"
+        "resolution": "@tailwindcss/vite@npm:4.3.5",
+        "version": "4.3.5",
+        "dependencies": {
+          "@tailwindcss/node": "4.3.5",
+          "@tailwindcss/oxide": "4.3.5",
+          "tailwindcss": "4.3.5"
+        },
+        "peerDependencies": {
+          "vite": "^5.2.0 || ^6 || ^7 || ^8"
+        }
       }
     },
     "@tanstack/history@npm:1.162.0": {
@@ -5422,21 +5715,11 @@
         "version": "1.162.0"
       }
     },
-    "@tanstack/react-router@npm:^1.132.14": {
-      "checksum": "3629545a1e6c4db844d4d509d6b6041e99701aa4d3e4b5b4ed41e5e91f553ef50d25583f563233dac9903e61b4b300a1e3ce09c70a78dbfc60f25b27fa41ad25",
+    "@tanstack/history@npm:1.162.5": {
+      "checksum": "15a42f8ebd3e0126c9987edf669f95c348b40c633830a846f4d73577692033985c7c451e357533b68936dccc790eb80ba7159fb001387dab1370776587123da1",
       "resolution": {
-        "resolution": "@tanstack/react-router@npm:1.168.22",
-        "version": "1.168.22",
-        "dependencies": {
-          "@tanstack/history": "1.161.6",
-          "@tanstack/react-store": "^0.9.3",
-          "@tanstack/router-core": "1.168.15",
-          "isbot": "^5.1.22"
-        },
-        "peerDependencies": {
-          "react": ">=18.0.0 || >=19.0.0",
-          "react-dom": ">=18.0.0 || >=19.0.0"
-        }
+        "resolution": "@tanstack/history@npm:1.162.5",
+        "version": "1.162.5"
       }
     },
     "@tanstack/react-router@npm:^1.169.1": {
@@ -5456,6 +5739,42 @@
         }
       }
     },
+    "@tanstack/react-router@npm:^1.170.46": {
+      "checksum": "6919c4336194dd4c0c049e23354b88fe44740b01515e8da5426d393ac0a6f8dc1c6fce9244cbdd2833c7069a854d3f8bc2974ecd428758ec4b251355b41c42cd",
+      "resolution": {
+        "resolution": "@tanstack/react-router@npm:1.170.46",
+        "version": "1.170.46",
+        "dependencies": {
+          "@tanstack/history": "1.162.5",
+          "@tanstack/react-store": "^0.11.2",
+          "@tanstack/router-core": "1.171.39",
+          "isbot": "^5.1.22"
+        },
+        "peerDependencies": {
+          "react": ">=18.0.0 || >=19.0.0",
+          "react-dom": ">=18.0.0 || >=19.0.0"
+        }
+      }
+    },
+    "@tanstack/react-store@npm:^0.11.2": {
+      "checksum": "77c370dfb0b95738788c35120867424b0771ad55b0532a7b7e5e73ad19a9618a8fb949ecc9304c5e1220a584c2ba3dd64073fc8cb60140e232c591945d069eb2",
+      "resolution": {
+        "resolution": "@tanstack/react-store@npm:0.11.4",
+        "version": "0.11.4",
+        "dependencies": {
+          "@tanstack/store": "0.11.3",
+          "use-sync-external-store": "^1.6.0"
+        },
+        "peerDependencies": {
+          "@types/react": "*",
+          "react": "^16.8.0 || ^17.0.0 || ^18.0.0 || ^19.0.0",
+          "react-dom": "^16.8.0 || ^17.0.0 || ^18.0.0 || ^19.0.0"
+        },
+        "optionalPeerDependencies": [
+          "@types/react"
+        ]
+      }
+    },
     "@tanstack/react-store@npm:^0.9.3": {
       "checksum": "75d4ac3e90aca95e1444cf6e851830dbd354129284439726e22c599fc3ccb18f5c12364419551e231afead0a17cf030a9357c5717335f5c0c021630e1ced1a17",
       "resolution": {
@@ -5471,19 +5790,6 @@
         }
       }
     },
-    "@tanstack/router-core@npm:1.168.15": {
-      "checksum": "c1171300887d9c93137a4eff93bab7dc2741dc5a44857c1faee260371355ee1999b1e1e9ab6407b584a05d70b3a5c8c8c6d0ecd91c1e588c8a38b70c55ef4a70",
-      "resolution": {
-        "resolution": "@tanstack/router-core@npm:1.168.15",
-        "version": "1.168.15",
-        "dependencies": {
-          "@tanstack/history": "1.161.6",
-          "cookie-es": "^3.0.0",
-          "seroval": "^1.5.0",
-          "seroval-plugins": "^1.5.0"
-        }
-      }
-    },
     "@tanstack/router-core@npm:1.171.2": {
       "checksum": "0e27c46ae8877a5f49bc0eab43da788194c0c2007c105df08585e4ebe3fc4a7c1a84ef64c4c231bba52189f4d73fa110286fa89f3827ec797dc744a73027b37a",
       "resolution": {
@@ -5495,6 +5801,26 @@
           "seroval": "^1.5.4",
           "seroval-plugins": "^1.5.4"
         }
+      }
+    },
+    "@tanstack/router-core@npm:1.171.39": {
+      "checksum": "b8527003ad474d198ca5324768d10a38aa2801c9080cd7b0f0027b1bdfdf9ee2774bce69dde9775c921bfe0cebb8a18d8e77d1ba9511b1ce64f9abfdd7b38742",
+      "resolution": {
+        "resolution": "@tanstack/router-core@npm:1.171.39",
+        "version": "1.171.39",
+        "dependencies": {
+          "@tanstack/history": "1.162.5",
+          "cookie-es": "^3.0.0",
+          "seroval": "^1.6.7",
+          "seroval-plugins": "^1.6.7"
+        }
+      }
+    },
+    "@tanstack/store@npm:0.11.3": {
+      "checksum": "ec5d329bc1784bb6eb9724a4de72b92e80c176d5a76e6b434e00d756b079dbbcd75c0dd9e2720d63ad0c6e00f688143f28ff36c8216a9113b6fc2e862eaaa6d7",
+      "resolution": {
+        "resolution": "@tanstack/store@npm:0.11.3",
+        "version": "0.11.3"
       }
     },
     "@tanstack/store@npm:0.9.3": {
@@ -5545,6 +5871,16 @@
       "resolution": {
         "resolution": "@tybys/wasm-util@npm:0.10.1",
         "version": "0.10.1",
+        "dependencies": {
+          "tslib": "^2.4.0"
+        }
+      }
+    },
+    "@tybys/wasm-util@npm:^0.10.3": {
+      "checksum": "ab983e5229e9a620b730fb69d3cdfdf7830df81d1ac86148f4daad83cb94c2920c6da16529aa5e134870c9c1c2ec106c3f1550e154e2a0f47e80c1f774195238",
+      "resolution": {
+        "resolution": "@tybys/wasm-util@npm:0.10.5",
+        "version": "0.10.5",
         "dependencies": {
           "tslib": "^2.4.0"
         }
@@ -6154,7 +6490,7 @@
         "version": "1.2.7"
       }
     },
-    "@types/react@npm:^19.2.14, @types/react@npm:^19.2.2": {
+    "@types/react@npm:^19.2.14": {
       "checksum": "1de55235d52f182bf5e4231bbe208d625f2d628b7d1d1733f547103558e1f8b5bfca2e6f3cd8d82e5c18284cef94898c23dc05d914d8ff02b640e654e7523c8f",
       "resolution": {
         "resolution": "@types/react@npm:19.2.14",
@@ -6164,13 +6500,33 @@
         }
       }
     },
-    "@types/react-dom@npm:^19.2.2, @types/react-dom@npm:^19.2.3": {
+    "@types/react@npm:^19.3.3": {
+      "checksum": "4d9060f730730450996c53e1a0100eb4e0b090a30986381b71aa3c11b18962629f2d15d3d81eb2267922a45c8c8953816cb0261019b56a90bb0a13edab5989b6",
+      "resolution": {
+        "resolution": "@types/react@npm:19.3.3",
+        "version": "19.3.3",
+        "dependencies": {
+          "csstype": "^3.2.2"
+        }
+      }
+    },
+    "@types/react-dom@npm:^19.2.3": {
       "checksum": "2afc39f57726bc1d18c8f720d0deb508ad6dda4d5d1ad6385414f06435b7afd3e5f3d24cf6b9457e3b8d87b7728d577cdbcc1fb57ed8bd04d8e7f7eb31c503dd",
       "resolution": {
         "resolution": "@types/react-dom@npm:19.2.3",
         "version": "19.2.3",
         "peerDependencies": {
           "@types/react": "^19.2.0"
+        }
+      }
+    },
+    "@types/react-dom@npm:^19.3.0": {
+      "checksum": "090d674313cbc83463eb49c6a7202c3d61392dd26b44bbad9d3b3065f0ded9a2b99925641a19c0d351b6925994a57146a49240a137b28013992fea1dcd0e29cb",
+      "resolution": {
+        "resolution": "@types/react-dom@npm:19.3.0",
+        "version": "19.3.0",
+        "peerDependencies": {
+          "@types/react": "^19.3.0"
         }
       }
     },
@@ -6511,7 +6867,7 @@
         ]
       }
     },
-    "@vitejs/plugin-react@npm:^5.1.0, @vitejs/plugin-react@npm:^5.2.0": {
+    "@vitejs/plugin-react@npm:^5.2.0": {
       "checksum": "9bc95a013cf42fa61b5d69fd8c70afa35715bbdb62b4a04ebf87b20c00c41867e088c257f73bbfbc2593d3b9d5e798684740f054d44051189e14459b9613fbaf",
       "resolution": {
         "resolution": "@vitejs/plugin-react@npm:5.2.0",
@@ -6529,11 +6885,39 @@
         }
       }
     },
+    "@vitejs/plugin-react@npm:^6.3.0": {
+      "checksum": "bf7492c81ddc90eb5d7202bee6f489e84f18de8f343d11cd60ba1683ae417e0a3dd8f4e8fa363efcce7bd6d476d1c251890c9724b060052a249eaefa42e4c276",
+      "resolution": {
+        "resolution": "@vitejs/plugin-react@npm:6.3.0",
+        "version": "6.3.0",
+        "dependencies": {
+          "@rolldown/pluginutils": "^1.0.1"
+        },
+        "peerDependencies": {
+          "@rolldown/plugin-babel": "^0.1.7 || ^0.2.0 || ^0.3.0",
+          "babel-plugin-react-compiler": "^1.0.0",
+          "oxc-transform-react": ">=0.152.0 <0.157.0",
+          "vite": "^8.0.0"
+        },
+        "optionalPeerDependencies": [
+          "@rolldown/plugin-babel",
+          "babel-plugin-react-compiler",
+          "oxc-transform-react"
+        ]
+      }
+    },
     "@xterm/addon-fit@npm:^0.11.0": {
       "checksum": "a05c0e82a26ba37332b9bd161f46858fab22e4f42ebd731faa1d32c8f70d8f6d3c9e4582b2f625df96c9bb6f6120a59c55e35c8e09485f425dabf9cbeac0a8bf",
       "resolution": {
         "resolution": "@xterm/addon-fit@npm:0.11.0",
         "version": "0.11.0"
+      }
+    },
+    "@xterm/addon-search@npm:^0.16.0": {
+      "checksum": "3a36bae82ba96d3bd0c943ddd7c3cb2681a05fecb5c7b1d0c7c21cafd5bb3658d5107dc36c0354fbc917fccf0e812e67fae078b823c504ac8adc6eeb61b17680",
+      "resolution": {
+        "resolution": "@xterm/addon-search@npm:0.16.0",
+        "version": "0.16.0"
       }
     },
     "@xterm/addon-web-links@npm:^0.12.0": {
@@ -7522,34 +7906,31 @@
         "resolution": "@yarnpkg/zpm-daemon-ui@workspace:@yarnpkg/zpm-daemon-ui",
         "version": "0.0.0",
         "dependencies": {
-          "@reduxjs/toolkit": "^2.11.2",
-          "@tailwindcss/vite": "^4.1.11",
-          "@tanstack/react-router": "^1.132.14",
-          "@types/react": "^19.2.2",
-          "@types/react-dom": "^19.2.2",
-          "@vitejs/plugin-react": "^5.1.0",
+          "@fontsource-variable/jetbrains-mono": "^5.3.0",
+          "@fontsource-variable/space-grotesk": "^5.3.0",
+          "@reduxjs/toolkit": "^2.15.0",
+          "@tailwindcss/vite": "^4.3.5",
+          "@tanstack/react-router": "^1.170.46",
+          "@types/react": "^19.3.3",
+          "@types/react-dom": "^19.3.0",
+          "@vitejs/plugin-react": "^6.3.0",
           "@xterm/addon-fit": "^0.11.0",
+          "@xterm/addon-search": "^0.16.0",
           "@xterm/addon-web-links": "^0.12.0",
           "@xterm/xterm": "^6.0.0",
           "@yarnpkg/monorepo": "workspace:*",
           "@yarnpkg/node": "builtin:^24.12.0",
-          "github-markdown-css": "^5.9.0",
-          "react": "^18.3.1",
-          "react-dom": "^18.3.1",
+          "react": "^19.3.1",
+          "react-dom": "^19.3.1",
           "react-markdown": "^10.1.0",
-          "react-redux": "^9.2.0",
+          "react-redux": "^9.3.1",
           "rehype-github-alert": "^1.0.0",
-          "rehype-github-color": "^1.0.0",
-          "rehype-github-dir": "^1.0.0",
           "rehype-github-emoji": "^1.0.0",
-          "rehype-github-heading": "^1.0.0",
-          "rehype-github-image": "^1.0.0",
           "rehype-raw": "^7.0.0",
           "remark-gfm": "^4.0.1",
-          "tailwindcss": "^4.1.11",
-          "tailwindcss-scoped-preflight": "^4.0.1",
+          "tailwindcss": "^4.3.5",
           "typescript": "^5.9.3",
-          "vite": "^7.1.7"
+          "vite": "^8.4.0"
         }
       }
     },
@@ -9850,7 +10231,7 @@
         "version": "1.2.0"
       }
     },
-    "detect-libc@npm:^2.0.3, detect-libc@npm:^2.0.4, detect-libc@npm:^2.1.0": {
+    "detect-libc@npm:^2.0.3, detect-libc@npm:^2.1.0": {
       "checksum": "7675eb16b694743f1da5046f41fedaa328e9a22118bc00d269ac1d1b6d390c73a54fd628b6f39d221ea56ebe06874811a508dbf71cf259c2284742c2592b45d0",
       "resolution": {
         "resolution": "detect-libc@npm:2.1.2",
@@ -10092,22 +10473,22 @@
         }
       }
     },
-    "enhanced-resolve@npm:^5.18.3": {
-      "checksum": "30b4d04b2aabd021a84a0d423c7cf887fb0889d89982b13f8ac4fb43184271cd3650c17f20603e122165a35f4ca7e81d2c19f93132735cdded762f69b6ea6b2a",
-      "resolution": {
-        "resolution": "enhanced-resolve@npm:5.18.3",
-        "version": "5.18.3",
-        "dependencies": {
-          "graceful-fs": "^4.2.4",
-          "tapable": "^2.2.0"
-        }
-      }
-    },
     "enhanced-resolve@npm:^5.21.0": {
       "checksum": "67f1262020be41663a8a85112c0cad52cfa5796a09ca495233b74de8a0b2d0789ffbefc8eaec652bc9e1aa0528b3702db47e1bbc450e7348ac0d5a4a8a2a4979",
       "resolution": {
         "resolution": "enhanced-resolve@npm:5.21.3",
         "version": "5.21.3",
+        "dependencies": {
+          "graceful-fs": "^4.2.4",
+          "tapable": "^2.3.3"
+        }
+      }
+    },
+    "enhanced-resolve@npm:^5.24.5": {
+      "checksum": "94e78a4865ae18e5ac540292cf08916d06a17c275bbf562a79b4fc9eb2ec11f3ef5fbde517d6af183a71596c3409ddcfaef8d039d457ec0b49b5831040349276",
+      "resolution": {
+        "resolution": "enhanced-resolve@npm:5.27.0",
+        "version": "5.27.0",
         "dependencies": {
           "graceful-fs": "^4.2.4",
           "tapable": "^2.3.3"
@@ -11310,13 +11691,6 @@
         }
       }
     },
-    "github-markdown-css@npm:^5.9.0": {
-      "checksum": "11f5a2df9a16a2c99aac3399676dd83fdfde880dc401b4dbafbb7e31d0f69210f64bcedf961a65dac25ff5d6c232d0bf9aff2eb0c4d244ea2f5a69b91d284354",
-      "resolution": {
-        "resolution": "github-markdown-css@npm:5.9.0",
-        "version": "5.9.0"
-      }
-    },
     "github-slugger@npm:^2.0.0": {
       "checksum": "598f92228fcd87e48bb5ff2ebe8132417dc40d454216348423e53fa5bb66785ca2650b79328c7eec0bcd60efe0f170e9ba69ff48d6baeb80e2115d0c1274cb2e",
       "resolution": {
@@ -11706,16 +12080,6 @@
         }
       }
     },
-    "hast-util-to-string@npm:^3.0.0": {
-      "checksum": "ddab563da09b2783ecdf8000b095d85d0f7a479a51306a1dcc5e7cda449e143f0911ddc51cb4c74ab445ca49ed979c22b605dbf6596369dee1b46b1ce9c6909a",
-      "resolution": {
-        "resolution": "hast-util-to-string@npm:3.0.1",
-        "version": "3.0.1",
-        "dependencies": {
-          "@types/hast": "^3.0.0"
-        }
-      }
-    },
     "hast-util-to-text@npm:^4.0.2": {
       "checksum": "391b394b69d15b9467dfcd4d119d52b0c676f6129444dc6431abe95977e349f6f967e26e28faf3985a2856b795ced6a91a1052f677d4c754756d602805230b51",
       "resolution": {
@@ -11890,11 +12254,11 @@
         "version": "7.0.5"
       }
     },
-    "immer@npm:^11.0.0": {
-      "checksum": "5d4b8fb791102e71d27997d512b0c697287be571cfec1fc88b40942589d127b571a77481a721949eed3ecfdb19aa48d09d04825a4e6152e64236b45a376e4510",
+    "immer@npm:^11.2.9": {
+      "checksum": "dcd61542f5064ea09e9fb2b42dcdac1651d21ff6007a505945c9ad6afd8cca8b52b4deb42496fbd0f0b64ac506f986691bf77bf79599554f78154770dcfab4c3",
       "resolution": {
-        "resolution": "immer@npm:11.1.4",
-        "version": "11.1.4"
+        "resolution": "immer@npm:11.2.13",
+        "version": "11.2.13"
       }
     },
     "import-fresh@npm:^3.2.1, import-fresh@npm:^3.3.0": {
@@ -13052,14 +13416,7 @@
         }
       }
     },
-    "jiti@npm:^2.6.0": {
-      "checksum": "f6a03a2a5e1882c11a2ba45fdf11b05ad7b2aa13ce8bd49c4bead71c5148ca99ff9cfa5edfd065f51f99ce018810676e70a818ab50895756edbe8f79638aa245",
-      "resolution": {
-        "resolution": "jiti@npm:2.6.1",
-        "version": "2.6.1"
-      }
-    },
-    "jiti@npm:^2.6.1": {
+    "jiti@npm:^2.6.1, jiti@npm:^2.7.0": {
       "checksum": "cee742674ec33e2adaeee1aec7bb67d03f352f2bcb11c0b23ba32c0e918e7d955b0d32e467b7e0daff57dcdcfd933b7df359a915bc948f686a6e3908ad11d15e",
       "resolution": {
         "resolution": "jiti@npm:2.7.0",
@@ -13243,38 +13600,6 @@
         }
       }
     },
-    "lightningcss@npm:1.30.1": {
-      "checksum": "4e3b0ef53fb88074d9af0858586dad5ade4d149bb5422cc1cc750dc3a8993461a1de57dd778fdac7823244a9214f5237d792a3e7775e7bd2ee439dcf0a72d1e6",
-      "resolution": {
-        "resolution": "lightningcss@npm:1.30.1",
-        "version": "1.30.1",
-        "dependencies": {
-          "detect-libc": "^2.0.3",
-          "lightningcss-darwin-arm64": "1.30.1",
-          "lightningcss-darwin-x64": "1.30.1",
-          "lightningcss-freebsd-x64": "1.30.1",
-          "lightningcss-linux-arm-gnueabihf": "1.30.1",
-          "lightningcss-linux-arm64-gnu": "1.30.1",
-          "lightningcss-linux-arm64-musl": "1.30.1",
-          "lightningcss-linux-x64-gnu": "1.30.1",
-          "lightningcss-linux-x64-musl": "1.30.1",
-          "lightningcss-win32-arm64-msvc": "1.30.1",
-          "lightningcss-win32-x64-msvc": "1.30.1"
-        },
-        "optionalDependencies": [
-          "lightningcss-darwin-arm64",
-          "lightningcss-darwin-x64",
-          "lightningcss-freebsd-x64",
-          "lightningcss-linux-arm-gnueabihf",
-          "lightningcss-linux-arm64-gnu",
-          "lightningcss-linux-arm64-musl",
-          "lightningcss-linux-x64-gnu",
-          "lightningcss-linux-x64-musl",
-          "lightningcss-win32-arm64-msvc",
-          "lightningcss-win32-x64-msvc"
-        ]
-      }
-    },
     "lightningcss@npm:1.32.0, lightningcss@npm:^1.32.0": {
       "checksum": "b04e12dba5a8b48ebf2e0b28a2a0945d1e664ef9f479e7ab4f058d68c6cad2cc66ed77c0802ebc52c6c0b8ff8bfe35286a9ef896faf42e444021122f111dd02f",
       "resolution": {
@@ -13309,6 +13634,40 @@
         ]
       }
     },
+    "lightningcss@npm:1.33.0, lightningcss@npm:^1.33.0": {
+      "checksum": "21fa34c851dab5ebe841e7f936d869b22b5b7d712ff646cfea7ed28dd7cba55e4bdd2936ab452ff69522774bd3660955e5760651b8c0c717285f1cc9933d0878",
+      "resolution": {
+        "resolution": "lightningcss@npm:1.33.0",
+        "version": "1.33.0",
+        "dependencies": {
+          "detect-libc": "^2.0.3",
+          "lightningcss-android-arm64": "1.33.0",
+          "lightningcss-darwin-arm64": "1.33.0",
+          "lightningcss-darwin-x64": "1.33.0",
+          "lightningcss-freebsd-x64": "1.33.0",
+          "lightningcss-linux-arm-gnueabihf": "1.33.0",
+          "lightningcss-linux-arm64-gnu": "1.33.0",
+          "lightningcss-linux-arm64-musl": "1.33.0",
+          "lightningcss-linux-x64-gnu": "1.33.0",
+          "lightningcss-linux-x64-musl": "1.33.0",
+          "lightningcss-win32-arm64-msvc": "1.33.0",
+          "lightningcss-win32-x64-msvc": "1.33.0"
+        },
+        "optionalDependencies": [
+          "lightningcss-android-arm64",
+          "lightningcss-darwin-arm64",
+          "lightningcss-darwin-x64",
+          "lightningcss-freebsd-x64",
+          "lightningcss-linux-arm-gnueabihf",
+          "lightningcss-linux-arm64-gnu",
+          "lightningcss-linux-arm64-musl",
+          "lightningcss-linux-x64-gnu",
+          "lightningcss-linux-x64-musl",
+          "lightningcss-win32-arm64-msvc",
+          "lightningcss-win32-x64-msvc"
+        ]
+      }
+    },
     "lightningcss-android-arm64@npm:1.32.0": {
       "checksum": null,
       "resolution": {
@@ -13324,17 +13683,17 @@
         }
       }
     },
-    "lightningcss-darwin-arm64@npm:1.30.1": {
+    "lightningcss-android-arm64@npm:1.33.0": {
       "checksum": null,
       "resolution": {
-        "resolution": "lightningcss-darwin-arm64@npm:1.30.1",
-        "version": "1.30.1",
+        "resolution": "lightningcss-android-arm64@npm:1.33.0",
+        "version": "1.33.0",
         "requirements": {
           "cpu": [
             "arm64"
           ],
           "os": [
-            "darwin"
+            "android"
           ]
         }
       }
@@ -13354,14 +13713,14 @@
         }
       }
     },
-    "lightningcss-darwin-x64@npm:1.30.1": {
+    "lightningcss-darwin-arm64@npm:1.33.0": {
       "checksum": null,
       "resolution": {
-        "resolution": "lightningcss-darwin-x64@npm:1.30.1",
-        "version": "1.30.1",
+        "resolution": "lightningcss-darwin-arm64@npm:1.33.0",
+        "version": "1.33.0",
         "requirements": {
           "cpu": [
-            "x64"
+            "arm64"
           ],
           "os": [
             "darwin"
@@ -13384,17 +13743,17 @@
         }
       }
     },
-    "lightningcss-freebsd-x64@npm:1.30.1": {
+    "lightningcss-darwin-x64@npm:1.33.0": {
       "checksum": null,
       "resolution": {
-        "resolution": "lightningcss-freebsd-x64@npm:1.30.1",
-        "version": "1.30.1",
+        "resolution": "lightningcss-darwin-x64@npm:1.33.0",
+        "version": "1.33.0",
         "requirements": {
           "cpu": [
             "x64"
           ],
           "os": [
-            "freebsd"
+            "darwin"
           ]
         }
       }
@@ -13414,17 +13773,17 @@
         }
       }
     },
-    "lightningcss-linux-arm-gnueabihf@npm:1.30.1": {
+    "lightningcss-freebsd-x64@npm:1.33.0": {
       "checksum": null,
       "resolution": {
-        "resolution": "lightningcss-linux-arm-gnueabihf@npm:1.30.1",
-        "version": "1.30.1",
+        "resolution": "lightningcss-freebsd-x64@npm:1.33.0",
+        "version": "1.33.0",
         "requirements": {
           "cpu": [
-            "arm"
+            "x64"
           ],
           "os": [
-            "linux"
+            "freebsd"
           ]
         }
       }
@@ -13444,20 +13803,17 @@
         }
       }
     },
-    "lightningcss-linux-arm64-gnu@npm:1.30.1": {
+    "lightningcss-linux-arm-gnueabihf@npm:1.33.0": {
       "checksum": null,
       "resolution": {
-        "resolution": "lightningcss-linux-arm64-gnu@npm:1.30.1",
-        "version": "1.30.1",
+        "resolution": "lightningcss-linux-arm-gnueabihf@npm:1.33.0",
+        "version": "1.33.0",
         "requirements": {
           "cpu": [
-            "arm64"
+            "arm"
           ],
           "os": [
             "linux"
-          ],
-          "libc": [
-            "glibc"
           ]
         }
       }
@@ -13480,11 +13836,11 @@
         }
       }
     },
-    "lightningcss-linux-arm64-musl@npm:1.30.1": {
+    "lightningcss-linux-arm64-gnu@npm:1.33.0": {
       "checksum": null,
       "resolution": {
-        "resolution": "lightningcss-linux-arm64-musl@npm:1.30.1",
-        "version": "1.30.1",
+        "resolution": "lightningcss-linux-arm64-gnu@npm:1.33.0",
+        "version": "1.33.0",
         "requirements": {
           "cpu": [
             "arm64"
@@ -13493,7 +13849,7 @@
             "linux"
           ],
           "libc": [
-            "musl"
+            "glibc"
           ]
         }
       }
@@ -13516,20 +13872,20 @@
         }
       }
     },
-    "lightningcss-linux-x64-gnu@npm:1.30.1": {
+    "lightningcss-linux-arm64-musl@npm:1.33.0": {
       "checksum": null,
       "resolution": {
-        "resolution": "lightningcss-linux-x64-gnu@npm:1.30.1",
-        "version": "1.30.1",
+        "resolution": "lightningcss-linux-arm64-musl@npm:1.33.0",
+        "version": "1.33.0",
         "requirements": {
           "cpu": [
-            "x64"
+            "arm64"
           ],
           "os": [
             "linux"
           ],
           "libc": [
-            "glibc"
+            "musl"
           ]
         }
       }
@@ -13552,11 +13908,11 @@
         }
       }
     },
-    "lightningcss-linux-x64-musl@npm:1.30.1": {
+    "lightningcss-linux-x64-gnu@npm:1.33.0": {
       "checksum": null,
       "resolution": {
-        "resolution": "lightningcss-linux-x64-musl@npm:1.30.1",
-        "version": "1.30.1",
+        "resolution": "lightningcss-linux-x64-gnu@npm:1.33.0",
+        "version": "1.33.0",
         "requirements": {
           "cpu": [
             "x64"
@@ -13565,7 +13921,7 @@
             "linux"
           ],
           "libc": [
-            "musl"
+            "glibc"
           ]
         }
       }
@@ -13588,17 +13944,20 @@
         }
       }
     },
-    "lightningcss-win32-arm64-msvc@npm:1.30.1": {
+    "lightningcss-linux-x64-musl@npm:1.33.0": {
       "checksum": null,
       "resolution": {
-        "resolution": "lightningcss-win32-arm64-msvc@npm:1.30.1",
-        "version": "1.30.1",
+        "resolution": "lightningcss-linux-x64-musl@npm:1.33.0",
+        "version": "1.33.0",
         "requirements": {
           "cpu": [
-            "arm64"
+            "x64"
           ],
           "os": [
-            "win32"
+            "linux"
+          ],
+          "libc": [
+            "musl"
           ]
         }
       }
@@ -13618,14 +13977,14 @@
         }
       }
     },
-    "lightningcss-win32-x64-msvc@npm:1.30.1": {
+    "lightningcss-win32-arm64-msvc@npm:1.33.0": {
       "checksum": null,
       "resolution": {
-        "resolution": "lightningcss-win32-x64-msvc@npm:1.30.1",
-        "version": "1.30.1",
+        "resolution": "lightningcss-win32-arm64-msvc@npm:1.33.0",
+        "version": "1.33.0",
         "requirements": {
           "cpu": [
-            "x64"
+            "arm64"
           ],
           "os": [
             "win32"
@@ -13638,6 +13997,21 @@
       "resolution": {
         "resolution": "lightningcss-win32-x64-msvc@npm:1.32.0",
         "version": "1.32.0",
+        "requirements": {
+          "cpu": [
+            "x64"
+          ],
+          "os": [
+            "win32"
+          ]
+        }
+      }
+    },
+    "lightningcss-win32-x64-msvc@npm:1.33.0": {
+      "checksum": null,
+      "resolution": {
+        "resolution": "lightningcss-win32-x64-msvc@npm:1.33.0",
+        "version": "1.33.0",
         "requirements": {
           "cpu": [
             "x64"
@@ -13765,16 +14139,6 @@
         "version": "7.18.3"
       }
     },
-    "magic-string@npm:^0.30.19": {
-      "checksum": "a295c76d597e345cfac9526519b33c8917772fb76f610c6cc278e9e9d54486c10246c156e52772dd6d043d9d6be0ebe68a52e9004c106f26267cecec4c065f4b",
-      "resolution": {
-        "resolution": "magic-string@npm:0.30.19",
-        "version": "0.30.19",
-        "dependencies": {
-          "@jridgewell/sourcemap-codec": "^1.5.5"
-        }
-      }
-    },
     "magic-string@npm:^0.30.21": {
       "checksum": "04ba26dd0ff5795c340fe075191862a7c300c57efd2b77db884658d5df22a18c0eb823323f4ce7b6246cfbc0bcab3f57343edf2e126142f095c4e557dcd897c4",
       "resolution": {
@@ -13782,6 +14146,16 @@
         "version": "0.30.21",
         "dependencies": {
           "@jridgewell/sourcemap-codec": "^1.5.5"
+        }
+      }
+    },
+    "magic-string@npm:^1.1.0": {
+      "checksum": "79ca04cb3429c8bfa8609e8a327dc2dc3e89af30a96da5e2be8afe076d69ada43d7a8d200ff6eeb5a300f4e68d5f4607addb72cebee9d223eb4488929923cda1",
+      "resolution": {
+        "resolution": "magic-string@npm:1.4.5",
+        "version": "1.4.5",
+        "dependencies": {
+          "@jridgewell/sourcemap-codec": "^1.6.0"
         }
       }
     },
@@ -14824,6 +15198,29 @@
         "version": "3.3.11"
       }
     },
+    "nanoid@npm:^3.3.20": {
+      "checksum": "6fc9c591d2969cfacd865994ee56f3d22d846d68f8456f7d45e3fb5ae657a70ceb0942cff78632619845aafd78e058ff972de50e89eca60ddb105ff6ee385e3a",
+      "resolution": {
+        "resolution": "nanoid@npm:3.3.20",
+        "version": "3.3.20"
+      }
+    },
+    "napi-windows-process-start-time@npm:^0.1.0": {
+      "checksum": null,
+      "resolution": {
+        "resolution": "napi-windows-process-start-time@npm:0.1.0",
+        "version": "0.1.0",
+        "requirements": {
+          "cpu": [
+            "x64",
+            "arm64"
+          ],
+          "os": [
+            "win32"
+          ]
+        }
+      }
+    },
     "natural-compare@npm:^1.4.0": {
       "checksum": "927638c847be8f156a4f32bff11d7577b3f1a17abf64357d477dcfd8e2cc5434c767e35aaaea485cd395913bc589d92583560ee6e90e9cd59bfb029e0485c925",
       "resolution": {
@@ -15505,6 +15902,13 @@
         "version": "4.0.4"
       }
     },
+    "picomatch@npm:^4.0.7": {
+      "checksum": "1a1745a6b8115887e3ebb2e3196891472ba2846dfa121629344e409c26492e246ec074fa60099d26d3f76fb12d02e50c81441f1791b8b12474aa36a98fa384d9",
+      "resolution": {
+        "resolution": "picomatch@npm:4.0.7",
+        "version": "4.0.7"
+      }
+    },
     "pirates@npm:^4.0.4": {
       "checksum": "ed72c7f37b71c5ca559adddd548d43c4ad0d0d5691e48203c8ca0d18fd5f89e16a65fb57b774f9e3808fb9a2c527a302715bc16c5215502befa8af8dc389bd68",
       "resolution": {
@@ -15640,6 +16044,18 @@
           "nanoid": "^3.3.11",
           "picocolors": "^1.1.1",
           "source-map-js": "^1.2.1"
+        }
+      }
+    },
+    "postcss@npm:^8.5.33": {
+      "checksum": "0551217e6a3a5ae1adc8b7d4c17c533e0cc2a2b064e1cb07ce029f720c7bee68a212f3960ae55523e0277ca7ad39c916b072c148879e2ab1bfea08af6f0119c2",
+      "resolution": {
+        "resolution": "postcss@npm:8.5.34",
+        "version": "8.5.34",
+        "dependencies": {
+          "nanoid": "^3.3.20",
+          "picocolors": "^1.1.1",
+          "source-map-js": "^1.2.4"
         }
       }
     },
@@ -15908,21 +16324,18 @@
         }
       }
     },
-    "react@npm:^18.3.1": {
-      "checksum": "73044c2e349f81f514dd93ce5f29bd9c73e402fdbc9797a3d86edc2993495f9a64d70eabbcfd12a10e75a540189e3e0f1a7bd63cfe7d42e7a02ce2a95fa5c013",
-      "resolution": {
-        "resolution": "react@npm:18.3.1",
-        "version": "18.3.1",
-        "dependencies": {
-          "loose-envify": "^1.1.0"
-        }
-      }
-    },
     "react@npm:^19.2.5": {
       "checksum": "c39620d8eae4ebfb60b6b89514f2d3fcd51b38fb69e637f61b4b3602d477a235f43293400474a54d6070d0961c023ff3f328860d87d6c7eb984786a2f668b630",
       "resolution": {
         "resolution": "react@npm:19.2.6",
         "version": "19.2.6"
+      }
+    },
+    "react@npm:^19.3.1": {
+      "checksum": "8f9c4fc304e84cd73ea7dc3ae67e5d3a05661d622fab7e4f655b1d58f75aff90dc3dec071f9f1ef39d8412322b6cdc5bd0c22d79c66e48b61694db7ec06adf36",
+      "resolution": {
+        "resolution": "react@npm:19.3.1",
+        "version": "19.3.1"
       }
     },
     "react-devtools-core@npm:^4.19.1": {
@@ -15936,20 +16349,6 @@
         }
       }
     },
-    "react-dom@npm:^18.3.1": {
-      "checksum": "5f4bd403b704000953bdaaffe591c6287c39179babd3e52799f9e5968e7d26ab391b10c42373e641387ee4ff024ba52352731f265b6fd8ee6e6167ff1045124f",
-      "resolution": {
-        "resolution": "react-dom@npm:18.3.1",
-        "version": "18.3.1",
-        "dependencies": {
-          "loose-envify": "^1.1.0",
-          "scheduler": "^0.23.2"
-        },
-        "peerDependencies": {
-          "react": "^18.3.1"
-        }
-      }
-    },
     "react-dom@npm:^19.2.5": {
       "checksum": "8c028d73aeb627add8e231169056b8ebe4c01b45614e832c660801c8bc1b2a93fc6e54e583f56a88285354d5e68c5e6364a62513f41d6e2f2393eb10e18bbcb9",
       "resolution": {
@@ -15960,6 +16359,19 @@
         },
         "peerDependencies": {
           "react": "^19.2.6"
+        }
+      }
+    },
+    "react-dom@npm:^19.3.1": {
+      "checksum": "56f0e0c4885e9e5c57d9c72e8e6f6e18eb4981c8b542709715d48fdc7e77591119620f0cfe4595e505d88cb24b7918fdeb2cce509043dd14891de7b9fe48bad5",
+      "resolution": {
+        "resolution": "react-dom@npm:19.3.1",
+        "version": "19.3.1",
+        "dependencies": {
+          "scheduler": "^0.28.0"
+        },
+        "peerDependencies": {
+          "react": "^19.3.1"
         }
       }
     },
@@ -16016,11 +16428,11 @@
         }
       }
     },
-    "react-redux@npm:^9.2.0": {
-      "checksum": "e241aa4fffcba5d68f5c3046318a7a29f39786f84e0533444436ee0ccccbe8c5f35e891efb28bf8fc999ec74057d1eea9ad56278320fca4eb3b76afc05a7237e",
+    "react-redux@npm:^9.3.1": {
+      "checksum": "cb6801020da03d0c43795905d7b7f4991d098cfabe02986c6974fe4a7f972abf7f2e9648ad4d1fb3d0d10cb2d06f0f29b09113c468c02730c93dfd29253619bc",
       "resolution": {
-        "resolution": "react-redux@npm:9.2.0",
-        "version": "9.2.0",
+        "resolution": "react-redux@npm:9.3.1",
+        "version": "9.3.1",
         "dependencies": {
           "@types/use-sync-external-store": "^0.0.6",
           "use-sync-external-store": "^1.4.0"
@@ -16186,30 +16598,6 @@
         }
       }
     },
-    "rehype-github-color@npm:^1.0.0": {
-      "checksum": "8073d8a48bd3f94c278c67cbe4a2fea5678a9490e92d9a55b4415c4524495f46f49e89a46a5400b8879af3f6272cbab9e647ab5890ca6ad69b224aaa9864bb3c",
-      "resolution": {
-        "resolution": "rehype-github-color@npm:1.0.0",
-        "version": "1.0.0",
-        "dependencies": {
-          "@types/hast": "^3.0.0",
-          "hast-util-to-string": "^3.0.0",
-          "unist-util-visit": "^5.0.0"
-        }
-      }
-    },
-    "rehype-github-dir@npm:^1.0.0": {
-      "checksum": "1f7ddc29c81b30664635824240a7f2308801f8f066e4bd5d59dd84c5a91926b55978d78405950e8d7da21642a3d59777670d424b64bd45f639254185b3ada1b9",
-      "resolution": {
-        "resolution": "rehype-github-dir@npm:1.0.0",
-        "version": "1.0.0",
-        "dependencies": {
-          "@types/hast": "^3.0.0",
-          "hast-util-to-string": "^3.0.0",
-          "unist-util-visit": "^5.0.0"
-        }
-      }
-    },
     "rehype-github-emoji@npm:^1.0.0": {
       "checksum": "8b99bc703fa420a51d3dcb668d06927531f43796ab5a5c0726c721802043275bc50a1a1ddca00e4bd4296f7819114d2199edab199b47d29ac4f33a85a5fb3e8b",
       "resolution": {
@@ -16221,30 +16609,6 @@
           "gemoji": "^8.0.0",
           "hast-util-find-and-replace": "^5.0.0",
           "hast-util-is-element": "^3.0.0"
-        }
-      }
-    },
-    "rehype-github-heading@npm:^1.0.0": {
-      "checksum": "905d40355c02d3b199f2530ae18413e6ab1a50abdaa46208fafe91a6a11a530e5b209df13f5be6a05308ab4eac32198e286f31090aa1d1652da1d61fb708a7f5",
-      "resolution": {
-        "resolution": "rehype-github-heading@npm:1.0.0",
-        "version": "1.0.0",
-        "dependencies": {
-          "@types/hast": "^3.0.0",
-          "github-slugger": "^2.0.0",
-          "hast-util-to-string": "^3.0.0",
-          "unist-util-visit": "^5.0.0"
-        }
-      }
-    },
-    "rehype-github-image@npm:^1.0.0": {
-      "checksum": "79751cf088c9ed11ce1b562f2ef6cd9546512611ee9517641a57ba21249ce02382e0ab6174ac75b600185f1007d80cbbfe8dd1a7ede25d38dea3ac5da52b78b3",
-      "resolution": {
-        "resolution": "rehype-github-image@npm:1.0.0",
-        "version": "1.0.0",
-        "dependencies": {
-          "@types/hast": "^3.0.0",
-          "unist-util-visit-parents": "^6.0.0"
         }
       }
     },
@@ -16598,6 +16962,51 @@
         ]
       }
     },
+    "rolldown@npm:~1.3.2": {
+      "checksum": "1b5b7b086fb73074771b2467521ab3be3d5ad0a199c50541d1ab55587d3843f86b06680d754ba1cd336d3de900cb18153dc087439774b3e90fd9e10122100671",
+      "resolution": {
+        "resolution": "rolldown@npm:1.3.4",
+        "version": "1.3.4",
+        "dependencies": {
+          "@oxc-project/types": "=0.160.0",
+          "@rolldown/binding-android-arm-eabi": "1.3.4",
+          "@rolldown/binding-android-arm64": "1.3.4",
+          "@rolldown/binding-darwin-arm64": "1.3.4",
+          "@rolldown/binding-darwin-x64": "1.3.4",
+          "@rolldown/binding-freebsd-x64": "1.3.4",
+          "@rolldown/binding-linux-arm-gnueabihf": "1.3.4",
+          "@rolldown/binding-linux-arm64-gnu": "1.3.4",
+          "@rolldown/binding-linux-arm64-musl": "1.3.4",
+          "@rolldown/binding-linux-ppc64-gnu": "1.3.4",
+          "@rolldown/binding-linux-s390x-gnu": "1.3.4",
+          "@rolldown/binding-linux-x64-gnu": "1.3.4",
+          "@rolldown/binding-linux-x64-musl": "1.3.4",
+          "@rolldown/binding-openharmony-arm64": "1.3.4",
+          "@rolldown/binding-wasm32-wasi": "1.3.4",
+          "@rolldown/binding-win32-arm64-msvc": "1.3.4",
+          "@rolldown/binding-win32-x64-msvc": "1.3.4",
+          "@rolldown/pluginutils": "^1.0.0"
+        },
+        "optionalDependencies": [
+          "@rolldown/binding-android-arm-eabi",
+          "@rolldown/binding-android-arm64",
+          "@rolldown/binding-darwin-arm64",
+          "@rolldown/binding-darwin-x64",
+          "@rolldown/binding-freebsd-x64",
+          "@rolldown/binding-linux-arm-gnueabihf",
+          "@rolldown/binding-linux-arm64-gnu",
+          "@rolldown/binding-linux-arm64-musl",
+          "@rolldown/binding-linux-ppc64-gnu",
+          "@rolldown/binding-linux-s390x-gnu",
+          "@rolldown/binding-linux-x64-gnu",
+          "@rolldown/binding-linux-x64-musl",
+          "@rolldown/binding-openharmony-arm64",
+          "@rolldown/binding-wasm32-wasi",
+          "@rolldown/binding-win32-arm64-msvc",
+          "@rolldown/binding-win32-x64-msvc"
+        ]
+      }
+    },
     "rollup@npm:^4.34.9, rollup@npm:^4.43.0": {
       "checksum": "2cf94e91e828644c9ad5f244ffff93e8f4768b671486903e14b3c3fec818ae8676023e3f8c278e0c3a79d2d8ac566d12f842d79a67fe75b57740f8a3c62dccb6",
       "resolution": {
@@ -16762,21 +17171,18 @@
         }
       }
     },
-    "scheduler@npm:^0.23.2": {
-      "checksum": "46a7ea531fda6494a26a82dcdc5a738cabcdb450d07c5fa72cee74a65b7f7d43cd81611a7b0aa1a7d4847610f98d7b0a298e2e83fd61c082d003a21643a2ccb0",
-      "resolution": {
-        "resolution": "scheduler@npm:0.23.2",
-        "version": "0.23.2",
-        "dependencies": {
-          "loose-envify": "^1.1.0"
-        }
-      }
-    },
     "scheduler@npm:^0.27.0": {
       "checksum": "698a64508b7031988ad7a741195287cca4a7bcbe67f94ea208ce0f18c9422fe589557f2b3305bb4d2ead760fe8830dc0aef89b078b6b7040d9953f6d199e8ae8",
       "resolution": {
         "resolution": "scheduler@npm:0.27.0",
         "version": "0.27.0"
+      }
+    },
+    "scheduler@npm:^0.28.0": {
+      "checksum": "f32c985b46de0d9995ee7fac5aa6429a34aaf62c5835a5b83330325556691b3c447517d9d1a05295e7dc1902965189edcd852a08698ef03249a70a5130de0fd2",
+      "resolution": {
+        "resolution": "scheduler@npm:0.28.0",
+        "version": "0.28.0"
       }
     },
     "semver@npm:^6.3.0, semver@npm:^6.3.1": {
@@ -16829,13 +17235,6 @@
         }
       }
     },
-    "seroval@npm:^1.5.0": {
-      "checksum": "82ec419f0a77cffc94945d6673cf818be2bbaf820a233618cc114556b5214348491177d00e221a78249a4d28864586989b2e4e2c33b011cf63df1b9fed0b6ef9",
-      "resolution": {
-        "resolution": "seroval@npm:1.5.2",
-        "version": "1.5.2"
-      }
-    },
     "seroval@npm:^1.5.4": {
       "checksum": "add0058c1b430ab4d600af19f4acbeb8d14c32c36fdf71463497ac448745f6d38c7d91915f52ddc386139ea454a37b1732dbb341df72af771938455a3ce4a38b",
       "resolution": {
@@ -16843,14 +17242,11 @@
         "version": "1.5.4"
       }
     },
-    "seroval-plugins@npm:^1.5.0": {
-      "checksum": "193da9194b4622129c8293a9a7f9e8bf1a78e5870e58339c898d7fd936927fafbea71c192b40eb6fca30626e1d58885dba9749c897d8b2ca0d672a3fe2c603d5",
+    "seroval@npm:^1.6.7": {
+      "checksum": "f3efaece07c7523e74dc0746a5890f5f7944ff2868461f0c22089154cb1f95739837571f73e1b4771c85e8c74402d0bfedbaef036fc0cdeba7497dee2e0ea972",
       "resolution": {
-        "resolution": "seroval-plugins@npm:1.5.2",
-        "version": "1.5.2",
-        "peerDependencies": {
-          "seroval": "^1.0"
-        }
+        "resolution": "seroval@npm:1.8.2",
+        "version": "1.8.2"
       }
     },
     "seroval-plugins@npm:^1.5.4": {
@@ -16860,6 +17256,16 @@
         "version": "1.5.4",
         "peerDependencies": {
           "seroval": "^1.0"
+        }
+      }
+    },
+    "seroval-plugins@npm:^1.6.7": {
+      "checksum": "507e54a0dcb8a5f5d009c4cc1840d582aecc7620320dfd6937268e8009ebcef536454d25c9b68261dd36145456514df91322a6e27d9019537b5ceea30b3c096d",
+      "resolution": {
+        "resolution": "seroval-plugins@npm:1.8.0",
+        "version": "1.8.0",
+        "peerDependencies": {
+          "seroval": "^1.8.0"
         }
       }
     },
@@ -17223,6 +17629,13 @@
       "resolution": {
         "resolution": "source-map-js@npm:1.2.1",
         "version": "1.2.1"
+      }
+    },
+    "source-map-js@npm:^1.2.4": {
+      "checksum": "a2cc608a254d08adb11566d2d68770b2dd661f98025f10a943da3b4b827bdb30313dd3e8baed7893b206f1f3bd37b5575c36abbd7e4c9a22344cbac24dda0bf7",
+      "resolution": {
+        "resolution": "source-map-js@npm:1.2.4",
+        "version": "1.2.4"
       }
     },
     "source-map-support@npm:0.5.13": {
@@ -17600,13 +18013,6 @@
         }
       }
     },
-    "tailwindcss@npm:4.1.14, tailwindcss@npm:^4.1.11": {
-      "checksum": "83f229aca81fa1f4040374a8a21a443cdd4b2cb669fba3c6bba0112a8efd41d8f3f1792bc99e6b7d64a681fb17d92da64ba5b1b9a13ef08fe35453a52aecf9ef",
-      "resolution": {
-        "resolution": "tailwindcss@npm:4.1.14",
-        "version": "4.1.14"
-      }
-    },
     "tailwindcss@npm:4.3.0, tailwindcss@npm:^4.2.4": {
       "checksum": "24d5a7f406ea3c666c4a9abff66e2d602c8fc443c8ee27b1246f180f4158233f14639c9ea13e77b4f593da112c1006fdac0123998690047c8e0afdba0472e926",
       "resolution": {
@@ -17614,22 +18020,11 @@
         "version": "4.3.0"
       }
     },
-    "tailwindcss-scoped-preflight@npm:^4.0.1": {
-      "checksum": "891b17ceaa3b78889a5494b855d81bafc1841d23e67cd476e3927ddd0d74619d5e976bb3116b2864295fbce53fdbc40247eec3ddd17fb3b0cbd3472c323ad9d5",
+    "tailwindcss@npm:4.3.5, tailwindcss@npm:^4.3.5": {
+      "checksum": "7c3888375942c9f83c665c433325af9d9fbb4eb8d1ddccf1552807b2d821d52aaf26b65db6fb7f00426c74fe26610c276ef10345c1a11af4c72df47ab56a728b",
       "resolution": {
-        "resolution": "tailwindcss-scoped-preflight@npm:4.0.1",
-        "version": "4.0.1",
-        "peerDependencies": {
-          "postcss": "^8",
-          "tailwindcss": "^4"
-        }
-      }
-    },
-    "tapable@npm:^2.2.0": {
-      "checksum": "bbc0e49d5f255edc16dae08f1e9bbdb28ce03f6ff56aeb340d24a2d8cd399603436679a2cad19d87f226a78b74ae6988fff58de0dedd4b10d7a3e137e4b01da6",
-      "resolution": {
-        "resolution": "tapable@npm:2.3.0",
-        "version": "2.3.0"
+        "resolution": "tailwindcss@npm:4.3.5",
+        "version": "4.3.5"
       }
     },
     "tapable@npm:^2.3.3": {
@@ -17654,7 +18049,7 @@
         }
       }
     },
-    "tar@npm:^7.4.3, tar@npm:^7.5.1": {
+    "tar@npm:^7.4.3": {
       "checksum": "3edda2af6b110095e4f86e4ef23701dd3981024804d061cd0c9b49461051e34f4386db29f73fbfb1829e61bfdc3bdd40a56679105c6e765a8f34a46efb5b2db6",
       "resolution": {
         "resolution": "tar@npm:7.5.1",
@@ -17812,7 +18207,7 @@
         "version": "1.1.2"
       }
     },
-    "tinyglobby@npm:^0.2.12": {
+    "tinyglobby@npm:^0.2.12, tinyglobby@npm:^0.2.17": {
       "checksum": "5a5f0e648836fbe413ba31d29204fdfc4f206a4878868cc926e528413637e27ab73997b7e4939444918b11c45e604ce706e39fee335474185b7b014ea7010733",
       "resolution": {
         "resolution": "tinyglobby@npm:0.2.17",
@@ -18581,51 +18976,6 @@
         ]
       }
     },
-    "vite@npm:^7.1.7": {
-      "checksum": "fe228751780c586144283ba05f6ed9def06a6697d98c8c27ddeb3152f4f02df78bc34d037ba8ea963968a8d0d7aa9a34e9e9381671782f475954098a41422483",
-      "resolution": {
-        "resolution": "vite@npm:7.1.9",
-        "version": "7.1.9",
-        "dependencies": {
-          "esbuild": "^0.25.0",
-          "fdir": "^6.5.0",
-          "fsevents": "~2.3.3",
-          "picomatch": "^4.0.3",
-          "postcss": "^8.5.6",
-          "rollup": "^4.43.0",
-          "tinyglobby": "^0.2.15"
-        },
-        "peerDependencies": {
-          "@types/node": "^20.19.0 || >=22.12.0",
-          "jiti": ">=1.21.0",
-          "less": "^4.0.0",
-          "lightningcss": "^1.21.0",
-          "sass": "^1.70.0",
-          "sass-embedded": "^1.70.0",
-          "stylus": ">=0.54.8",
-          "sugarss": "^5.0.0",
-          "terser": "^5.16.0",
-          "tsx": "^4.8.1",
-          "yaml": "^2.4.2"
-        },
-        "optionalDependencies": [
-          "fsevents"
-        ],
-        "optionalPeerDependencies": [
-          "@types/node",
-          "jiti",
-          "less",
-          "lightningcss",
-          "sass",
-          "sass-embedded",
-          "stylus",
-          "sugarss",
-          "terser",
-          "tsx",
-          "yaml"
-        ]
-      }
-    },
     "vite@npm:^7.3.2": {
       "checksum": "3e0ba009c44596718ec0b72bcecaedbaac3f29ec267d3a4cede1e5f2c37808aa0bb5f8af20cc4dd3772e69f39520ffd4d127e908b5186a1dd69fd566e0dc9bc1",
       "resolution": {
@@ -18700,6 +19050,54 @@
         },
         "optionalDependencies": [
           "fsevents"
+        ],
+        "optionalPeerDependencies": [
+          "@types/node",
+          "@vitejs/devtools",
+          "esbuild",
+          "jiti",
+          "less",
+          "sass",
+          "sass-embedded",
+          "stylus",
+          "sugarss",
+          "terser",
+          "tsx",
+          "yaml"
+        ]
+      }
+    },
+    "vite@npm:^8.4.0": {
+      "checksum": "7d7ddb26518ba9f8c8a1876e8ce31f8fc3b1437793af90c9418ab4b344c4aef1882b32a917a9a9592b0b113e3c3741a1217a75c2a80d7edfad8b3a69a65d64b0",
+      "resolution": {
+        "resolution": "vite@npm:8.4.0",
+        "version": "8.4.0",
+        "dependencies": {
+          "fsevents": "~2.3.3",
+          "lightningcss": "^1.33.0",
+          "napi-windows-process-start-time": "^0.1.0",
+          "picomatch": "^4.0.7",
+          "postcss": "^8.5.33",
+          "rolldown": "~1.3.2",
+          "tinyglobby": "^0.2.17"
+        },
+        "peerDependencies": {
+          "@types/node": "^20.19.0 || >=22.12.0",
+          "@vitejs/devtools": "^0.7.1 || ^0.8.0",
+          "esbuild": "^0.27.0 || ^0.28.0",
+          "jiti": ">=1.21.0",
+          "less": "^4.0.0",
+          "sass": "^1.70.0",
+          "sass-embedded": "^1.70.0",
+          "stylus": ">=0.54.8",
+          "sugarss": "^5.0.0",
+          "terser": "^5.16.0",
+          "tsx": "^4.8.1",
+          "yaml": "^2.4.2"
+        },
+        "optionalDependencies": [
+          "fsevents",
+          "napi-windows-process-start-time"
         ],
         "optionalPeerDependencies": [
           "@types/node",
