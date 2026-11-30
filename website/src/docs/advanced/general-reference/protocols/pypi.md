@@ -122,9 +122,17 @@ Wheel compatibility follows `packaging.tags`: `cpXY`, `abi3`, `pyX-none-any`, `m
 
 Packages only available as source distributions are built into wheels with [PEP 517](https://peps.python.org/pep-0517/) when the venv is created: Yarn creates an isolated environment with the island's interpreter, installs the `build-system.requires` from the same index with pip, and calls the backend's `build_wheel` hook. Built wheels are cached in the global folder, so each sdist is built once per machine and Python version.
 
+## Python version
+
+The Python version of an island comes, in order of precedence, from:
+
+1. the island's own `pythonVersion`;
+2. the `devEngines.python` field of the root `package.json`, which installs the matching [python-build-standalone](https://github.com/astral-sh/python-build-standalone) build through `@yarnpkg/python` (see [Node.js versioning](/concepts/nvm#the-devengines-field)); the islands use the exact version it resolved to;
+3. the global `pythonVersion` setting.
+
 ## Interpreter
 
-Each venv is created from an interpreter matching the island's `pythonVersion`:
+When the island uses the Python version of `devEngines.python`, its venvs are created from the `@yarnpkg/python` build the project installed. Otherwise, each venv is created from an interpreter matching the island's `pythonVersion`:
 
 - with `pythonPreference: managed` (default), a [python-build-standalone](https://github.com/astral-sh/python-build-standalone) build from the global folder, then one from the `PATH`, then a download (unless `pythonDownloads: false`);
 - with `pythonPreference: system`, interpreters from the `PATH` are preferred.

@@ -1,4 +1,7 @@
 import {Filename, PortablePath, ppath, xfs} from '@yarnpkg/fslib';
+import {tests, yarn}                        from 'pkg-tests-core';
+
+const {testIf} = tests;
 
 const linuxSystem = {
   YARN_CPU_OVERRIDE: `x64`,
@@ -293,5 +296,110 @@ describe(`Features`, () => {
         });
       }),
     );
+
+    describe(`venv islands`, () => {
+      const configureIsland = async (path: PortablePath, island: Record<string, any> = {}) => {
+        const registryUrl = await tests.startPackageServer();
+
+        await yarn.writeConfiguration(path, {
+          pypiRegistryServer: `${registryUrl}/simple/`,
+          unstableIslands: {
+            main: {workspaces: [`app`], linker: `venv`, ...island},
+          },
+        });
+      };
+
+      const islandHas = async (path: PortablePath, ident: string) => {
+        const lockfile = await xfs.readJsonPromise(ppath.join(path, Filename.lockfile));
+        return JSON.stringify(lockfile.islands.main).includes(`"${ident}@`);
+      };
+
+      test(
+        `it should resolve the PyPI packages of the islands for the Python engine`,
+        makeTemporaryMonorepoEnv({
+          workspaces: [`app`],
+          devEngines: {
+            python: `~3.12.0`,
+          },
+        }, {
+          [`app`]: {name: `app`, version: `1.0.0`, dependencies: {[`pypi-python-dep`]: `pypi:1.0.0`}},
+        }, async ({path, run}) => {
+          await configureIsland(path);
+
+          // pypi-python-dep only depends on pypi-no-deps on Python 3.13+; the
+          // engine takes precedence over the pythonVersion setting
+          await run(`install`, `--mode=update-lockfile`, {env: {...linuxSystem, YARN_PYTHON_VERSION: `3.13`}});
+
+          await expect(islandHas(path, `pypi-python-dep`)).resolves.toEqual(true);
+          await expect(islandHas(path, `pypi-no-deps`)).resolves.toEqual(false);
+        }),
+      );
+
+      test(
+        `it should let the islands override the Python engine with their own pythonVersion`,
+        makeTemporaryMonorepoEnv({
+          workspaces: [`app`],
+          devEngines: {
+            python: `~3.12.0`,
+          },
+        }, {
+          [`app`]: {name: `app`, version: `1.0.0`, dependencies: {[`pypi-python-dep`]: `pypi:1.0.0`}},
+        }, async ({path, run}) => {
+          await configureIsland(path, {pythonVersion: `3.13`});
+
+          await run(`install`, `--mode=update-lockfile`, {env: linuxSystem});
+
+          await expect(islandHas(path, `pypi-no-deps`)).resolves.toEqual(true);
+        }),
+      );
+
+      test(
+        `it should resolve the islands again when the Python engine changes`,
+        makeTemporaryMonorepoEnv({
+          workspaces: [`app`],
+          devEngines: {
+            python: `~3.12.0`,
+          },
+        }, {
+          [`app`]: {name: `app`, version: `1.0.0`, dependencies: {[`pypi-python-dep`]: `pypi:1.0.0`}},
+        }, async ({path, run}) => {
+          await configureIsland(path);
+
+          await run(`install`, `--mode=update-lockfile`, {env: {...linuxSystem, YARN_PYTHON_VERSION: `3.12`}});
+          await expect(islandHas(path, `pypi-no-deps`)).resolves.toEqual(false);
+
+          const manifest = await xfs.readJsonPromise(ppath.join(path, Filename.manifest));
+          await xfs.writeJsonPromise(ppath.join(path, Filename.manifest), {...manifest, devEngines: {python: `3.13.1-20240201`}});
+
+          await run(`install`, `--mode=update-lockfile`, {env: {...linuxSystem, YARN_PYTHON_VERSION: `3.12`}});
+          await expect(islandHas(path, `pypi-no-deps`)).resolves.toEqual(true);
+        }),
+      );
+
+      testIf(
+        `venvLinker`,
+        `it should create the venvs of the islands with the Python engine`,
+        makeTemporaryMonorepoEnv({
+          workspaces: [`app`],
+          devEngines: {
+            python: `~3.11.0`,
+          },
+        }, {
+          [`app`]: {name: `app`, version: `1.0.0`, dependencies: {[`pypi-no-deps`]: `pypi:1.0.0`}},
+        }, async ({path, run}) => {
+          await configureIsland(path);
+
+          await run(`install`, {env: linuxSystem});
+
+          const pyvenvCfg = await xfs.readFilePromise(ppath.join(path, `app/.venv/pyvenv.cfg`), `utf8`);
+
+          expect(pyvenvCfg).toContain(`version = 3.11.9\n`);
+          expect(pyvenvCfg).toMatch(/^home = .*@yarnpkg\/python-linux-x64\/bin$/m);
+          expect(pyvenvCfg).toMatch(/^executable = .*@yarnpkg\/python-linux-x64\/bin\/python3\.11$/m);
+
+          expect(xfs.existsSync(ppath.join(path, `app/.venv/lib/python3.11/site-packages/pypi_no_deps`))).toEqual(true);
+        }),
+      );
+    });
   });
 });

@@ -19,7 +19,7 @@ use itertools::Itertools;
 use serde::Serialize;
 use zpm_formats::{Entry, iter_ext::IterExt};
 use zpm_parsers::JsonDocument;
-use zpm_primitives::{BuiltinRange, BuiltinReference, Descriptor, Ident, Locator};
+use zpm_primitives::{BuiltinRange, BuiltinReference, Descriptor, Ident, Locator, Range, Reference};
 use zpm_semver::{Version, VersionRc};
 use zpm_utils::{Cpu, EcoVec, Libc, Os, Path, RawPath, System, ToFileString};
 
@@ -27,6 +27,7 @@ use crate::{
     error::Error,
     fetchers::PackageData,
     install::{FetchResult, InstallContext, IntoResolutionResult, ResolutionResult},
+    lockfile::Lockfile,
     manifest::bin::BinField,
     npm::NpmEntryExt,
     python_interpreter::{fetch_latest_standalone_release, fetch_standalone_sums, standalone_release},
@@ -153,6 +154,51 @@ async fn resolve_python_build(context: &InstallContext<'_>, descriptor: &Descrip
             .ok_or_else(|| Error::NoCandidatesFound(descriptor.range.clone()))?;
 
     Ok(build_version(&version, &release.tag))
+}
+
+/// The Python version the `devEngines.python` field of the project
+/// resolves to (`3.12.7`), if it has one. It's the version the PyPI packages
+/// get resolved for, unless an island says otherwise.
+///
+/// It has to be known before the PyPI packages get resolved, which happens
+/// in parallel to the resolution of the other packages, so we compute it
+/// upfront: from the lockfile when it already pins a build, or by resolving
+/// the range otherwise (which is what the regular resolution would do).
+pub async fn resolve_dev_engine_python_version(context: &InstallContext<'_>, lockfile: &Lockfile) -> Result<Option<String>, Error> {
+    let Some(project) = context.project else {
+        return Ok(None);
+    };
+
+    let root_workspace
+        = project.root_workspace();
+
+    let Some(range) = &root_workspace.manifest.dev_engines.python else {
+        return Ok(None);
+    };
+
+    // When the root workspace declares @yarnpkg/python itself, that's the
+    // build that gets installed (cf `resolve_workspace`)
+    let descriptor
+        = root_workspace.manifest.iter_hard_dependencies()
+            .find(|dependency| dependency.ident.as_str() == "@yarnpkg/python")
+            .map(|dependency| dependency.descriptor.clone())
+            .unwrap_or_else(|| Descriptor::new(Ident::new("@yarnpkg/python"), BuiltinRange {range: range.clone()}.into()));
+
+    let Range::Builtin(params) = &descriptor.range else {
+        return Ok(None);
+    };
+
+    let locked_locator = match context.enforced_resolutions.get(&descriptor) {
+        Some(enforced_locator) => enforced_locator.clone(),
+        None => lockfile.resolutions.get(&descriptor).cloned(),
+    };
+
+    let build = match locked_locator.map(|locator| locator.reference) {
+        Some(Reference::Builtin(reference)) => reference.version,
+        _ => resolve_python_build(context, &descriptor, &params.range).await?,
+    };
+
+    Ok(split_build_version(&build).map(|(version, _)| version.to_file_string()))
 }
 
 pub async fn resolve_python_descriptor(context: &InstallContext<'_>, descriptor: &Descriptor, params: &BuiltinRange) -> Result<ResolutionResult, Error> {

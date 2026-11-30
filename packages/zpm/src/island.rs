@@ -349,8 +349,11 @@ fn island_context<'a>(ctx: &InstallContext<'a>, island: &ResolvedIsland) -> Inst
     let definition
         = project.config.settings.unstable_islands.get(&island.id);
 
+    // Islands without a pythonVersion of their own use the one of the
+    // project (its `devEngines.python`, when it has one)
     island_ctx.python_version = definition
-        .and_then(|definition| definition.python_version.value.clone());
+        .and_then(|definition| definition.python_version.value.clone())
+        .or_else(|| ctx.python_version.clone());
 
     island_ctx.pypi_constraints = definition
         .map(|definition| definition.pypi_constraints.iter().map(|constraint| constraint.value.clone()).collect())

@@ -33,7 +33,7 @@ use crate::{
     install::Install,
     linker::LinkResult,
     project::Project,
-    python_env::{PythonEnv, PythonTargets, evaluate_marker_str},
+    python_env::{PythonEnv, PythonTargets, PythonVersion, evaluate_marker_str},
     python_interpreter::{Interpreter, ensure_interpreter},
 };
 
@@ -601,18 +601,80 @@ fn venv_state(interpreter: &Interpreter, packages: &[(Locator, Option<Hash64>)],
     parts.join("\n")
 }
 
-pub fn island_python_version(project: &Project, island_id: &str) -> String {
+/// The `pythonVersion` of the island, if it has one of its own.
+fn island_own_python_version(project: &Project, island_id: &str) -> Option<String> {
     project.config.settings.unstable_islands.get(island_id)
         .and_then(|definition| definition.python_version.value.clone())
+}
+
+/// The Python version of the island: its own `pythonVersion`, then the
+/// Python engine of the project (`devEngines.python`), then the global
+/// `pythonVersion` setting.
+pub fn island_python_version(project: &Project, install: &Install, island_id: &str) -> String {
+    island_own_python_version(project, island_id)
+        .or_else(|| install.dev_engine_python_version.clone())
         .unwrap_or_else(|| project.config.settings.python_version.value.clone())
 }
 
-pub async fn link_island_venv(project: &Project, install: &Install, island: &crate::island::ResolvedIsland) -> Result<LinkResult, Error> {
+/// The interpreter of the Python engine of the project (`devEngines.python`),
+/// when it got installed. The venvs only point to it, the same way they do
+/// for the interpreters found on the system.
+fn dev_engine_interpreter(project: &Project, install: &Install, main_packages_by_location: &BTreeMap<Path, Locator>) -> Result<Option<Interpreter>, Error> {
+    let root_workspace
+        = project.root_workspace();
+
+    if root_workspace.manifest.dev_engines.python.is_none() {
+        return Ok(None);
+    }
+
+    let resolution_tree
+        = &install.install_state.resolution_tree;
+
+    // Production installs don't install the engines
+    let Some(descriptor) = resolution_tree.locator_resolutions.get(&root_workspace.locator())
+        .and_then(|resolution| resolution.dependencies.get(&Ident::new("@yarnpkg/python"))) else {
+        return Ok(None);
+    };
+
+    // The descriptor resolves to the variant of the current system
+    let Some(locator) = resolution_tree.descriptor_to_locator.get(descriptor) else {
+        return Ok(None);
+    };
+
+    let Some(location) = main_packages_by_location.iter().find(|(_, candidate)| *candidate == locator).map(|(location, _)| location) else {
+        return Ok(None);
+    };
+
+    let binary = install.install_state.content_flags.get(&locator.physical_locator())
+        .and_then(|content_flags| content_flags.binaries.get("python"));
+
+    let Some(crate::content_flags::Binary::Node(bin_path)) = binary else {
+        return Ok(None);
+    };
+
+    let Some(version) = resolution_tree.locator_resolutions.get(locator)
+        .and_then(|resolution| PythonVersion::parse(&resolution.version.to_file_string())) else {
+        return Ok(None);
+    };
+
+    let executable
+        = project.project_cwd
+            .with_join(location)
+            .with_join(bin_path);
+
+    Ok(Some(Interpreter {
+        home: executable.dirname().unwrap(),
+        executable,
+        version,
+    }))
+}
+
+pub async fn link_island_venv(project: &Project, install: &Install, island: &crate::island::ResolvedIsland, main_packages_by_location: &BTreeMap<Path, Locator>) -> Result<LinkResult, Error> {
     let mut packages_by_location
         = BTreeMap::new();
 
     let python_version
-        = island_python_version(project, &island.id);
+        = island_python_version(project, install, &island.id);
 
     let targets
         = PythonTargets::from_config(&project.config, Some(&python_version));
@@ -620,8 +682,17 @@ pub async fn link_island_venv(project: &Project, install: &Install, island: &cra
     let env
         = targets.current_env();
 
-    let interpreter
-        = ensure_interpreter(&project.config, &project.http_client, &python_version).await?;
+    // An island with its own pythonVersion doesn't use the engine of the
+    // project, since they're not necessarily the same Python versions
+    let engine_interpreter = match island_own_python_version(project, &island.id) {
+        Some(_) => None,
+        None => dev_engine_interpreter(project, install, main_packages_by_location)?,
+    };
+
+    let interpreter = match engine_interpreter {
+        Some(interpreter) => interpreter,
+        None => ensure_interpreter(&project.config, &project.http_client, &python_version).await?,
+    };
 
     let use_clone
         = crate::linker::helpers::clonefile_supported(&store_root(project), &project.project_cwd);

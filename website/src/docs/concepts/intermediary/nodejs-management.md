@@ -57,6 +57,8 @@ The engines are a default: a package whose own dependencies include `@yarnpkg/no
 
 A same Python version may be built in several python-build-standalone releases, so the release is part of what the lockfile records (`@yarnpkg/python@builtin:3.13.1-20241206` is Python 3.13.1, from the `20241206` release). Ranges are resolved against the latest release, which contains the latest patch of each Python version it supports; to pin a build from an older release, use such a version as range. The builds are downloaded from the `pythonDownloadMirror` setting.
 
+The Python engine is also the Python version of the [islands](/protocol/pypi#python-version) that don't set their own `pythonVersion`: their PyPI packages are resolved for it, and their venvs are created from it.
+
 ## Why manage Node.js through Yarn?
 
 There are several advantages to managing Node.js as a dependency:

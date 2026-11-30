@@ -61,6 +61,8 @@ const ZIP_FIXED_DATE = new Date(`2000-01-01T00:00:00.000Z`);
 // prerelease that isn't valid semver.
 const PYTHON_RELEASES: Record<string, Array<string>> = {
   [`20240101`]: [`3.11.8`, `3.12.1`],
+  // Not in the latest release, so only reachable by pinning the build
+  [`20240201`]: [`3.13.1`],
   [`20240301`]: [`3.11.9`, `3.12.2`, `3.13.0a4`],
 };
 
