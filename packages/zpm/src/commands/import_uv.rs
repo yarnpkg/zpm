@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use clipanion::cli;
 use serde_json::{Map, Value, json};
 use zpm_primitives::canonicalize_pypi_name;
-use zpm_utils::{FromFileString, Path, ToFileString};
+use zpm_utils::{CrossVolumeError, FromFileString, Path, ToFileString};
 
 use crate::{
     error::Error,
@@ -372,7 +372,9 @@ fn inherit_workspace_sources(document: &mut toml_edit::DocumentMut, folder: &Pat
 
         if let Some(path) = path {
             let absolute = root.with_join_str(&path);
-            let relative = absolute.relative_to(folder).to_file_string();
+            let relative = absolute.relative_to(folder)
+                .unwrap_or_else(CrossVolumeError::into_absolute)
+                .to_file_string();
 
             if let Some(table) = source.as_inline_table_mut() {
                 table.insert("path", relative.into());
@@ -440,7 +442,9 @@ fn import_project(project: &Project, folder: &Path, groups: &[String], own_extra
     inherit_workspace_sources(&mut document, folder);
 
     let rel_folder
-        = folder.relative_to(&project.project_cwd).to_file_string();
+        = folder.relative_to(&project.project_cwd)
+            .unwrap_or_else(CrossVolumeError::into_absolute)
+            .to_file_string();
 
     let project_table
         = document.get("project");
@@ -839,7 +843,7 @@ impl ImportUv {
             } else {
                 for linked in &result.linked_folders {
                     if !self.folders.iter().any(|folder| cwd.with_join(folder).fs_canonicalize().ok().as_ref() == Some(linked)) && !linked.with_join_str("package.json").fs_exists() {
-                        println!("{}: depends on {} which isn't imported (use --recursive)", result.rel_folder, linked.relative_to(&project.project_cwd).to_file_string());
+                        println!("{}: depends on {} which isn't imported (use --recursive)", result.rel_folder, linked.relative_to(&project.project_cwd).unwrap_or_else(CrossVolumeError::into_absolute).to_file_string());
                     }
                 }
             }
@@ -1001,7 +1005,7 @@ impl ImportUv {
             }
 
             if self.dry_run {
-                println!("--- {}\n{}", manifest_path.relative_to(&project.project_cwd).to_file_string(), output);
+                println!("--- {}\n{}", manifest_path.relative_to(&project.project_cwd).unwrap_or_else(CrossVolumeError::into_absolute).to_file_string(), output);
             } else {
                 if manifest_path.fs_exists() && project_import.folder != project.project_cwd {
                     println!("{}: overwriting the existing package.json", project_import.rel_folder);

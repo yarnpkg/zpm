@@ -2,7 +2,7 @@ use std::{collections::BTreeMap, io::{Read, Write}, str::{FromStr, Split}, sync:
 
 use rkyv::Archive;
 
-use crate::{diff_data, impl_file_string_from_str, impl_file_string_serialization, path_native::{to_native_path, to_portable_path}, path_resolve::resolve_path, DataType, FromFileString, IoResultExt, PathError, PathIterator, ToFileString, ToHumanString};
+use crate::{diff_data, impl_file_string_from_str, impl_file_string_serialization, path_native::{to_native_path, to_portable_path}, path_resolve::resolve_path, CrossVolumeError, DataType, FromFileString, IoResultExt, PathError, PathIterator, ToFileString, ToHumanString};
 
 static ATOMIC_WRITE_NONCE: AtomicU64 = AtomicU64::new(0);
 
@@ -524,6 +524,12 @@ impl Path {
             && bytes[0] == b'/'
             && bytes[1].is_ascii_alphabetic()
             && bytes[2] == b':'
+    }
+
+    /// Whether both paths live on the same volume; always true outside of
+    /// Windows, where everything is reachable from the root.
+    pub fn is_same_volume(&self, other: &Path) -> bool {
+        !cfg!(windows) || crate::path_native::windows_same_volume(&self.path, &other.path)
     }
 
     pub fn is_absolute(&self) -> bool {
@@ -1184,12 +1190,15 @@ impl Path {
 
         #[cfg(windows)]
         {
-            let mut target_abs
-                = self.dirname().unwrap_or_default().with_join(target);
+            let mut link_dir
+                = self.dirname().unwrap_or_default();
 
-            if !target_abs.is_absolute() {
-                target_abs = Path::current_dir()?.with_join(&target_abs);
+            if !link_dir.is_absolute() {
+                link_dir = Path::current_dir()?.with_join(&link_dir);
             }
+
+            let target_abs
+                = link_dir.with_join(target);
 
             if target_abs.fs_is_file() {
                 let link_result
@@ -1311,6 +1320,27 @@ impl Path {
         self.join(&Path::from_str(other.as_ref()).unwrap())
     }
 
+    /// Appends the segments to the path without interpreting them as a
+    /// native path first. Unlike `with_join_str`, segments starting with a
+    /// Windows drive (`C:/foo`) are appended like any other rather than
+    /// replacing the path, which matters for paths embedding the location of
+    /// a folder that lives on another drive (see the virtual paths).
+    pub fn with_join_segments<'a>(&self, segments: impl IntoIterator<Item = &'a str>) -> Path {
+        let mut copy
+            = self.clone();
+
+        for segment in segments {
+            if !copy.path.is_empty() && !copy.path.ends_with('/') {
+                copy.path.push('/');
+            }
+
+            copy.path.push_str(segment);
+        }
+
+        copy.normalize();
+        copy
+    }
+
     /// ```
     /// use zpm_utils::p;
 
@@ -1356,13 +1386,51 @@ impl Path {
 
     pub fn forward_relative_to(&self, other: &Path) -> Option<Path> {
         if other.contains(self) {
-            Some(self.relative_to(other))
+            Some(self.portable_relative_to(other))
         } else {
             None
         }
     }
 
-    pub fn relative_to(&self, other: &Path) -> Path {
+    /// The relative path leading from `other` to this path. Both must be
+    /// absolute.
+    ///
+    /// Fails when the paths live on different Windows volumes, since `..`
+    /// can't climb out of a drive or a share. The error carries the absolute
+    /// path, for the callers able to use one instead:
+    ///
+    /// ```ignore
+    /// let target = path.relative_to(&base).unwrap_or_else(CrossVolumeError::into_absolute);
+    /// ```
+    pub fn relative_to(&self, other: &Path) -> Result<Path, CrossVolumeError> {
+        if !self.is_same_volume(other) {
+            return Err(CrossVolumeError::new(self.clone(), other.clone()));
+        }
+
+        // Shares may be spelled with different cases, which mustn't be
+        // mistaken for different folders (`../../../SERVER/share/foo`)
+        let volume_len = match cfg!(windows) {
+            true => crate::path_native::windows_volume(&other.path).len(),
+            false => 0,
+        };
+
+        if self.path[..volume_len] == other.path[..volume_len] {
+            return Ok(self.portable_relative_to(other));
+        }
+
+        let aligned_path = Path {
+            path: format!("{}{}", &other.path[..volume_len], &self.path[volume_len..]),
+        };
+
+        Ok(aligned_path.portable_relative_to(other))
+    }
+
+    /// Same as `relative_to`, but treats the volumes as folders of a
+    /// common root (which is how portable paths represent them), so that
+    /// `/D:/foo` relative to `/C:/bar` is `../../D:/foo`. Don't use it
+    /// directly: go through `relative_to`, and decide what crossing volumes
+    /// means for the caller.
+    pub(crate) fn portable_relative_to(&self, other: &Path) -> Path {
         assert!(self.is_absolute());
         assert!(other.is_absolute());
 
@@ -1473,6 +1541,65 @@ mod tests {
         assert_eq!(Path::from_str("foo//").unwrap().as_str(), "foo/");
         assert_eq!(Path::from_str("/foo///").unwrap().as_str(), "/foo/");
         assert_eq!(Path::from_str("///").unwrap().as_str(), "/");
+    }
+
+    #[test]
+    fn computes_relative_paths() {
+        let relative = |path: &str, base: &str| {
+            Path { path: path.to_string() }
+                .relative_to(&Path { path: base.to_string() })
+                .map(|path| path.as_str().to_string())
+        };
+
+        assert_eq!(relative("/a/b/c", "/a").as_deref(), Ok("b/c"));
+        assert_eq!(relative("/a/b", "/a/c/d").as_deref(), Ok("../../b"));
+        assert_eq!(relative("/a/b/", "/a").as_deref(), Ok("b/"));
+        assert_eq!(relative("/a", "/a").as_deref(), Ok(""));
+
+        assert_eq!(relative("/C:/a/b", "/C:/a").as_deref(), Ok("b"));
+        assert_eq!(relative("/C:/a", "/C:/b/c").as_deref(), Ok("../../a"));
+        assert_eq!(relative("/unc/server/share/a", "/unc/server/share/b").as_deref(), Ok("../a"));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn refuses_relative_paths_across_volumes() {
+        let path = |path: &str| Path { path: path.to_string() };
+
+        for (target, base) in [
+            ("/D:/a/b", "/C:/a"),
+            ("/D:/", "/C:/"),
+            ("/unc/server/share/a", "/C:/a"),
+            ("/C:/a", "/unc/server/share/a"),
+            ("/unc/server/share/a", "/unc/server/other/a"),
+            ("/unc/server/share/a", "/unc/other/share/a"),
+        ] {
+            let error = path(target).relative_to(&path(base)).unwrap_err();
+            assert_eq!(error.into_absolute().as_str(), target, "{} from {}", target, base);
+        }
+
+        let error = path("/D:/a/b").relative_to(&path("/C:/c/d")).unwrap_err();
+        assert_eq!(error.into_portable_relative().as_str(), "../../../D:/a/b");
+
+        // Windows doesn't care about the case of server and share names
+        assert_eq!(path("/unc/SERVER/Share/a").relative_to(&path("/unc/server/share/b")).unwrap().as_str(), "../a");
+    }
+
+    #[cfg(not(windows))]
+    #[test]
+    fn has_no_volumes_outside_of_windows() {
+        let path = |path: &str| Path { path: path.to_string() };
+
+        assert_eq!(path("/D:/a").relative_to(&path("/C:/b")).unwrap().as_str(), "../../D:/a");
+    }
+
+    #[test]
+    fn joins_segments_without_interpreting_them() {
+        let base = Path { path: "/C:/project/__virtual__/hash/3".to_string() };
+
+        assert_eq!(base.with_join_segments(["D:", "packages", "foo"]).as_str(), "/C:/project/__virtual__/hash/3/D:/packages/foo");
+        assert_eq!(base.with_join_segments(["packages", "..", "foo"]).as_str(), "/C:/project/__virtual__/hash/3/foo");
+        assert_eq!(Path::new().with_join_segments(["foo", "bar"]).as_str(), "foo/bar");
     }
 
     #[test]

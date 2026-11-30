@@ -101,6 +101,74 @@ pub fn windows_from_portable(path: &str, separator: char) -> Cow<'_, str> {
     }
 }
 
+/// The volume a portable Windows path lives on: its drive (`/C:`) or its
+/// UNC share (`/unc/server/share`). Returns an empty string for the paths
+/// that don't name one (relative paths, and paths relative to the root of
+/// the current drive such as `/foo`).
+///
+/// No relative path leads from a volume to another: `..` stops at the root
+/// of the volume it's resolved on.
+///
+/// ```
+/// use zpm_utils::windows_volume;
+///
+/// assert_eq!(windows_volume("/C:/foo/bar"), "/C:");
+/// assert_eq!(windows_volume("/C:/"), "/C:");
+/// assert_eq!(windows_volume("/C:"), "/C:");
+/// assert_eq!(windows_volume("/unc/server/share/foo"), "/unc/server/share");
+/// assert_eq!(windows_volume("/unc/server/share"), "/unc/server/share");
+/// assert_eq!(windows_volume("/unc/server"), "");
+/// assert_eq!(windows_volume("/foo/bar"), "");
+/// assert_eq!(windows_volume("/foo:/bar"), "");
+/// assert_eq!(windows_volume("/"), "");
+/// assert_eq!(windows_volume("C:/foo"), "");
+/// assert_eq!(windows_volume("foo/bar"), "");
+/// ```
+pub fn windows_volume(path: &str) -> &str {
+    let Some(rest) = path.strip_prefix('/') else {
+        return "";
+    };
+
+    if has_drive_prefix(rest) {
+        return &path[..3];
+    }
+
+    let Some(unc) = rest.strip_prefix("unc/") else {
+        return "";
+    };
+
+    let mut segments
+        = unc.split('/');
+
+    match (segments.next(), segments.next()) {
+        (Some(server), Some(share)) if !server.is_empty() && !share.is_empty() => {
+            &path[..5 + server.len() + 1 + share.len()]
+        },
+
+        _ => {
+            ""
+        },
+    }
+}
+
+/// Whether two portable Windows paths live on the same volume. Drive
+/// letters are normalized when paths are parsed, but server and share names
+/// are kept as written, and Windows compares them case-insensitively.
+///
+/// ```
+/// use zpm_utils::windows_same_volume;
+///
+/// assert_eq!(windows_same_volume("/C:/foo", "/C:/bar"), true);
+/// assert_eq!(windows_same_volume("/C:/foo", "/D:/foo"), false);
+/// assert_eq!(windows_same_volume("/unc/server/share/foo", "/unc/SERVER/Share"), true);
+/// assert_eq!(windows_same_volume("/unc/server/share/foo", "/unc/server/other/foo"), false);
+/// assert_eq!(windows_same_volume("/unc/server/share/foo", "/C:/foo"), false);
+/// assert_eq!(windows_same_volume("/foo", "/bar"), true);
+/// ```
+pub fn windows_same_volume(a: &str, b: &str) -> bool {
+    windows_volume(a).eq_ignore_ascii_case(windows_volume(b))
+}
+
 /// Whether the path starts with `//server` (a UNC path once backslashes have
 /// been converted; `///` isn't one, it's just a redundant root).
 fn has_unc_prefix(path: &str) -> bool {

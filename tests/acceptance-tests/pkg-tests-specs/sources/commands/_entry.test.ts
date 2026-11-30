@@ -1,4 +1,7 @@
 import {PortablePath, npath, xfs} from '@yarnpkg/fslib';
+import {fs as fsUtils}            from 'pkg-tests-core';
+
+const {PRINT_CWD} = fsUtils;
 
 type Documentation = {description: string, details: string | null};
 type CommandSpec = {primaryPath: Array<string>, documentation: Documentation | null, examples: Array<{command: string, description: string}>, components: Array<{type: string, primaryName?: string, documentation?: Documentation | null}>};
@@ -138,7 +141,7 @@ describe(`Entry`, () => {
 
       await xfs.mkdirPromise(`${path}/packages` as PortablePath);
 
-      await expect(run(`--cwd`, `packages`, `exec`, `pwd`)).resolves.toMatchObject({
+      await expect(run(`--cwd`, `packages`, `exec`, PRINT_CWD)).resolves.toMatchObject({
         stdout: `${npath.fromPortablePath(`${path}/packages`)}\n`,
       });
     }));
@@ -148,7 +151,7 @@ describe(`Entry`, () => {
 
       await xfs.mkdirPromise(`${path}/packages` as PortablePath);
 
-      await expect(run(`--cwd`, npath.fromPortablePath(`${path}/packages`), `exec`, `pwd`)).resolves.toMatchObject({
+      await expect(run(`--cwd`, npath.fromPortablePath(`${path}/packages`), `exec`, PRINT_CWD)).resolves.toMatchObject({
         stdout: `${npath.fromPortablePath(`${path}/packages`)}\n`,
       });
     }));
@@ -159,7 +162,7 @@ describe(`Entry`, () => {
       await xfs.mkdirPromise(`${path}/packages` as PortablePath);
       await xfs.symlinkPromise(`${path}/packages` as PortablePath, `${path}/modules` as PortablePath);
 
-      await expect(run(`--cwd`, `modules`, `exec`, `pwd`)).resolves.toMatchObject({
+      await expect(run(`--cwd`, `modules`, `exec`, PRINT_CWD)).resolves.toMatchObject({
         stdout: `${npath.fromPortablePath(`${path}/modules`)}\n`,
       });
     }));
@@ -170,7 +173,7 @@ describe(`Entry`, () => {
       await xfs.mkdirPromise(`${path}/packages` as PortablePath);
       await xfs.symlinkPromise(`${path}/packages` as PortablePath, `${path}/modules` as PortablePath);
 
-      await expect(run(`--cwd`, npath.fromPortablePath(`${path}/modules`), `exec`, `pwd`)).resolves.toMatchObject({
+      await expect(run(`--cwd`, npath.fromPortablePath(`${path}/modules`), `exec`, PRINT_CWD)).resolves.toMatchObject({
         stdout: `${npath.fromPortablePath(`${path}/modules`)}\n`,
       });
     }));
@@ -180,7 +183,7 @@ describe(`Entry`, () => {
 
       await xfs.mkdirPromise(`${path}/packages` as PortablePath);
 
-      await expect(run(`--cwd=packages`, `exec`, `pwd`)).resolves.toMatchObject({
+      await expect(run(`--cwd=packages`, `exec`, PRINT_CWD)).resolves.toMatchObject({
         stdout: `${npath.fromPortablePath(`${path}/packages`)}\n`,
       });
     }));
@@ -190,14 +193,14 @@ describe(`Entry`, () => {
 
       await xfs.mkdirPromise(`${path}/packages` as PortablePath);
 
-      await expect(run(`--cwd=${npath.fromPortablePath(`${path}/packages`)}`, `exec`, `pwd`)).resolves.toMatchObject({
+      await expect(run(`--cwd=${npath.fromPortablePath(`${path}/packages`)}`, `exec`, PRINT_CWD)).resolves.toMatchObject({
         stdout: `${npath.fromPortablePath(`${path}/packages`)}\n`,
       });
     }));
 
     test(`should use the specified --cwd (inside script)`, makeTemporaryEnv({
       scripts: {
-        foo: `yarn --cwd=packages exec pwd`,
+        foo: `yarn --cwd=packages exec ${PRINT_CWD}`,
       },
     }, async ({path, run, source}) => {
       await run(`install`);

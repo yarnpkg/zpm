@@ -26,6 +26,8 @@ describe(`Features`, () => {
       ]), async () => {
         await execFile(`pnpm`, [`install`], {
           cwd: path,
+          // pnpm is a .cmd shim on Windows, which Node only spawns through a shell
+          shell: process.platform === `win32`,
           env: {
             ...process.env,
             npm_config_registry: registryUrl,
@@ -75,6 +77,8 @@ describe(`Features`, () => {
       ]), async () => {
         await execFile(`pnpm`, [`install`], {
           cwd: path,
+          // pnpm is a .cmd shim on Windows, which Node only spawns through a shell
+          shell: process.platform === `win32`,
           env: {
             ...process.env,
             npm_config_registry: registryUrl,

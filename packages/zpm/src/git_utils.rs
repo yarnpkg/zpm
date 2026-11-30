@@ -1,11 +1,11 @@
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 
 use itertools::Itertools;
 use zpm_parsers::JsonDocument;
 use zpm_primitives::Ident;
 use zpm_utils::Path;
 
-use crate::{error::Error, lockfile::Lockfile, lockfile_tree::find_changed_workspaces, project::{Project, LOCKFILE_NAME}, script::ScriptEnvironment};
+use crate::{error::Error, lockfile::Lockfile, lockfile_tree::{TreeRevision, WorkspaceManifests, find_changed_workspaces}, manifest::{Manifest, helpers::parse_manifest_from_bytes}, project::{Project, LOCKFILE_NAME, MANIFEST_NAME}, script::ScriptEnvironment};
 
 pub fn find_root(initial_cwd: &Path) -> Result<Path, Error> {
     // Note: We can't just use `git rev-parse --show-toplevel`, because on Windows
@@ -185,8 +185,9 @@ pub async fn fetch_changed_workspaces(project: &Project, since: Option<&str>) ->
     changed_workspaces_from_files(project, &since_ref, None, &changed_files).await
 }
 
-/// Map changed files to the workspaces containing them; when the lockfile
-/// changed, the workspaces whose dependency tree changed are added too.
+/// Map changed files to the workspaces containing them; the workspaces whose
+/// dependency tree changed (because the lockfile did, or because of what a
+/// workspace they depend on now declares) are added too.
 async fn changed_workspaces_from_files(project: &Project, since_ref: &str, head: Option<&str>, changed_files: &BTreeSet<Path>) -> Result<BTreeMap<Ident, BTreeSet<Path>>, Error> {
 
     let mut changed_workspaces: BTreeMap<_, BTreeSet<_>>
@@ -195,11 +196,8 @@ async fn changed_workspaces_from_files(project: &Project, since_ref: &str, head:
     let lockfile_path
         = project.project_cwd.with_join_str(LOCKFILE_NAME);
 
-    let lockfile_changed
-        = changed_files.contains(&lockfile_path);
-
     for file in changed_files {
-        // Skip the lockfile itself - we handle it separately via hash comparison
+        // Skip the lockfile itself - we handle it separately by comparing the dependency trees
         if file == &lockfile_path {
             continue;
         }
@@ -218,59 +216,300 @@ async fn changed_workspaces_from_files(project: &Project, since_ref: &str, head:
         }
     }
 
-    // If the lockfile changed, compare the dependency trees to find affected workspaces
-    if lockfile_changed {
-        // If we can't make sense of the lockfile from the working tree then
-        // nothing else will; better to report it than to silently skip the
-        // workspaces whose dependencies changed.
-        let current_lockfile = match head {
-            Some(head) => fetch_lockfile_at_ref(project, head).await?,
-            None => project.lockfile()?,
-        };
-
-        // A base we can't read (the lockfile may simply not have existed
-        // back then) can't vouch for anything; an empty lockfile makes all
-        // the workspaces count as changed, which is the safe answer.
-        let old_lockfile
-            = fetch_lockfile_at_ref(project, since_ref).await
-                .unwrap_or_else(|_| Lockfile::new());
-
-        for ident in find_changed_workspaces(project, &old_lockfile, &current_lockfile) {
-            changed_workspaces.entry(ident)
-                .or_default()
-                .insert(lockfile_path.clone());
-        }
+    for ident in find_workspaces_with_changed_tree(project, since_ref, head, changed_files).await? {
+        changed_workspaces.entry(ident)
+            .or_default()
+            .insert(lockfile_path.clone());
     }
 
     Ok(changed_workspaces)
 }
 
-/// Fetches and parses the lockfile at a specific git ref.
-async fn fetch_lockfile_at_ref(project: &Project, git_ref: &str) -> Result<Lockfile, Error> {
-    let lockfile_content
+/// Compares the dependency tree of the base ref with the one of the head
+/// ref (or of the working tree), and returns the workspaces for which it
+/// isn't the same.
+///
+/// A dependency tree is entirely described by the lockfile and by the
+/// manifests of the workspaces, so nothing has to be compared unless one of
+/// them is part of the changed files. The lockfile doesn't store the
+/// workspaces; what they used to depend on comes from git, just like the
+/// base lockfile does.
+async fn find_workspaces_with_changed_tree(project: &Project, since_ref: &str, head: Option<&str>, changed_files: &BTreeSet<Path>) -> Result<BTreeSet<Ident>, Error> {
+    let lockfile_path
+        = project.project_cwd.with_join_str(LOCKFILE_NAME);
+
+    let lockfile_changed
+        = changed_files.contains(&lockfile_path);
+
+    let manifest_changed = project.workspaces.iter()
+        .any(|workspace| changed_files.contains(&workspace.path.with_join_str(MANIFEST_NAME)));
+
+    if !lockfile_changed && !manifest_changed {
+        return Ok(BTreeSet::new());
+    }
+
+    let all_workspaces = || project.workspaces.iter()
+        .map(|workspace| workspace.name.clone())
+        .collect::<BTreeSet<_>>();
+
+    // If we can't make sense of the lockfile from the working tree then
+    // nothing else will; better to report it than to silently skip the
+    // workspaces whose dependencies changed.
+    let current_lockfile = match head {
+        Some(head) => fetch_lockfile_at_ref(project, head).await?,
+        None => project.lockfile_path().fs_exists().then(|| project.lockfile()).transpose()?,
+    };
+
+    let Some(current_lockfile) = current_lockfile else {
+        // Without a lockfile there's no dependency tree we could describe.
+        // That's nothing new for a project that never had one; if it just
+        // got removed, all we know is that everything may have changed.
+        return Ok(if lockfile_changed {all_workspaces()} else {BTreeSet::new()});
+    };
+
+    // A base we can't read (the lockfile may simply not have existed back
+    // then) can't vouch for anything; reporting all the workspaces as
+    // changed is the safe answer.
+    let fetched_base_lockfile = match lockfile_changed {
+        true => match fetch_lockfile_at_ref(project, since_ref).await {
+            Ok(Some(lockfile)) => Some(lockfile),
+            _ => return Ok(all_workspaces()),
+        },
+
+        // No need to ask git for a file we know to be the same
+        false => None,
+    };
+
+    let base_lockfile
+        = fetched_base_lockfile.as_ref().unwrap_or(&current_lockfile);
+
+    // The manifests we have at hand are the ones from the working tree. With
+    // a head ref they may not be the ones the head lockfile was generated
+    // from, so we must look at what changed since then as well.
+    let (base_manifests, current_manifests) = match head {
+        Some(head) => {
+            let changed_since_head
+                = fetch_changed_files_between(project, head, None).await?;
+
+            let changed_since_base = changed_files.iter()
+                .chain(changed_since_head.iter())
+                .cloned()
+                .collect();
+
+            let base_manifests
+                = fetch_workspace_manifests_at_ref(project, since_ref, &changed_since_base).await?;
+            let current_manifests
+                = fetch_workspace_manifests_at_ref(project, head, &changed_since_head).await?;
+
+            (base_manifests, current_manifests)
+        },
+
+        None => {
+            let base_manifests
+                = fetch_workspace_manifests_at_ref(project, since_ref, changed_files).await?;
+
+            (base_manifests, WorkspaceManifests::working_tree())
+        },
+    };
+
+    let base = TreeRevision {
+        lockfile: base_lockfile,
+        manifests: &base_manifests,
+    };
+
+    let current = TreeRevision {
+        lockfile: &current_lockfile,
+        manifests: &current_manifests,
+    };
+
+    Ok(find_changed_workspaces(project, base, current))
+}
+
+/// Fetches and parses the lockfile at a specific git ref. Returns `None`
+/// when there's no lockfile there that we could compare anything against.
+async fn fetch_lockfile_at_ref(project: &Project, git_ref: &str) -> Result<Option<Lockfile>, Error> {
+    let result
         = ScriptEnvironment::new()?
             .with_cwd(project.project_cwd.clone())
             // The leading `./` makes the path relative to the cwd rather than
             // to the repository root
             .run_exec("git", ["show", &format!("{}:./{}", git_ref, LOCKFILE_NAME)])
-            .await?
-            .ok()?
-            .stdout_text()?;
+            .await?;
+
+    if !result.success() {
+        return Ok(None);
+    }
+
+    let lockfile_content
+        = result.stdout_text()?;
 
     if lockfile_content.is_empty() {
-        return Ok(Lockfile::new());
+        return Ok(None);
     }
 
     // Legacy Berry lockfiles start with '#'
     if lockfile_content.starts_with('#') {
-        return Ok(Lockfile::new());
+        return Ok(None);
     }
 
     let lockfile: Lockfile
         = JsonDocument::hydrate_from_str(&lockfile_content)
             .map_err(|e| Error::LockfileParseError(e))?;
 
-    Ok(lockfile)
+    Ok(Some(lockfile))
+}
+
+/// Returns the manifests the workspaces of the project had at the given git
+/// ref. `changed_files` must list every file that isn't the same in the
+/// working tree as it is in that ref (untracked files included).
+///
+/// The manifest of a workspace is the one from the working tree unless git
+/// says otherwise, which it can in two ways:
+///
+/// - the manifest is one of the changed files, in which case we read the
+///   version from the ref (straight from the object database; nothing gets
+///   checked out);
+///
+/// - the ref has no file at this path. That covers the workspaces that got
+///   created or moved since then, but also the ones git doesn't track at
+///   all (ignored manifests), whose changes it would never report. Those
+///   are always considered changed.
+///
+/// Workspaces are matched by path and by name; a manifest that had another
+/// name back then described another workspace. A folder that no manifest
+/// declared as a workspace back then wasn't one either, even if it already
+/// had the same manifest as today.
+pub async fn fetch_workspace_manifests_at_ref(project: &Project, git_ref: &str, changed_files: &BTreeSet<Path>) -> Result<WorkspaceManifests, Error> {
+    // A single listing is much cheaper than asking git about each manifest:
+    // it would have to walk the trees leading to every single one of them.
+    // The paths are relative to the cwd, and limited to what's inside it.
+    let listing = ScriptEnvironment::new()?
+        .with_cwd(project.project_cwd.clone())
+        .run_exec("git", ["ls-tree", "-r", "-z", "--name-only", git_ref])
+        .await?
+        .ok()?
+        .output();
+
+    let manifest_suffix
+        = format!("/{}", MANIFEST_NAME);
+
+    let tracked_manifests = listing.stdout
+        .split(|byte| *byte == 0)
+        .filter(|path| *path == MANIFEST_NAME.as_bytes() || path.ends_with(manifest_suffix.as_bytes()))
+        .collect::<HashSet<_>>();
+
+    let mut overrides: BTreeMap<Ident, Option<Manifest>>
+        = BTreeMap::new();
+
+    let mut changed_workspaces
+        = Vec::new();
+
+    for workspace in &project.workspaces {
+        let manifest_rel_path
+            = workspace.rel_path.with_join_str(MANIFEST_NAME);
+
+        // Git reads the object names we give it one per line
+        let is_readable
+            = tracked_manifests.contains(manifest_rel_path.as_str().as_bytes())
+                && !manifest_rel_path.as_str().contains('\n');
+
+        if !is_readable {
+            overrides.insert(workspace.name.clone(), None);
+        } else if changed_files.contains(&workspace.path.with_join_str(MANIFEST_NAME)) {
+            changed_workspaces.push(workspace);
+        }
+    }
+
+    if changed_workspaces.is_empty() {
+        return Ok(WorkspaceManifests::with_overrides(overrides));
+    }
+
+    let object_names = changed_workspaces.iter().map(|workspace| {
+        // The leading `./` makes the path relative to the cwd rather than
+        // to the repository root
+        format!("{}:./{}", git_ref, workspace.rel_path.with_join_str(MANIFEST_NAME).as_str())
+    });
+
+    let batch_stdout
+        = run_git_batch(project, &["cat-file", "--batch"], object_names).await?;
+
+    let mut remaining
+        = batch_stdout.as_slice();
+
+    for workspace in changed_workspaces {
+        let manifest = read_batch_object(&mut remaining)
+            .and_then(|content| parse_manifest_from_bytes(content).ok())
+            .filter(|manifest| manifest.name.as_ref().is_none_or(|name| name == &workspace.name));
+
+        overrides.insert(workspace.name.clone(), manifest);
+    }
+
+    let mut manifests
+        = WorkspaceManifests::with_overrides(overrides);
+
+    // The manifests are also what declares which folders are workspaces
+    manifests.retain_declared_workspaces(project.workspace_set())?;
+
+    Ok(manifests)
+}
+
+/// Runs a git command that reads object names from its standard input, one
+/// per line, and returns what it printed.
+async fn run_git_batch(project: &Project, args: &[&str], object_names: impl Iterator<Item = String>) -> Result<Vec<u8>, Error> {
+    let mut stdin
+        = String::new();
+
+    for object_name in object_names {
+        stdin.push_str(&object_name);
+        stdin.push('\n');
+    }
+
+    let output = ScriptEnvironment::new()?
+        .with_cwd(project.project_cwd.clone())
+        .with_stdin(Some(stdin))
+        .run_exec("git", args)
+        .await?
+        .ok()?
+        .output();
+
+    Ok(output.stdout)
+}
+
+/// Reads the next entry from the output of `git cat-file --batch`, which
+/// are formatted as `<oid> <type> <size>\n<content>\n` (or as a single line
+/// that doesn't end with a size when the object couldn't be found). The
+/// cursor always moves past the entry; `None` is returned for anything that
+/// isn't a blob.
+fn read_batch_object<'a>(remaining: &mut &'a [u8]) -> Option<&'a [u8]> {
+    let header_end = remaining.iter()
+        .position(|byte| *byte == b'\n')?;
+
+    let header
+        = std::str::from_utf8(&remaining[..header_end]).ok()?;
+
+    *remaining = &remaining[header_end + 1..];
+
+    let mut fields
+        = header.rsplitn(3, ' ');
+
+    let size = fields.next()
+        .and_then(|size| size.parse::<usize>().ok())?;
+
+    let object_type
+        = fields.next()?;
+
+    if remaining.len() < size {
+        *remaining = &[];
+        return None;
+    }
+
+    let content
+        = &remaining[..size];
+
+    // The content is followed by a line feed that isn't part of it
+    *remaining = &remaining[(size + 1).min(remaining.len())..];
+
+    (object_type == "blob").then_some(content)
 }
 
 pub async fn fetch_changed_files(project: &Project, since: Option<&str>) -> Result<BTreeSet<Path>, Error> {
@@ -466,6 +705,28 @@ pub async fn fetch_affected_workspaces(project: &Project, range: &ChangesetRange
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn reads_batch_objects() {
+        let mut remaining
+            = b"1234 blob 5\nhello\nmissing:./a/package.json missing\n5678 tree 3\nabc\n9abc blob 2\n{}\n".as_slice();
+
+        assert_eq!(read_batch_object(&mut remaining), Some(b"hello".as_slice()));
+        assert_eq!(read_batch_object(&mut remaining), None);
+        assert_eq!(read_batch_object(&mut remaining), None);
+        assert_eq!(read_batch_object(&mut remaining), Some(b"{}".as_slice()));
+        assert_eq!(read_batch_object(&mut remaining), None);
+    }
+
+    #[test]
+    fn reads_batch_objects_containing_line_feeds() {
+        let mut remaining
+            = b"1234 blob 4\na\nb\n\n5678 blob 0\n\n9abc blob 1\nc\n".as_slice();
+
+        assert_eq!(read_batch_object(&mut remaining), Some(b"a\nb\n".as_slice()));
+        assert_eq!(read_batch_object(&mut remaining), Some(b"".as_slice()));
+        assert_eq!(read_batch_object(&mut remaining), Some(b"c".as_slice()));
+    }
 
     #[test]
     fn parses_nul_terminated_paths() {

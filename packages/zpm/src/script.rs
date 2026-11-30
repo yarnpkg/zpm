@@ -422,6 +422,11 @@ pub enum TargetOutput {
 pub struct RunningScript {
     pub child: tokio::process::Child,
     program: String,
+
+    /// Lets the script be killed along with everything it spawned, which
+    /// also happens if the script is dropped without being released first
+    #[cfg(windows)]
+    job: zpm_utils::WindowsProcessJob,
 }
 
 impl RunningScript {
@@ -433,11 +438,32 @@ impl RunningScript {
             stdout: Vec::new(),
             stderr: Vec::new(),
         };
+
+        let program
+            = self.program.clone();
+
+        self.release();
+
         Ok(if status.success() {
             ScriptResult::Success(output)
         } else {
-            ScriptResult::Failure(output, self.program.clone(), self.program)
+            ScriptResult::Failure(output, program.clone(), program)
         })
+    }
+
+    /// Resolves once the script has been forcefully terminated, along with
+    /// everything it spawned.
+    #[cfg(windows)]
+    pub async fn killed(&self) {
+        self.job.killed().await
+    }
+
+    /// To call once the script is over: the processes it may have left in
+    /// the background keep running. They're in its process group on POSIX,
+    /// so they can still be signaled; Windows has no handle on them anymore.
+    pub fn release(self) {
+        #[cfg(windows)]
+        self.job.release();
     }
 }
 
@@ -952,12 +978,25 @@ impl ScriptEnvironment {
         let mut child = cmd.spawn()
             .map_err(|e| Error::SpawnFailed { name: program.to_string(), path: self.cwd.clone(), error: Arc::new(Box::new(e)) })?;
 
-        if let Some(stdin) = &self.stdin {
-            if let Some(mut child_stdin) = child.stdin.take() {
-                use tokio::io::AsyncWriteExt;
-                child_stdin.write_all(stdin.as_bytes()).await.unwrap();
-            }
-        }
+        // The input is written while the output is being read: a process
+        // that answers as it reads (`git cat-file --batch`, say) stops
+        // reading once nobody drains what it writes, and writing the whole
+        // input upfront would then wait forever for it to resume.
+        let stdin_writer = match (&self.stdin, child.stdin.take()) {
+            (Some(stdin), Some(mut child_stdin)) => {
+                let stdin
+                    = stdin.clone().into_bytes();
+
+                Some(tokio::spawn(async move {
+                    use tokio::io::AsyncWriteExt;
+
+                    // The process is free to exit without reading everything
+                    let _ = child_stdin.write_all(&stdin).await;
+                }))
+            },
+
+            _ => None,
+        };
 
         // If signal delegation is enabled, ignore SIGINT/SIGTERM while waiting
         // for the child. This allows the child to handle signals and exit gracefully.
@@ -981,6 +1020,10 @@ impl ScriptEnvironment {
             },
         };
 
+        if let Some(stdin_writer) = stdin_writer {
+            let _ = stdin_writer.await;
+        }
+
         Ok(ScriptResult::new(output, cmd.as_std()))
     }
 
@@ -1002,14 +1045,23 @@ impl ScriptEnvironment {
         #[cfg(unix)]
         cmd.process_group(0);
 
+        // Windows has no process groups; a job fills the same role, as long
+        // as the child joins it before spawning processes of its own, hence
+        // why it starts suspended
         #[cfg(windows)]
         {
             const CREATE_NEW_PROCESS_GROUP: u32 = 0x00000200;
-            cmd.creation_flags(CREATE_NEW_PROCESS_GROUP);
+            cmd.creation_flags(CREATE_NEW_PROCESS_GROUP | zpm_utils::WindowsProcessJob::CREATION_FLAGS);
         }
 
         let mut child = cmd.spawn()
             .map_err(|e| Error::SpawnFailed { name: program.to_string(), path: self.cwd.clone(), error: Arc::new(Box::new(e)) })?;
+
+        #[cfg(windows)]
+        let job = match (child.id(), child.raw_handle()) {
+            (Some(pid), Some(handle)) => zpm_utils::WindowsProcessJob::track(pid, handle),
+            _ => Err(std::io::Error::other("The process exited before it was resumed")),
+        }.map_err(|e| Error::SpawnFailed { name: program.to_string(), path: self.cwd.clone(), error: Arc::new(Box::new(e)) })?;
 
         if let Some(stdin) = &self.stdin {
             if let Some(mut child_stdin) = child.stdin.take() {
@@ -1021,6 +1073,9 @@ impl ScriptEnvironment {
         Ok(RunningScript {
             child,
             program: program.to_string(),
+
+            #[cfg(windows)]
+            job,
         })
     }
 

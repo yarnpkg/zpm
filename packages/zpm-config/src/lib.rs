@@ -2269,6 +2269,46 @@ mod tests {
         assert_eq!(sets[0].os, os(&["darwin"]));
         assert_eq!(sets[0].arch, cpu(&["arm64"]));
     }
+
+    #[test]
+    fn enable_immutable_installs_should_default_to_true_on_ci() {
+        let load_with = |env: &[(&str, &str)], project_yaml: &str| {
+            let context = ConfigurationContext {
+                env: env.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect(),
+                user_cwd: None,
+                project_cwd: None,
+                package_cwd: None,
+            };
+
+            let project = serde_yaml::from_str::<intermediate::Settings>(project_yaml)
+                .expect("The configuration should be valid");
+
+            let settings = Settings::merge(
+                &context,
+                Partial::Missing,
+                Partial::Value(project),
+                || panic!("No configuration found"),
+            );
+
+            let mut settings = settings.apply_env_overrides(&context).unwrap();
+            apply_hardened_mode(&mut settings);
+            settings
+        };
+
+        assert!(!load_with(&[], "{}").enable_immutable_installs.value);
+        assert!(load_with(&[("CI", "true")], "{}").enable_immutable_installs.value);
+        assert!(load_with(&[("CI", "1")], "{}").enable_immutable_installs.value);
+        assert!(load_with(&[("GITHUB_ACTIONS", "true")], "{}").enable_immutable_installs.value);
+        assert!(load_with(&[("GITLAB_CI", "true")], "{}").enable_immutable_installs.value);
+
+        assert!(!load_with(&[("CI", "false")], "{}").enable_immutable_installs.value);
+        assert!(!load_with(&[("CI", "0")], "{}").enable_immutable_installs.value);
+        assert!(!load_with(&[("CI", "")], "{}").enable_immutable_installs.value);
+        assert!(!load_with(&[("CI", "false"), ("GITHUB_ACTIONS", "true")], "{}").enable_immutable_installs.value);
+
+        assert!(!load_with(&[("CI", "true")], "enableImmutableInstalls: false\n").enable_immutable_installs.value);
+        assert!(!load_with(&[("CI", "true"), ("YARN_ENABLE_IMMUTABLE_INSTALLS", "0")], "{}").enable_immutable_installs.value);
+    }
 }
 
 // Rust doesn't support specialization, so we can't have a blanket implementation for FromStr

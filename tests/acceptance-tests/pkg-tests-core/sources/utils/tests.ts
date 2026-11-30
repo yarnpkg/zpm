@@ -23,12 +23,36 @@ import {promisify}                                 from 'util';
 import {v5 as uuidv5}                              from 'uuid';
 import zlib, {Gzip}                                from 'zlib';
 
-import {ExecResult}                                from './exec';
+import {ExecResult, compileWindowsProgram}         from './exec';
 import * as fsUtils                                from './fs';
 
 const deepResolve = require(`super-resolve`);
 const staticServer = serveStatic(npath.fromPortablePath(require(`pkg-tests-fixtures`)));
 const pypiRepositoryDir = npath.toPortablePath(`${require(`pkg-tests-fixtures`)}/repositories/pypi`);
+
+const fakeYarnBinaries = new Map<string, Promise<Buffer>>();
+
+/**
+ * The program shipped by the fake Yarn 6.x releases the test registry serves
+ * to Yarn Switch: it prints its version and exits.
+ *
+ * A shell script does the job on POSIX systems. Yarn Switch installs the
+ * releases as `yarn-bin.exe` on Windows, which only runs real executables,
+ * so we build one there.
+ */
+const getFakeYarnBinary = (version: string): Promise<Buffer> => {
+  return miscUtils.getFactoryWithDefault(fakeYarnBinaries, version, async () => {
+    const output = `Fake Yarn ${version}`;
+
+    if (process.platform !== `win32`)
+      return Buffer.from(`#!/usr/bin/env bash\necho "${output}"\nexit 0\n`);
+
+    // JSON strings are valid C# string literals
+    const binaryPath = compileWindowsProgram(`fake-yarn-${version}`, `class FakeYarn { static int Main() { System.Console.Out.Write(${JSON.stringify(`${output}\n`)}); return 0; } }\n`);
+
+    return await xfs.readFilePromise(binaryPath);
+  });
+};
 
 const ZIP_FIXED_DATE = new Date(`2000-01-01T00:00:00.000Z`);
 
@@ -277,10 +301,12 @@ export const FEATURE_CHECKS = {
   // `lib/pythonX.Y/site-packages`, symlinked interpreter); see the
   // "Limitations" section of the pypi protocol documentation
   venvLinker: process.platform !== `win32`,
-  // The fake Yarn 6.x release served by the test registry (see
-  // `RequestType.YarnSwitchTarball`) is a shell script; Yarn Switch installs
-  // it as `yarn-bin.exe` on Windows, which can't execute it (os error 216)
-  runnableFakeYarnRelease: process.platform !== `win32`,
+  // Windows has nothing like SIGTERM: Ctrl-C events (see `exec.interrupt`)
+  // are the only way to ask a console program to stop, and Node's `kill`
+  // terminates the target right away without letting it react
+  sigterm: process.platform !== `win32`,
+  // Shell scripts can't be spawned as programs on Windows (os error 193)
+  executableShellScripts: process.platform !== `win32`,
 } as const;
 
 // Testing things inside a big-endian container takes forever
@@ -1761,6 +1787,8 @@ export const startPackageServer = ({type}: {type: keyof typeof packageServerUrls
 
       const {platform, version} = parsedRequest;
 
+      const fakeYarnBin = await getFakeYarnBinary(version);
+
       response.writeHead(200, {
         [`Content-Type`]: `application/octet-stream`,
         [`Transfer-Encoding`]: `chunked`,
@@ -1779,11 +1807,6 @@ export const startPackageServer = ({type}: {type: keyof typeof packageServerUrls
       });
       tar.entry({name: `package/package.json`}, packageJson);
 
-      // Add fake yarn-bin executable
-      const fakeYarnBin = `#!/usr/bin/env bash
-echo "Fake Yarn ${version}"
-exit 0
-`;
       tar.entry({name: `package/yarn-bin`, mode: 0o755}, fakeYarnBin);
 
       tar.finalize();

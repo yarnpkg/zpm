@@ -60,6 +60,9 @@ pub enum Error {
     #[error("Invalid locator: {0}")]
     LocatorError(#[from] zpm_primitives::LocatorError),
 
+    #[error("Internal error: the lockfile and the manifests don't describe the dependency tree this install resolved ({0}). Something that isn't stored in either of them affects the resolution; `--since` wouldn't notice when it changes.")]
+    UnreconstructibleDependencyTree(String),
+
     #[error("Generic internal error: Please replace this error with a more specific one")]
     ReplaceMe,
 
@@ -77,6 +80,9 @@ pub enum Error {
 
     #[error(transparent)]
     PathError(#[from] zpm_utils::PathError),
+
+    #[error(transparent)]
+    CrossVolumePath(#[from] zpm_utils::CrossVolumeError),
 
     #[error(transparent)]
     SyncError(#[from] zpm_utils::SyncError),
