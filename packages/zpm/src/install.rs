@@ -310,6 +310,9 @@ struct ResolutionEvent {
     /// Whether the resolution lists binaries, which lazy packages need to
     /// be usable before being downloaded
     has_binaries: bool,
+    /// Whether the package only applies to some systems, in which case the
+    /// lockfile doesn't record its checksum
+    is_conditional: bool,
     variants: Vec<Descriptor>,
 }
 
@@ -421,15 +424,20 @@ async fn resolve_all<'a>(
 
 /// Whether the install can skip downloading a lazy package. It can't
 /// when the package was just added to the project (its checksum has to be
-/// recorded in the lockfile), when its binaries aren't known (it couldn't
-/// be used at all), or when it's already in the cache (it's then installed
-/// like any other package).
+/// recorded in the lockfile, unless the package only applies to some
+/// systems: the lockfile doesn't record the checksums of those), when its
+/// binaries aren't known (it couldn't be used at all), or when it's already
+/// in the cache (it's then installed like any other package).
 fn should_skip_lazy_fetch(event: &ResolutionEvent, ctx: &InstallContext<'_>, lockfile: &Lockfile) -> bool {
     if ctx.fetch_lazy == crate::lazy::FetchLazy::All {
         return false;
     }
 
-    if !event.has_binaries || !lockfile.entries.contains_key(&event.locator) {
+    if !event.has_binaries {
+        return false;
+    }
+
+    if !lockfile.entries.contains_key(&event.locator) && !event.is_conditional {
         return false;
     }
 
@@ -635,8 +643,11 @@ fn enqueue_resolution(
     let variants
         = result.resolution.variants.clone();
 
+    let is_conditional
+        = result.resolution.requirements.is_conditional();
+
     maps.resolution_tx
-        .send(ResolutionEvent {children, locator, is_mock_request, has_variants, descriptor: descriptor.clone(), is_lazy, has_binaries, variants})
+        .send(ResolutionEvent {children, locator, is_mock_request, has_variants, descriptor: descriptor.clone(), is_lazy, has_binaries, is_conditional, variants})
         .expect("resolution receiver cannot close during resolution");
 }
 

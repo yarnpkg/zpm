@@ -51,7 +51,9 @@ Node.js weighs over a hundred megabytes. If some of the people or CI jobs clonin
 }
 ```
 
-Yarn still downloads it when it's added to the project, so that the lockfile records its checksum. A fresh clone, though, only downloads it the first time `node` is called, whether by a script, `yarn node`, or the build scripts of your dependencies. `yarn install --fetch-lazy` downloads it upfront, for example when preparing a CI image. Any package with binaries can be made lazy the same way.
+Node.js is then only downloaded the first time `node` is called, whether by a script, `yarn node`, or the build scripts of your dependencies. `yarn install --fetch-lazy` downloads it upfront, for example when preparing a CI image.
+
+Any package with binaries can be made lazy the same way. Those are downloaded when they're added to the project, so that the lockfile records their checksum, and then only when called on a fresh clone; Node.js skips the first download, since its builds are specific to each platform and the lockfile doesn't record their checksums.
 
 ## The `devEngines` field
 

@@ -8,9 +8,11 @@
 //! for example) are lazy as well.
 //!
 //! Lazy packages are still resolved and locked like any other package. They
-//! are downloaded when they're added to the project (so that the lockfile
-//! records their checksum), and by installs that find them in the cache; the
-//! other installs skip them. Their binaries are then exposed through
+//! are downloaded when they're added to the project so that the lockfile
+//! records their checksum (except for the packages that only apply to some
+//! systems, like the per-platform builds of `@yarnpkg/node`, whose checksums
+//! the lockfile doesn't record), and by installs that find them in the
+//! cache; the other installs skip them. Their binaries are then exposed through
 //! wrappers that download the package on first use, using the binaries
 //! listed in the lockfile.
 //!

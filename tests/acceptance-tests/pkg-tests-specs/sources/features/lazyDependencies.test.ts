@@ -40,13 +40,41 @@ describe(`Features`, () => {
       `it should download the lazy packages when they're added to the project`,
       makeTemporaryEnv({
         dependencies: {
+          [`has-bin-entries`]: `1.0.0`,
+        },
+        dependenciesMeta: {
+          [`has-bin-entries`]: {
+            lazy: true,
+          },
+        },
+      }, async ({path, run}) => {
+        await run(`install`);
+
+        // So that the lockfile records its checksum
+        await expect(isCached(path, `has-bin-entries-npm-1.0.0`)).resolves.toEqual(true);
+
+        const lockfile = await xfs.readJsonPromise(ppath.join(path, Filename.lockfile));
+        expect(lockfile.entries[`has-bin-entries@npm:1.0.0`].checksum).toEqual(expect.any(String));
+      }),
+    );
+
+    test(
+      `it shouldn't download the platform-specific lazy packages when they're added to the project`,
+      makeTemporaryEnv({
+        dependencies: {
           [`@yarnpkg/node`]: `builtin:^21.0.0`,
         },
         dependenciesMeta: lazyNode,
       }, async ({path, run}) => {
         await run(`install`, {env: linuxSystem});
 
-        await expect(isCached(path, `@yarnpkg-node-linux-x64-builtin-21.0.0`)).resolves.toEqual(true);
+        // The lockfile doesn't record the checksums of the per-platform
+        // builds, so there's nothing to download them for
+        await expect(isCached(path, `@yarnpkg-node-linux-x64-builtin-21.0.0`)).resolves.toEqual(false);
+
+        await expect(run(`node`, `--version`, {env: linuxSystem})).resolves.toMatchObject({
+          stdout: `node-v21.0.0-linux-x64\n`,
+        });
       }),
     );
 
@@ -94,7 +122,7 @@ describe(`Features`, () => {
         },
         dependenciesMeta: lazyNode,
       }, async ({path, run}) => {
-        await run(`install`, {env: linuxSystem});
+        await run(`install`, `--fetch-lazy`, {env: linuxSystem});
 
         // The cache is kept, but nothing else
         await xfs.removePromise(ppath.join(path, `.yarn/unplugged`));
