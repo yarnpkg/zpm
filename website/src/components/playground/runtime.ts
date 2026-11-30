@@ -91,8 +91,13 @@ const WRAPPED_COMMANDS = {
   yarn: `${YARN_HOME}/yarn-bin`,
 };
 
+//
+// Ctrl+C interrupts the command, but not the wrapper: some commands handle
+// it and succeed (Yarn detaching from a long-lived task), and the tutorials
+// have to learn about it.
 function createCommandWrapper(name: string, target: string) {
   return `#!/bin/sh
+trap : INT
 ${target} "$@"
 status=$?
 

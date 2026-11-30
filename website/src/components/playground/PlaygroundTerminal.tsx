@@ -12,8 +12,12 @@ export type PlaygroundTerminalHandle = {
   focus(): void;
   /** Hangs up the current shell and starts a new one on a cleared screen. */
   restart(): void;
-  /** Types a command into the shell, as soon as there is one. */
-  run(command: string): void;
+  /**
+   * Types a command into the shell, as soon as there is one. With
+   * `interrupt`, the command keeps running until stopped, which is then
+   * done with Ctrl+C (see watchForInterrupt).
+   */
+  run(command: string, options?: {interrupt?: {until: string | null} | null}): void;
 };
 
 interface Props {
@@ -116,6 +120,115 @@ function bringPromptToTop(term: XtermTerminal) {
   term.write(`${`\n`.repeat(below)}\x1b[${below}A`);
 }
 
+// How long a command that keeps running is left alone before being stopped,
+// once it printed something: until it goes quiet, or for a while if it never
+// does (interactive interfaces redraw parts of the screen all the time).
+const INTERRUPT_QUIET_MS = 2000;
+const INTERRUPT_MAX_MS = 8000;
+
+// When waiting for a given text, how long it's given to show up: enough for
+// a compiler to go through a project in the sandbox, which is slow.
+const INTERRUPT_UNTIL_MAX_MS = 5 * 60 * 1000;
+
+/** Whether the screen shows `text` below the line the command was typed on. */
+function hasPrinted(term: XtermTerminal, fromLine: number, text: string) {
+  const buffer = term.buffer.active;
+
+  for (let y = Math.min(fromLine, buffer.length); y < buffer.length; y++) {
+    if (buffer.getLine(y)?.translateToString(true).includes(text)) {
+      return true;
+    }
+  }
+
+  return false;
+}
+
+/**
+ * Presses Ctrl+C for a command typed into the terminal, once it has gone far
+ * enough to be stopped the way people would: when it printed `until`, which
+ * the tutorial asks the reader to wait for, or else when it printed
+ * something (a line of output, or a full-screen interface) and settled. Yarn,
+ * for instance, only detaches from a long-lived task once it has handed it
+ * over to the daemon, before which Ctrl+C would cancel the whole command.
+ *
+ * Returns a function to call when the command ends before that.
+ */
+function watchForInterrupt(term: XtermTerminal, until: string | null, interrupt: () => void) {
+  const disposables: Array<{dispose(): void}> = [];
+
+  // The command is typed on the line the cursor is on.
+  const fromLine = term.buffer.active.baseY + term.buffer.active.cursorY;
+
+  let lineFeeds = 0;
+  let quietTimer: number | undefined;
+  let maxTimer: number | undefined;
+  let started = false;
+
+  const dispose = () => {
+    window.clearTimeout(quietTimer);
+    window.clearTimeout(maxTimer);
+
+    for (const disposable of disposables.splice(0)) {
+      disposable.dispose();
+    }
+  };
+
+  const fire = () => {
+    dispose();
+    interrupt();
+  };
+
+  const onActivity = () => {
+    if (!started)
+      return;
+
+    window.clearTimeout(quietTimer);
+    quietTimer = window.setTimeout(fire, INTERRUPT_QUIET_MS);
+  };
+
+  const start = () => {
+    if (started)
+      return;
+
+    started = true;
+    maxTimer = window.setTimeout(fire, INTERRUPT_MAX_MS);
+    onActivity();
+  };
+
+  if (until !== null) {
+    maxTimer = window.setTimeout(fire, INTERRUPT_UNTIL_MAX_MS);
+
+    disposables.push(term.onWriteParsed(() => {
+      if (hasPrinted(term, fromLine, until)) {
+        // Whatever comes along with it gets printed first.
+        dispose();
+        quietTimer = window.setTimeout(interrupt, 500);
+      }
+    }));
+
+    return dispose;
+  }
+
+  disposables.push(term.onLineFeed(() => {
+    // The first one ends the line the command was typed on.
+    lineFeeds += 1;
+    if (lineFeeds >= 2)
+      start();
+
+    onActivity();
+  }));
+
+  disposables.push(term.buffer.onBufferChange(buffer => {
+    if (buffer.type === `alternate`) {
+      start();
+    }
+  }));
+
+  disposables.push(term.onWriteParsed(onActivity));
+
+  return dispose;
+}
+
 function describeStage(stage: BootStage, versionLabel: string) {
   switch (stage.kind) {
     case `download`: {
@@ -141,6 +254,7 @@ export const PlaygroundTerminal = forwardRef<PlaygroundTerminalHandle, Props>(({
   const shellRef = useRef<PlaygroundShell | null>(null);
   const startShellRef = useRef<(() => void) | null>(null);
   const pendingCommandsRef = useRef<Array<string>>([]);
+  const stopInterruptRef = useRef<(() => void) | null>(null);
   const fitRef = useRef<(() => void) | null>(null);
 
   // Whether a shell ever took over the screen; the boot progress isn't
@@ -163,10 +277,12 @@ export const PlaygroundTerminal = forwardRef<PlaygroundTerminalHandle, Props>(({
 
     restart() {
       pendingCommandsRef.current = [];
+      stopInterruptRef.current?.();
+      stopInterruptRef.current = null;
       startShellRef.current?.();
     },
 
-    run(command) {
+    run(command, options) {
       const shell = shellRef.current;
       const term = termRef.current;
 
@@ -186,6 +302,12 @@ export const PlaygroundTerminal = forwardRef<PlaygroundTerminalHandle, Props>(({
 
         term.write(``, () => {
           bringPromptToTop(term);
+
+          stopInterruptRef.current?.();
+          stopInterruptRef.current = options?.interrupt
+            ? watchForInterrupt(term, options.interrupt.until, () => shellRef.current?.write(`\x03`).catch(() => {}))
+            : null;
+
           shell.write(`${command}\r`).catch(() => {});
         });
       });
@@ -308,6 +430,10 @@ export const PlaygroundTerminal = forwardRef<PlaygroundTerminalHandle, Props>(({
       });
 
       term.parser.registerOscHandler(COMMAND_REPORT_OSC, data => {
+        // Whatever was going to be stopped is over.
+        stopInterruptRef.current?.();
+        stopInterruptRef.current = null;
+
         const separator = data.indexOf(`;`);
         const exitCode = Number(data.slice(0, separator));
 
@@ -338,6 +464,9 @@ export const PlaygroundTerminal = forwardRef<PlaygroundTerminalHandle, Props>(({
     return () => {
       disposed = true;
       shellAttachedRef.current = false;
+
+      stopInterruptRef.current?.();
+      stopInterruptRef.current = null;
 
       resizeObserver?.disconnect();
 

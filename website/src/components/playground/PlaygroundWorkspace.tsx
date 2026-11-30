@@ -751,17 +751,18 @@ export function PlaygroundWorkspace({icons, tutorials, yarn}: Props) {
     ? () => selectTutorial(nextTutorial.id)
     : null;
 
-  const runCommand = useCallback((command: string) => {
+  const runCommand = useCallback((command: string, options?: {interrupt?: {until: string | null} | null}) => {
     setShowPanel(true);
     setTerminalTabSelected(true);
     revealWorkbench();
 
-    terminalRef.current?.run(command);
+    terminalRef.current?.run(command, options);
   }, [revealWorkbench]);
 
   // Fast-forwarding does what the user would: the edits the step to work
-  // on asks for, then its command, typed into the terminal. Each step
-  // completes the way it normally does, which brings up the next one.
+  // on asks for, then its command, typed into the terminal (and stopped with
+  // Ctrl+C when it keeps running). Each step completes the way it normally
+  // does, which brings up the next one.
   const fastForwardedStepRef = useRef<string | null>(null);
   const isApplyingChecksRef = useRef(false);
 
@@ -802,7 +803,7 @@ export function PlaygroundWorkspace({icons, tutorials, yarn}: Props) {
 
     if (currentStep.command && fastForwardedStepRef.current !== stepKey) {
       fastForwardedStepRef.current = stepKey;
-      runCommand(currentStep.command.line);
+      runCommand(currentStep.command.line, {interrupt: currentStep.command.interactive});
     }
   }, [applyCheck, checkResults, completedSteps, currentStep, fastForwardTarget, isSandboxReady, projectGeneration, runCommand, tutorial]);
 
