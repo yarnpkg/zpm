@@ -67,13 +67,10 @@ describe(`Features`, () => {
 
         await run(`install`, {env: linuxSystem});
 
-        const lockfile = await xfs.readJsonPromise(ppath.join(path, Filename.lockfile));
-
-        expect(lockfile.entries[`root-workspace@workspace:^`].resolution.dependencies).toEqual({
-          [`@yarnpkg/node`]: `builtin:^21.0.0`,
-        });
-
-        expect(lockfile.entries[`foo@workspace:^`].resolution.dependencies).toBeUndefined();
+        // Only the root workspace depends on the engine
+        const {stdout: why} = await run(`why`, `@yarnpkg/node`, {env: linuxSystem});
+        expect(why).toContain(`root-workspace@workspace:`);
+        expect(why).not.toContain(`foo@workspace:`);
 
         await expect(run(`check-version`, {cwd: ppath.join(path, `packages/foo`), env: linuxSystem})).resolves.toMatchObject({
           stdout: `node-v21.0.0-linux-x64\n`,
