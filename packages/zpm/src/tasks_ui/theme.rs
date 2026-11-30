@@ -10,8 +10,12 @@ use super::model::RunStatus;
 pub struct Colors {
     pub enabled: bool,
 
+    /// Behind the cards
     pub background: Color,
+    /// The cards the tasks and their output are shown on
     pub panel: Color,
+    /// The cards of the dialogs, which show above the others
+    pub raised: Color,
     pub fg: Color,
     pub dim: Color,
     pub mute: Color,
@@ -33,8 +37,9 @@ pub struct Colors {
 const NIGHT: Colors = Colors {
     enabled: true,
 
-    background: Color::Rgb(8, 10, 26),
-    panel: Color::Rgb(12, 15, 36),
+    background: Color::Rgb(6, 8, 22),
+    panel: Color::Rgb(15, 19, 46),
+    raised: Color::Rgb(24, 29, 66),
     fg: Color::Rgb(232, 236, 255),
     dim: Color::Rgb(168, 176, 212),
     mute: Color::Rgb(104, 114, 160),
@@ -57,6 +62,7 @@ const TERMINAL: Colors = Colors {
 
     background: Color::TerminalDefault,
     panel: Color::TerminalDefault,
+    raised: Color::TerminalDefault,
     fg: Color::TerminalDefault,
     dim: Color::TerminalDefault,
     mute: Color::TerminalDefault,
@@ -116,6 +122,36 @@ impl Colors {
             borders: BorderStyle::Simple,
             palette,
         }
+    }
+
+    /// The theme of the dialogs, whose views (the list of the runs, the
+    /// text of the keys) draw on the color of their card.
+    pub fn raised_theme(&self) -> Theme {
+        let mut theme
+            = self.theme();
+
+        if self.enabled {
+            theme.palette[PaletteColor::View] = self.raised;
+        }
+
+        theme
+    }
+
+    /// The theme of the scroll views: a solid thumb, which shows the same
+    /// whatever the font, rather than the shade character cursive draws it
+    /// with (the track is made invisible by `Quiet`).
+    pub fn scroll_theme(&self) -> Theme {
+        let mut theme
+            = self.theme();
+
+        // Cursive draws the thumb with these colors, in reverse video
+        if self.enabled {
+            theme.palette[PaletteColor::Highlight] = self.mute;
+            theme.palette[PaletteColor::HighlightInactive] = self.mute;
+            theme.palette[PaletteColor::HighlightText] = self.mute;
+        }
+
+        theme
     }
 
     /// The theme of the borders of the panels and dialogs: cursive draws them
