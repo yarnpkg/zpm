@@ -61,7 +61,9 @@ impl ExplicitCommand {
         // instead of the parent being killed by a signal.
         // Note: We must spawn BEFORE setting SIG_IGN, otherwise the child
         // inherits the ignored signal disposition and won't receive signals.
-        #[cfg(unix)]
+        // The same goes for Ctrl-C on Windows, which the console sends to
+        // every process attached to it.
+        #[cfg(any(unix, windows))]
         let _guard = zpm_utils::IgnoreSignals::new();
 
         let exit_code

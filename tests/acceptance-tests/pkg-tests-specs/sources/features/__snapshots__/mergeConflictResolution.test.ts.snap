@@ -8,12 +8,12 @@ exports[`Features Merge Conflict Resolution it shouldn't re-fetch the lockfile m
   "entries": {
     "no-deps@npm:*": {
 <<<<<<< HEAD
-      "checksum": "583decd8f422f80938a0e7192d4143868d7a4747a3183a05590c8566db79b88de4d6af6dbe28f4709c8a960c1069a94ec47445e8ae77e4d18c52ba48a2d95637",
+      "checksum": "<checksum stripped>",
       "resolution": {
         "resolution": "no-deps@npm:1.0.0",
         "version": "1.0.0"
 =======
-      "checksum": "75c36f67f401f0e21e752afba2643c47dd181fe3e6ab9017c8601afc6e5a33ab7b525af4fc3cc81aa93be6b91a3903465deb0567188a09c4319e9c1adbdf3ba8",
+      "checksum": "<checksum stripped>",
       "resolution": {
         "resolution": "no-deps@npm:2.0.0",
         "version": "2.0.0"
@@ -31,7 +31,8 @@ exports[`Features Merge Conflict Resolution it shouldn't re-fetch the lockfile m
       }
     }
   }
-}"
+}
+"
 `;
 
 exports[`Features Merge Conflict Resolution it shouldn't re-fetch the lockfile metadata when performing simple merge conflict resolutions 2`] = `

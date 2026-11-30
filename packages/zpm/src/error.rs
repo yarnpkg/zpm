@@ -79,6 +79,9 @@ pub enum Error {
     PathError(#[from] zpm_utils::PathError),
 
     #[error(transparent)]
+    CrossVolumePath(#[from] zpm_utils::CrossVolumeError),
+
+    #[error(transparent)]
     SyncError(#[from] zpm_utils::SyncError),
 
     #[error(transparent)]

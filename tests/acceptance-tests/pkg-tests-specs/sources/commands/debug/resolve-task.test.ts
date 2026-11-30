@@ -519,10 +519,10 @@ describe(`Commands`, () => {
         const result = JSON.parse(stdout);
 
         // *:build matches pkg-a:build and pkg-b:build (both are dependencies with build task)
-        // Sequential ordering: pkg-a first, then pkg-b
+        // Tasks expanded from a single glob dependency aren't chained together
         expect(result).toEqual({
           "pkg-a:build": [],
-          "pkg-b:build": [`pkg-a:build`],
+          "pkg-b:build": [],
           "pkg-c:build": [`pkg-a:build`, `pkg-b:build`],
         });
       }),

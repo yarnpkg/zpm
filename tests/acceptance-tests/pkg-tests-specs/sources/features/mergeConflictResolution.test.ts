@@ -4,6 +4,9 @@ import {exec, tests}          from 'pkg-tests-core';
 function cleanLockfile(lockfile: string) {
   lockfile = lockfile.replace(/(^ {2}version: )[0-9]+$/m, `$1X`);
   lockfile = lockfile.replace(/(checksum: ).*/g, `$1<checksum stripped>`);
+  // The fixture tarballs are packed on the fly, and their content (thus
+  // their checksum) depends on the system they're packed on
+  lockfile = lockfile.replace(/("checksum": )"[0-9a-f]+"/g, `$1"<checksum stripped>"`);
   lockfile = lockfile.replace(/(>>>>>>>).*(\(commit-[0-9].0.0\))/g, `$1 0000000 $2`);
 
   return lockfile;

@@ -1,5 +1,5 @@
 import {PortablePath, xfs, npath} from '@yarnpkg/fslib';
-import {yarn}                     from 'pkg-tests-core';
+import {fs as fsUtils, yarn}      from 'pkg-tests-core';
 
 async function readLockfile(path: PortablePath) {
   const raw = await xfs.readFilePromise(`${path}/yarn.lock` as PortablePath, `utf8`);
@@ -1824,7 +1824,7 @@ describe(`Features`, () => {
           await expect(xfs.lstatPromise(binDir)).resolves.toBeDefined();
 
           // Bin symlinks should be created for the dependency
-          const binSymlink = await xfs.readlinkPromise(
+          const binSymlink = await fsUtils.readBinTarget(
             npath.toPortablePath(`${path}/packages/workspace-a/node_modules/.bin/has-bin-entries`),
           );
           expect(binSymlink).toContain(`has-bin-entries`);

@@ -2,7 +2,7 @@ const {npath, ppath, xfs} = require(`@yarnpkg/fslib`);
 
 const {
   exec: {execFile},
-  fs: {writeJson, writeFile},
+  fs: {writeJson, writeFile, PRINT_CWD},
   tests: {testIf, setPackageWhitelist, FEATURE_CHECKS},
 } = require(`pkg-tests-core`);
 
@@ -163,12 +163,12 @@ describe(`Commands`, () => {
 
           // `head` exits after the first line, so the remaining workspaces
           // write into a closed pipe
-          const {stdout, stderr} = await execFile(`/bin/sh`, [`-c`, `"$YARN" workspaces foreach --all exec pwd | head -n1`], {
+          const {stdout, stderr} = await execFile(process.platform === `win32` ? `sh` : `/bin/sh`, [`-c`, `"$YARN" workspaces foreach --all exec ${PRINT_CWD} | head -n1`], {
             cwd: npath.fromPortablePath(path),
             env: {...process.env, YARN: yarnBinary, YARN_ENABLE_TELEMETRY: `0`, RUST_BACKTRACE: `0`},
           });
 
-          expect(stdout.trim()).toEqual(npath.fromPortablePath(path));
+          expect(stdout).toEqual(`${npath.fromPortablePath(path)}\n`);
           expect(stderr).not.toMatch(/panicked/);
         },
       ),

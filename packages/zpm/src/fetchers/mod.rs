@@ -108,7 +108,8 @@ impl PackageData {
 
     pub fn package_subpath(&self) -> Path {
         self.package_directory()
-            .relative_to(self.data_root())
+            .forward_relative_to(self.data_root())
+            .expect("Assertion failed: Package directories should be located inside their data root")
     }
 
     pub fn checksum(&self) -> Option<Hash64> {

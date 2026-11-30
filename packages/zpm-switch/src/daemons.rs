@@ -211,7 +211,10 @@ pub fn kill_daemon_gracefully(pid: u32) -> bool {
     #[cfg(windows)]
     {
         // Windows has no equivalent to SIGTERM for console processes, so we
-        // directly terminate the daemon along with the tasks it spawned.
+        // directly terminate the daemon along with the tasks it spawned. We
+        // can only walk its process tree from here, which misses some of
+        // their descendants; those die with the daemon, since it holds the
+        // jobs they run in.
         zpm_utils::windows_kill_process_tree(pid) || !is_process_alive(pid)
     }
 

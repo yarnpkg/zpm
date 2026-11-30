@@ -3,7 +3,7 @@ use itertools::Itertools;
 use rayon::prelude::*;
 use zpm_primitives::{Ident, IdentGlob, Locator};
 use zpm_sync::{PreserveExtra, SyncItem, SyncTree};
-use zpm_utils::{Hash64, Path, ToHumanString};
+use zpm_utils::{CrossVolumeError, Hash64, Path, ToHumanString};
 
 use crate::{
     build,
@@ -99,7 +99,7 @@ impl LinkTrees {
                 .unwrap_or_else(|| panic!("Expected {} to be inside a synced folder", abs_path.to_print_string())),
         };
 
-        tree.register_entry(abs_path.relative_to(root_path), item)?;
+        tree.register_entry(abs_path.relative_to(root_path)?, item)?;
 
         Ok(())
     }
@@ -111,7 +111,8 @@ impl LinkTrees {
                 .expect("Failed to get directory name");
 
         self.register_entry(link_abs_path, SyncItem::Symlink {
-            target_path: target_abs_path.relative_to(&link_abs_dirname),
+            target_path: target_abs_path.relative_to(&link_abs_dirname)
+                .unwrap_or_else(CrossVolumeError::into_absolute),
         })
     }
 
@@ -310,7 +311,8 @@ pub async fn link_project_pnpm<'a>(project: &'a Project, install: &'a Install) -
         };
 
         let package_location_rel = package_location_abs
-            .relative_to(&project.project_cwd);
+            .relative_to(&project.project_cwd)
+            .unwrap_or_else(CrossVolumeError::into_absolute);
 
         packages_by_location.insert(
             package_location_rel.clone(),

@@ -670,6 +670,23 @@ struct PnpmListDependency {
     dependencies: BTreeMap<String, PnpmListDependency>,
 }
 
+/// The command running pnpm. When installed through npm on Windows, pnpm is
+/// a `.cmd` wrapper, which the standard library doesn't look for.
+fn pnpm_command() -> std::process::Command {
+    #[cfg(windows)]
+    {
+        let program
+            = std::env::var("PATH").ok()
+                .and_then(|path| crate::shims::windows::resolve_program("pnpm", &path));
+
+        if let Some(program) = program {
+            return std::process::Command::new(program);
+        }
+    }
+
+    std::process::Command::new("pnpm")
+}
+
 /// Builds a lockfile from pnpm's installed packages using `pnpm list --json`.
 ///
 /// The approach:
@@ -687,7 +704,7 @@ pub fn from_pnpm_node_modules(project_cwd: &Path, config: &Configuration) -> Res
         return Ok(Lockfile::new());
     }
 
-    let depth_flag = std::process::Command::new("pnpm")
+    let depth_flag = pnpm_command()
         .arg("--version")
         .output()
         .ok()
@@ -696,7 +713,7 @@ pub fn from_pnpm_node_modules(project_cwd: &Path, config: &Configuration) -> Res
         .filter(|v| *v >= zpm_semver::Version::from_file_string("10.29.3").unwrap())
         .map_or("--depth=3", |_| "--depth=Infinity");
 
-    let output = std::process::Command::new("pnpm")
+    let output = pnpm_command()
         .args(["list", "-r", "--json", depth_flag])
         .current_dir(project_cwd.to_path_buf())
         .output()

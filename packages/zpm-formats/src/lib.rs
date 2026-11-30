@@ -188,7 +188,8 @@ pub fn entries_from_folder<'a>(path: &Path) -> Result<Vec<Entry<'a>>, Error> {
                 continue;
             }
 
-            let rel_path = entry_path.relative_to(&base);
+            let rel_path = entry_path.relative_to(&base)
+                .map_err(zpm_utils::PathError::from)?;
             let data = entry_path.fs_read()?;
             let metadata = entry_path.fs_metadata()?;
 

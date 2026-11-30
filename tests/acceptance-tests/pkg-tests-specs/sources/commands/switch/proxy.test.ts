@@ -1,8 +1,9 @@
-import {npath, ppath, xfs} from '@yarnpkg/fslib';
-import {spawn}             from 'child_process';
-import {delimiter}         from 'path';
+import {npath, ppath, xfs}             from '@yarnpkg/fslib';
+import {spawn}                         from 'child_process';
+import {delimiter}                     from 'path';
 
-import {RunFunction}       from '../../../../pkg-tests-core/sources/utils/tests';
+import {interrupt, spawnInterruptible} from '../../../../pkg-tests-core/sources/utils/exec';
+import {RunFunction, testIf}           from '../../../../pkg-tests-core/sources/utils/tests';
 
 function cleanupDaemon(cb: RunFunction): RunFunction {
   return async args => {
@@ -39,7 +40,7 @@ describe(`Commands`, () => {
         await run(`install`);
 
         // Spawn the long-lived task
-        const child = spawn(yarnBinary, [`tasks`, `run`, `server`], {
+        const child = spawnInterruptible(yarnBinary, [`tasks`, `run`, `server`], {
           cwd: npath.fromPortablePath(path),
           env: {...process.env},
           stdio: [`ignore`, `pipe`, `pipe`],
@@ -64,18 +65,18 @@ describe(`Commands`, () => {
           });
         });
 
-        // Send SIGINT to the child process
-        child.kill(`SIGINT`);
-
-        // Wait for the process to exit and check the exit code
-        const exitCode = await new Promise<number | null>(resolve => {
+        // The process may exit before `interrupt` returns
+        const closed = new Promise<number | null>(resolve => {
           child.on(`close`, code => {
             resolve(code);
           });
         });
 
+        // Send SIGINT to the child process
+        await interrupt(child);
+
         // The process should exit with code 0, not 130 (SIGINT)
-        expect(exitCode).toBe(0);
+        expect(await closed).toBe(0);
       })),
     );
 
@@ -99,7 +100,7 @@ describe(`Commands`, () => {
         const switchBinary = getSwitchBinaryPath();
         const yarnBinBinary = getYarnBinBinaryPath();
 
-        const child = spawn(switchBinary, [`node`, `signal-test.js`], {
+        const child = spawnInterruptible(switchBinary, [`node`, `signal-test.js`], {
           cwd: nativePath,
           detached: true,
           stdio: [`ignore`, `pipe`, `pipe`],
@@ -135,18 +136,20 @@ describe(`Commands`, () => {
           });
         });
 
-        // Send SIGINT to the entire process group (simulates Ctrl-C)
-        process.kill(-child.pid!, `SIGINT`);
-
-        const exitCode = await new Promise<number | null>(resolve => {
+        // The process may exit before `interrupt` returns
+        const closed = new Promise<number | null>(resolve => {
           child.on(`close`, code => resolve(code));
         });
 
-        expect(exitCode).toBe(0);
+        // Send SIGINT to the entire process group (simulates Ctrl-C)
+        await interrupt(child, {group: true});
+
+        expect(await closed).toBe(0);
       }),
     );
 
-    test(
+    testIf(
+      `sigterm`,
       `it should delegate SIGTERM to child when sent to the process group`,
       makeTemporaryEnv({
         name: `test-package`,
