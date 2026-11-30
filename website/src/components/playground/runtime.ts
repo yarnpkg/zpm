@@ -159,9 +159,12 @@ const GIT_CONFIG = `[user]
 // files in the first commit.
 //
 // Since `yarn init` also installs the project, which is what many tutorials
-// are about to teach, it's run on a bare copy of the manifest (received on
-// the standard input) in a scratch folder; what it generated is then brought
-// over to the project.
+// are about to teach, it's run on a manifest that only has the name of the
+// project (received on the standard input) in a scratch folder. The files it
+// generated are then brought over to the project, and so is its manifest:
+// the page puts the fields of the tutorial's manifest on top of it (cf
+// mergeManifests), so that the project gets everything `yarn init` sets up
+// (`packageManager`, `devEngines`, ...) whatever the Yarn at hand.
 //
 // The caches are dropped first: the page just rewrote the project folder from
 // its side, which the guest can take up to a second to notice.
@@ -173,21 +176,6 @@ const PREPARE_PROJECT_AS_ROOT = [
 const INIT_PATH = `/tmp/playground-init`;
 const INIT_FILES = [`.gitignore`, `.gitattributes`, `.editorconfig`, `README.md`, `yarn.lock`];
 
-// Adds a field at the end of a manifest: after its last field, which gets
-// the comma it didn't need so far.
-const APPEND_MANIFEST_FIELD = `
-  { lines[NR] = $0 }
-
-  END {
-    closing = NR
-    while (closing > 1 && lines[closing] !~ /^}[[:space:]]*$/) closing--
-
-    for (i = 1; i < closing; i++) print lines[i] (i == closing - 1 && lines[i] !~ /[{,][[:space:]]*$/ ? "," : "")
-    print field
-    for (i = closing; i <= NR; i++) print lines[i]
-  }
-`;
-
 const PREPARE_PROJECT = `
 set -e
 
@@ -196,7 +184,9 @@ mkdir -p ${INIT_PATH}
 cd ${INIT_PATH}
 
 cat > package.json
-${WRAPPED_COMMANDS.yarn} init
+
+# The standard output is for the manifest it generates (see below)
+${WRAPPED_COMMANDS.yarn} init >&2
 
 cd ${PROJECT_PATH}
 cp -R ${INIT_PATH}/.git .
@@ -221,19 +211,15 @@ fi
 # Releases up to 6.0.0-rc.23 predate yarn init ignoring the Plug'n'Play files.
 grep -qxF '.pnp.*' .gitignore || echo '.pnp.*' >> .gitignore
 
-# The one change yarn init makes to an existing manifest. Where the field
-# goes is up to the Yarn at hand: it used to be the first one, and now comes
-# after the others.
-if ! grep -q '"packageManager"' package.json; then
-  field=$(grep '"packageManager"' ${INIT_PATH}/package.json)
+# What the page puts the fields of the tutorial's manifest on top of
+cat ${INIT_PATH}/package.json
+`;
 
-  case "$field" in
-    *,) awk -v field="$field" '{ print } NR == 1 { print field }' package.json > ${INIT_PATH}/manifest ;;
-    *) awk -v field="$field" '${APPEND_MANIFEST_FIELD}' package.json > ${INIT_PATH}/manifest ;;
-  esac
+// Runs once the page wrote the project's manifest.
+const FINISH_PROJECT = `
+set -e
 
-  cat ${INIT_PATH}/manifest > package.json
-fi
+cd ${PROJECT_PATH}
 
 ${WRAPPED_COMMANDS.git} add -A
 ${WRAPPED_COMMANDS.git} commit --quiet --amend --no-edit
@@ -242,6 +228,15 @@ ${WRAPPED_COMMANDS.git} commit --quiet --amend --no-edit
 # asks for when starting the daemon tasks run on, although it's right there.
 ${YARN_HOME}/yarn switch link ${WRAPPED_COMMANDS.yarn}
 `;
+
+/**
+ * The manifest of a project: the one `yarn init` generated, with the fields
+ * of the tutorial's manifest on top of it. Those of the tutorial win, and
+ * the fields `yarn init` adds come first, as they would in a new project.
+ */
+export function mergeManifests(generated: Record<string, unknown>, tutorial: Record<string, unknown>) {
+  return {...generated, ...tutorial};
+}
 
 const WRITE_FILE = `mkdir -p "$(dirname "$0")" && cat > "$0"`;
 const WRITE_EMPTY_FILE = `mkdir -p "$(dirname "$0")" && : > "$0"`;
@@ -654,17 +649,34 @@ export function createPlaygroundRuntime({onOpenFile, onStage, onYarnLabel, yarn}
 
     projectReady = projectReady.then(async () => {
       // Read at the last moment: when projects are loaded in a row, only
-      // the last one is still there.
-      let name = `playground`;
+      // the last one is still there. A project without a manifest (or with
+      // a broken one, which a tutorial may be about) keeps it as it is.
+      let tutorialManifest: Record<string, unknown> | null = null;
       try {
-        name = JSON.parse(fs.readText(`/package.json`)).name ?? name;
+        tutorialManifest = JSON.parse(fs.readText(`/package.json`));
       } catch {}
 
-      const manifest = `${JSON.stringify({name, private: true}, null, 2)}\n`;
+      const name = typeof tutorialManifest?.name === `string`
+        ? tutorialManifest.name
+        : `playground`;
+
+      const manifest = `${JSON.stringify({name}, null, 2)}\n`;
 
       try {
         await kernel.exec(`sh`, [`-c`, PREPARE_PROJECT_AS_ROOT], {user: `root`});
-        await kernel.exec(`sh`, [`-c`, PREPARE_PROJECT], {env: SHELL_ENV, input: manifest});
+
+        const prepare = await kernel.exec(`sh`, [`-c`, PREPARE_PROJECT], {env: SHELL_ENV, input: manifest});
+        if (prepare.exitCode !== 0)
+          return;
+
+        if (tutorialManifest !== null) {
+          const generatedManifest = JSON.parse(prepare.stdout);
+          const projectManifest = mergeManifests(generatedManifest, tutorialManifest);
+
+          await writeFromGuest(kernel, `package.json`, `${JSON.stringify(projectManifest, null, 2)}\n`);
+        }
+
+        await kernel.exec(`sh`, [`-c`, FINISH_PROJECT], {env: SHELL_ENV});
       } catch {
         // The project is usable as it is; it just won't be a repository.
       }
