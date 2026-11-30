@@ -53,6 +53,7 @@ pub mod script;
 pub mod scratchpad;
 pub mod shims;
 pub mod tasks;
+pub mod tasks_ui;
 pub mod tree_resolver;
 pub mod trust;
 pub mod versioning;

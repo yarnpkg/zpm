@@ -43,6 +43,13 @@ export type PlaygroundStep = {
    * without one complete as soon as their checks pass.
    */
   command: {
+    /**
+     * Set for a command that keeps running until the reader stops it (a
+     * watcher, an interactive interface), which fast-forwarding does on their
+     * behalf with Ctrl+C: once the command printed `until`, when the text
+     * tells the reader to wait for it, or else once it settled.
+     */
+    interactive: {until: string | null} | null;
     line: string;
     /** Whether the command is meant to fail; by default it has to succeed. */
     mayFail: boolean;

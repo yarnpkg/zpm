@@ -15,7 +15,7 @@ use super::{
         now_ms, ContextualTaskId, CoordinatorState, LongLivedDependency, TaskfileWatcher, TransitionEffects, LONG_LIVED_ATTRIBUTE,
     },
     executor::ExecutorPool,
-    ipc::{daemon_url, AttachedLongLivedTask, BufferedOutputLine, DaemonNotification, DeclaredTaskInfo, TaskEvent, TaskEventState, TaskSubscription, LONG_LIVED_CONTEXT_ID},
+    ipc::{daemon_url, AttachedLongLivedTask, DaemonNotification, DeclaredTaskInfo, TaskEvent, TaskEventState, TaskSubscription, LONG_LIVED_CONTEXT_ID},
     platform,
     scheduler::dependencies,
     server::{bind_to_available_port, bind_to_port, connection::{run_accept_loop, ConnectionContext}},
@@ -466,15 +466,14 @@ async fn handle_command(
         }
 
         CoordinatorCommand::TaskOutput { task_id, line, stream } => {
-            state.output.append(task_id.clone(), BufferedOutputLine {
-                line: line.clone(),
-                stream: stream.as_str().to_string(),
-            });
+            let index
+                = state.output.append(task_id.clone(), line.clone(), stream.as_str().to_string());
 
             state.subscriptions.broadcast(DaemonNotification::TaskOutputLine {
                 task_id,
                 line,
                 stream: stream.as_str().to_string(),
+                index,
             });
         }
 
