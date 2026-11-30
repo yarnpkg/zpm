@@ -633,6 +633,30 @@ fn generate_workspace_node_modules(
                         .or_insert_with(|| dest_abs_path.relative_to(&project.project_cwd).unwrap_or_else(CrossVolumeError::into_absolute));
                 },
 
+                // Lazy packages are extracted here once needed (cf the
+                // `lazy` module); the folder is kept as it is, along with
+                // the packages nested inside it
+                Some(PackageData::MissingZip {..}) if install.install_state.lazy_locators.contains(&child_node.locator.physical_locator()) => {
+                    let has_nested_children
+                        = child_node.children.as_ref().is_some_and(|children| !children.is_empty());
+
+                    if has_nested_children {
+                        workspace_nm_tree.register_entry(child_rel_path.clone(), SyncItem::Folder {
+                            template: None,
+                            assume_up_to_date: false,
+                            preserve_extra: PreserveExtra::All,
+                        })?;
+
+                        workspace_nm_tree.register_entry(child_rel_path.with_join_str("node_modules"), SyncItem::Folder {
+                            template: None,
+                            assume_up_to_date: false,
+                            preserve_extra: PreserveExtra::None,
+                        })?;
+                    } else {
+                        workspace_nm_tree.register_entry(child_rel_path, SyncItem::Any)?;
+                    }
+                },
+
                 Some(PackageData::MissingZip {..}) => {
                     // Nothing to do here
                 },

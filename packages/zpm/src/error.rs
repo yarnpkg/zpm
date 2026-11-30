@@ -656,6 +656,9 @@ pub enum Error {
     #[error("{} doesn't provide a binary named {}", .0.to_print_string(), .1)]
     LazyBinaryNotFound(Locator, String),
 
+    #[error("{} is lazy, but the last install didn't reserve a location for it; run an install first", .0.to_print_string())]
+    LazyPackageNotLinked(Locator),
+
     #[error("Bad resolution")]
     BadResolution(Descriptor, Locator),
 

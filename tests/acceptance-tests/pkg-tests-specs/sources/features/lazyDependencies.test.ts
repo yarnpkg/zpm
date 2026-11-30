@@ -229,9 +229,51 @@ describe(`Features`, () => {
             lazy: true,
           },
         },
-      }, async ({path, run}) => {
+      }, async ({path, run, source}) => {
         await yarn.writeConfiguration(path, {
           nodeLinker: `node-modules`,
+        });
+
+        await run(`install`);
+
+        await simulateFreshClone(path);
+        await run(`install`);
+
+        await expect(isCached(path, `has-bin-entries-npm-1.0.0`)).resolves.toEqual(false);
+
+        // The install keeps the folder of the package for when it's needed
+        expect(xfs.existsSync(ppath.join(path, `node_modules/has-bin-entries/package.json`))).toEqual(false);
+
+        await expect(run(`has-bin-entries-with-require`)).resolves.toMatchObject({
+          stdout: `no-deps\n1.0.0\n`,
+        });
+
+        // The package was extracted where the linker reserved it, so it can
+        // be required right away
+        expect(xfs.existsSync(ppath.join(path, `node_modules/has-bin-entries/package.json`))).toEqual(true);
+        await expect(source(`require('has-bin-entries/package.json').name`)).resolves.toEqual(`has-bin-entries`);
+
+        // The next install links it like any other package, and keeps it
+        await run(`install`);
+        expect(xfs.existsSync(ppath.join(path, `node_modules/has-bin-entries/package.json`))).toEqual(true);
+        expect(xfs.existsSync(ppath.join(path, `.yarn/ignore/lazy`))).toEqual(false);
+      }),
+    );
+
+    test(
+      `it should support lazy npm packages with the pnpm linker`,
+      makeTemporaryEnv({
+        dependencies: {
+          [`has-bin-entries`]: `1.0.0`,
+        },
+        dependenciesMeta: {
+          [`has-bin-entries`]: {
+            lazy: true,
+          },
+        },
+      }, async ({path, run}) => {
+        await yarn.writeConfiguration(path, {
+          nodeLinker: `pnpm`,
         });
 
         await run(`install`);
@@ -245,9 +287,39 @@ describe(`Features`, () => {
           stdout: `no-deps\n1.0.0\n`,
         });
 
-        // The next install links it like any other package
+        // Installs keep it from then on
         await run(`install`);
-        expect(xfs.existsSync(ppath.join(path, `node_modules/has-bin-entries/package.json`))).toEqual(true);
+
+        await expect(run(`has-bin-entries`, `foo`)).resolves.toMatchObject({
+          stdout: `foo\n`,
+        });
+      }),
+    );
+
+    test(
+      `it should keep the lazy packages it downloaded across installs`,
+      makeTemporaryEnv({
+        dependencies: {
+          [`@yarnpkg/node`]: `builtin:^21.0.0`,
+        },
+        dependenciesMeta: lazyNode,
+      }, async ({path, run}) => {
+        await run(`install`, {env: linuxSystem});
+
+        await simulateFreshClone(path);
+        await run(`install`, {env: linuxSystem});
+        await run(`node`, `--version`, {env: linuxSystem});
+
+        const unpluggedBefore = await xfs.readdirPromise(ppath.join(path, `.yarn/unplugged`));
+
+        await run(`install`, {env: linuxSystem});
+        await run(`install`, `--force`, {env: linuxSystem});
+
+        await expect(xfs.readdirPromise(ppath.join(path, `.yarn/unplugged`))).resolves.toEqual(unpluggedBefore);
+
+        await expect(run(`node`, `--version`, {env: linuxSystem})).resolves.toMatchObject({
+          stdout: `node-v21.0.0-linux-x64\n`,
+        });
       }),
     );
   });

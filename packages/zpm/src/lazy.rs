@@ -12,10 +12,13 @@
 //! wrappers that download the package on first use, using the binaries
 //! listed in the lockfile.
 //!
-//! Downloading a lazy package doesn't run an install: the package is
-//! extracted to the location the linker reserved for it (its unplugged
-//! folder with Plug'n'Play, a folder of its own otherwise), so it can happen
-//! while an install is running the build scripts that need it.
+//! Downloading a lazy package doesn't run an install, so that it can happen
+//! while an install is running the build scripts that need it. Instead, the
+//! linkers reserve a location for each lazy package they skip (its
+//! unplugged folder with Plug'n'Play, its folder in `node_modules` or in the
+//! store otherwise), record it in the install state, and keep whatever gets
+//! extracted there; the download then only extracts the package to that
+//! location. The next install links it like any other package.
 
 use zpm_primitives::{Locator, Reference, VersionFilter};
 use zpm_utils::{Hash64, Path, ToFileString, ToHumanString};
@@ -69,23 +72,20 @@ pub enum FetchLazy {
     All,
 }
 
-/// Where a lazy package gets extracted. With Plug'n'Play it's the
-/// unplugged folder of the package, which is where the PnP map points to.
-/// The other linkers don't know about lazy packages: they're extracted in
-/// a folder of their own, from which they're only reached through their
-/// binaries until an install links them.
+/// Where a lazy package gets extracted: the location the linker reserved
+/// for it during the last install.
 pub fn lazy_package_location(project: &Project, locator: &Locator) -> Result<Path, Error> {
-    let folder_name
-        = format!("{}-{}-{}", locator.ident.slug(), locator.reference.slug(), crate::linker::pnp::yarn_berry_hash(locator)?);
+    let install_state = project.install_state.as_ref()
+        .ok_or(Error::InstallStateNotFound)?;
 
-    let root = match project.config.settings.node_linker.value {
-        zpm_config::NodeLinker::Pnp => project.unplugged_path(),
-        _ => project.ignore_path().with_join_str("lazy"),
-    };
+    // The linkers record the locations under the locators of the tree,
+    // which may be virtual ones
+    let location
+        = install_state.locations_by_package.get(locator)
+            .or_else(|| install_state.locations_by_package.iter().find(|(candidate, _)| candidate.physical_locator() == *locator).map(|(_, location)| location))
+            .ok_or_else(|| Error::LazyPackageNotLinked(locator.clone()))?;
 
-    Ok(root
-        .with_join_str(&folder_name)
-        .with_join(&locator.ident.nm_subdir()))
+    Ok(project.project_cwd.with_join(location))
 }
 
 /// Whether the lazy package has been downloaded and extracted already.
@@ -156,31 +156,45 @@ pub async fn ensure_lazy_package(project: &Project, locator: &Locator) -> Result
         }
     }
 
-    // Several processes may need the package at the same time; each
-    // extracts it on its own, and the first one to be done wins
-    let temp_root
+    // The folder may exist already (the packages nested inside it are
+    // installed as usual), and several processes may need the package at
+    // the same time. Each of them extracts the archive on its own, then
+    // moves its entries into the folder, skipping those already there; the
+    // marker is only written once everything is in place.
+    let temp_location
         = location.dirname().unwrap()
             .with_join_str(format!(".lazy-{}-{}", std::process::id(), locator.ident.slug()));
 
-    let _ = temp_root.fs_rm();
-
-    let temp_location
-        = temp_root.with_join_str("package");
+    let _ = temp_location.fs_rm();
 
     crate::linker::helpers::fs_extract_archive(&temp_location, &fetch_result.package_data)?;
 
-    temp_location
-        .with_join_str(READY_MARKER)
-        .fs_write(locator.to_file_string())?;
+    location.fs_create_dir_all()?;
 
-    location.fs_create_parent()?;
+    for entry in temp_location.fs_read_dir()? {
+        let entry
+            = entry?;
 
-    if temp_location.fs_rename(&location).is_err() && !location.with_join_str(READY_MARKER).fs_exists() {
-        let _ = temp_root.fs_rm();
-        return Err(Error::LazyPackageExtraction(locator.clone(), location.to_print_string()));
+        let name
+            = entry.file_name().to_string_lossy().to_string();
+
+        let target
+            = location.with_join_str(&name);
+
+        if !target.fs_exists() {
+            let _ = temp_location.with_join_str(&name).fs_rename(&target);
+        }
     }
 
-    let _ = temp_root.fs_rm();
+    let _ = temp_location.fs_rm();
+
+    if location.with_join_str(".ready").fs_exists() || location.with_join_str("package.json").fs_exists() {
+        location
+            .with_join_str(READY_MARKER)
+            .fs_write(locator.to_file_string())?;
+    } else {
+        return Err(Error::LazyPackageExtraction(locator.clone(), location.to_print_string()));
+    }
 
     Ok(location)
 }
