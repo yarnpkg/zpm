@@ -302,7 +302,12 @@ pub async fn link_project_pnpm<'a>(project: &'a Project, install: &'a Install) -
                 let assume_up_to_date = package_store_path.with_join_str(".ready").fs_exists()
                     && previous_map.as_ref().is_some_and(|previous_map| previous_map.matches_package(&package_id, locator, checksum));
 
-                if !assume_up_to_date {
+                // Lazy packages we skipped are extracted here once needed
+                // (cf the `lazy` module); the folder is kept as it is
+                let is_lazy
+                    = install.install_state.lazy_locators.contains(&physical_locator);
+
+                if !assume_up_to_date && !is_lazy {
                     extractions.push((package_store_path.clone(), physical_locator));
                 }
 
