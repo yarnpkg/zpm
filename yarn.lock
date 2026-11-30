@@ -758,6 +758,9 @@
         "version": "7.28.4",
         "dependencies": {
           "@babel/types": "^7.28.4"
+        },
+        "bin": {
+          "parser": "bin/babel-parser.js"
         }
       }
     },
@@ -768,6 +771,9 @@
         "version": "7.28.5",
         "dependencies": {
           "@babel/types": "^7.28.5"
+        },
+        "bin": {
+          "parser": "bin/babel-parser.js"
         }
       }
     },
@@ -778,6 +784,9 @@
         "version": "7.29.2",
         "dependencies": {
           "@babel/types": "^7.29.0"
+        },
+        "bin": {
+          "parser": "bin/babel-parser.js"
         }
       }
     },
@@ -788,6 +797,9 @@
         "version": "7.29.3",
         "dependencies": {
           "@babel/types": "^7.29.0"
+        },
+        "bin": {
+          "parser": "bin/babel-parser.js"
         }
       }
     },
@@ -3851,6 +3863,9 @@
           "semver": "^7.7.4",
           "tar-fs": "^3.1.1",
           "yargs": "^17.7.2"
+        },
+        "bin": {
+          "browsers": "lib/cjs/main-cli.js"
         }
       }
     },
@@ -5488,6 +5503,9 @@
           "cookie-es": "^3.0.0",
           "seroval": "^1.5.0",
           "seroval-plugins": "^1.5.0"
+        },
+        "bin": {
+          "intent": "bin/intent.js"
         }
       }
     },
@@ -6798,6 +6816,9 @@
           "os": [
             "darwin"
           ]
+        },
+        "bin": {
+          "node": "bin/node"
         }
       }
     },
@@ -6813,6 +6834,9 @@
           "os": [
             "darwin"
           ]
+        },
+        "bin": {
+          "node": "bin/node"
         }
       }
     },
@@ -6831,6 +6855,9 @@
           "libc": [
             "glibc"
           ]
+        },
+        "bin": {
+          "node": "bin/node"
         }
       }
     },
@@ -6849,6 +6876,9 @@
           "libc": [
             "musl"
           ]
+        },
+        "bin": {
+          "node": "bin/node"
         }
       }
     },
@@ -6867,6 +6897,9 @@
           "libc": [
             "glibc"
           ]
+        },
+        "bin": {
+          "node": "bin/node"
         }
       }
     },
@@ -6885,6 +6918,9 @@
           "libc": [
             "musl"
           ]
+        },
+        "bin": {
+          "node": "bin/node"
         }
       }
     },
@@ -6900,6 +6936,9 @@
           "os": [
             "win32"
           ]
+        },
+        "bin": {
+          "node": "node.exe"
         }
       }
     },
@@ -6915,6 +6954,9 @@
           "os": [
             "win32"
           ]
+        },
+        "bin": {
+          "node": "node.exe"
         }
       }
     },
@@ -7431,6 +7473,9 @@
           "fast-glob": "^3.2.2",
           "micromatch": "^4.0.2",
           "tslib": "^2.4.0"
+        },
+        "bin": {
+          "shell": "lib/cli.js"
         }
       }
     },
@@ -7467,7 +7512,10 @@
       "checksum": "ed7053eb83a8c131ffce1abb573ca45431ceb5ec684cedc7ef44523475157b8d96edd0a69d198ff8dbbbb9cbbd38c0d0584c77f553f6ad7b1cc62a825cd7f937",
       "resolution": {
         "resolution": "acorn@npm:8.15.0",
-        "version": "8.15.0"
+        "version": "8.15.0",
+        "bin": {
+          "acorn": "bin/acorn"
+        }
       }
     },
     "acorn-jsx@npm:^5.3.2": {
@@ -7864,7 +7912,10 @@
         },
         "optionalDependencies": [
           "sharp"
-        ]
+        ],
+        "bin": {
+          "astro": "astro.js"
+        }
       }
     },
     "async-function@npm:^1.0.0": {
@@ -8102,7 +8153,10 @@
       "checksum": "25591d29d4180b89168fe65c04eaf04a8c5a7c531508a978a8beaabb01895166e46921c2fe69ec81e981f0f633a19aeec1ba4a73368bba75e9c2256832d98c82",
       "resolution": {
         "resolution": "baseline-browser-mapping@npm:2.8.12",
-        "version": "2.8.12"
+        "version": "2.8.12",
+        "bin": {
+          "baseline-browser-mapping": "dist/cli.js"
+        }
       }
     },
     "basic-ftp@npm:^5.0.2": {
@@ -8215,6 +8269,9 @@
           "electron-to-chromium": "^1.5.227",
           "node-releases": "^2.0.21",
           "update-browserslist-db": "^1.1.3"
+        },
+        "bin": {
+          "browserslist": "cli.js"
         }
       }
     },
@@ -8827,6 +8884,9 @@
           "jest-config": "^29.7.0",
           "jest-util": "^29.7.0",
           "prompts": "^2.0.1"
+        },
+        "bin": {
+          "create-jest": "bin/create-jest.js"
         }
       }
     },
@@ -8906,7 +8966,10 @@
       "checksum": "12ac589d5559f5edb422cd721f693c725b1667e11e545024ac9ffc2bef1a0c45e4234428a88b213bff3d54794b18fc6dbfdbe5f2e898d69b1b901219f966a89f",
       "resolution": {
         "resolution": "cssesc@npm:3.0.0",
-        "version": "3.0.0"
+        "version": "3.0.0",
+        "bin": {
+          "cssesc": "bin/cssesc"
+        }
       }
     },
     "csso@npm:^5.0.5": {
@@ -9149,6 +9212,17 @@
           "commander": "2",
           "iconv-lite": "0.4",
           "rw": "1"
+        },
+        "bin": {
+          "csv2json": "bin/dsv2json",
+          "csv2tsv": "bin/dsv2dsv",
+          "dsv2dsv": "bin/dsv2dsv",
+          "dsv2json": "bin/dsv2json",
+          "json2csv": "bin/json2dsv",
+          "json2dsv": "bin/json2dsv",
+          "json2tsv": "bin/json2dsv",
+          "tsv2csv": "bin/dsv2dsv",
+          "tsv2json": "bin/dsv2json"
         }
       }
     },
@@ -9161,6 +9235,17 @@
           "commander": "7",
           "iconv-lite": "0.6",
           "rw": "1"
+        },
+        "bin": {
+          "csv2json": "bin/dsv2json.js",
+          "csv2tsv": "bin/dsv2dsv.js",
+          "dsv2dsv": "bin/dsv2dsv.js",
+          "dsv2json": "bin/dsv2json.js",
+          "json2csv": "bin/json2dsv.js",
+          "json2dsv": "bin/json2dsv.js",
+          "json2tsv": "bin/json2dsv.js",
+          "tsv2csv": "bin/dsv2dsv.js",
+          "tsv2json": "bin/dsv2json.js"
         }
       }
     },
@@ -10273,7 +10358,10 @@
           "@esbuild/win32-arm64",
           "@esbuild/win32-ia32",
           "@esbuild/win32-x64"
-        ]
+        ],
+        "bin": {
+          "esbuild": "bin/esbuild"
+        }
       }
     },
     "esbuild@npm:^0.25.5": {
@@ -10336,7 +10424,10 @@
           "@esbuild/win32-arm64",
           "@esbuild/win32-ia32",
           "@esbuild/win32-x64"
-        ]
+        ],
+        "bin": {
+          "esbuild": "bin/esbuild"
+        }
       }
     },
     "esbuild@npm:^0.27.0, esbuild@npm:^0.27.3": {
@@ -10399,14 +10490,20 @@
           "@esbuild/win32-arm64",
           "@esbuild/win32-ia32",
           "@esbuild/win32-x64"
-        ]
+        ],
+        "bin": {
+          "esbuild": "bin/esbuild"
+        }
       }
     },
     "esbuild@npm:esbuild-wasm@^0.23.0, esbuild-wasm@npm:^0.23.0": {
       "checksum": "000cca3a7a3f260048cdd6c7c3a562bb8b036ad51fa105e65a9a8035272c07d1485956e25c03ce428f1926d984e79dd84db23b57f0bde77eba3831431dedf21d",
       "resolution": {
         "resolution": "esbuild-wasm@npm:0.23.1",
-        "version": "0.23.1"
+        "version": "0.23.1",
+        "bin": {
+          "esbuild": "bin/esbuild"
+        }
       }
     },
     "escalade@npm:^3.1.1, escalade@npm:^3.2.0": {
@@ -10457,7 +10554,11 @@
         },
         "optionalDependencies": [
           "source-map"
-        ]
+        ],
+        "bin": {
+          "escodegen": "bin/escodegen.js",
+          "esgenerate": "bin/esgenerate.js"
+        }
       }
     },
     "eslint@npm:^9.36.0": {
@@ -10507,7 +10608,10 @@
         },
         "optionalPeerDependencies": [
           "jiti"
-        ]
+        ],
+        "bin": {
+          "eslint": "bin/eslint.js"
+        }
       }
     },
     "eslint-plugin-arca@npm:^0.17.0": {
@@ -10591,7 +10695,11 @@
       "checksum": "e1b68d2dc490e090ff07e8901869c70b2fa1a588ff7e31c965b760c8882b10177ba3f13598171fe4180f73e237df15ffa664dd80d4af63d682e492f914bb50ce",
       "resolution": {
         "resolution": "esprima@npm:4.0.1",
-        "version": "4.0.1"
+        "version": "4.0.1",
+        "bin": {
+          "esparse": "bin/esparse.js",
+          "esvalidate": "bin/esvalidate.js"
+        }
       }
     },
     "esquery@npm:^1.5.0": {
@@ -10742,7 +10850,10 @@
         },
         "optionalDependencies": [
           "@types/yauzl"
-        ]
+        ],
+        "bin": {
+          "extract-zip": "cli.js"
+        }
       }
     },
     "fast-content-type-parse@npm:^3.0.0": {
@@ -11211,6 +11322,9 @@
           "minipass": "^7.1.2",
           "package-json-from-dist": "^1.0.0",
           "path-scurry": "^1.11.1"
+        },
+        "bin": {
+          "glob": "dist/esm/bin.mjs"
         }
       }
     },
@@ -11791,6 +11905,9 @@
         "dependencies": {
           "pkg-dir": "^4.2.0",
           "resolve-cwd": "^3.0.0"
+        },
+        "bin": {
+          "import-local-fixture": "fixtures/cli.js"
         }
       }
     },
@@ -12037,6 +12154,9 @@
         "version": "2.0.0",
         "dependencies": {
           "ci-info": "^2.0.0"
+        },
+        "bin": {
+          "is-ci": "bin.js"
         }
       }
     },
@@ -12084,7 +12204,10 @@
       "checksum": "015f074fbe5306f9b441fe4e768db4a833fc6ce03b845c1cdd77479ebe63b5200cc9491d061fcfda824680138d7042a8570862b35b7a605fa1d2d643c4b539a0",
       "resolution": {
         "resolution": "is-docker@npm:3.0.0",
-        "version": "3.0.0"
+        "version": "3.0.0",
+        "bin": {
+          "is-docker": "cli.js"
+        }
       }
     },
     "is-extglob@npm:^2.1.1": {
@@ -12155,6 +12278,9 @@
         "version": "1.0.0",
         "dependencies": {
           "is-docker": "^3.0.0"
+        },
+        "bin": {
+          "is-inside-container": "cli.js"
         }
       }
     },
@@ -12472,7 +12598,10 @@
         },
         "optionalPeerDependencies": [
           "node-notifier"
-        ]
+        ],
+        "bin": {
+          "jest": "bin/jest.js"
+        }
       }
     },
     "jest-changed-files@npm:^29.7.0": {
@@ -12539,7 +12668,10 @@
         },
         "optionalPeerDependencies": [
           "node-notifier"
-        ]
+        ],
+        "bin": {
+          "jest": "bin/jest.js"
+        }
       }
     },
     "jest-config@npm:^29.7.0": {
@@ -12931,14 +13063,20 @@
       "checksum": "f6a03a2a5e1882c11a2ba45fdf11b05ad7b2aa13ce8bd49c4bead71c5148ca99ff9cfa5edfd065f51f99ce018810676e70a818ab50895756edbe8f79638aa245",
       "resolution": {
         "resolution": "jiti@npm:2.6.1",
-        "version": "2.6.1"
+        "version": "2.6.1",
+        "bin": {
+          "jiti": "lib/jiti-cli.mjs"
+        }
       }
     },
     "jiti@npm:^2.6.1": {
       "checksum": "cee742674ec33e2adaeee1aec7bb67d03f352f2bcb11c0b23ba32c0e918e7d955b0d32e467b7e0daff57dcdcfd933b7df359a915bc948f686a6e3908ad11d15e",
       "resolution": {
         "resolution": "jiti@npm:2.7.0",
-        "version": "2.7.0"
+        "version": "2.7.0",
+        "bin": {
+          "jiti": "lib/jiti-cli.mjs"
+        }
       }
     },
     "js-tokens@npm:^3.0.0 || ^4.0.0, js-tokens@npm:^4.0.0": {
@@ -12956,6 +13094,9 @@
         "dependencies": {
           "argparse": "^1.0.7",
           "esprima": "^4.0.0"
+        },
+        "bin": {
+          "js-yaml": "bin/js-yaml.js"
         }
       }
     },
@@ -12967,6 +13108,9 @@
         "dependencies": {
           "argparse": "^1.0.7",
           "esprima": "^4.0.0"
+        },
+        "bin": {
+          "js-yaml": "bin/js-yaml.js"
         }
       }
     },
@@ -12977,6 +13121,9 @@
         "version": "4.1.0",
         "dependencies": {
           "argparse": "^2.0.1"
+        },
+        "bin": {
+          "js-yaml": "bin/js-yaml.js"
         }
       }
     },
@@ -12987,6 +13134,9 @@
         "version": "4.1.1",
         "dependencies": {
           "argparse": "^2.0.1"
+        },
+        "bin": {
+          "js-yaml": "bin/js-yaml.js"
         }
       }
     },
@@ -12994,7 +13144,10 @@
       "checksum": "760a8e49473ffbdc641cf453418dc10e0bafd1a5af7f13035760bd8435edf9c6114f0b2a86069242c12775f51bd80291fc8ab385550872422a6320558d63a0d9",
       "resolution": {
         "resolution": "jsesc@npm:3.1.0",
-        "version": "3.1.0"
+        "version": "3.1.0",
+        "bin": {
+          "jsesc": "bin/jsesc"
+        }
       }
     },
     "json-buffer@npm:3.0.1": {
@@ -13036,7 +13189,10 @@
       "checksum": "c12079f0d13730f343a47c0d92f9b214cd1e0ea20c589299499e7248f9ef465f2cfba6666324df4be0b692a824a17df51e9553d2ebad277cf2cab5d3d65f1ac2",
       "resolution": {
         "resolution": "json5@npm:2.2.3",
-        "version": "2.2.3"
+        "version": "2.2.3",
+        "bin": {
+          "json5": "lib/cli.js"
+        }
       }
     },
     "jsx-ast-utils@npm:^2.4.1 || ^3.0.0": {
@@ -13059,6 +13215,9 @@
         "version": "0.16.47",
         "dependencies": {
           "commander": "^8.3.0"
+        },
+        "bin": {
+          "katex": "cli.js"
         }
       }
     },
@@ -13585,6 +13744,9 @@
         "version": "1.4.0",
         "dependencies": {
           "js-tokens": "^3.0.0 || ^4.0.0"
+        },
+        "bin": {
+          "loose-envify": "cli.js"
         }
       }
     },
@@ -13743,7 +13905,10 @@
       "checksum": "5fcfdb487e43fc1cf6dc6fe5c5c1ee9260ab573d407f7e9b3135d843b1435acb4d74df4c32fb0bafce464b67d5de8b9deaf9a4b92ed21fa723df35da3d5cd6b4",
       "resolution": {
         "resolution": "marked@npm:16.4.0",
-        "version": "16.4.0"
+        "version": "16.4.0",
+        "bin": {
+          "marked": "bin/marked.js"
+        }
       }
     },
     "math-intrinsics@npm:^1.1.0": {
@@ -14462,14 +14627,20 @@
       "checksum": "8e16ab04900663197745bcfd9d51889d3ec40d07a91b739477e2cac2eb794ab61de6778341cd4f2e0e7db0bda599247fd0210a27cb3b298f6a5ee681fb288c87",
       "resolution": {
         "resolution": "mime@npm:4.1.0",
-        "version": "4.1.0"
+        "version": "4.1.0",
+        "bin": {
+          "mime": "bin/cli.js"
+        }
       }
     },
     "mime@npm:1.6.0": {
       "checksum": "58e14fe88b7a83e64ac2b2834c17cc8a0f37d91f43fe214807516ea671c207660d2ed76229af33eef6a9f34642b5bc6b5e53655aab253973866e72682452a903",
       "resolution": {
         "resolution": "mime@npm:1.6.0",
-        "version": "1.6.0"
+        "version": "1.6.0",
+        "bin": {
+          "mime": "cli.js"
+        }
       }
     },
     "mimic-fn@npm:^2.1.0": {
@@ -14661,6 +14832,9 @@
         "version": "0.5.6",
         "dependencies": {
           "minimist": "^1.2.6"
+        },
+        "bin": {
+          "mkdirp": "bin/cmd.js"
         }
       }
     },
@@ -14668,7 +14842,10 @@
       "checksum": "0cc01dd621a3d97dabcabe61dbd02cc162947a8afa1970f6496124066840f5566c9bf4eacd9513389192c9e4550688a4f834384ec11500137518ce6e18f91ae2",
       "resolution": {
         "resolution": "mkdirp@npm:1.0.4",
-        "version": "1.0.4"
+        "version": "1.0.4",
+        "bin": {
+          "mkdirp": "bin/cmd.js"
+        }
       }
     },
     "mrmime@npm:^2.0.1": {
@@ -14696,7 +14873,10 @@
       "checksum": "b80219940ca66407d6846c56b1f2331f6683f74609147119b19f55430f9660bc6973b85e31ec61186e750acc4145a504b66649103ba948d41fb66ec3ade6f434",
       "resolution": {
         "resolution": "nanoid@npm:3.3.11",
-        "version": "3.3.11"
+        "version": "3.3.11",
+        "bin": {
+          "nanoid": "bin/nanoid.cjs"
+        }
       }
     },
     "natural-compare@npm:^1.4.0": {
@@ -14760,6 +14940,9 @@
           "tinyglobby": "^0.2.12",
           "undici": "^8.4.1",
           "which": "^7.0.0"
+        },
+        "bin": {
+          "node-gyp": "bin/node-gyp.js"
         }
       }
     },
@@ -14798,6 +14981,9 @@
         "version": "10.0.1",
         "dependencies": {
           "abbrev": "^5.0.0"
+        },
+        "bin": {
+          "nopt": "bin/nopt.js"
         }
       }
     },
@@ -15457,7 +15643,10 @@
       "checksum": "cdec1b9f76c30692d6cd084a8e4f39f13ca7fae89b0cbac97e9f3c399dc4bb9b73b29ef165c60f6d5d4ec7c421df26088dfea54dc903f3deaed4af4116c0f586",
       "resolution": {
         "resolution": "prettier@npm:3.8.3",
-        "version": "3.8.3"
+        "version": "3.8.3",
+        "bin": {
+          "prettier": "bin/prettier.cjs"
+        }
       }
     },
     "pretty-format@npm:^29.0.0, pretty-format@npm:^29.7.0": {
@@ -15634,6 +15823,9 @@
           "devtools-protocol": "0.0.1608973",
           "puppeteer-core": "24.43.1",
           "typed-query-selector": "^2.12.2"
+        },
+        "bin": {
+          "puppeteer": "lib/cjs/puppeteer/node/cli.js"
         }
       }
     },
@@ -15683,6 +15875,9 @@
           "commander": "7.2.0",
           "node-watch": "0.7.3",
           "tiny-glob": "0.2.9"
+        },
+        "bin": {
+          "qunit": "bin/qunit.js"
         }
       }
     },
@@ -16190,6 +16385,9 @@
           "is-core-module": "^2.16.1",
           "path-parse": "^1.0.7",
           "supports-preserve-symlinks-flag": "^1.0.0"
+        },
+        "bin": {
+          "resolve": "bin/resolve"
         }
       }
     },
@@ -16202,6 +16400,9 @@
           "is-core-module": "^2.13.0",
           "path-parse": "^1.0.7",
           "supports-preserve-symlinks-flag": "^1.0.0"
+        },
+        "bin": {
+          "resolve": "bin/resolve"
         }
       }
     },
@@ -16214,6 +16415,9 @@
           "is-core-module": "^2.16.1",
           "path-parse": "^1.0.7",
           "supports-preserve-symlinks-flag": "^1.0.0"
+        },
+        "bin": {
+          "resolve": "bin/resolve"
         }
       }
     },
@@ -16226,6 +16430,9 @@
           "is-core-module": "^2.13.0",
           "path-parse": "^1.0.7",
           "supports-preserve-symlinks-flag": "^1.0.0"
+        },
+        "bin": {
+          "resolve": "bin/resolve"
         }
       }
     },
@@ -16398,7 +16605,10 @@
           "@rolldown/binding-wasm32-wasi",
           "@rolldown/binding-win32-arm64-msvc",
           "@rolldown/binding-win32-x64-msvc"
-        ]
+        ],
+        "bin": {
+          "rolldown": "bin/cli.mjs"
+        }
       }
     },
     "rollup@npm:^4.34.9, rollup@npm:^4.43.0": {
@@ -16456,7 +16666,10 @@
           "@rollup/rollup-win32-x64-gnu",
           "@rollup/rollup-win32-x64-msvc",
           "fsevents"
-        ]
+        ],
+        "bin": {
+          "rollup": "dist/bin/rollup"
+        }
       }
     },
     "roughjs@npm:^4.6.6": {
@@ -16586,28 +16799,40 @@
       "checksum": "15005c7e7f567363647499445ce86533d0825c1b1188ba009ac37f5e7b5553de4211caf063689061ff3881c2f796be3765dee91d4bf070358e1745cea52c6b7a",
       "resolution": {
         "resolution": "semver@npm:6.3.1",
-        "version": "6.3.1"
+        "version": "6.3.1",
+        "bin": {
+          "semver": "bin/semver.js"
+        }
       }
     },
     "semver@npm:^7.1.2, semver@npm:^7.3.5, semver@npm:^7.5.4, semver@npm:^7.6.0, semver@npm:^7.7.2": {
       "checksum": "38be894467b489c568d508cc4d8d17e3d7d7f6d736d80fcc83af5b9264d6ae463046103d02f035cb15b35afdd7bb6c6dbfd3cb86505a5bd808ea63bec14fb616",
       "resolution": {
         "resolution": "semver@npm:7.7.2",
-        "version": "7.7.2"
+        "version": "7.7.2",
+        "bin": {
+          "semver": "bin/semver.js"
+        }
       }
     },
     "semver@npm:^7.5.3": {
       "checksum": "7a6b67efac831b0516c38599339399fbaf2c9fdd4a2a88ade66f0529067099196d9e2cb88a3c328a5ac5fd16bd78df0d8e54a34cdf6814e550906d99b45b81fe",
       "resolution": {
         "resolution": "semver@npm:7.7.3",
-        "version": "7.7.3"
+        "version": "7.7.3",
+        "bin": {
+          "semver": "bin/semver.js"
+        }
       }
     },
     "semver@npm:^7.7.3, semver@npm:^7.7.4": {
       "checksum": "6034329eb4b3d6286293ba6de4b851a65de17eaae0cdb25d75facc2c7dd58c0e90f4e4bce45092f70c5ff8080aee9b2adf6dfd04215d671e712f4e34bbb3d40e",
       "resolution": {
         "resolution": "semver@npm:7.8.0",
-        "version": "7.8.0"
+        "version": "7.8.0",
+        "bin": {
+          "semver": "bin/semver.js"
+        }
       }
     },
     "send@npm:~0.19.1": {
@@ -16955,6 +17180,9 @@
           "@types/sax": "^1.2.1",
           "arg": "^5.0.0",
           "sax": "^1.4.1"
+        },
+        "bin": {
+          "sitemap": "dist/esm/cli.js"
         }
       }
     },
@@ -17400,6 +17628,9 @@
           "csso": "^5.0.5",
           "picocolors": "^1.1.1",
           "sax": "^1.5.0"
+        },
+        "bin": {
+          "svgo": "bin/svgo.js"
         }
       }
     },
@@ -17746,7 +17977,10 @@
         },
         "optionalPeerDependencies": [
           "typescript"
-        ]
+        ],
+        "bin": {
+          "tsconfck": "bin/tsconfck.js"
+        }
       }
     },
     "tslib@npm:^2.0.1, tslib@npm:^2.4.0, tslib@npm:^2.8.1": {
@@ -17900,14 +18134,22 @@
       "checksum": "26beee1db38cf838f7d6c16ac74325c7952be3714903bff712af2c9493d64a0882c841f72d7b66a18ae586975c445085333f63f150acb66d74cd47d47c6b7193",
       "resolution": {
         "resolution": "typescript@npm:5.9.3",
-        "version": "5.9.3"
+        "version": "5.9.3",
+        "bin": {
+          "tsc": "bin/tsc",
+          "tsserver": "bin/tsserver"
+        }
       }
     },
     "typescript@patch:typescript%40npm%3A%5E5.9.3#<builtin>": {
       "checksum": null,
       "resolution": {
         "resolution": "typescript@patch:typescript%40npm%3A5.9.3#<builtin>&checksum=794343709b38fa2bda6fba140153ca2f2a3a19c87e96198fc70af6ad8b94ae00f2ad0a67d10282e87b9b1322a8322f9137f2d0877b8245a2af96d92d21a23f61",
-        "version": "5.9.3"
+        "version": "5.9.3",
+        "bin": {
+          "tsc": "bin/tsc",
+          "tsserver": "bin/tsserver"
+        }
       }
     },
     "ufo@npm:^1.6.1": {
@@ -18170,7 +18412,10 @@
       "checksum": "758dbe1f28e15f004454791cd30c1e34f16b276284ab57153b1377473f2ebd1ee75715ac1e4b825ec957a0081d4050b90025960c9ba52e8c39fc78894eddbbff",
       "resolution": {
         "resolution": "unkernel@npm:0.2.0-261126-fd204d3",
-        "version": "0.2.0-261126-fd204d3"
+        "version": "0.2.0-261126-fd204d3",
+        "bin": {
+          "unkernel": "dist/cli.mjs"
+        }
       }
     },
     "unpipe@npm:~1.0.0": {
@@ -18250,6 +18495,9 @@
         },
         "peerDependencies": {
           "browserslist": ">= 4.21.0"
+        },
+        "bin": {
+          "update-browserslist-db": "cli.js"
         }
       }
     },
@@ -18284,14 +18532,20 @@
       "checksum": "9fbc7f20ed6788a9ca2776ad734ceda3f18461bc47a2a223cc04d61a3a960c053c6e5bbbfed50ed4d79bbcefce11bb7ecfdbe845a6f44f6709413a7b08919949",
       "resolution": {
         "resolution": "uuid@npm:14.0.0",
-        "version": "14.0.0"
+        "version": "14.0.0",
+        "bin": {
+          "uuid": "dist-node/bin/uuid"
+        }
       }
     },
     "uuid@npm:^8.3.2": {
       "checksum": "762d4cb86a0e0baa4c6979097ede3fbfe14d71da8b7e04f52699bc1033e52a7db527dd88f44c16b066135b9b2bf191c739d3bce033b092e3755db8cbe5cc42a3",
       "resolution": {
         "resolution": "uuid@npm:8.3.2",
-        "version": "8.3.2"
+        "version": "8.3.2",
+        "bin": {
+          "uuid": "dist/bin/uuid"
+        }
       }
     },
     "v8-to-istanbul@npm:^9.0.1": {
@@ -18381,7 +18635,10 @@
           "terser",
           "tsx",
           "yaml"
-        ]
+        ],
+        "bin": {
+          "vite": "bin/vite.js"
+        }
       }
     },
     "vite@npm:^7.1.7": {
@@ -18426,7 +18683,10 @@
           "terser",
           "tsx",
           "yaml"
-        ]
+        ],
+        "bin": {
+          "vite": "bin/vite.js"
+        }
       }
     },
     "vite@npm:^7.3.2": {
@@ -18471,7 +18731,10 @@
           "terser",
           "tsx",
           "yaml"
-        ]
+        ],
+        "bin": {
+          "vite": "bin/vite.js"
+        }
       }
     },
     "vite@npm:^8.0.9": {
@@ -18517,7 +18780,10 @@
           "terser",
           "tsx",
           "yaml"
-        ]
+        ],
+        "bin": {
+          "vite": "bin/vite.js"
+        }
       }
     },
     "vitefu@npm:^1.1.1": {
@@ -18564,6 +18830,9 @@
         "version": "2.0.2",
         "dependencies": {
           "isexe": "^2.0.0"
+        },
+        "bin": {
+          "node-which": "bin/node-which"
         }
       }
     },
@@ -18574,6 +18843,9 @@
         "version": "7.0.0",
         "dependencies": {
           "isexe": "^4.0.0"
+        },
+        "bin": {
+          "node-which": "bin/which.js"
         }
       }
     },
@@ -18818,7 +19090,10 @@
       "checksum": "aaa3c7b78335ecc4800caadd093079ba93b963e5ffbb7510a4fe9480fff2f10cc51d5797eec0e2273a2e608a686b89eb653390bd9456202cd900303d58fe1d69",
       "resolution": {
         "resolution": "yaml@npm:2.9.1",
-        "version": "2.9.1"
+        "version": "2.9.1",
+        "bin": {
+          "yaml": "bin.mjs"
+        }
       }
     },
     "yargs@npm:^17.3.1, yargs@npm:^17.7.2": {
