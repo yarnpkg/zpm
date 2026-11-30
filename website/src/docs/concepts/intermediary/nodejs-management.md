@@ -37,6 +37,26 @@ yarn up @yarnpkg/node
 yarn up @yarnpkg/node@builtin:^24.0.0
 ```
 
+## The `devEngines` field
+
+Most projects want a single Node.js version for all their scripts. Instead of declaring `@yarnpkg/node` yourself, you can list it in the `devEngines` field of the `package.json` at the root of the project (new projects created with `yarn init` get one pointing at the latest Node.js release):
+
+```json
+{
+  "name": "my-app",
+  "devEngines": {
+    "node": "^24.0.0",
+    "python": "^3.13.0"
+  }
+}
+```
+
+Each engine makes Yarn add the matching builtin package (`@yarnpkg/node`, or `@yarnpkg/python` for the [python-build-standalone](https://github.com/astral-sh/python-build-standalone) CPython builds) to the dependencies of the root workspace. Its binaries (`node`, or `python` and `python3`) are then added to the `PATH` of every script of the project: those of the root workspace, but also those of the other workspaces and the build scripts of your dependencies. They don't become dependencies of these packages, which keeps the dependency tree as it is.
+
+The engines are a default: a package whose own dependencies include `@yarnpkg/node` runs its scripts with that version instead, and the root workspace can declare `@yarnpkg/node` itself to pick a different version than the engine would. Like other development dependencies, the engines aren't installed by production installs.
+
+A same Python version may be built in several python-build-standalone releases, so the release is part of what the lockfile records (`@yarnpkg/python@builtin:3.13.1-20241206` is Python 3.13.1, from the `20241206` release). Ranges are resolved against the latest release, which contains the latest patch of each Python version it supports; to pin a build from an older release, use such a version as range. The builds are downloaded from the `pythonDownloadMirror` setting.
+
 ## Why manage Node.js through Yarn?
 
 There are several advantages to managing Node.js as a dependency:

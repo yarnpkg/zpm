@@ -56,6 +56,60 @@ const getFakeYarnBinary = (version: string): Promise<Buffer> => {
 
 const ZIP_FIXED_DATE = new Date(`2000-01-01T00:00:00.000Z`);
 
+// The python-build-standalone releases served by the test registry; the
+// last one is the latest. Like the real releases, they contain a
+// prerelease that isn't valid semver.
+const PYTHON_RELEASES: Record<string, Array<string>> = {
+  [`20240101`]: [`3.11.8`, `3.12.1`],
+  [`20240301`]: [`3.11.9`, `3.12.2`, `3.13.0a4`],
+};
+
+const PYTHON_LATEST_TAG = `20240301`;
+
+const PYTHON_TRIPLES = [
+  `x86_64-unknown-linux-gnu`,
+  `aarch64-unknown-linux-gnu`,
+  `x86_64-unknown-linux-musl`,
+  `aarch64-unknown-linux-musl`,
+  `x86_64-apple-darwin`,
+  `aarch64-apple-darwin`,
+  `x86_64-pc-windows-msvc`,
+  `aarch64-pc-windows-msvc`,
+];
+
+const fakePythonTarballs = new Map<string, Promise<Buffer>>();
+
+// The fake builds only print their name; they must be generated the same
+// way each time, since their checksums are listed in the SHA256SUMS files.
+const getFakePythonTarball = (version: string, triple: string) => {
+  return miscUtils.getFactoryWithDefault(fakePythonTarballs, `${version}-${triple}`, async () => {
+    const [major, minor] = version.split(`.`);
+    const name = `cpython-${version}-${triple}`;
+
+    const tar = tarStream.pack();
+
+    if (triple.includes(`windows`)) {
+      tar.entry({name: `python/python.exe`, mode: 0o755, mtime: ZIP_FIXED_DATE}, name);
+    } else {
+      tar.entry({name: `python/bin/python${major}.${minor}`, mode: 0o755, mtime: ZIP_FIXED_DATE}, `#!/usr/bin/env bash\necho "${name}"\n`);
+      tar.entry({name: `python/bin/python3`, type: `symlink`, linkname: `python${major}.${minor}`, mtime: ZIP_FIXED_DATE});
+    }
+
+    tar.entry({name: `python/lib/python${major}.${minor}/os.py`, mode: 0o644, mtime: ZIP_FIXED_DATE}, `# ${name}\n`);
+    tar.finalize();
+
+    const data = await new Promise<Buffer>((resolve, reject) => {
+      const chunks: Array<Buffer> = [];
+
+      tar.on(`data`, (chunk: Buffer) => chunks.push(Buffer.from(chunk)));
+      tar.on(`end`, () => resolve(Buffer.concat(chunks)));
+      tar.on(`error`, reject);
+    });
+
+    return zlib.gzipSync(data);
+  });
+};
+
 type ZipEntry = {
   data: Buffer;
   mode: number;
@@ -352,6 +406,9 @@ export enum RequestType {
   DistTagRemove = `distTagRemove`,
   NodeDistIndex = `nodeDistIndex`,
   NodeDistTarball = `nodeDistTarball`,
+  PythonLatestRelease = `pythonLatestRelease`,
+  PythonSums = `pythonSums`,
+  PythonTarball = `pythonTarball`,
   OtelTraces = `otelTraces`,
   YarnSwitchInfo = `yarnSwitchInfo`,
   YarnSwitchTarball = `yarnSwitchTarball`,
@@ -447,6 +504,16 @@ export type Request = {
   name: string;
   version: string;
   unofficial: boolean;
+  zip: boolean;
+} | {
+  type: RequestType.PythonLatestRelease;
+} | {
+  type: RequestType.PythonSums;
+  tag: string;
+} | {
+  type: RequestType.PythonTarball;
+  tag: string;
+  filename: string;
 } | {
   type: RequestType.OtelTraces;
   body?: unknown;
@@ -1717,6 +1784,17 @@ export const startPackageServer = ({type}: {type: keyof typeof packageServerUrls
 
       response.writeHead(200, {[`Content-Type`]: `application/octet-stream`});
 
+      // The Windows builds are only distributed as zip archives; they're
+      // only installed, never run, so their binary is just a placeholder
+      if (parsedRequest.zip) {
+        response.end(buildZipFromEntries([{
+          name: `${parsedRequest.name}/node.exe` as PortablePath,
+          data: Buffer.from(parsedRequest.name),
+          mode: 0o755,
+        }]));
+        return;
+      }
+
       const tar = tarStream.pack();
       tar.entry({name: `${parsedRequest.name}/bin/node`, mode: 0o755}, `#!/usr/bin/env bash\necho "${parsedRequest.name}"\n`);
       tar.finalize();
@@ -1724,6 +1802,58 @@ export const startPackageServer = ({type}: {type: keyof typeof packageServerUrls
       const gzip = zlib.createGzip();
 
       stream.pipeline(tar, gzip, response, () => {});
+    },
+
+    async [RequestType.PythonLatestRelease](parsedRequest, request, response) {
+      if (parsedRequest.type !== RequestType.PythonLatestRelease)
+        throw new Error(`Assertion failed: Invalid request type`);
+
+      response.writeHead(200, {[`Content-Type`]: `application/json`});
+      response.end(JSON.stringify({
+        version: 1,
+        tag: PYTHON_LATEST_TAG,
+        release_url: `https://example.org/releases/tag/${PYTHON_LATEST_TAG}`,
+        asset_url_prefix: `https://example.org/releases/download/${PYTHON_LATEST_TAG}`,
+      }));
+    },
+
+    async [RequestType.PythonSums](parsedRequest, request, response) {
+      if (parsedRequest.type !== RequestType.PythonSums)
+        throw new Error(`Assertion failed: Invalid request type`);
+
+      const versions = PYTHON_RELEASES[parsedRequest.tag];
+      if (typeof versions === `undefined`) {
+        processError(response, 404, `Python release not found: ${parsedRequest.tag}`);
+        return;
+      }
+
+      const lines: Array<string> = [];
+
+      for (const version of versions) {
+        for (const triple of PYTHON_TRIPLES) {
+          const filename = `cpython-${version}+${parsedRequest.tag}-${triple}-install_only_stripped.tar.gz`;
+          const checksum = crypto.createHash(`sha256`).update(await getFakePythonTarball(version, triple)).digest(`hex`);
+
+          lines.push(`${checksum}  ${filename}\n`);
+        }
+      }
+
+      response.writeHead(200, {[`Content-Type`]: `text/plain`});
+      response.end(lines.join(``));
+    },
+
+    async [RequestType.PythonTarball](parsedRequest, request, response) {
+      if (parsedRequest.type !== RequestType.PythonTarball)
+        throw new Error(`Assertion failed: Invalid request type`);
+
+      const match = parsedRequest.filename.match(/^cpython-([^+]+)\+([0-9]+)-(.+)-install_only_stripped\.tar\.gz$/);
+      if (!match || match[2] !== parsedRequest.tag || !PYTHON_RELEASES[parsedRequest.tag]?.includes(match[1]!) || !PYTHON_TRIPLES.includes(match[3]!)) {
+        processError(response, 404, `Python build not found: ${parsedRequest.filename}`);
+        return;
+      }
+
+      response.writeHead(200, {[`Content-Type`]: `application/octet-stream`});
+      response.end(await getFakePythonTarball(match[1]!, match[3]!));
     },
 
     async [RequestType.OtelTraces](parsedRequest, request, response) {
@@ -1842,12 +1972,28 @@ export const startPackageServer = ({type}: {type: keyof typeof packageServerUrls
         type: RequestType.NodeDistIndex,
         unofficial: match[1] === `unofficial`,
       };
-    } else if ((match = url.match(/^\/node\/(dist|unofficial)\/v([0-9]+\.[0-9]+\.[0-9]+)\/(node-v(\2)-[a-z0-9-]+)\.tar\.gz$/))) {
+    } else if ((match = url.match(/^\/node\/(dist|unofficial)\/v([0-9]+\.[0-9]+\.[0-9]+)\/(node-v(\2)-[a-z0-9-]+)\.(tar\.gz|zip)$/))) {
       return {
         type: RequestType.NodeDistTarball,
         name: match[3]!,
         version: match[2]!,
         unofficial: match[1] === `unofficial`,
+        zip: match[5] === `zip`,
+      };
+    } else if (url === `/python/latest-release.json`) {
+      return {
+        type: RequestType.PythonLatestRelease,
+      };
+    } else if ((match = url.match(/^\/python\/download\/([0-9]+)\/SHA256SUMS$/))) {
+      return {
+        type: RequestType.PythonSums,
+        tag: match[1]!,
+      };
+    } else if ((match = url.match(/^\/python\/download\/([0-9]+)\/(cpython-[^/]+\.tar\.gz)$/))) {
+      return {
+        type: RequestType.PythonTarball,
+        tag: match[1]!,
+        filename: match[2]!,
       };
     } else if (url === `/v1/traces`) {
       return {

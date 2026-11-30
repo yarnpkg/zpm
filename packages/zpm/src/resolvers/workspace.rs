@@ -103,6 +103,33 @@ fn resolve_workspace(context: &InstallContext<'_>, locator: Locator, mut manifes
         }
     }
 
+    // The engines listed in the `devEngines` field of the project are
+    // dependencies of the root workspace only; the other packages get them
+    // through their PATH instead (cf `Project::dev_engine_binaries`), which
+    // avoids growing the dependency graph. A dependency explicitly declared
+    // by the root workspace takes precedence.
+    let root_workspace
+        = project.root_workspace();
+
+    let is_root_workspace = match &locator.reference {
+        Reference::WorkspaceIdent(params) => params.ident == root_workspace.name,
+        Reference::WorkspacePath(params) => params.path == root_workspace.rel_path,
+        _ => false,
+    };
+
+    if is_root_workspace {
+        for descriptor in manifest.dev_engines.descriptors() {
+            let is_declared
+                = manifest.remote.dependencies.contains_key(&descriptor.ident)
+                    || manifest.remote.optional_dependencies.contains_key(&descriptor.ident)
+                    || manifest.dev_dependencies.contains_key(&descriptor.ident);
+
+            if !is_declared {
+                manifest.dev_dependencies.insert(descriptor.ident.clone(), descriptor);
+            }
+        }
+    }
+
     let mut resolution
         = Resolution::from_remote_manifest(locator, manifest.remote);
 

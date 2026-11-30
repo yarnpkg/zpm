@@ -1161,10 +1161,21 @@ impl Project {
 
             let dependency_descriptors
                 = if let Some(workspace) = self.try_workspace_by_locator(&locator)? {
+                    // The engines of the project are dependencies of its
+                    // root workspace (unless it declares them itself)
+                    let dev_engines = match workspace.rel_path == self.root_workspace().rel_path {
+                        true => workspace.manifest.dev_engines.descriptors(),
+                        false => vec![],
+                    };
+
+                    let dev_engines = dev_engines.into_iter()
+                        .filter(|descriptor| workspace.manifest.iter_hard_dependencies().all(|dependency| dependency.ident != &descriptor.ident));
+
                     workspace.manifest.remote.dependencies.values()
                         .chain(workspace.manifest.remote.optional_dependencies.values())
                         .chain(workspace.manifest.dev_dependencies.values())
                         .cloned()
+                        .chain(dev_engines)
                         .collect::<Vec<_>>()
                 } else {
                     let Some(entry) = lockfile.entries.get(&locator) else {
@@ -1685,6 +1696,54 @@ impl Project {
         Ok(install_state.locations_by_package.get(locator).cloned())
     }
 
+    /// The binaries of the engines listed in the `devEngines` field of the
+    /// project (`node`, `python`, ...). They're dependencies of the root
+    /// workspace only, but their binaries are visible from every package of
+    /// the project, so that all scripts run with the same engines.
+    pub fn dev_engine_binaries(&self) -> Result<BTreeMap<String, (Locator, Binary)>, Error> {
+        let install_state = self.install_state.as_ref()
+            .ok_or(Error::InstallStateNotFound)?;
+
+        let root_workspace
+            = self.root_workspace();
+
+        let mut all_bins
+            = BTreeMap::new();
+
+        let dev_engines
+            = root_workspace.manifest.dev_engines.descriptors();
+
+        if dev_engines.is_empty() {
+            return Ok(all_bins);
+        }
+
+        // The root workspace may not be part of the install (for example
+        // when focusing on a subset of the workspaces)
+        let Some(root_resolution) = install_state.resolution_tree.locator_resolutions.get(&root_workspace.locator()) else {
+            return Ok(all_bins);
+        };
+
+        for dev_engine in dev_engines {
+            // Production installs don't install the engines
+            let Some(descriptor) = root_resolution.dependencies.get(&dev_engine.ident) else {
+                continue;
+            };
+
+            let Some(dependency_locator) = install_state.resolution_tree.descriptor_to_locator.get(descriptor) else {
+                continue;
+            };
+
+            let Some(dependency_location) = install_state.locations_by_package.get(dependency_locator) else {
+                continue;
+            };
+
+            all_bins.extend(self.package_binaries_at(dependency_locator, dependency_location)?.into_iter()
+                .map(|(name, binary)| (name, (dependency_locator.clone(), binary))));
+        }
+
+        Ok(all_bins)
+    }
+
     pub fn package_visible_binaries(&self, locator: &Locator) -> Result<BTreeMap<String, Binary>, Error> {
         let binaries = self.package_visible_binaries_with_providers(locator)?
             .into_iter()
@@ -1706,8 +1765,10 @@ impl Project {
         let package_location = install_state.locations_by_package.get(locator)
             .unwrap_or_else(|| panic!("Expected {} to have a package location", locator.to_print_string()));
 
+        // The engines come first, so that the binaries of the package's own
+        // dependencies take precedence over them
         let mut all_bins
-            = BTreeMap::new();
+            = self.dev_engine_binaries()?;
 
         for (ident, descriptor) in &resolution.dependencies {
             let dependency_locator = install_state.resolution_tree.descriptor_to_locator.get(descriptor)

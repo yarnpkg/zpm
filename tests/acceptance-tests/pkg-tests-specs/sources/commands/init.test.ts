@@ -56,6 +56,53 @@ describe(`Commands`, () => {
     );
 
     test(
+      `it should set the latest Node.js release as engine`,
+      makeTemporaryEnv({}, async ({path, run, source}) => {
+        await xfs.mktempPromise(async tmpDir => {
+          const pkgDir = ppath.join(tmpDir, `my-package`);
+          await xfs.mkdirpPromise(pkgDir);
+
+          await run(`init`, {
+            cwd: pkgDir,
+          });
+
+          await expect(xfs.readJsonPromise(ppath.join(pkgDir, Filename.manifest))).resolves.toMatchObject({
+            devEngines: {
+              node: `^22.0.0`,
+            },
+          });
+        });
+      }),
+    );
+
+    test(
+      `it should keep the Node.js engine of an existing manifest`,
+      makeTemporaryEnv({}, async ({path, run, source}) => {
+        await xfs.mktempPromise(async tmpDir => {
+          const pkgDir = ppath.join(tmpDir, `my-package`);
+          await xfs.mkdirpPromise(pkgDir);
+
+          await xfs.writeJsonPromise(ppath.join(pkgDir, Filename.manifest), {
+            name: `my-package`,
+            devEngines: {
+              node: `^20.0.0`,
+            },
+          });
+
+          await run(`init`, {
+            cwd: pkgDir,
+          });
+
+          await expect(xfs.readJsonPromise(ppath.join(pkgDir, Filename.manifest))).resolves.toMatchObject({
+            devEngines: {
+              node: `^20.0.0`,
+            },
+          });
+        });
+      }),
+    );
+
+    test(
       `it shouldn't mark the package as private by default`,
       makeTemporaryEnv({}, async ({path, run, source}) => {
         await xfs.mktempPromise(async tmpDir => {

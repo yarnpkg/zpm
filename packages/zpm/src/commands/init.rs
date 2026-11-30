@@ -1,6 +1,6 @@
 use clipanion::cli;
 use zpm_parsers::{Document, JsonDocument, Value};
-use zpm_primitives::Ident;
+use zpm_primitives::{BuiltinRange, Descriptor, Ident, Range};
 use zpm_utils::{IoResultExt, Path, ToFileString};
 use serde::Deserialize;
 use std::collections::BTreeMap;
@@ -12,6 +12,7 @@ use crate::{
     install::InstallContext,
     manifest::Manifest,
     project::{Project, RunInstallOptions},
+    resolvers,
     script::ScriptEnvironment,
 };
 
@@ -251,6 +252,49 @@ fn json_to_parser_value(value: &serde_json::Value) -> Value {
     }
 }
 
+/// Sets `devEngines.node` to the latest Node.js release. We don't fail the
+/// init when the release list can't be fetched (for example when offline);
+/// the project is then simply created without engine.
+async fn add_node_dev_engine(init_cwd: &Path, manifest_path: &Path) -> Result<(), Error> {
+    let Ok(project) = Project::new(Some(init_cwd.clone())).await else {
+        return Ok(());
+    };
+
+    let install_context
+        = InstallContext::default()
+            .with_project(Some(&project));
+
+    let descriptor
+        = Descriptor::new(Ident::new("@yarnpkg/node"), BuiltinRange {range: zpm_semver::Range::any()}.into());
+
+    let Range::Builtin(params) = &descriptor.range else {
+        unreachable!("The descriptor was just created with a builtin range");
+    };
+
+    let Ok(resolution_result) = resolvers::builtin::resolve_builtin_descriptor(&install_context, &descriptor, params).await else {
+        return Ok(());
+    };
+
+    let range
+        = resolution_result.resolution.version.to_range(zpm_semver::RangeKind::Caret);
+
+    let manifest_content
+        = manifest_path.fs_read_prealloc()?;
+
+    let mut document
+        = JsonDocument::new(manifest_content)?;
+
+    document.set_path(
+        &zpm_parsers::Path::from_segments(vec!["devEngines".to_string(), "node".to_string()]),
+        Value::String(range.to_file_string()),
+    )?;
+
+    manifest_path
+        .fs_change(&document.input, false)?;
+
+    Ok(())
+}
+
 pub async fn init_project(init_cwd: &Path, params: InitParams) -> Result<Project, Error> {
     let existing_project
         = Project::find_closest_project(init_cwd.clone()).ok();
@@ -448,6 +492,12 @@ pub async fn init_project(init_cwd: &Path, params: InitParams) -> Result<Project
             changed_paths.push(
                 editorconfig_path.clone(),
             );
+        }
+
+        // New projects get the latest Node.js release as engine, which
+        // makes it available to all their scripts
+        if manifest.dev_engines.node.is_none() {
+            add_node_dev_engine(init_cwd, &manifest_path).await?;
         }
 
         let git_path = init_cwd

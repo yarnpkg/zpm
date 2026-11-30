@@ -170,15 +170,27 @@ struct LatestRelease {
     tag: String,
 }
 
-async fn download_managed(config: &Configuration, http_client: &HttpClient, requested: &PythonVersion) -> Result<Interpreter, Error> {
-    let platform
-        = Platform::current()
-            .ok_or_else(|| Error::InvalidResolution("Unsupported platform for managed Python builds".to_string()))?;
+/// A python-build-standalone release: its tag (the date it was built on,
+/// like `20241016`), and the URL its assets are downloaded from.
+pub struct StandaloneRelease {
+    pub tag: String,
+    pub prefix: String,
+}
 
-    let triple
-        = platform.standalone_triple()
-            .ok_or_else(|| Error::InvalidResolution("Unsupported platform for managed Python builds".to_string()))?;
+/// Where the assets of the given python-build-standalone release are
+/// downloaded from, according to the `pythonDownloadMirror` setting.
+pub fn standalone_release(config: &Configuration, tag: &str) -> StandaloneRelease {
+    let mirror
+        = config.settings.python_download_mirror.value.trim_end_matches('/');
 
+    StandaloneRelease {
+        tag: tag.to_string(),
+        prefix: format!("{}/{}", mirror, tag),
+    }
+}
+
+/// Fetches the latest python-build-standalone release.
+pub async fn fetch_latest_standalone_release(config: &Configuration, http_client: &HttpClient) -> Result<StandaloneRelease, Error> {
     let mirror
         = config.settings.python_download_mirror.value.trim_end_matches('/').to_string();
 
@@ -195,14 +207,47 @@ async fn download_managed(config: &Configuration, http_client: &HttpClient, requ
         = serde_json::from_slice(&latest_bytes)
             .map_err(|err| Error::InvalidResolution(format!("Invalid python-build-standalone release pointer: {}", err)))?;
 
-    let prefix = if mirror.contains("github.com/astral-sh/python-build-standalone") {
-        latest.asset_url_prefix.clone()
-    } else {
-        format!("{}/{}", mirror, latest.tag)
-    };
+    if mirror.contains("github.com/astral-sh/python-build-standalone") {
+        return Ok(StandaloneRelease {
+            tag: latest.tag,
+            prefix: latest.asset_url_prefix,
+        });
+    }
+
+    Ok(standalone_release(config, &latest.tag))
+}
+
+/// Fetches the `SHA256SUMS` file of a python-build-standalone release,
+/// which lists all its assets along with their checksums.
+pub async fn fetch_standalone_sums(http_client: &HttpClient, release: &StandaloneRelease) -> Result<Vec<(String, String)>, Error> {
+    let sums
+        = http_client.get(format!("{}/SHA256SUMS", release.prefix))?.send_text().await?;
+
+    let entries = sums.lines()
+        .filter_map(|line| line.split_once(char::is_whitespace))
+        .map(|(sha, filename)| (sha.to_string(), filename.trim().to_string()))
+        .collect();
+
+    Ok(entries)
+}
+
+async fn download_managed(config: &Configuration, http_client: &HttpClient, requested: &PythonVersion) -> Result<Interpreter, Error> {
+    let platform
+        = Platform::current()
+            .ok_or_else(|| Error::InvalidResolution("Unsupported platform for managed Python builds".to_string()))?;
+
+    let triple
+        = platform.standalone_triple()
+            .ok_or_else(|| Error::InvalidResolution("Unsupported platform for managed Python builds".to_string()))?;
+
+    let release
+        = fetch_latest_standalone_release(config, http_client).await?;
+
+    let prefix
+        = &release.prefix;
 
     let sums
-        = http_client.get(format!("{}/SHA256SUMS", prefix))?.send_text().await?;
+        = fetch_standalone_sums(http_client, &release).await?;
 
     let suffix
         = format!("-{}-install_only_stripped.tar.gz", triple);
@@ -210,14 +255,7 @@ async fn download_managed(config: &Configuration, http_client: &HttpClient, requ
     let mut best: Option<(PythonVersion, String, String)>
         = None;
 
-    for line in sums.lines() {
-        let Some((sha, filename)) = line.split_once(char::is_whitespace) else {
-            continue;
-        };
-
-        let filename
-            = filename.trim();
-
+    for (sha, filename) in &sums {
         let Some(rest) = filename.strip_prefix("cpython-") else {
             continue;
         };
@@ -240,7 +278,7 @@ async fn download_managed(config: &Configuration, http_client: &HttpClient, requ
         }
 
         if best.as_ref().map_or(true, |(best_version, _, _)| version > *best_version) {
-            best = Some((version, filename.to_string(), sha.to_string()));
+            best = Some((version, filename.clone(), sha.clone()));
         }
     }
 
