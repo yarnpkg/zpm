@@ -1,4 +1,7 @@
 import {Filename, npath, ppath, xfs} from '@yarnpkg/fslib';
+import {fs as fsUtils}               from 'pkg-tests-core';
+
+const {PRINT_CWD} = fsUtils;
 
 describe(`Commands`, () => {
   describe(`exec`, () => {
@@ -17,7 +20,7 @@ describe(`Commands`, () => {
       `it should allow running shell scripts`,
       makeTemporaryEnv({}, async ({path, run, source}) => {
         await run(`install`);
-        await expect(run(`exec`, `echo $(pwd)/package.json`)).resolves.toMatchObject({
+        await expect(run(`exec`, `echo $(${PRINT_CWD})/package.json`)).resolves.toMatchObject({
           code: 0,
           stdout: `${npath.fromPortablePath(path)}/package.json\n`,
         });

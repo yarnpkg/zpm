@@ -4,7 +4,7 @@ use serde::{Deserialize, Serialize};
 use zpm_config::NodePackageMapType;
 use zpm_parsers::JsonDocument;
 use zpm_primitives::{Ident, Locator};
-use zpm_utils::{Hash64, Path, ToFileString, ToHumanString};
+use zpm_utils::{CrossVolumeError, Hash64, Path, ToFileString, ToHumanString};
 
 use crate::{error::Error, install::Install, project::Project, tree_resolver::ResolutionTree};
 
@@ -414,9 +414,26 @@ fn get_package_name(location: &Path) -> Option<(Path, String)> {
     Some((node_modules_path, format!("{scope_or_name}/{name}")))
 }
 
+/// The URL of a package, relative to the folder of the package map. Since
+/// relative URLs can't lead to another Windows drive (`..` doesn't go past
+/// the drive of the base URL), packages living on another volume are
+/// referenced through absolute `file:` URLs.
 fn get_relative_url(from: &Path, to: &Path) -> String {
-    let relative_path
-        = to.relative_to(from);
+    let relative_path = match to.relative_to(from) {
+        Ok(relative_path) => {
+            relative_path
+        },
+
+        Err(error) => {
+            let absolute_path
+                = error.into_absolute().to_file_string();
+
+            return match absolute_path.starts_with('/') {
+                true => format!("file:{absolute_path}"),
+                false => format!("file:///{absolute_path}"),
+            };
+        },
+    };
 
     let relative_path
         = if relative_path.is_empty() {
@@ -434,7 +451,8 @@ fn get_relative_url(from: &Path, to: &Path) -> String {
 
 pub(crate) fn get_package_id(base_path: &Path, location: &Path) -> String {
     let relative_path
-        = location.relative_to(base_path);
+        = location.relative_to(base_path)
+            .unwrap_or_else(CrossVolumeError::into_absolute);
 
     let relative_path
         = if relative_path.is_empty() {
@@ -447,5 +465,35 @@ pub(crate) fn get_package_id(base_path: &Path, location: &Path) -> String {
         ".".to_string()
     } else {
         relative_path
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::str::FromStr;
+
+    use zpm_utils::Path;
+
+    use super::{get_package_id, get_relative_url};
+
+    #[test]
+    fn computes_relative_urls() {
+        let base = Path::from_str("/project/node_modules").unwrap();
+
+        assert_eq!(get_relative_url(&base, &Path::from_str("/project/node_modules/foo").unwrap()), "./foo");
+        assert_eq!(get_relative_url(&base, &Path::from_str("/project/packages/foo").unwrap()), "../packages/foo");
+        assert_eq!(get_relative_url(&base, &base), ".");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn references_other_volumes_through_absolute_urls() {
+        let base = Path::from_str("C:/project/node_modules").unwrap();
+
+        assert_eq!(get_relative_url(&base, &Path::from_str("C:/packages/foo").unwrap()), "../../packages/foo");
+        assert_eq!(get_relative_url(&base, &Path::from_str("D:/packages/foo").unwrap()), "file:///D:/packages/foo");
+        assert_eq!(get_relative_url(&base, &Path::from_str("//server/share/foo").unwrap()), "file://server/share/foo");
+
+        assert_eq!(get_package_id(&base, &Path::from_str("D:/packages/foo").unwrap()), "D:/packages/foo");
     }
 }

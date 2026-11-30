@@ -1,6 +1,5 @@
 import {Filename, ppath, xfs} from '@yarnpkg/fslib';
 import {parseSyml}            from '@yarnpkg/parsers';
-import {EOL}                  from 'os';
 import {tests}                from 'pkg-tests-core';
 
 // The test environment sets these settings through environment variables,
@@ -108,8 +107,8 @@ describe(`Commands`, () => {
         expect(stdout).toContain(`npmAlwaysAuth: false`);
 
         await expect(xfs.readFilePromise(ppath.join(path, Filename.rc), `utf8`)).resolves.toContain(
-          `npmScopes:${EOL}` +
-          `  yarnpkg:${EOL}` +
+          `npmScopes:\n` +
+          `  yarnpkg:\n` +
           `    npmAlwaysAuth: false`,
         );
       }),

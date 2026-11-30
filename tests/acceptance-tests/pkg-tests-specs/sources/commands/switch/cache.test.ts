@@ -23,8 +23,9 @@ describe(`Commands`, () => {
       makeTemporaryEnv({
         packageManager: `yarn@6.0.0`,
       }, async ({path, runSwitch}) => {
-        // Download a version first
-        await runSwitch(`--version`);
+        // Download a version first (without running it: the fake release
+        // isn't executable on every platform)
+        await runSwitch(`switch`, `cache`, `--install`);
 
         // Check cache list includes the downloaded version
         await expect(runSwitch(`switch`, `cache`)).resolves.toMatchObject({
@@ -39,8 +40,9 @@ describe(`Commands`, () => {
       makeTemporaryEnv({
         packageManager: `yarn@6.0.0`,
       }, async ({path, runSwitch}) => {
-        // Download a version first
-        await runSwitch(`--version`);
+        // Download a version first (without running it: the fake release
+        // isn't executable on every platform)
+        await runSwitch(`switch`, `cache`, `--install`);
 
         // Clear the cache
         await expect(runSwitch(`switch`, `cache`, `--clear`)).resolves.toMatchObject({

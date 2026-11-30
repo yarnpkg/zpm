@@ -3,7 +3,7 @@ import {xfs, npath, PortablePath, ppath, Filename} from '@yarnpkg/fslib';
 
 const {
   exec: {execFile},
-  fs: {writeFile, writeJson, FsLinkType, determineLinkType},
+  fs: {writeFile, writeJson, readBinTarget, FsLinkType, determineLinkType},
   tests: {testIf},
 } = require(`pkg-tests-core`);
 
@@ -28,7 +28,10 @@ describe(`Node Modules`, () => {
     ),
   );
 
-  it(`should install one dependency with executable files`,
+  // Windows files don't have executable bits
+  testIf(
+    () => process.platform !== `win32`,
+    `should install one dependency with executable files`,
     makeTemporaryEnv(
       {
         dependencies: {
@@ -187,7 +190,7 @@ describe(`Node Modules`, () => {
         await expect(xfs.lstatPromise(npath.toPortablePath(`${path}/node_modules/.bin`))).resolves.toBeDefined();
 
         // Check that bin symlinks are created for the dependency
-        const binSymlink = await xfs.readlinkPromise(npath.toPortablePath(`${path}/node_modules/.bin/has-bin-entries`));
+        const binSymlink = await readBinTarget(npath.toPortablePath(`${path}/node_modules/.bin/has-bin-entries`));
         expect(binSymlink).toContain(`has-bin-entries`);
 
         // Check that all bin entries are created
@@ -215,7 +218,7 @@ describe(`Node Modules`, () => {
         await expect(xfs.lstatPromise(npath.toPortablePath(`${path}/node_modules/.bin/no-deps-bins`))).resolves.toBeDefined();
 
         // The bin symlink should point to the hoisted package location
-        const binSymlink = await xfs.readlinkPromise(npath.toPortablePath(`${path}/node_modules/.bin/no-deps-bins`));
+        const binSymlink = await readBinTarget(npath.toPortablePath(`${path}/node_modules/.bin/no-deps-bins`));
         expect(binSymlink).toContain(`no-deps-bins`);
       },
     ),
@@ -240,7 +243,7 @@ describe(`Node Modules`, () => {
         await run(`install`);
 
         // The .bin/has-bin-entries symlink should point to the workspace's bin, not the dependency's
-        const binSymlink = await xfs.readlinkPromise(npath.toPortablePath(`${path}/node_modules/.bin/has-bin-entries`));
+        const binSymlink = await readBinTarget(npath.toPortablePath(`${path}/node_modules/.bin/has-bin-entries`));
         // Workspace bin points to ../../my-bin.js (up from .bin, up from node_modules)
         expect(binSymlink).toContain(`my-bin.js`);
       },
@@ -263,7 +266,7 @@ describe(`Node Modules`, () => {
 
         // The direct dependency must win over the transitive alias, even
         // though the transitive one sorts first
-        const binSymlink = await xfs.readlinkPromise(npath.toPortablePath(`${path}/node_modules/.bin/has-bin-entries-with-relative-require`));
+        const binSymlink = await readBinTarget(npath.toPortablePath(`${path}/node_modules/.bin/has-bin-entries-with-relative-require`));
         expect(binSymlink).toContain(`@fixture/native`);
 
         if (process.platform !== `win32`) {

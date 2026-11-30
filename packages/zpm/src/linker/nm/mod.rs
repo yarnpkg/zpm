@@ -2,7 +2,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use zpm_primitives::{VersionFilter, Ident, Locator, Reference};
 use zpm_sync::{PreserveExtra, SyncItem, SyncTemplate, SyncTree};
-use zpm_utils::{FromFileString, IoResultExt, Path, ToHumanString};
+use zpm_utils::{CrossVolumeError, FromFileString, IoResultExt, Path, ToHumanString};
 
 use crate::{
     build::{self, BuildRequest, BuildRequests}, content_flags, error::Error, fetchers::PackageData, install::Install, linker::{self, LinkResult, helpers::PackageMeta, nm::hoist::{Hoister, WorkTree}, package_map::{self, NodeModulesPackageMapBuilder, PackageMap, persist_package_map, persist_package_map_at}}, project::Project, shims::{make_relative_cmd_shim, make_relative_sh_shim, read_shebang, RelativeShimTarget}
@@ -230,7 +230,8 @@ fn register_workspace_symlinks_at(
 
         let target_path
             = workspace_dir
-                .relative_to(&host_abs_path.with_join(&symlink_path).dirname().unwrap_or_default());
+                .relative_to(&host_abs_path.with_join(&symlink_path).dirname().unwrap_or_default())
+                .unwrap_or_else(CrossVolumeError::into_absolute);
 
         let symlink_location
             = host_abs_path.with_join(&symlink_path);
@@ -456,7 +457,7 @@ fn generate_workspace_node_modules(
 
             let rel_path
                 = abs_path
-                    .relative_to(&project.project_cwd);
+                    .relative_to(&project.project_cwd)?;
 
             packages_by_location.insert(rel_path, child_node.locator.clone());
 
@@ -492,8 +493,12 @@ fn generate_workspace_node_modules(
                         );
                     }
 
+                    // Packages may live on another volume (portals), in
+                    // which case both the link and the build location
+                    // have to be absolute
                     let target_path
-                        = package_directory.relative_to(&child_abs_path.dirname().unwrap());
+                        = package_directory.relative_to(&child_abs_path.dirname().unwrap())
+                            .unwrap_or_else(CrossVolumeError::into_absolute);
 
                     workspace_nm_tree.register_entry(child_rel_path, SyncItem::Symlink {
                         target_path: target_path.clone(),
@@ -501,7 +506,7 @@ fn generate_workspace_node_modules(
 
                     canonical_build_locations
                         .entry(child_node.locator.clone())
-                        .or_insert_with(|| package_directory.relative_to(&project.project_cwd));
+                        .or_insert_with(|| package_directory.relative_to(&project.project_cwd).unwrap_or_else(CrossVolumeError::into_absolute));
                 },
 
                 Some(PackageData::Zip {archive_path, package_directory, ..}) => {
@@ -616,7 +621,7 @@ fn generate_workspace_node_modules(
                         workspace_nm_tree.register_entry(child_rel_path, SyncItem::Folder {
                             template: Some(SyncTemplate::Zip {
                                 archive_path: archive_path.clone(),
-                                inner_path: package_directory.relative_to(&archive_path),
+                                inner_path: package_directory.relative_to(&archive_path)?,
                             }),
                             assume_up_to_date,
                             preserve_extra: PreserveExtra::None,
@@ -625,7 +630,7 @@ fn generate_workspace_node_modules(
 
                     canonical_build_locations
                         .entry(child_node.locator.clone())
-                        .or_insert_with(|| dest_abs_path.relative_to(&project.project_cwd));
+                        .or_insert_with(|| dest_abs_path.relative_to(&project.project_cwd).unwrap_or_else(CrossVolumeError::into_absolute));
                 },
 
                 Some(PackageData::MissingZip {..}) => {

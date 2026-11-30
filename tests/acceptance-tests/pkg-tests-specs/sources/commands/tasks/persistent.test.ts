@@ -1,13 +1,21 @@
 import {npath, ppath, xfs, PortablePath} from '@yarnpkg/fslib';
-import * as cp                           from 'child_process';
 import {delimiter}                       from 'path';
+
+import {interrupt, spawnInterruptible}   from '../../../../pkg-tests-core/sources/utils/exec';
+import {testIf}                          from '../../../../pkg-tests-core/sources/utils/tests';
+
+// Prints the pid of the shell running a script. The `$$` of the MSYS bash
+// is a pid from its own namespace, that the system knows nothing about.
+const ECHO_PID = process.platform === `win32`
+  ? `cat /proc/$$/winpid`
+  : `echo $$`;
 
 const getYarnBinBinaryPath = () =>
   process.env.TEST_BINARY
     ?? require.resolve(`${__dirname}/../../../../../../target/release/yarn-bin${process.platform === `win32` ? `.exe` : ``}`);
 
 function spawnYarnBin(cwd: PortablePath, home: PortablePath, args: Array<string>) {
-  const child = cp.spawn(getYarnBinBinaryPath(), args, {
+  const child = spawnInterruptible(getYarnBinBinaryPath(), args, {
     cwd: npath.fromPortablePath(cwd),
     env: {
       HOME: npath.fromPortablePath(home),
@@ -65,7 +73,7 @@ describe(`Commands`, () => {
         workspaces: [`packages/*`],
       }, {
         [`packages/lib`]: {name: `lib`, scripts: {build: `sleep 0.3 && echo built > out.txt && echo build-lib`}},
-        [`packages/app`]: {name: `app`, scripts: {dev: `cat ../lib/out.txt && echo $$ > ../../dev.pid && echo dev-started && sleep 60`}, dependencies: {[`lib`]: `workspace:*`}},
+        [`packages/app`]: {name: `app`, scripts: {dev: `cat ../lib/out.txt && ${ECHO_PID} > ../../dev.pid && echo dev-started && sleep 60`}, dependencies: {[`lib`]: `workspace:*`}},
       }, async ({path, run}) => {
         await xfs.writeFilePromise(ppath.join(path, `taskfile` as PortablePath), [
           `@defaultTask`,
@@ -92,7 +100,7 @@ describe(`Commands`, () => {
         const pid = parseInt(await xfs.readFilePromise(ppath.join(path, `dev.pid` as PortablePath), `utf8`), 10);
         expect(isAlive(pid)).toBe(true);
 
-        proc.child.kill(`SIGINT`);
+        await interrupt(proc.child);
         expect(await proc.closed).toEqual(130);
 
         // A standalone run can't detach: the server must be stopped with it
@@ -100,7 +108,8 @@ describe(`Commands`, () => {
       }),
     );
 
-    test(
+    testIf(
+      `sigterm`,
       `SIGTERM should stop the run and its long-lived tasks`,
       makeTemporaryMonorepoEnv({
         name: `root`,
