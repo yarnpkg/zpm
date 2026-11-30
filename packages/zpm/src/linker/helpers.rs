@@ -25,6 +25,11 @@ pub struct PackageMeta {
 
     #[serde(default, skip_serializing_if = "zpm_utils::is_default")]
     pub unplugged: Option<bool>,
+
+    /// Whether the package is only downloaded once its binaries are called
+    /// (cf the `lazy` module)
+    #[serde(default, skip_serializing_if = "zpm_utils::is_default")]
+    pub lazy: Option<bool>,
 }
 
 #[serde_as]

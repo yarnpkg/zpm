@@ -146,6 +146,11 @@ pub struct RemoteManifest {
     #[serde(default)]
     #[serde(skip_serializing_if = "Option::is_none")]
     pub dist: Option<DistManifest>,
+
+    #[serde(default)]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde_as(deserialize_as = "DefaultOnError")]
+    pub bin: Option<BinField>,
 }
 
 #[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq, Eq, Archive, rkyv::Serialize, rkyv::Deserialize)]
@@ -258,10 +263,6 @@ pub struct Manifest {
     #[serde(default)]
     #[serde(skip_serializing_if = "Option::is_none")]
     pub browser: Option<BrowserField>,
-
-    #[serde(default)]
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub bin: Option<BinField>,
 
     #[serde(default)]
     #[serde(skip_serializing_if = "Option::is_none")]

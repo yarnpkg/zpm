@@ -647,6 +647,15 @@ pub enum Error {
     #[error("Invalid resolution: {0}")]
     InvalidResolution(String),
 
+    #[error("{} is lazy, but isn't an archive that can be extracted", .0.to_print_string())]
+    LazyPackageNotArchive(Locator),
+
+    #[error("Couldn't extract {} to {}", .0.to_print_string(), .1)]
+    LazyPackageExtraction(Locator, String),
+
+    #[error("{} doesn't provide a binary named {}", .0.to_print_string(), .1)]
+    LazyBinaryNotFound(Locator, String),
+
     #[error("Bad resolution")]
     BadResolution(Descriptor, Locator),
 

@@ -37,6 +37,22 @@ yarn up @yarnpkg/node
 yarn up @yarnpkg/node@builtin:^24.0.0
 ```
 
+### Downloading Node.js only when it's needed
+
+Node.js weighs over a hundred megabytes. If some of the people or CI jobs cloning the project never run JavaScript, mark it as lazy in the root `package.json`:
+
+```json
+{
+  "dependenciesMeta": {
+    "@yarnpkg/node": {
+      "lazy": true
+    }
+  }
+}
+```
+
+Yarn still downloads it when it's added to the project, so that the lockfile records its checksum. A fresh clone, though, only downloads it the first time `node` is called, whether by a script, `yarn node`, or the build scripts of your dependencies. `yarn install --fetch-lazy` downloads it upfront, for example when preparing a CI image. Any package with binaries can be made lazy the same way.
+
 ## Why manage Node.js through Yarn?
 
 There are several advantages to managing Node.js as a dependency:

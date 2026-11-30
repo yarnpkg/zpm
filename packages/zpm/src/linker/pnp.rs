@@ -66,7 +66,7 @@ fn compute_sha512_hex(input: &str) -> String {
 }
 
 // Generates a Yarn Berry-compatible hash. Used for Sharp packages
-fn yarn_berry_hash(locator: &Locator) -> Result<String, Error> {
+pub(crate) fn yarn_berry_hash(locator: &Locator) -> Result<String, Error> {
     let package_version = locator.reference.to_file_string();
 
     // Extract scope without '@' prefix, or empty string if no scope
@@ -342,7 +342,9 @@ pub async fn link_project_pnp<'a>(project: &'a Project, install: &'a Install) ->
 
         if locator.reference.is_disk_reference() {
             is_physically_on_disk = true;
-        } else if package_build_info.must_extract {
+        } else if package_build_info.must_extract || install.install_state.lazy_locators.contains(&locator) {
+            // Lazy packages get extracted to their unplugged folder once
+            // they're needed (cf `lazy::lazy_package_location`)
             let package_unplugged_wrapper_path = unplugged_path
                 .with_join_str(format!("{}-{}-{}", locator.ident.slug(), locator.reference.slug(), yarn_berry_hash(locator)?));
 

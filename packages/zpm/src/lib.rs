@@ -25,6 +25,7 @@ pub mod install;
 pub mod island;
 pub mod island_provider;
 pub mod island_types;
+pub mod lazy;
 pub mod linker;
 pub mod lockfile;
 pub mod lockfile_classic;

@@ -48,6 +48,10 @@ pub struct InstallContext<'a> {
     pub python_version: Option<String>,
     /// PEP 508 requirements restricting the versions candidates may have.
     pub pypi_constraints: Vec<String>,
+    /// Which packages are lazy (cf the `lazy` module); none without it.
+    pub lazy_policy: Option<Arc<crate::lazy::LazyPolicy>>,
+    /// The lazy packages to download anyway.
+    pub fetch_lazy: crate::lazy::FetchLazy,
 }
 
 /// What one field of a `packageExtensions` rule did to the packages the
@@ -133,6 +137,8 @@ impl<'a> Default for InstallContext<'a> {
             background_writes: None,
             python_version: None,
             pypi_constraints: Vec::new(),
+            lazy_policy: None,
+            fetch_lazy: crate::lazy::FetchLazy::None,
         }
     }
 }
@@ -209,6 +215,16 @@ impl<'a> InstallContext<'a> {
         self
     }
 
+    pub fn with_lazy_policy(mut self, lazy_policy: Option<Arc<crate::lazy::LazyPolicy>>) -> Self {
+        self.lazy_policy = lazy_policy;
+        self
+    }
+
+    pub fn set_fetch_lazy(mut self, fetch_lazy: crate::lazy::FetchLazy) -> Self {
+        self.fetch_lazy = fetch_lazy;
+        self
+    }
+
     pub fn with_background_writes(mut self, background_writes: Option<Arc<http_npm::BackgroundWrites>>) -> Self {
         self.background_writes = background_writes;
         self
@@ -276,6 +292,8 @@ struct InstallMaps {
     resolution_map: Arc<WaitMap<Descriptor, ResolutionResult>>,
     fetch_map: Arc<WaitMap<Locator, FetchResult>>,
     resolution_tx: tokio::sync::mpsc::UnboundedSender<ResolutionEvent>,
+    /// The lazy packages the install didn't download
+    lazy_locators: Mutex<BTreeSet<Locator>>,
 }
 
 /// The work unlocked by resolving a descriptor. Child resolutions and the
@@ -285,6 +303,14 @@ struct ResolutionEvent {
     children: Vec<Descriptor>,
     locator: Locator,
     is_mock_request: bool,
+    /// The descriptor that was resolved
+    descriptor: Descriptor,
+    /// Whether the lazy policy matches the package itself
+    is_lazy: bool,
+    /// Whether the resolution lists binaries, which lazy packages need to
+    /// be usable before being downloaded
+    has_binaries: bool,
+    variants: Vec<Descriptor>,
 }
 
 /// Resolve a single descriptor. The initializer emits a [`ResolutionEvent`]
@@ -323,6 +349,10 @@ async fn resolve_all<'a>(
     let mut scheduled
         = HashSet::new();
 
+    // The variants of lazy packages are lazy as well
+    let mut lazy_variants
+        = HashSet::new();
+
     for descriptor in roots {
         if scheduled.insert(descriptor.clone()) {
             resolving.push(resolve_one(descriptor, ctx, lockfile, maps));
@@ -350,7 +380,19 @@ async fn resolve_all<'a>(
             },
         };
 
-        if let Completed::ResolutionEvent(event) = completed {
+        if let Completed::ResolutionEvent(mut event) = completed {
+            let is_lazy
+                = event.is_lazy || lazy_variants.contains(&event.descriptor);
+
+            if is_lazy && event.has_variants {
+                lazy_variants.extend(event.variants.iter().cloned());
+            }
+
+            if is_lazy && !event.has_variants && !event.is_mock_request && should_skip_lazy_fetch(&event, ctx, lockfile) {
+                event.is_mock_request = true;
+                maps.lazy_locators.lock().unwrap().insert(event.locator.clone());
+            }
+
             // Packages with per-platform variants (PyPI releases shipping
             // platform wheels) have no artifact of their own; the variants
             // are fetched instead, as in island resolutions
@@ -375,6 +417,26 @@ async fn resolve_all<'a>(
             }
         }
     }
+}
+
+/// Whether the install can skip downloading a lazy package. It can't
+/// when the package was just added to the project (its checksum has to be
+/// recorded in the lockfile), when its binaries aren't known (it couldn't
+/// be used at all), or when it's already in the cache (it's then installed
+/// like any other package).
+fn should_skip_lazy_fetch(event: &ResolutionEvent, ctx: &InstallContext<'_>, lockfile: &Lockfile) -> bool {
+    if ctx.fetch_lazy == crate::lazy::FetchLazy::All {
+        return false;
+    }
+
+    if !event.has_binaries || !lockfile.entries.contains_key(&event.locator) {
+        return false;
+    }
+
+    let is_cached = ctx.package_cache
+        .is_some_and(|cache| matches!(cache.check_cache_entry(event.locator.clone(), ".zip"), Ok(Some(_))));
+
+    !is_cached
 }
 
 /// The actual resolution logic for a single descriptor.
@@ -406,7 +468,7 @@ fn resolve_descriptor_impl<'a>(
                             verify_resolution_consistency(&descriptor, &result.resolution.locator)
                         }).await.map_err(Arc::new)?;
                     }
-                    enqueue_resolution(&result, ctx, maps);
+                    enqueue_resolution(&result, &descriptor, ctx, maps);
                     return Ok(result);
                 },
 
@@ -432,7 +494,7 @@ fn resolve_descriptor_impl<'a>(
                         ).await.map_err(|_| Error::TaskTimeout)?
                     }).await.map_err(Arc::new)?;
 
-                    enqueue_resolution(&result, ctx, maps);
+                    enqueue_resolution(&result, &descriptor, ctx, maps);
                     return Ok(result);
                 },
             }
@@ -522,7 +584,7 @@ fn resolve_descriptor_impl<'a>(
             ).await.map_err(|_| Error::TaskTimeout)?
         }).await.map_err(Arc::new)?;
 
-        enqueue_resolution(&result, ctx, maps);
+        enqueue_resolution(&result, &descriptor, ctx, maps);
 
         Ok(result)
     }.boxed()
@@ -532,6 +594,7 @@ fn resolve_descriptor_impl<'a>(
 /// The scheduler runs them independently so both pipelines can overlap.
 fn enqueue_resolution(
     result: &ResolutionResult,
+    descriptor: &Descriptor,
     ctx: &InstallContext<'_>,
     maps: &InstallMaps,
 ) {
@@ -562,8 +625,18 @@ fn enqueue_resolution(
     let has_variants
         = !result.resolution.variants.is_empty();
 
+    let is_lazy
+        = ctx.lazy_policy.as_ref()
+            .is_some_and(|policy| policy.is_lazy(&locator, &result.resolution.version));
+
+    let has_binaries
+        = !result.resolution.bin.is_empty();
+
+    let variants
+        = result.resolution.variants.clone();
+
     maps.resolution_tx
-        .send(ResolutionEvent {children, locator, is_mock_request, has_variants})
+        .send(ResolutionEvent {children, locator, is_mock_request, has_variants, descriptor: descriptor.clone(), is_lazy, has_binaries, variants})
         .expect("resolution receiver cannot close during resolution");
 }
 
@@ -927,6 +1000,9 @@ pub struct InstallState {
     pub optional_packages: BTreeSet<Locator>,
     pub disabled_locators: BTreeSet<Locator>,
     pub conditional_locators: BTreeSet<Locator>,
+    /// The lazy packages the install didn't download (cf the `lazy` module)
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub lazy_locators: BTreeSet<Locator>,
     pub island_descriptor_to_locator: BTreeMap<String, BTreeMap<Descriptor, Locator>>,
     pub island_normalized_resolutions: BTreeMap<String, BTreeMap<Locator, Resolution>>,
 
@@ -979,6 +1055,7 @@ impl Default for InstallState {
             optional_packages: BTreeSet::new(),
             disabled_locators: BTreeSet::new(),
             conditional_locators: BTreeSet::new(),
+            lazy_locators: BTreeSet::new(),
             island_descriptor_to_locator: BTreeMap::new(),
             island_normalized_resolutions: BTreeMap::new(),
             cache_checksums: BTreeMap::new(),
@@ -1374,6 +1451,7 @@ impl<'a> InstallManager<'a> {
             resolution_map: Arc::new(WaitMap::new()),
             fetch_map: Arc::new(WaitMap::new()),
             resolution_tx,
+            lazy_locators: Mutex::new(BTreeSet::new()),
         };
 
         let lockfile
@@ -1389,7 +1467,7 @@ impl<'a> InstallManager<'a> {
                     }).await;
                 }
 
-                let has_string_bin = matches!(workspace.manifest.bin, Some(crate::manifest::bin::BinField::String(_)));
+                let has_string_bin = matches!(workspace.manifest.remote.bin, Some(crate::manifest::bin::BinField::String(_)));
                 if has_string_bin && workspace.manifest.name.is_none() {
                     crate::report::if_active_async(|report| {
                         report.warn(format!(
@@ -1568,6 +1646,9 @@ impl<'a> InstallManager<'a> {
             if !errors.is_empty() {
                 return Err(Error::SilentError);
             }
+
+            self.result.install_state.lazy_locators
+                = std::mem::take(&mut *maps.lazy_locators.lock().unwrap());
 
             let resolution_map
                 = Arc::try_unwrap(maps.resolution_map)
@@ -1899,6 +1980,8 @@ impl<'a> InstallManager<'a> {
                     // previous install weren't fetched, so the flags it
                     // recorded for them don't describe their content.
                     .filter(|previous_state| !previous_state.disabled_locators.contains(locator))
+                    // Same for the lazy packages it didn't download
+                    .filter(|previous_state| !previous_state.lazy_locators.contains(locator))
                     .and_then(|previous_state| previous_state.content_flags.get(locator))
                     .cloned()
                     .map_or_else(|| ContentFlags::extract(locator, package_data), Ok)
