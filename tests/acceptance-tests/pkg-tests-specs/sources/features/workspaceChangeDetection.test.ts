@@ -30,11 +30,7 @@ function getWorkspaceEntries(lockfile: any) {
 
 // Lockfiles generated before the workspaces got stored like the other
 // packages only had a hash of the dependencies of each workspace
-function toLegacyLockfile(lockfile: any) {
-  const workspaces = Object.values<any>(getWorkspaceEntries(lockfile))
-    .map(entry => entry.resolution.resolution.replace(/@workspace:.*/, ``))
-    .sort();
-
+function toLegacyLockfile(lockfile: any, workspaces: Array<string>) {
   return {
     ...lockfile,
     __metadata: {version: 9},
@@ -42,7 +38,24 @@ function toLegacyLockfile(lockfile: any) {
       ...lockfile.project,
       workspaces: Object.fromEntries(workspaces.map(name => [name, `786a02f742015903c6c6fd852552d272912f4740e15847618a86e217f71f5419d25e1031afee585313896444934eb04b903a685b1448b755d56f701afe9be2ce`])),
     },
-    entries: Object.fromEntries(Object.entries<any>(lockfile.entries).filter(([, entry]) => !isWorkspaceEntry(entry))),
+  };
+}
+
+// Then, for a while, the workspaces were stored like any other package
+function toWorkspaceEntriesLockfile(lockfile: any, workspaces: Record<string, Manifest>) {
+  const workspaceEntries = Object.entries(workspaces).map(([name, manifest]) => [`${name}@workspace:^`, {
+    checksum: null,
+    resolution: {
+      resolution: `${name}@workspace:${name}`,
+      version: `1.0.0`,
+      ...manifest,
+    },
+  }]);
+
+  return {
+    ...lockfile,
+    __metadata: {version: 10},
+    entries: Object.fromEntries([...Object.entries<any>(lockfile.entries), ...workspaceEntries].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))),
   };
 }
 
@@ -60,6 +73,10 @@ async function initRepository(path: PortablePath) {
 
   await exec.execGitInit({cwd: path});
   await commit(path, `First commit`);
+}
+
+async function readLockfileSource(path: PortablePath) {
+  return await xfs.readFilePromise(ppath.join(path, Filename.lockfile), `utf8`);
 }
 
 async function getChangedWorkspaces(run: (...args: Array<any>) => Promise<{stdout: string}>) {
@@ -88,7 +105,7 @@ describe(`Features`, () => {
   describe(`Workspace change detection`, () => {
     describe(`Lockfile`, () => {
       test(
-        `it should store the workspaces like any other package`,
+        `it shouldn't store the workspaces`,
         makeMonorepoEnv(async ({path, run}) => {
           await writeWorkspace(path, `workspace-a`, {
             dependencies: {[`no-deps`]: `1.0.0`},
@@ -103,28 +120,13 @@ describe(`Features`, () => {
 
           expect(lockfile).not.toHaveProperty(`workspaces`);
 
-          // The catalogs, overrides, and extensions are only there when the project has some
+          // The catalogs, overrides, extensions, and profiles are only there when the project has some
           expect(lockfile).not.toHaveProperty(`project`);
 
+          // The manifests are the only place where the workspaces are described
           expect(Object.keys(lockfile.entries)).toEqual([
             `no-deps@npm:1.0.0`,
-            `root-workspace@workspace:^`,
-            `workspace-a@workspace:^`,
-            `workspace-b@workspace:^`,
           ]);
-
-          // The dependencies are stored as declared in the manifest
-          expect(lockfile.entries[`workspace-a@workspace:^`]).toEqual({
-            checksum: null,
-            resolution: {
-              resolution: `workspace-a@workspace:workspace-a`,
-              version: `1.0.0`,
-              dependencies: {
-                [`no-deps`]: `1.0.0`,
-                [`workspace-b`]: `workspace:^`,
-              },
-            },
-          });
 
           await xfs.removePromise(ppath.join(path, `.yarn/ignore` as PortablePath));
           await run(`install`, `--immutable`);
@@ -132,7 +134,7 @@ describe(`Features`, () => {
       );
 
       test(
-        `it should store the workspaces regardless of the range that led to them`,
+        `it shouldn't store the workspaces regardless of the range that led to them`,
         makeMonorepoEnv(async ({path, run}) => {
           await writeWorkspace(path, `workspace-a`, {dependencies: {[`workspace-b`]: `^1.0.0`}});
           await writeWorkspace(path, `workspace-b`);
@@ -143,24 +145,18 @@ describe(`Features`, () => {
 
           const lockfile = await readLockfile(path);
 
-          expect(Object.keys(lockfile.entries)).toEqual([
-            `root-workspace@workspace:^`,
-            `workspace-a@workspace:^`,
-            `workspace-b@npm:^1.0.0, workspace-b@workspace:^`,
-          ]);
+          expect(Object.keys(lockfile.entries)).toEqual([]);
 
-          // Workspaces are always resolved from the project; installs must
-          // never reuse the lockfile entry once the workspace changed
+          // Workspaces are always resolved from the project; whatever they
+          // depend on is picked up as soon as their manifest says so
           await writeWorkspace(path, `workspace-b`, {version: `1.1.0`, dependencies: {[`no-deps`]: `1.0.0`}});
           await run(`install`);
 
           const updated = await readLockfile(path);
 
-          expect(updated.entries[`workspace-b@npm:^1.0.0, workspace-b@workspace:^`].resolution).toEqual({
-            resolution: `workspace-b@workspace:workspace-b`,
-            version: `1.1.0`,
-            dependencies: {[`no-deps`]: `1.0.0`},
-          });
+          expect(Object.keys(updated.entries)).toEqual([
+            `no-deps@npm:1.0.0`,
+          ]);
         }),
       );
 
@@ -193,8 +189,11 @@ describe(`Features`, () => {
 
           const lockfile = await readLockfile(path);
 
-          expect(lockfile.entries[`workspace-a@workspace:^`].resolution.dependencies).toEqual({[`no-deps`]: `1.0.0`});
-          expect(lockfile.entries[`workspace-b@workspace:^`].resolution.dependencies).toEqual({[`is-number`]: `1.0.0`});
+          expect(Object.keys(lockfile.entries)).toEqual([
+            `is-number@npm:1.0.0`,
+            `left-pad@npm:1.0.0`,
+            `no-deps@npm:1.0.0`,
+          ]);
 
           // The merged lockfile is exactly what an install would generate
           await xfs.removePromise(ppath.join(path, `.yarn/ignore` as PortablePath));
@@ -203,49 +202,71 @@ describe(`Features`, () => {
       );
 
       test(
-        `it shouldn't update the workspace entries when only transitive dependencies change`,
+        `it shouldn't conflict when two branches make the same workspace depend on different workspaces`,
         makeMonorepoEnv(async ({path, run}) => {
-          await writeWorkspace(path, `workspace-a`, {dependencies: {[`one-range-dep`]: `1.0.0`}});
+          await writeWorkspace(path, `workspace-a`, {dependencies: {[`no-deps`]: `1.0.0`}});
+          await writeWorkspace(path, `workspace-b`);
+          await writeWorkspace(path, `workspace-c`);
 
-          await setPackageWhitelist(new Map([[`no-deps`, new Set([`1.0.0`])]]), async () => {
-            await run(`install`);
-          });
+          await run(`install`);
+          await initRepository(path);
 
-          const before = await readLockfile(path);
-          expect(before.entries[`no-deps@npm:^1.0.0`].resolution.resolution).toEqual(`no-deps@npm:1.0.0`);
+          const {stdout: base} = await exec.execFile(`git`, [`rev-parse`, `--abbrev-ref`, `HEAD`], {cwd: path});
+          const lockfile = await readLockfileSource(path);
 
-          await setPackageWhitelist(new Map([[`no-deps`, new Set([`1.0.0`, `1.1.0`])]]), async () => {
-            await run(`up`, `-R`, `no-deps`);
-          });
+          // Each branch only touches the manifest; the lockfile has nothing
+          // to say about which workspaces depend on which
+          await exec.execFile(`git`, [`checkout`, `-b`, `branch-a`], {cwd: path});
+          await writeWorkspace(path, `workspace-b`, {dependencies: {[`workspace-a`]: `workspace:^`}});
+          await run(`install`);
+          await commit(path, `Make workspace-b depend on workspace-a`);
 
-          const after = await readLockfile(path);
-          expect(after.entries[`no-deps@npm:^1.0.0`].resolution.resolution).toEqual(`no-deps@npm:1.1.0`);
+          await exec.execFile(`git`, [`checkout`, base.trim()], {cwd: path});
+          await exec.execFile(`git`, [`checkout`, `-b`, `branch-b`], {cwd: path});
+          await writeWorkspace(path, `workspace-c`, {dependencies: {[`workspace-a`]: `workspace:^`}});
+          await run(`install`);
+          await commit(path, `Make workspace-c depend on workspace-a`);
 
-          expect(getWorkspaceEntries(after)).toEqual(getWorkspaceEntries(before));
+          await exec.execFile(`git`, [`merge`, `branch-a`, `-m`, `Merge branch-a`], {cwd: path});
+
+          await expect(readLockfileSource(path)).resolves.toEqual(lockfile);
+
+          await xfs.removePromise(ppath.join(path, `.yarn/ignore` as PortablePath));
+          await run(`install`, `--immutable`);
         }),
       );
 
       test(
-        `it should only update the entries of the workspaces whose dependencies change`,
+        `it shouldn't change when the workspaces change in ways that don't affect what gets resolved`,
         makeMonorepoEnv(async ({path, run}) => {
           await writeWorkspace(path, `workspace-a`, {dependencies: {[`no-deps`]: `1.0.0`}});
           await writeWorkspace(path, `workspace-b`, {dependencies: {[`no-deps`]: `1.0.0`}});
 
           await run(`install`);
-          const before = await readLockfile(path);
+          const before = await readLockfileSource(path);
 
-          await writeWorkspace(path, `workspace-a`, {dependencies: {[`no-deps`]: `2.0.0`}});
-
+          // A new dependency between two workspaces
+          await writeWorkspace(path, `workspace-b`, {dependencies: {[`no-deps`]: `1.0.0`, [`workspace-a`]: `workspace:^`}});
           await run(`install`);
-          const after = await readLockfile(path);
 
-          expect(after.entries[`workspace-a@workspace:^`]).not.toEqual(before.entries[`workspace-a@workspace:^`]);
-          expect(after.entries[`workspace-b@workspace:^`]).toEqual(before.entries[`workspace-b@workspace:^`]);
+          await expect(readLockfileSource(path)).resolves.toEqual(before);
+
+          // A new version, new scripts
+          await writeWorkspace(path, `workspace-a`, {version: `2.0.0`, dependencies: {[`no-deps`]: `1.0.0`}, scripts: {build: `true`}});
+          await run(`install`);
+
+          await expect(readLockfileSource(path)).resolves.toEqual(before);
+
+          // A new workspace
+          await writeWorkspace(path, `workspace-c`, {dependencies: {[`no-deps`]: `1.0.0`, [`workspace-b`]: `workspace:^`}});
+          await run(`install`);
+
+          await expect(readLockfileSource(path)).resolves.toEqual(before);
         }),
       );
 
       test(
-        `it shouldn't update the workspace entries when the catalog entries they reference change`,
+        `it should only store the catalog entries the workspaces reference, not the workspaces themselves`,
         makeMonorepoEnv(async ({path, run}) => {
           await writeWorkspace(path, `workspace-a`, {dependencies: {[`no-deps`]: `catalog:`}});
           await writeWorkspace(path, `workspace-b`, {dependencies: {[`no-deps`]: `1.0.0`}});
@@ -255,10 +276,8 @@ describe(`Features`, () => {
           await run(`install`);
           const before = await readLockfile(path);
 
-          // The workspace entries store the dependencies as declared; the
-          // catalog entries they reference are stored on the side
-          expect(before.entries[`workspace-a@workspace:^`].resolution.dependencies).toEqual({[`no-deps`]: `catalog:`});
           expect(before.project.catalogs).toEqual({default: {[`no-deps`]: `1.0.0`}});
+          expect(getWorkspaceEntries(before)).toEqual({});
 
           await yarn.writeConfiguration(path, {catalog: {[`no-deps`]: `2.0.0`}});
 
@@ -266,12 +285,47 @@ describe(`Features`, () => {
           const after = await readLockfile(path);
 
           expect(after.project.catalogs).toEqual({default: {[`no-deps`]: `2.0.0`}});
-          expect(getWorkspaceEntries(after)).toEqual(getWorkspaceEntries(before));
+          expect(getWorkspaceEntries(after)).toEqual({});
         }),
       );
 
       test(
-        `it should store the transient resolutions and the workspaces`,
+        `it should store the workspace profiles that apply to at least one workspace`,
+        makeMonorepoEnv(async ({path, run}) => {
+          await writeWorkspace(path, `workspace-a`, {extends: [`testing`]});
+          await writeWorkspace(path, `workspace-b`);
+
+          const profiles = {
+            base: {devDependencies: {[`no-deps`]: `1.0.0`}},
+            testing: {extends: [`base`], devDependencies: {[`one-fixed-dep`]: `1.0.0`}},
+            unused: {devDependencies: {[`is-number`]: `1.0.0`}},
+          };
+
+          await yarn.writeConfiguration(path, {workspaceProfiles: profiles});
+          await run(`install`);
+
+          const lockfile = await readLockfile(path);
+
+          // The profiles add dependencies that the manifests don't mention,
+          // so they must be stored for the tree to be reconstructible
+          expect(lockfile.project.workspaceProfiles).toEqual({
+            base: {devDependencies: {[`no-deps`]: `1.0.0`}},
+            testing: {extends: [`base`], devDependencies: {[`one-fixed-dep`]: `1.0.0`}},
+          });
+
+          await xfs.removePromise(ppath.join(path, `.yarn/ignore` as PortablePath));
+          await run(`install`, `--immutable`);
+
+          // Profiles nobody extends don't have any effect on the tree
+          await yarn.writeConfiguration(path, {workspaceProfiles: {...profiles, unused: {devDependencies: {[`is-number`]: `2.0.0`}}}});
+          await run(`install`, `--immutable`);
+
+          await expect(readLockfile(path)).resolves.toEqual(lockfile);
+        }),
+      );
+
+      test(
+        `it should store the transient resolutions, but not the workspaces`,
         makeMonorepoEnv(async ({path, run}) => {
           await xfs.mkdirpPromise(ppath.join(path, `vendor/portal` as PortablePath));
           await xfs.writeJsonPromise(ppath.join(path, `vendor/portal/package.json` as PortablePath), {
@@ -307,10 +361,6 @@ describe(`Features`, () => {
             `link@link:../../vendor/link::parent=workspace-a@workspace:workspace-a`,
             `no-deps@npm:1.0.0`,
             `portal@portal:../../vendor/portal::parent=workspace-a@workspace:workspace-a`,
-            `root-workspace@workspace:^`,
-            `workspace-a@workspace:^`,
-            `workspace-b@workspace:^`,
-            `workspace-c@npm:^1.0.0, workspace-c@workspace:^`,
           ]);
 
           // The lockfile must remain stable despite the transient entries
@@ -391,7 +441,7 @@ describe(`Features`, () => {
             .filter((protocol, index, list) => list.indexOf(protocol) === index)
             .sort();
 
-          expect(protocols).toEqual([`exec`, `file`, `link`, `npm`, `patch`, `portal`, `workspace`]);
+          expect(protocols).toEqual([`exec`, `file`, `link`, `npm`, `patch`, `portal`]);
 
           // Reading the lockfile back has to yield the very same one
           await xfs.removePromise(ppath.join(path, `.yarn/ignore` as PortablePath));
@@ -687,7 +737,7 @@ describe(`Features`, () => {
 
           const lockfile = await readLockfile(path);
 
-          await xfs.writeJsonPromise(ppath.join(path, Filename.lockfile), toLegacyLockfile(lockfile));
+          await xfs.writeJsonPromise(ppath.join(path, Filename.lockfile), toLegacyLockfile(lockfile, [`root-workspace`, `workspace-a`]));
 
           await setPackageWhitelist(new Map([[`no-deps`, new Set([`1.0.0`, `1.1.0`])]]), async () => {
             await run(`install`);
@@ -698,11 +748,35 @@ describe(`Features`, () => {
           await expect(readLockfile(path)).resolves.toEqual(lockfile);
         }),
       );
+
+      test(
+        `it should remove the workspaces stored by older releases`,
+        makeMonorepoEnv(async ({path, run, source}) => {
+          await writeWorkspace(path, `workspace-a`, {dependencies: {[`no-deps`]: `^1.0.0`}});
+
+          await setPackageWhitelist(new Map([[`no-deps`, new Set([`1.0.0`])]]), async () => {
+            await run(`install`);
+          });
+
+          const lockfile = await readLockfile(path);
+
+          await xfs.writeJsonPromise(ppath.join(path, Filename.lockfile), toWorkspaceEntriesLockfile(lockfile, {
+            [`root-workspace`]: {version: `0.0.0`},
+            [`workspace-a`]: {dependencies: {[`no-deps`]: `^1.0.0`}},
+          }));
+
+          await setPackageWhitelist(new Map([[`no-deps`, new Set([`1.0.0`, `1.1.0`])]]), async () => {
+            await run(`install`);
+          });
+
+          await expect(readLockfile(path)).resolves.toEqual(lockfile);
+        }),
+      );
     });
 
     describe(`Tree hashes`, () => {
       test(
-        `it should cover the whole dependency tree, unlike the workspace entries from the lockfile`,
+        `it should cover the whole dependency tree`,
         makeMonorepoEnv(async ({path, run}) => {
           await writeWorkspace(path, `workspace-a`, {dependencies: {[`one-range-dep`]: `1.0.0`}});
           await writeWorkspace(path, `workspace-b`, {dependencies: {[`workspace-a`]: `workspace:^`}});
@@ -713,18 +787,39 @@ describe(`Features`, () => {
           });
 
           const before = await getTreeHashes(run);
-          const lockfileBefore = await readLockfile(path);
 
           await setPackageWhitelist(new Map([[`no-deps`, new Set([`1.0.0`, `1.1.0`, `2.0.0`])]]), async () => {
             await run(`up`, `-R`, `no-deps`);
           });
 
           const after = await getTreeHashes(run);
-          const lockfileAfter = await readLockfile(path);
-
-          expect(getWorkspaceEntries(lockfileAfter)).toEqual(getWorkspaceEntries(lockfileBefore));
 
           expect(after[`workspace-a`]).not.toEqual(before[`workspace-a`]);
+          expect(after[`workspace-b`]).not.toEqual(before[`workspace-b`]);
+          expect(after[`workspace-c`]).toEqual(before[`workspace-c`]);
+        }),
+      );
+
+      test(
+        `it should follow the dependencies between workspaces, which only the manifests describe`,
+        makeMonorepoEnv(async ({path, run}) => {
+          await writeWorkspace(path, `workspace-a`, {dependencies: {[`no-deps`]: `1.0.0`}});
+          await writeWorkspace(path, `workspace-b`);
+          await writeWorkspace(path, `workspace-c`);
+
+          await run(`install`);
+
+          const before = await getTreeHashes(run);
+          const lockfile = await readLockfileSource(path);
+
+          await writeWorkspace(path, `workspace-b`, {dependencies: {[`workspace-a`]: `workspace:^`}});
+          await run(`install`);
+
+          const after = await getTreeHashes(run);
+
+          await expect(readLockfileSource(path)).resolves.toEqual(lockfile);
+
+          expect(after[`workspace-a`]).toEqual(before[`workspace-a`]);
           expect(after[`workspace-b`]).not.toEqual(before[`workspace-b`]);
           expect(after[`workspace-c`]).toEqual(before[`workspace-c`]);
         }),
@@ -784,8 +879,8 @@ describe(`Features`, () => {
 
           const lockfile = await readLockfile(path);
 
-          // The islands don't record this descriptor themselves
-          expect(Object.keys(lockfile.entries)).toContain(`workspace-b@workspace:^, workspace-b@workspace:*`);
+          // The island workspaces aren't stored any more than the others
+          expect(getWorkspaceEntries(lockfile)).toEqual({});
 
           const hashes = await getTreeHashes(run);
 
@@ -1136,6 +1231,7 @@ describe(`Features`, () => {
         makeMonorepoEnv(async ({path, run}) => {
           await writeWorkspace(path, `workspace-a`, {dependencies: {[`one-range-dep`]: `1.0.0`}});
           await writeWorkspace(path, `workspace-b`, {dependencies: {[`no-deps`]: `2.0.0`}});
+          await writeWorkspace(path, `workspace-c`, {dependencies: {[`workspace-b`]: `workspace:^`}});
 
           await setPackageWhitelist(new Map([[`no-deps`, new Set([`1.0.0`, `2.0.0`])]]), async () => {
             await run(`install`);
@@ -1159,6 +1255,21 @@ describe(`Features`, () => {
           });
 
           await expect(getChangedWorkspaces(run)).resolves.toEqual([`workspace-a`]);
+
+          await exec.execFile(`git`, [`add`, `-A`], {cwd: repositoryPath});
+          await exec.execFile(`git`, [`commit`, `-m`, `Second commit`], {cwd: repositoryPath});
+
+          // The manifests from the base commit are found relative to the
+          // project as well; if they weren't, we couldn't tell that the
+          // dependencies of workspace-b are the same as before
+          await writeWorkspace(path, `workspace-b`, {dependencies: {[`no-deps`]: `2.0.0`}, scripts: {build: `true`}});
+
+          await expect(getChangedWorkspaces(run)).resolves.toEqual([`workspace-b`]);
+
+          await writeWorkspace(path, `workspace-b`, {dependencies: {[`no-deps`]: `2.0.0`, [`workspace-a`]: `workspace:^`}});
+          await run(`install`);
+
+          await expect(getChangedWorkspaces(run)).resolves.toEqual([`workspace-b`, `workspace-c`]);
         }),
       );
 
@@ -1171,7 +1282,7 @@ describe(`Features`, () => {
           await run(`install`);
 
           const lockfile = await readLockfile(path);
-          await xfs.writeJsonPromise(ppath.join(path, Filename.lockfile), toLegacyLockfile(lockfile));
+          await xfs.writeJsonPromise(ppath.join(path, Filename.lockfile), toLegacyLockfile(lockfile, [`root-workspace`, `workspace-a`, `workspace-b`]));
 
           await initRepository(path);
           await run(`install`);
@@ -1195,7 +1306,7 @@ describe(`Features`, () => {
           await run(`install`);
 
           const lockfile = await readLockfile(path);
-          await xfs.writeJsonPromise(ppath.join(path, Filename.lockfile), {...lockfile, __metadata: {version: 9}});
+          await xfs.writeJsonPromise(ppath.join(path, Filename.lockfile), {...lockfile, __metadata: {version: 10}});
 
           await initRepository(path);
           await run(`install`);
@@ -1211,7 +1322,7 @@ describe(`Features`, () => {
       );
 
       test(
-        `it should report the dependents of a workspace whose lockfile entry is stale`,
+        `it should report the dependents of a workspace whose dependencies the lockfile doesn't know about yet`,
         makeMonorepoEnv(async ({path, run}) => {
           await writeWorkspace(path, `workspace-a`, {dependencies: {[`no-deps`]: `1.0.0`}});
           await writeWorkspace(path, `workspace-b`, {dependencies: {[`workspace-a`]: `workspace:^`}});
@@ -1232,6 +1343,306 @@ describe(`Features`, () => {
             `workspace-a`,
             `workspace-b`,
             `workspace-c`,
+          ]);
+        }),
+      );
+
+      test(
+        `it should report the dependents of a workspace that starts depending on another workspace`,
+        makeMonorepoEnv(async ({path, run}) => {
+          await writeWorkspace(path, `workspace-a`, {dependencies: {[`no-deps`]: `1.0.0`}});
+          await writeWorkspace(path, `workspace-b`);
+          await writeWorkspace(path, `workspace-c`, {dependencies: {[`workspace-b`]: `workspace:^`}});
+          await writeWorkspace(path, `workspace-d`, {dependencies: {[`no-deps`]: `1.0.0`}});
+
+          await run(`install`);
+          await initRepository(path);
+
+          const lockfile = await readLockfileSource(path);
+
+          await writeWorkspace(path, `workspace-b`, {dependencies: {[`workspace-a`]: `workspace:^`}});
+          await run(`install`);
+
+          // The lockfile has no say in this; only the manifest changed
+          await expect(readLockfileSource(path)).resolves.toEqual(lockfile);
+
+          await expect(getChangedWorkspaces(run)).resolves.toEqual([
+            `workspace-b`,
+            `workspace-c`,
+          ]);
+        }),
+      );
+
+      test(
+        `it shouldn't report the dependents of a workspace whose manifest changed but not its dependencies`,
+        makeMonorepoEnv(async ({path, run}) => {
+          await writeWorkspace(path, `workspace-a`, {dependencies: {[`no-deps`]: `1.0.0`}});
+          await writeWorkspace(path, `workspace-b`, {dependencies: {[`workspace-a`]: `workspace:^`}});
+
+          await run(`install`);
+          await initRepository(path);
+
+          await writeWorkspace(path, `workspace-a`, {dependencies: {[`no-deps`]: `1.0.0`}, scripts: {build: `true`}});
+
+          await expect(getChangedWorkspaces(run)).resolves.toEqual([
+            `workspace-a`,
+          ]);
+        }),
+      );
+
+      test(
+        `it should compare the manifests from the base commit rather than assume the workspaces didn't change`,
+        makeMonorepoEnv(async ({path, run}) => {
+          await writeWorkspace(path, `workspace-a`, {dependencies: {[`no-deps`]: `1.0.0`, [`workspace-c`]: `workspace:^`}});
+          await writeWorkspace(path, `workspace-b`, {dependencies: {[`workspace-a`]: `workspace:^`}});
+          await writeWorkspace(path, `workspace-c`, {dependencies: {[`no-deps`]: `1.0.0`}});
+          await writeWorkspace(path, `workspace-d`, {dependencies: {[`no-deps`]: `2.0.0`}});
+
+          await run(`install`);
+          await initRepository(path);
+
+          const lockfile = await readLockfileSource(path);
+
+          // Removing a dependency on a workspace leaves every package the
+          // lockfile knows about in place; only git remembers the old tree
+          await writeWorkspace(path, `workspace-a`, {dependencies: {[`no-deps`]: `1.0.0`}});
+          await run(`install`);
+
+          await expect(readLockfileSource(path)).resolves.toEqual(lockfile);
+
+          await expect(getChangedWorkspaces(run)).resolves.toEqual([
+            `workspace-a`,
+            `workspace-b`,
+          ]);
+        }),
+      );
+
+      test(
+        `it should only report the workspaces affected by a workspace profile update`,
+        makeMonorepoEnv(async ({path, run}) => {
+          await writeWorkspace(path, `workspace-a`, {extends: [`testing`]});
+          await writeWorkspace(path, `workspace-b`, {dependencies: {[`workspace-a`]: `workspace:^`}});
+          await writeWorkspace(path, `workspace-c`, {dependencies: {[`no-deps`]: `1.0.0`}});
+
+          await yarn.writeConfiguration(path, {workspaceProfiles: {testing: {devDependencies: {[`no-deps`]: `1.0.0`}}}});
+
+          await run(`install`);
+          await initRepository(path);
+
+          // Both versions are already in the lockfile, and no manifest
+          // changes; the profiles stored in the lockfile are what tells
+          // the two trees apart
+          await yarn.writeConfiguration(path, {workspaceProfiles: {testing: {devDependencies: {[`no-deps`]: `2.0.0`}}}});
+          await run(`install`);
+
+          const lockfile = await readLockfile(path);
+
+          expect(lockfile.project.workspaceProfiles).toEqual({testing: {devDependencies: {[`no-deps`]: `2.0.0`}}});
+
+          // The configuration file is located in the root workspace
+          await expect(getChangedWorkspaces(run)).resolves.toEqual([
+            `root-workspace`,
+            `workspace-a`,
+            `workspace-b`,
+          ]);
+        }),
+      );
+
+      test(
+        `it should report the workspaces depending on a workspace that got renamed`,
+        makeMonorepoEnv(async ({path, run}) => {
+          await writeWorkspace(path, `workspace-a`, {dependencies: {[`no-deps`]: `1.0.0`}});
+          await writeWorkspace(path, `workspace-b`, {dependencies: {[`workspace-a`]: `workspace:^`}});
+          await writeWorkspace(path, `workspace-c`, {dependencies: {[`no-deps`]: `1.0.0`}});
+
+          await run(`install`);
+          await initRepository(path);
+
+          // Same folder, same dependencies, but not the same workspace
+          await xfs.writeJsonPromise(ppath.join(path, `packages/workspace-a/package.json` as PortablePath), {
+            name: `workspace-renamed`,
+            version: `1.0.0`,
+            dependencies: {[`no-deps`]: `1.0.0`},
+          });
+
+          await writeWorkspace(path, `workspace-b`, {dependencies: {[`workspace-renamed`]: `workspace:^`}});
+          await run(`install`);
+
+          await expect(getChangedWorkspaces(run)).resolves.toEqual([
+            `workspace-b`,
+            `workspace-renamed`,
+          ]);
+        }),
+      );
+
+      test(
+        `it should report the workspaces depending on a transparent workspace whose version stopped matching`,
+        makeMonorepoEnv(async ({path, run}) => {
+          await writeWorkspace(path, `no-deps`, {version: `1.0.0`});
+          await writeWorkspace(path, `workspace-a`, {dependencies: {[`no-deps`]: `^1.0.0`}});
+          await writeWorkspace(path, `workspace-b`, {dependencies: {[`workspace-a`]: `workspace:^`}});
+          await writeWorkspace(path, `workspace-c`);
+
+          await yarn.writeConfiguration(path, {enableTransparentWorkspaces: true});
+
+          await run(`install`);
+          await initRepository(path);
+
+          // The range now goes to the registry; the manifest of workspace-a
+          // is the same as before, but not what it resolves to
+          await writeWorkspace(path, `no-deps`, {version: `3.0.0`});
+          await run(`install`);
+
+          await expect(getChangedWorkspaces(run)).resolves.toEqual([
+            `no-deps`,
+            `workspace-a`,
+            `workspace-b`,
+          ]);
+        }),
+      );
+
+      test(
+        `it should report the workspaces that weren't part of the project in the base commit`,
+        makeMonorepoEnv(async ({path, run}) => {
+          await writeWorkspace(path, `workspace-a`, {dependencies: {[`no-deps`]: `1.0.0`}});
+
+          // A package that lives in the repository, but that no workspace
+          // pattern covers yet
+          const extraPath = ppath.join(path, `extras/workspace-b` as PortablePath);
+
+          await xfs.mkdirpPromise(extraPath);
+          await xfs.writeJsonPromise(ppath.join(extraPath, Filename.manifest), {
+            name: `workspace-b`,
+            version: `1.0.0`,
+            dependencies: {[`no-deps`]: `1.0.0`},
+          });
+
+          await xfs.mkdirpPromise(ppath.join(extraPath, `nested/workspace-c` as PortablePath));
+          await xfs.writeJsonPromise(ppath.join(extraPath, `nested/workspace-c/package.json` as PortablePath), {
+            name: `workspace-c`,
+            version: `1.0.0`,
+          });
+
+          await run(`install`);
+          await initRepository(path);
+
+          const lockfile = await readLockfileSource(path);
+
+          // Neither its manifest nor the lockfile change; the only thing
+          // that does is the manifest that now declares it as a workspace
+          await xfs.writeJsonPromise(ppath.join(path, Filename.manifest), {
+            private: true,
+            workspaces: [`packages/*`, `extras/*`],
+          });
+
+          await run(`install`);
+
+          await expect(readLockfileSource(path)).resolves.toEqual(lockfile);
+
+          await expect(getChangedWorkspaces(run)).resolves.toEqual([
+            `root-workspace`,
+            `workspace-b`,
+          ]);
+
+          await commit(path, `Second commit`);
+
+          // Same thing when the pattern comes from a nested workspace
+          await xfs.writeJsonPromise(ppath.join(extraPath, Filename.manifest), {
+            name: `workspace-b`,
+            version: `1.0.0`,
+            dependencies: {[`no-deps`]: `1.0.0`},
+            workspaces: [`nested/*`],
+          });
+
+          await run(`install`);
+
+          await expect(getChangedWorkspaces(run)).resolves.toEqual([
+            `workspace-b`,
+            `workspace-c`,
+          ]);
+        }),
+      );
+
+      test(
+        `it should always report the workspaces whose manifest isn't tracked by git`,
+        makeMonorepoEnv(async ({path, run}) => {
+          await writeWorkspace(path, `workspace-a`, {dependencies: {[`no-deps`]: `1.0.0`}});
+          await writeWorkspace(path, `workspace-b`, {dependencies: {[`workspace-a`]: `workspace:^`}});
+          await writeWorkspace(path, `workspace-c`, {dependencies: {[`no-deps`]: `1.0.0`}});
+          await writeWorkspace(path, `workspace-d`);
+
+          await run(`install`);
+
+          await xfs.writeFilePromise(ppath.join(path, `.gitignore` as PortablePath), [
+            `.yarn\n`,
+            `.pnp.*\n`,
+            `node_modules\n`,
+            `packages/workspace-a/package.json\n`,
+          ].join(``));
+
+          await exec.execGitInit({cwd: path});
+          await commit(path, `First commit`);
+
+          // Nothing changed at all
+          await expect(getChangedWorkspaces(run)).resolves.toEqual([]);
+
+          // Git doesn't report the changes made to ignored files, so we
+          // can't tell what workspace-a used to depend on. Something else
+          // has to trigger the comparison, but then it's always reported.
+          await writeWorkspace(path, `workspace-d`, {scripts: {build: `true`}});
+
+          await expect(getChangedWorkspaces(run)).resolves.toEqual([
+            `workspace-a`,
+            `workspace-b`,
+            `workspace-d`,
+          ]);
+        }),
+      );
+
+      test(
+        `it should compare the manifests from two refs when a head is set`,
+        makeMonorepoEnv(async ({path, run}) => {
+          await writeWorkspace(path, `workspace-a`, {dependencies: {[`no-deps`]: `1.0.0`}});
+          await writeWorkspace(path, `workspace-b`);
+          await writeWorkspace(path, `workspace-c`, {dependencies: {[`workspace-b`]: `workspace:^`}});
+          await writeWorkspace(path, `workspace-d`, {dependencies: {[`workspace-c`]: `workspace:^`}});
+          await writeWorkspace(path, `workspace-e`);
+
+          await run(`install`);
+          await initRepository(path);
+
+          const {stdout: base} = await exec.execFile(`git`, [`rev-parse`, `HEAD`], {cwd: path});
+
+          await writeWorkspace(path, `workspace-b`, {dependencies: {[`workspace-a`]: `workspace:^`}});
+          await run(`install`);
+          await commit(path, `Make workspace-b depend on workspace-a`);
+
+          const {stdout: head} = await exec.execFile(`git`, [`rev-parse`, `HEAD`], {cwd: path});
+
+          // Uncommitted changes must be ignored when a head is set, even
+          // those made to the manifests the comparison goes through
+          await writeWorkspace(path, `workspace-c`);
+          await writeWorkspace(path, `workspace-e`, {dependencies: {[`workspace-a`]: `workspace:^`}});
+
+          const listChangedWorkspaces = async (...args: Array<string>) => {
+            const {stdout} = await run(`workspaces`, `list`, `--since=${base.trim()}`, ...args, `--json`);
+
+            return stdout.split(`\n`).filter(line => line.length > 0).map(line => JSON.parse(line).name).sort();
+          };
+
+          await expect(listChangedWorkspaces(`--head=${head.trim()}`)).resolves.toEqual([
+            `workspace-b`,
+            `workspace-c`,
+            `workspace-d`,
+          ]);
+
+          // Without it workspace-c doesn't depend on workspace-b anymore,
+          // which is a change in itself (and one for its dependents)
+          await expect(listChangedWorkspaces()).resolves.toEqual([
+            `workspace-b`,
+            `workspace-c`,
+            `workspace-d`,
+            `workspace-e`,
           ]);
         }),
       );

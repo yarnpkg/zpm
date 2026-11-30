@@ -16,8 +16,8 @@ use crate::{
 ///
 /// - If `--since` is set, Yarn only lists workspaces modified since the specified ref. Without an explicit ref, Yarn uses the
 ///   `changesetBaseRefs` configuration (or the `YARN_CHANGESET_BASE` / `TURBO_SCM_BASE` environment variables). Changes to the
-///   lockfile mark the workspaces whose dependency tree changed, and changes to files matching `changesetGlobalFiles` mark every
-///   workspace.
+///   lockfile or to the dependencies of a workspace mark the workspaces whose dependency tree changed, and changes to files
+///   matching `changesetGlobalFiles` mark every workspace.
 ///
 /// - By default the working tree (including uncommitted and untracked files) is compared to the base ref; `--head <ref>` (or the
 ///   `YARN_CHANGESET_HEAD` / `TURBO_SCM_HEAD` environment variables) compares two refs instead.

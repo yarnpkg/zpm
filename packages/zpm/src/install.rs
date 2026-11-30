@@ -6,14 +6,14 @@ use futures::future::{BoxFuture, FutureExt};
 use futures::stream::{FuturesUnordered, StreamExt};
 use rayon::iter::{IntoParallelIterator, IntoParallelRefIterator, ParallelIterator};
 use zpm_config::PackageExtension;
-use zpm_primitives::{Descriptor, GitRange, Ident, Locator, PatchRange, PeerRange, Range, Reference, RegistrySemverRange, RegistryTagRange, SemverDescriptor, SemverPeerRange, WorkspaceIdentRange, WorkspaceIdentReference};
+use zpm_primitives::{Descriptor, GitRange, Ident, Locator, PatchRange, PeerRange, Range, Reference, RegistrySemverRange, RegistryTagRange, SemverDescriptor, SemverPeerRange, WorkspaceIdentRange};
 use zpm_utils::{DataType, Hash64, IoResultExt, Path, SystemSet, ToHumanString, UrlEncoded};
 use rkyv::Archive;
 use serde::{Deserialize, Serialize};
 use zpm_utils::{FromFileString, ToFileString};
 
 use crate::{
-    build, cache::CompositeCache, constraints::check_constraints, content_flags::ContentFlags, error::Error, fetchers::{PackageData, SyncFetchAttempt, fetch_locator, patch::has_builtin_patch, try_fetch_locator_sync}, graph::WaitMap, http_npm, linker, lockfile::{Lockfile, LockfileCatalogs, LockfileEntry, LockfileMetadata, LockfilePackageExtension, LockfileProject, catalogs_from_config}, manifest::resolutions::{ResolutionSelector, ResolutionsField}, primitives_exts::{InnerDependencyKind, RangeExt}, project::{InstallMode, Project}, report::{self, ReportContext, async_section, current_report, with_context_result}, resolvers::{Resolution, SyncResolutionAttempt, catalog::{catalog_name, lookup_catalog_entry_in, lookup_catalog_peer_range_in}, resolve_descriptor, resolve_locator, try_resolve_descriptor_sync, workspace::resolve_locator_ident}, tree_resolver::{ResolutionTree, TreeResolver}
+    build, cache::CompositeCache, constraints::check_constraints, content_flags::ContentFlags, error::Error, fetchers::{PackageData, SyncFetchAttempt, fetch_locator, patch::has_builtin_patch, try_fetch_locator_sync}, graph::WaitMap, http_npm, linker, lockfile::{Lockfile, LockfileCatalogs, LockfileEntry, LockfileMetadata, LockfilePackageExtension, LockfileProject, LockfileWorkspaceProfiles, catalogs_from_config, workspace_profiles_from_config}, manifest::resolutions::{ResolutionSelector, ResolutionsField}, primitives_exts::{InnerDependencyKind, RangeExt}, project::{InstallMode, Project}, report::{self, ReportContext, async_section, current_report, with_context_result}, resolvers::{Resolution, SyncResolutionAttempt, catalog::{catalog_name, lookup_catalog_entry_in, lookup_catalog_peer_range_in}, resolve_descriptor, resolve_locator, try_resolve_descriptor_sync}, tree_resolver::{ResolutionTree, TreeResolver}
 };
 
 #[derive(Clone)]
@@ -37,6 +37,8 @@ pub struct InstallContext<'a> {
     pub catalogs: Arc<LockfileCatalogs>,
     pub dependency_overrides: Arc<ResolutionsField>,
     pub package_extensions: Arc<BTreeMap<SemverDescriptor, LockfilePackageExtension>>,
+    /// The `workspaceProfiles` setting, as consumed by the workspace resolver
+    pub workspace_profiles: Arc<LockfileWorkspaceProfiles>,
     /// Off-thread tracker for metadata cache writes. The owner must
     /// call `drain` before returning so pending writes aren't dropped
     /// when the runtime shuts down.
@@ -127,6 +129,7 @@ impl<'a> Default for InstallContext<'a> {
             catalogs: Arc::new(BTreeMap::new()),
             dependency_overrides: Arc::default(),
             package_extensions: Arc::new(BTreeMap::new()),
+            workspace_profiles: Arc::new(BTreeMap::new()),
             background_writes: None,
             python_version: None,
             pypi_constraints: Vec::new(),
@@ -154,10 +157,15 @@ impl<'a> InstallContext<'a> {
             .map(|project| project.root_workspace().manifest.resolutions.clone())
             .unwrap_or_default();
 
+        let workspace_profiles = project
+            .map(|project| workspace_profiles_from_config(&project.config.settings.workspace_profiles))
+            .unwrap_or_default();
+
         self.project = project;
         self.catalogs = Arc::new(catalogs);
         self.dependency_overrides = Arc::new(dependency_overrides);
         self.package_extensions = Arc::new(package_extensions);
+        self.workspace_profiles = Arc::new(workspace_profiles);
         self
     }
 
@@ -1151,6 +1159,12 @@ impl Install {
 
             self.lockfile.project
                 = LockfileProject::from_project(project, resolutions)?;
+
+            // Every install the tests run doubles as a check that nothing
+            // but the lockfile and the manifests shapes the dependency tree
+            if std::env::var_os("YARN_IS_TEST_ENV").is_some() {
+                crate::lockfile_tree::check_reconstructible(project, &self.lockfile, &self.install_state, self.production)?;
+            }
         }
 
         // The lockfile won't change anymore, so this is where we find out
@@ -1818,37 +1832,6 @@ impl<'a> InstallManager<'a> {
         }
 
         self.result.lockfile.resolutions = self.result.install_state.descriptor_to_locator.clone();
-
-        // The island workspaces aren't resolved like the other workspaces,
-        // but the lockfile must describe them all the same
-        if let Some(project) = self.context.project {
-            for ident in &island_workspace_idents {
-                let workspace
-                    = project.workspace_by_ident(ident)?;
-
-                let result
-                    = resolve_locator_ident(&self.context, &workspace.locator(), &WorkspaceIdentReference {ident: ident.clone()})?;
-
-                self.result.lockfile.resolutions.insert(workspace.descriptor(), workspace.locator());
-
-                // The islands don't record the descriptors their workspaces use
-                // to depend on other workspaces either
-                for descriptor in result.resolution.dependencies.values() {
-                    if !descriptor.range.is_workspace() {
-                        continue;
-                    }
-
-                    if let Some(dependency) = project.try_workspace_by_descriptor(descriptor)? {
-                        self.result.lockfile.resolutions.insert(descriptor.clone(), dependency.locator());
-                    }
-                }
-
-                self.result.lockfile.entries.insert(workspace.locator(), LockfileEntry {
-                    checksum: None,
-                    resolution: result.original_resolution,
-                });
-            }
-        }
 
         self.result.skip_build = self.context.mode == Some(InstallMode::SkipBuild);
 
