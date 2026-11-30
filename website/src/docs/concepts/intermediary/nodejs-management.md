@@ -37,6 +37,22 @@ yarn up @yarnpkg/node
 yarn up @yarnpkg/node@builtin:^24.0.0
 ```
 
+### Downloading Node.js only when it's needed
+
+Node.js weighs over a hundred megabytes. If some of the people or CI jobs cloning the project never run JavaScript, mark it as lazy in the root `package.json` (the engines declared through [`devEngines`](#the-devengines-field) are lazy by default):
+
+```json
+{
+  "dependenciesMeta": {
+    "@yarnpkg/node": {
+      "lazy": true
+    }
+  }
+}
+```
+
+Yarn still downloads it when it's added to the project, so that the lockfile records its checksum. A fresh clone, though, only downloads it the first time `node` is called, whether by a script, `yarn node`, or the build scripts of your dependencies. `yarn install --fetch-lazy` downloads it upfront, for example when preparing a CI image. Any package with binaries can be made lazy the same way.
+
 ## The `devEngines` field
 
 Most projects want a single Node.js version for all their scripts. Instead of declaring `@yarnpkg/node` yourself, you can list it in the `devEngines` field of the `package.json` at the root of the project (new projects created with `yarn init` get one pointing at the latest Node.js release):
@@ -52,6 +68,8 @@ Most projects want a single Node.js version for all their scripts. Instead of de
 ```
 
 Each engine makes Yarn add the matching builtin package (`@yarnpkg/node`, or `@yarnpkg/python` for the [python-build-standalone](https://github.com/astral-sh/python-build-standalone) CPython builds) to the dependencies of the root workspace. Its binaries (`node`, or `python` and `python3`) are then added to the `PATH` of every script of the project: those of the root workspace, but also those of the other workspaces and the build scripts of your dependencies. They don't become dependencies of these packages, which keeps the dependency tree as it is.
+
+The engines are [lazy](#downloading-nodejs-only-when-its-needed): a fresh clone only downloads them the first time one of their binaries is called, so projects whose scripts never run Node.js or Python don't pay for them. Setting `dependenciesMeta["@yarnpkg/node"].lazy` (or `@yarnpkg/python`) to `false` downloads them with the other packages instead. The Python engine is always downloaded when [venv islands](/protocol/pypi#python-version) use it as their interpreter, since the install needs it.
 
 The engines are a default: a package whose own dependencies include `@yarnpkg/node` runs its scripts with that version instead, and the root workspace can declare `@yarnpkg/node` itself to pick a different version than the engine would. Like other development dependencies, the engines aren't installed by production installs.
 

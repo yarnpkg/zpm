@@ -66,6 +66,14 @@ impl BinList {
                 let path = match binary {
                     Binary::Path {path, ..} => Some(path.to_file_string()),
                     Binary::PythonEntryPoint {..} => None,
+
+                    // Where the binary will be once its package is
+                    // downloaded; listing binaries doesn't download them
+                    Binary::Lazy {locator, name, ..} => project.install_state.as_ref()
+                        .and_then(|install_state| install_state.normalized_resolutions.get(locator))
+                        .and_then(|resolution| resolution.bin.get(name))
+                        .and_then(|path| crate::lazy::lazy_package_location(&project, locator).ok().map(|location| location.with_join(path)))
+                        .map(|path| path.to_file_string()),
                 };
 
                 let payload = Payload {
@@ -131,9 +139,13 @@ impl Bin {
                 .remove(&self.name)
                 .ok_or_else(|| Error::BinaryNotFoundForPackage(self.name.clone(), active_package.clone()))?;
 
+        // The path is only useful if there's something there
+        let binary
+            = project.ensure_binary(binary).await?;
+
         let path = match binary {
             Binary::Path {path, ..} => path,
-            Binary::PythonEntryPoint {..} => {
+            Binary::PythonEntryPoint {..} | Binary::Lazy {..} => {
                 return Err(Error::Unsupported);
             },
         };

@@ -140,6 +140,8 @@ pub struct RunInstallOptions {
     /// isn't allowed to (immutable installs), as listed in the error the
     /// install fails with once it checked the lockfile.
     pub refused_manifest_changes: Option<String>,
+    /// The lazy packages to download even if they aren't needed yet
+    pub fetch_lazy: crate::lazy::FetchLazy,
 }
 
 /// What has to be written for the lockfile on disk to match the one an
@@ -1593,6 +1595,16 @@ impl Project {
             }
         }
 
+        // Lazy packages downloaded since the install (because one of their
+        // binaries got called) are now in the cache; an install links them
+        // like the other packages, which they can then be required from.
+        let lazy_packages_downloaded = install_state.lazy_locators.iter()
+            .any(|locator| crate::lazy::is_lazy_package_ready(self, locator));
+
+        if lazy_packages_downloaded {
+            return Ok(false);
+        }
+
         // Transient ranges (file:, exec:, patches, portals) resolve
         // from content that can change without any manifest or
         // lockfile edit; re-derive their hashes and compare them with
@@ -1659,6 +1671,13 @@ impl Project {
                 continue;
             };
 
+            if install_state.lazy_locators.contains(dependency_locator) {
+                all_bins.extend(self.lazy_package_binaries(dependency_locator)?.into_iter()
+                    .map(|(name, binary)| (name, (dependency_locator.clone(), binary))));
+
+                continue;
+            }
+
             let Some(dependency_location) = install_state.locations_by_package.get(dependency_locator) else {
                 continue;
             };
@@ -1668,6 +1687,59 @@ impl Project {
         }
 
         Ok(all_bins)
+    }
+
+    /// The binaries of a lazy package the install didn't download, as
+    /// listed in its resolution. Until the package is downloaded, calling
+    /// them downloads it (cf the `lazy` module).
+    pub fn lazy_package_binaries(&self, locator: &Locator) -> Result<BTreeMap<String, Binary>, Error> {
+        let install_state = self.install_state.as_ref()
+            .ok_or(Error::InstallStateNotFound)?;
+
+        let Some(resolution) = install_state.normalized_resolutions.get(locator) else {
+            return Ok(BTreeMap::new());
+        };
+
+        let location
+            = crate::lazy::lazy_package_location(self, locator)?;
+
+        let is_ready
+            = crate::lazy::is_lazy_package_ready(self, locator);
+
+        let binaries = resolution.bin.iter()
+            .map(|(name, path)| {
+                let binary = match is_ready {
+                    true => Binary::new_path(self, location.with_join(path)),
+                    false => Binary::Lazy {
+                        project_cwd: self.project_cwd.clone(),
+                        locator: locator.clone(),
+                        name: name.clone(),
+                    },
+                };
+
+                (name.clone(), binary)
+            })
+            .collect();
+
+        Ok(binaries)
+    }
+
+    /// Downloads the lazy package providing the binary, if it's lazy, and
+    /// returns the binary as it is once downloaded.
+    pub async fn ensure_binary(&self, binary: Binary) -> Result<Binary, Error> {
+        let Binary::Lazy {locator, name, ..} = &binary else {
+            return Ok(binary);
+        };
+
+        let location
+            = crate::lazy::ensure_lazy_package(self, locator).await?;
+
+        let path = self.install_state.as_ref()
+            .and_then(|install_state| install_state.normalized_resolutions.get(locator))
+            .and_then(|resolution| resolution.bin.get(name))
+            .ok_or_else(|| Error::LazyBinaryNotFound(locator.clone(), name.clone()))?;
+
+        Ok(Binary::new_path(self, location.with_join(path)))
     }
 
     pub fn package_visible_binaries(&self, locator: &Locator) -> Result<BTreeMap<String, Binary>, Error> {
@@ -1699,6 +1771,13 @@ impl Project {
         for (ident, descriptor) in &resolution.dependencies {
             let dependency_locator = install_state.resolution_tree.descriptor_to_locator.get(descriptor)
                 .expect("Expected resolution to be found in the resolution tree");
+
+            if install_state.lazy_locators.contains(dependency_locator) {
+                all_bins.extend(self.lazy_package_binaries(dependency_locator)?.into_iter()
+                    .map(|(name, binary)| (name, (dependency_locator.clone(), binary))));
+
+                continue;
+            }
 
             // Packages may be missing from locations_by_package when they
             // haven't been installed due to being unsupported on the current
@@ -1941,6 +2020,8 @@ impl Project {
                     .set_refresh_lockfile(options.refresh_lockfile)
                     .set_mode(options.mode)
                     .set_inline_builds(options.inline_builds)
+                    .with_lazy_policy(Some(Arc::new(crate::lazy::LazyPolicy::from_project(self))))
+                    .set_fetch_lazy(options.fetch_lazy.clone())
                     .with_systems(Some(&systems))
                     .with_background_writes(Some(background_writes.clone()));
 

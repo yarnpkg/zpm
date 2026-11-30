@@ -337,17 +337,27 @@ pub async fn link_project_pnp<'a>(project: &'a Project, install: &'a Install) ->
             &physical_package_data,
         );
 
+        let is_lazy
+            = install.install_state.lazy_locators.contains(&locator.physical_locator());
+
         let mut is_physically_on_disk = false;
         let mut is_freshly_unplugged = false;
 
         if locator.reference.is_disk_reference() {
             is_physically_on_disk = true;
-        } else if package_build_info.must_extract {
+        } else if package_build_info.must_extract || is_lazy {
+            // Lazy packages get extracted to their unplugged folder once
+            // they're needed (cf the `lazy` module)
             let package_unplugged_wrapper_path = unplugged_path
                 .with_join_str(format!("{}-{}-{}", locator.ident.slug(), locator.reference.slug(), yarn_berry_hash(locator)?));
 
             package_location_abs = package_unplugged_wrapper_path
                 .with_join(&physical_package_data.package_subpath());
+
+            // What may have been extracted for a lazy package is kept
+            if is_lazy {
+                extraneous_unplugged_packages.remove(&package_unplugged_wrapper_path);
+            }
 
             if !matches!(physical_package_data, PackageData::MissingZip {..}) {
                 extraneous_unplugged_packages.remove(&package_unplugged_wrapper_path);
@@ -380,7 +390,9 @@ pub async fn link_project_pnp<'a>(project: &'a Project, install: &'a Install) ->
         let package_location_rel = package_location_rel
             .unwrap_or_else(CrossVolumeError::into_absolute);
 
-        if !matches!(physical_package_data, PackageData::MissingZip {..}) {
+        // The location of the lazy packages we skipped is where they'll be
+        // extracted once needed
+        if !matches!(physical_package_data, PackageData::MissingZip {..}) || is_lazy {
             packages_by_location.insert(
                 package_location_rel.clone(),
                 locator.clone(),

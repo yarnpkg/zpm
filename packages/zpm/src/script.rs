@@ -101,7 +101,7 @@ fn get_script_shell() -> Result<String, Error> {
     }
 }
 
-fn is_node_script(p: Path) -> bool {
+pub(crate) fn is_node_script(p: Path) -> bool {
     if let Some(ext) = p.extname() {
         return JS_EXTENSION.is_match(ext);
     }
@@ -176,6 +176,14 @@ pub enum Binary {
         path: Path,
         kind: BinaryKind,
     },
+
+    /// A binary of a lazy package that hasn't been downloaded yet; calling
+    /// it downloads the package first (cf the `lazy` module)
+    Lazy {
+        project_cwd: Path,
+        locator: Locator,
+        name: String,
+    },
     PythonEntryPoint {
         name: String,
         package_path: Path,
@@ -208,6 +216,18 @@ impl Binary {
             object,
         }
     }
+}
+
+/// The arguments of the Yarn command that downloads a lazy package and
+/// runs one of its binaries (`yarn debug run-lazy-binary`).
+fn lazy_binary_args(project_cwd: &Path, locator: &Locator, name: &str) -> Vec<String> {
+    vec![
+        "debug".to_string(),
+        "run-lazy-binary".to_string(),
+        project_cwd.to_file_string(),
+        locator.to_file_string(),
+        name.to_string(),
+    ]
 }
 
 #[derive(Serialize)]
@@ -294,6 +314,14 @@ impl ScriptBinaries {
                             args: vec![],
                         });
                     }
+                },
+
+                Binary::Lazy {project_cwd, locator, name: binary_name} => {
+                    self.binaries.push(ScriptBinary {
+                        name: name.clone(),
+                        argv0: get_self_path()?.to_file_string(),
+                        args: lazy_binary_args(project_cwd, locator, binary_name),
+                    });
                 },
 
                 Binary::PythonEntryPoint {
@@ -1101,6 +1129,15 @@ impl ScriptEnvironment {
                 }
 
                 self.run_exec(&path.to_native_string(), args).await
+            },
+
+            Binary::Lazy {project_cwd, locator, name} => {
+                let mut lazy_args
+                    = lazy_binary_args(project_cwd, locator, name);
+
+                lazy_args.extend(args.into_iter().map(|arg| arg.as_ref().to_string()));
+
+                self.run_exec(&get_self_path()?.to_native_string(), lazy_args).await
             },
 
             Binary::PythonEntryPoint {name, package_path, module, object} => {

@@ -63,6 +63,10 @@ use crate::{error::Error, immutable, project::{self, InstallCheck, InstallMode, 
 ///
 /// `yarn install --mode=update-lockfile`
 ///
+/// Download the lazy packages, for example to prepare a CI image or to work offline
+///
+/// `yarn install --fetch-lazy`
+///
 #[cli::command(default)]
 #[cli::path("install")]
 #[cli::category("Dependency management")]
@@ -106,6 +110,10 @@ pub struct Install {
     /// Format the output as an NDJSON stream
     #[cli::option("--json", default = false)]
     json: bool,
+
+    /// Also download the lazy packages (`dependenciesMeta.<name>.lazy`), which are otherwise only downloaded when their binaries are called
+    #[cli::option("--fetch-lazy", default = false)]
+    fetch_lazy: bool,
 }
 
 impl Install {
@@ -248,8 +256,14 @@ impl Install {
             silent_or_error: self.silent,
             json: self.json,
             inline_builds: self.inline_builds,
-            force: self.force,
+            // The lazy packages aren't part of what makes an install
+            // up-to-date, so we can't skip it when asked to download them
+            force: self.force || self.fetch_lazy,
             refused_manifest_changes,
+            fetch_lazy: match self.fetch_lazy {
+                true => crate::lazy::FetchLazy::All,
+                false => crate::lazy::FetchLazy::None,
+            },
             ..Default::default()
         }).await?;
 

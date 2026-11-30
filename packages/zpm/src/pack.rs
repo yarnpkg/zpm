@@ -333,7 +333,7 @@ async fn gen_archive(project: &Project, pack_locator: &Locator, options: &PackOp
             .into_iter()
             .collect::<BTreeSet<_>>();
 
-    if let Some(bin) = &pack_manifest.bin {
+    if let Some(bin) = &pack_manifest.remote.bin {
         executable_files.extend(bin.paths().cloned());
     }
 
@@ -694,7 +694,7 @@ pub fn pack_list(project: &Project, workspace: &Workspace, manifest: &Manifest) 
         roots.push(module.as_str());
     }
 
-    if let Some(bin) = &manifest.bin {
+    if let Some(bin) = &manifest.remote.bin {
         roots.extend(bin.raw_paths().map(|p| p.path.as_str()));
     }
 

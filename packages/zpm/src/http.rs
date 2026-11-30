@@ -15,6 +15,27 @@ use crate::error::Error;
 
 static WARNED_HOSTNAMES: LazyLock<tokio::sync::Mutex<HashSet<String>>> = LazyLock::new(|| tokio::sync::Mutex::new(HashSet::new()));
 
+/// How many bytes the downloads made from within [`DOWNLOAD_PROGRESS`] have
+/// received so far, and how many they're expected to receive in total (as
+/// far as the servers told). Used to draw progress bars for downloads that
+/// happen outside of an install (cf the `lazy` module).
+#[derive(Debug, Default)]
+pub struct DownloadProgress {
+    pub received: std::sync::atomic::AtomicU64,
+    pub total: std::sync::atomic::AtomicU64,
+}
+
+tokio::task_local! {
+    pub static DOWNLOAD_PROGRESS: Arc<DownloadProgress>;
+}
+
+fn record_download_progress(received: u64, total: u64) {
+    let _ = DOWNLOAD_PROGRESS.try_with(|progress| {
+        progress.received.fetch_add(received, std::sync::atomic::Ordering::Relaxed);
+        progress.total.fetch_add(total, std::sync::atomic::Ordering::Relaxed);
+    });
+}
+
 #[derive(Debug)]
 pub struct HttpConfig {
     pub enforce_unsafe_http: bool,
@@ -404,7 +425,10 @@ impl<'a> HttpRequest<'a> {
             let mut body
                 = BytesMut::with_capacity(capacity);
 
+            record_download_progress(0, capacity as u64);
+
             while let Some(chunk) = response.chunk().await? {
+                record_download_progress(chunk.len() as u64, 0);
                 body.extend_from_slice(&chunk);
             }
 

@@ -39,6 +39,11 @@ impl PlatformVariant {
             .find(|variant| ident.as_str() == format!("@yarnpkg/node-{}", variant.file_name))
     }
 
+    /// The binaries of the variant, as listed in its generated manifest.
+    fn binaries(&self) -> BTreeMap<String, Path> {
+        BTreeMap::from([("node".to_string(), Path::from_str(self.bin_file).unwrap())])
+    }
+
     /// Whether the variant is the one that gets installed on the system
     /// Yarn is running on.
     fn is_current(&self) -> bool {
@@ -173,6 +178,7 @@ pub async fn resolve_nodejs_variant_descriptor(context: &InstallContext<'_>, des
         = Resolution::new_empty(locator, version);
 
     resolution.requirements = variant.system.to_requirements();
+    resolution.bin = variant.binaries();
 
     resolution.into_resolution_result(context)
 }
@@ -186,6 +192,7 @@ pub async fn resolve_nodejs_variant_locator(context: &InstallContext<'_>, locato
         = Resolution::new_empty(locator.clone(), version.clone());
 
     resolution.requirements = variant.system.to_requirements();
+    resolution.bin = variant.binaries();
 
     resolution.into_resolution_result(context)
 }

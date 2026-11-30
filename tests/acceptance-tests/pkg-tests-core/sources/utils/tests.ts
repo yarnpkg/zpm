@@ -112,6 +112,13 @@ const getFakePythonTarball = (version: string, triple: string) => {
   });
 };
 
+const nodeDistDownloadCounts = new Map<string, number>();
+
+/** How many times the given Node.js build (`node-v22.0.0-linux-x64`) got downloaded from the test registry. */
+export const getNodeDistDownloadCount = (name: string) => {
+  return nodeDistDownloadCounts.get(name) ?? 0;
+};
+
 type ZipEntry = {
   data: Buffer;
   mode: number;
@@ -1783,6 +1790,8 @@ export const startPackageServer = ({type}: {type: keyof typeof packageServerUrls
         response.end();
         return;
       }
+
+      nodeDistDownloadCounts.set(parsedRequest.name, getNodeDistDownloadCount(parsedRequest.name) + 1);
 
       response.writeHead(200, {[`Content-Type`]: `application/octet-stream`});
 
