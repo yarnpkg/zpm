@@ -128,7 +128,7 @@ export function getQuality(tier: SkyTier): SkyQuality {
       maxPixelRatio: 2,
       starCount: 12000,
       nebulaWidth: 384,
-      worldSteps: 48,
+      worldSteps: 64,
       worldShadows: true,
       pointer: finePointer,
     };
@@ -138,7 +138,7 @@ export function getQuality(tier: SkyTier): SkyQuality {
       maxPixelRatio: 1.5,
       starCount: 6500,
       nebulaWidth: 224,
-      worldSteps: 32,
+      worldSteps: 44,
       worldShadows: false,
       pointer: finePointer,
     };
@@ -148,7 +148,7 @@ export function getQuality(tier: SkyTier): SkyQuality {
       maxPixelRatio: 1.5,
       starCount: 6500,
       nebulaWidth: 224,
-      worldSteps: 32,
+      worldSteps: 44,
       worldShadows: false,
       pointer: false,
     };

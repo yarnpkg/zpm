@@ -33,63 +33,96 @@ interface WorldDefinition {
   // What stands on the planet (see the shader for the list)
   kind: number;
 
+  // Colors of the low ground, of the high ground, and of what stands on it
   base: Triplet;
+  land: Triplet;
   accent: Triplet;
+
+  // How much the high ground rises above the low one, in planet radii
+  relief: number;
 
   // Center and radius, in units of the stage the worlds are laid out in;
   // the second layout is for stages too narrow for the first one
   wide: Triplet;
   compact: Triplet;
 
-  // Where the kitten sits, and how big it is compared to its planet
+  // Where the kitten sits, how big it is compared to its planet, and which
+  // coat it wears by day (see the shader for the list)
   catUp: Triplet;
   catSize: number;
+  coat: number;
+  longHaired: boolean;
 
   // How much the world shifts with the pointer; nearer ones move more
   depth: number;
 }
 
 const WORLDS: Array<WorldDefinition> = [{
+  // A garden world: seas, wooded continents, and clouds going around
   kind: 0,
-  base: [0.56, 0.58, 0.96],
-  accent: [0.38, 0.80, 0.68],
+  base: [0.46, 0.54, 0.96],
+  land: [0.62, 0.86, 0.66],
+  accent: [0.42, 0.82, 0.62],
+  relief: 0.045,
   wide: [0.875, 0.10, 0.185],
   compact: [0.86, 0.08, 0.185],
   catUp: [0.10, 0.93, 0.36],
-  catSize: 0.42,
+  catSize: 0.50,
+  coat: 1,
+  longHaired: true,
   depth: 1.0,
 }, {
+  // A banded world with its rings, its craters and its shepherd moon
   kind: 1,
-  base: [0.96, 0.62, 0.64],
+  base: [0.93, 0.56, 0.62],
+  land: [0.99, 0.76, 0.72],
   accent: [1.0, 0.84, 0.62],
-  wide: [0.075, -0.05, 0.112],
-  compact: [0.10, 0.0, 0.105],
+  relief: 0.012,
+  wide: [0.07, -0.05, 0.122],
+  compact: [0.10, 0.0, 0.112],
   catUp: [-0.06, 0.90, 0.43],
-  catSize: 0.56,
+  catSize: 0.62,
+  coat: 3,
+  longHaired: false,
   depth: 0.6,
 }, {
+  // A homestead: a hut with smoke coming out of it, a lamp, a spruce
   kind: 2,
-  base: [0.40, 0.76, 0.74],
-  accent: [0.98, 0.52, 0.46],
-  wide: [-0.25, 0.40, 0.094],
-  compact: [-0.05, 0.43, 0.082],
+  base: [0.34, 0.70, 0.76],
+  land: [0.78, 0.88, 0.62],
+  accent: [0.98, 0.50, 0.44],
+  relief: 0.04,
+  wide: [-0.25, 0.40, 0.105],
+  compact: [-0.05, 0.43, 0.09],
   catUp: [0.14, 0.92, 0.37],
-  catSize: 0.56,
+  catSize: 0.64,
+  coat: 2,
+  longHaired: false,
   depth: 0.8,
 }, {
+  // A desert outpost where the mail gets picked up
   kind: 3,
-  base: [0.97, 0.80, 0.52],
+  base: [0.95, 0.76, 0.50],
+  land: [0.99, 0.88, 0.66],
   accent: [0.56, 0.50, 0.98],
-  wide: [0.40, -0.215, 0.080],
-  compact: [0.44, -0.15, 0.068],
+  relief: 0.03,
+  wide: [0.40, -0.17, 0.086],
+  compact: [0.44, -0.13, 0.072],
   catUp: [-0.26, 0.88, 0.40],
-  catSize: 0.60,
+  catSize: 0.66,
+  coat: 0,
+  longHaired: false,
   depth: 0.45,
 }];
 
-// Half-size of the quads the worlds are traced in, in planet radii; has to
-// match the sphere the shader starts its rays from
-const WORLD_EXTENT = 1.95;
+// Half-size of the quad a parcel is traced in, in units of its own size
+const PARCEL_EXTENT = 1.95;
+
+// A world's quad has to hold whatever sticks out of the planet, the kitten
+// first: the taller it is, the more room it needs above the ground
+function worldExtent(definition: WorldDefinition) {
+  return Math.max(2.0, 1.12 + definition.catSize * 1.72);
+}
 
 const MAX_FLIGHTS = 3;
 const TRAIL_POINTS = 40;
@@ -206,12 +239,16 @@ export function createWorlds({quality, viewport, pixelRatio, theme, time, animat
       uCenter: {value: new Vector2()},
       uViewport: {value: viewport},
       uRadius: {value: 1},
-      uExtent: {value: WORLD_EXTENT},
+      uExtent: {value: PARCEL_EXTENT},
       uKind: {value: kind},
       uRotation: {value: new Matrix3()},
       uLight: {value: light},
       uBase: {value: new Vector3(1, 1, 1)},
+      uLand: {value: new Vector3(1, 1, 1)},
       uAccent: {value: new Vector3(1, 1, 1)},
+      uRelief: {value: 0},
+      uCoat: {value: 0},
+      uFluff: {value: 0},
       uSeed: {value: Math.random()},
       uCatUp: {value: new Vector3(0, 1, 0)},
       uCatForward: {value: new Vector3(0, 0, 1)},
@@ -238,8 +275,13 @@ export function createWorlds({quality, viewport, pixelRatio, theme, time, animat
     const up = new Vector3(...definition.catUp).normalize();
 
     const mesh = makeMesh(definition.kind, 10 + index, {
+      uExtent: {value: worldExtent(definition)},
       uBase: {value: new Vector3(...definition.base)},
+      uLand: {value: new Vector3(...definition.land)},
       uAccent: {value: new Vector3(...definition.accent)},
+      uRelief: {value: definition.relief},
+      uCoat: {value: definition.coat},
+      uFluff: {value: definition.longHaired ? 1 : 0},
       uCatUp: {value: up},
       uCatSize: {value: definition.catSize},
     });
@@ -426,7 +468,7 @@ export function createWorlds({quality, viewport, pixelRatio, theme, time, animat
     };
 
     project(world.launchPoint, 0, 1.75, 0.1);
-    project(world.landingPoint, -0.70, 0.23, 0.26);
+    project(world.landingPoint, -0.74, 0.23, 0.28);
 
     uniforms.uCenter!.value.copy(world.center);
     uniforms.uRadius!.value = Math.max(world.radius, 0.001);
