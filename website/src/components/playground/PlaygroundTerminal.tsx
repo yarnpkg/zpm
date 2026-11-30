@@ -1,19 +1,22 @@
-import '@xterm/xterm/css/xterm.css';
-import type {FitAddon}                                                from '@xterm/addon-fit';
-import type {Terminal as XtermTerminal}                               from '@xterm/xterm';
+import '@wterm/dom/css';
+import type {TerminalCore}                                            from '@wterm/core';
+import type {WTerm}                                                   from '@wterm/dom';
+import ghosttyWasmUrl                                                 from '@wterm/ghostty/ghostty-vt.wasm?url';
 import {forwardRef, useEffect, useImperativeHandle, useRef, useState} from 'react';
 
 import {COMMAND_REPORT_OSC}                                           from './runtime';
 import type {BootStage, PlaygroundRuntime, PlaygroundShell}           from './runtime';
-import {useSiteTheme}                                                 from './theme';
-import type {SiteTheme}                                               from './theme';
 
 export type PlaygroundTerminalHandle = {
   focus(): void;
   /** Hangs up the current shell and starts a new one on a cleared screen. */
   restart(): void;
-  /** Types a command into the shell, as soon as there is one. */
-  run(command: string): void;
+  /**
+   * Types a command into the shell, as soon as there is one. With
+   * `interrupt`, the command keeps running until stopped, which is then
+   * done with Ctrl+C (see watchForInterrupt).
+   */
+  run(command: string, options?: {interrupt?: {until: string | null} | null}): void;
 };
 
 interface Props {
@@ -31,72 +34,144 @@ const red = `\x1b[31m`;
 const yellow = `\x1b[33m`;
 const reset = `\x1b[0m`;
 
-// The palette of the light theme. Yarn and git only use these sixteen colors,
-// so what they printed follows the theme when it changes; each of them is
-// readable on the background, the "white" ones included (they are what
-// programs use for text that should stand out).
-//
-// The background is the --pg-editor of the light theme. It's spelled out for
-// programs asking for it to tell that the terminal is a light one.
-const lightTheme = {
-  background: `#fcfdff`,
-  black: `#0c1030`,
-  blue: `#0859ac`,
-  brightBlack: `#5c6588`,
-  brightBlue: `#2763d7`,
-  brightCyan: `#007e8f`,
-  brightGreen: `#008433`,
-  brightMagenta: `#a32ebb`,
-  brightRed: `#d40924`,
-  brightWhite: `#0c1030`,
-  brightYellow: `#966800`,
-  cursor: `#0c1030`,
-  cyan: `#006b79`,
-  foreground: `#0c1030`,
-  green: `#006b2d`,
-  magenta: `#86269b`,
-  red: `#b71824`,
-  selectionBackground: `#2763d733`,
-  white: `#515a7a`,
-  yellow: `#845b00`,
-};
-
-const theme = {
-  background: `#00000000`,
-  black: `#0f172a`,
-  blue: `#7dd3fc`,
-  brightBlack: `#64748b`,
-  brightBlue: `#bae6fd`,
-  brightCyan: `#a5f3fc`,
-  brightGreen: `#bbf7d0`,
-  brightMagenta: `#e9d5ff`,
-  brightRed: `#fecaca`,
-  brightWhite: `#f8fafc`,
-  brightYellow: `#fef08a`,
-  cursor: `#f8fafc`,
-  cyan: `#67e8f9`,
-  foreground: `#e8ecff`,
-  green: `#86efac`,
-  magenta: `#d8b4fe`,
-  red: `#fca5a5`,
-  selectionBackground: `#7dd3fc44`,
-  white: `#e2e8f0`,
-  yellow: `#fde047`,
-};
+// The palettes of the terminal, one for each theme of the site, are in
+// playground.css: wterm takes its colors and font from CSS variables.
 
 /**
- * The colors of the terminal in a theme of the site.
- *
- * Colors that aren't from the palette (such as the ones bat picks out of 256
- * on a dark terminal, which stay on screen when the theme changes) are
- * adjusted by the terminal until they reach the minimum contrast. Dark colors
- * on a dark background are rare enough for the dark theme to leave what
- * programs print as it is.
+ * Takes the reports of COMMAND_REPORT_OSC out of what the shell prints: they
+ * are for the page, not for the screen. Each one is handed to `onReport` in
+ * order with the output around it, even when cut across chunks.
  */
-function getTerminalColors(siteTheme: SiteTheme) {
-  return siteTheme === `light`
-    ? {minimumContrastRatio: 4.5, theme: lightTheme}
-    : {minimumContrastRatio: 1, theme};
+function createReportFilter(onOutput: (bytes: Uint8Array) => void, onReport: (report: string) => void) {
+  const prefix = new TextEncoder().encode(`\x1b]${COMMAND_REPORT_OSC};`);
+  const decoder = new TextDecoder();
+
+  // A report longer than that isn't one: the command line is in it, but
+  // nobody types that much.
+  const maxLength = 8192;
+
+  // What a chunk ended with that may be the start of a report.
+  let held: Uint8Array | null = null;
+
+  const output = (bytes: Uint8Array) => {
+    if (bytes.length > 0) {
+      onOutput(bytes);
+    }
+  };
+
+  return (chunk: Uint8Array) => {
+    let data = chunk;
+    if (held !== null) {
+      data = new Uint8Array(held.length + chunk.length);
+      data.set(held);
+      data.set(chunk, held.length);
+      held = null;
+    }
+
+    let flushed = 0;
+    let index = 0;
+
+    while (true) {
+      const escape = data.indexOf(0x1b, index);
+      if (escape === -1)
+        break;
+
+      let matched = 0;
+      while (matched < prefix.length && escape + matched < data.length && data[escape + matched] === prefix[matched])
+        matched += 1;
+
+      if (matched < prefix.length) {
+        // Cut by the end of the chunk: the next one tells.
+        if (escape + matched === data.length) {
+          output(data.subarray(flushed, escape));
+          held = data.slice(escape);
+          return;
+        }
+
+        index = escape + 1;
+        continue;
+      }
+
+      // It ends with BEL, or with ST (ESC \).
+      const payloadStart = escape + prefix.length;
+      let end = -1;
+      let endLength = 0;
+
+      for (let position = payloadStart; position < data.length; position++) {
+        if (data[position] === 0x07) {
+          end = position;
+          endLength = 1;
+          break;
+        }
+
+        if (data[position] === 0x1b && data[position + 1] === 0x5c) {
+          end = position;
+          endLength = 2;
+          break;
+        }
+      }
+
+      if (end === -1) {
+        if (data.length - escape > maxLength) {
+          index = escape + 1;
+          continue;
+        }
+
+        output(data.subarray(flushed, escape));
+        held = data.slice(escape);
+        return;
+      }
+
+      output(data.subarray(flushed, escape));
+      onReport(decoder.decode(data.subarray(payloadStart, end)));
+
+      flushed = index = end + endLength;
+    }
+
+    output(data.subarray(flushed));
+  };
+}
+
+/** What the terminal shows on a row of its screen. */
+function screenRowText(core: TerminalCore, row: number, cols: number) {
+  let text = ``;
+
+  for (let col = 0; col < cols; col++) {
+    const cell = core.getCell(row, col);
+    if (cell.width === 0)
+      continue;
+
+    text += cell.chars ?? (cell.char > 0 ? String.fromCodePoint(cell.char) : ` `);
+  }
+
+  return text;
+}
+
+/** What the terminal shows on a row of its history (0 is the most recent). */
+function historyRowText(core: TerminalCore, offset: number) {
+  let text = ``;
+
+  for (let col = 0, length = core.getScrollbackLineLen(offset); col < length; col++) {
+    const cell = core.getScrollbackCell(offset, col);
+    if (cell.width === 0)
+      continue;
+
+    text += cell.chars ?? (cell.char > 0 ? String.fromCodePoint(cell.char) : ` `);
+  }
+
+  return text;
+}
+
+/** How many rows went to the history, including the ones it dropped since. */
+function historyLength(core: TerminalCore) {
+  return core.getScrollbackCount() + (core.getScrollbackDiscardedCount?.() ?? 0);
+}
+
+type ScreenMark = {history: number, row: number};
+
+/** Where the cursor is, in a way that survives the screen scrolling. */
+function markCursor(core: TerminalCore): ScreenMark {
+  return {history: historyLength(core), row: core.getCursor().row};
 }
 
 /**
@@ -104,10 +179,10 @@ function getTerminalColors(siteTheme: SiteTheme) {
  * prompt) becomes its first one, leaving the rest of the screen to what
  * comes next. What was above stays reachable by scrolling back.
  */
-function bringPromptToTop(term: XtermTerminal) {
-  term.scrollToBottom();
+function bringPromptToTop(term: WTerm, core: TerminalCore) {
+  term.element.scrollTop = term.element.scrollHeight;
 
-  if (term.buffer.active.cursorY === 0)
+  if (core.getCursor().row === 0)
     return;
 
   // Line feeds take the cursor to the last row, then push the lines above
@@ -115,6 +190,124 @@ function bringPromptToTop(term: XtermTerminal) {
   const below = term.rows - 1;
   term.write(`${`\n`.repeat(below)}\x1b[${below}A`);
 }
+
+// How long a command that keeps running is left alone before being stopped,
+// once it printed something: until it goes quiet, or for a while if it never
+// does (interactive interfaces redraw parts of the screen all the time).
+const INTERRUPT_QUIET_MS = 2000;
+const INTERRUPT_MAX_MS = 8000;
+
+// When waiting for a given text, how long it's given to show up: enough for
+// a compiler to go through a project in the sandbox, which is slow.
+const INTERRUPT_UNTIL_MAX_MS = 5 * 60 * 1000;
+
+/**
+ * Whether `text` was printed below a line, whether it's still on the screen
+ * or went to the history since.
+ */
+function hasPrinted(core: TerminalCore, rows: number, cols: number, from: ScreenMark, text: string) {
+  const scrolled = historyLength(core) - from.history;
+
+  // The rows that scrolled away since, past the ones above the mark
+  const fromHistory = Math.min(scrolled - from.row, core.getScrollbackCount(), 1000);
+  for (let offset = 0; offset < fromHistory; offset++) {
+    if (historyRowText(core, offset).includes(text)) {
+      return true;
+    }
+  }
+
+  for (let row = Math.max(0, from.row - scrolled); row < rows; row++) {
+    if (screenRowText(core, row, cols).includes(text)) {
+      return true;
+    }
+  }
+
+  return false;
+}
+
+/**
+ * Presses Ctrl+C for a command typed into the terminal, once it has gone far
+ * enough to be stopped the way people would: when it printed `until`, which
+ * the tutorial asks the reader to wait for, or else when it printed
+ * something (a line of output, or a full-screen interface) and settled. Yarn,
+ * for instance, only detaches from a long-lived task once it has handed it
+ * over to the daemon, before which Ctrl+C would cancel the whole command.
+ *
+ * Returns what to call with the output of the command, and when it ends
+ * before that.
+ */
+function watchForInterrupt(term: WTerm, core: TerminalCore, until: string | null, interrupt: () => void) {
+  // The command is typed on the line the cursor is on.
+  const from = markCursor(core);
+
+  let lineFeeds = 0;
+  let quietTimer: number | undefined;
+  let maxTimer: number | undefined;
+  let started = false;
+  let done = false;
+
+  const dispose = () => {
+    done = true;
+    window.clearTimeout(quietTimer);
+    window.clearTimeout(maxTimer);
+  };
+
+  const fire = () => {
+    dispose();
+    interrupt();
+  };
+
+  const onActivity = () => {
+    if (!started)
+      return;
+
+    window.clearTimeout(quietTimer);
+    quietTimer = window.setTimeout(fire, INTERRUPT_QUIET_MS);
+  };
+
+  const start = () => {
+    if (started)
+      return;
+
+    started = true;
+    maxTimer = window.setTimeout(fire, INTERRUPT_MAX_MS);
+    onActivity();
+  };
+
+  if (until !== null)
+    maxTimer = window.setTimeout(fire, INTERRUPT_UNTIL_MAX_MS);
+
+  const onOutput = (bytes: Uint8Array) => {
+    if (done)
+      return;
+
+    if (until !== null) {
+      if (hasPrinted(core, term.rows, term.cols, from, until)) {
+        // Whatever comes along with it gets printed first.
+        dispose();
+        quietTimer = window.setTimeout(interrupt, 500);
+      }
+
+      return;
+    }
+
+    // The first line feed ends the line the command was typed on.
+    for (const byte of bytes) {
+      if (byte === 0x0a) {
+        lineFeeds += 1;
+      }
+    }
+
+    if (lineFeeds >= 2 || core.usingAltScreen())
+      start();
+
+    onActivity();
+  };
+
+  return {dispose, onOutput};
+}
+
+type InterruptWatcher = ReturnType<typeof watchForInterrupt>;
 
 function describeStage(stage: BootStage, versionLabel: string) {
   switch (stage.kind) {
@@ -134,14 +327,19 @@ function describeStage(stage: BootStage, versionLabel: string) {
   }
 }
 
-export const PlaygroundTerminal = forwardRef<PlaygroundTerminalHandle, Props>(({onCommand, runtime, stage, versionLabel}, ref) => {
-  const containerRef = useRef<HTMLDivElement>(null);
+// Asks for a blinking bar cursor, like a program would: the shell doesn't,
+// and the terminal shows a block until something does.
+const BAR_CURSOR = `\x1b[5 q`;
 
-  const termRef = useRef<XtermTerminal | null>(null);
+export const PlaygroundTerminal = forwardRef<PlaygroundTerminalHandle, Props>(({onCommand, runtime, stage, versionLabel}, ref) => {
+  const hostRef = useRef<HTMLDivElement>(null);
+
+  const termRef = useRef<WTerm | null>(null);
+  const coreRef = useRef<TerminalCore | null>(null);
   const shellRef = useRef<PlaygroundShell | null>(null);
   const startShellRef = useRef<(() => void) | null>(null);
   const pendingCommandsRef = useRef<Array<string>>([]);
-  const fitRef = useRef<(() => void) | null>(null);
+  const interruptRef = useRef<InterruptWatcher | null>(null);
 
   // Whether a shell ever took over the screen; the boot progress isn't
   // reported past that point.
@@ -149,12 +347,13 @@ export const PlaygroundTerminal = forwardRef<PlaygroundTerminalHandle, Props>(({
 
   const [termReady, setTermReady] = useState(false);
 
-  const siteTheme = useSiteTheme();
-  const siteThemeRef = useRef(siteTheme);
-  siteThemeRef.current = siteTheme;
-
   const onCommandRef = useRef(onCommand);
   onCommandRef.current = onCommand;
+
+  const stopInterrupt = () => {
+    interruptRef.current?.dispose();
+    interruptRef.current = null;
+  };
 
   useImperativeHandle(ref, () => ({
     focus() {
@@ -163,58 +362,65 @@ export const PlaygroundTerminal = forwardRef<PlaygroundTerminalHandle, Props>(({
 
     restart() {
       pendingCommandsRef.current = [];
+      stopInterrupt();
       startShellRef.current?.();
     },
 
-    run(command) {
+    run(command, options) {
       const shell = shellRef.current;
       const term = termRef.current;
+      const core = coreRef.current;
 
       term?.focus();
 
-      if (!shell || !term) {
+      if (!shell || !term || !core) {
         pendingCommandsRef.current.push(command);
         return;
       }
 
       // The command is typed at the top of the screen, so that its output
       // has the whole of it. That's worked out once the terminal has its
-      // final size (it may just have been given more room) and has drawn
-      // what it received so far.
+      // final size: it may just have been given more room.
       requestAnimationFrame(() => {
-        fitRef.current?.();
+        term.fit();
+        bringPromptToTop(term, core);
 
-        term.write(``, () => {
-          bringPromptToTop(term);
-          shell.write(`${command}\r`).catch(() => {});
-        });
+        stopInterrupt();
+        if (options?.interrupt)
+          interruptRef.current = watchForInterrupt(term, core, options.interrupt.until, () => shellRef.current?.write(`\x03`).catch(() => {}));
+
+        shell.write(`${command}\r`).catch(() => {});
       });
     },
   }), []);
 
   useEffect(() => {
-    const container = containerRef.current;
-    if (!container)
+    const host = hostRef.current;
+    if (!host)
       return undefined;
 
     let disposed = false;
-    let term: XtermTerminal | null = null;
-    let fitAddon: FitAddon | null = null;
-    let resizeObserver: ResizeObserver | null = null;
+    let term: WTerm | null = null;
+    let core: (TerminalCore & {dispose(): void}) | null = null;
 
     // Bumped whenever a shell is started, so that whatever a previous one
     // still has in flight (its spawn, its output, its exit) gets ignored.
     let generation = 0;
     let awaitingRestart = false;
 
-    function fit() {
-      // Fitting a hidden terminal would collapse it to a single column.
-      if (term && fitAddon && container!.clientWidth > 0 && container!.clientHeight > 0) {
-        fitAddon.fit();
-      }
-    }
+    // What a report of the wrapper of a command tells: its exit status, and
+    // the command (see createCommandWrapper).
+    const onReport = (report: string) => {
+      // Whatever was going to be stopped is over.
+      stopInterrupt();
 
-    fitRef.current = fit;
+      const separator = report.indexOf(`;`);
+      const exitCode = Number(report.slice(0, separator));
+
+      if (separator !== -1 && Number.isInteger(exitCode)) {
+        onCommandRef.current?.(report.slice(separator + 1).trim(), exitCode);
+      }
+    };
 
     async function startShell() {
       if (!term)
@@ -240,9 +446,8 @@ export const PlaygroundTerminal = forwardRef<PlaygroundTerminalHandle, Props>(({
         return;
       }
 
-      // A full reset, sent through the write queue so that it's applied after
-      // whatever the terminal hasn't rendered yet (the boot progress).
-      term.write(`\x1bc`);
+      // A full reset, which also clears the boot progress.
+      term.write(`\x1bc${BAR_CURSOR}`);
 
       shellRef.current = shell;
       shellAttachedRef.current = true;
@@ -253,10 +458,15 @@ export const PlaygroundTerminal = forwardRef<PlaygroundTerminalHandle, Props>(({
       for (const command of pendingCommandsRef.current.splice(0))
         shell.write(`${command}\r`).catch(() => {});
 
+      const filter = createReportFilter(bytes => {
+        term?.write(bytes);
+        interruptRef.current?.onOutput(bytes);
+      }, onReport);
+
       shell.output.pipeTo(new WritableStream({
         write(bytes) {
           if (!disposed && current === generation) {
-            term?.write(bytes);
+            filter(bytes);
           }
         },
       })).catch(() => {});
@@ -273,96 +483,76 @@ export const PlaygroundTerminal = forwardRef<PlaygroundTerminalHandle, Props>(({
     }
 
     async function start(mount: HTMLDivElement) {
-      const [{Terminal}, {FitAddon}] = await Promise.all([
-        import(`@xterm/xterm`),
-        import(`@xterm/addon-fit`),
+      const [{WTerm}, {GhosttyCore}] = await Promise.all([
+        import(`@wterm/dom`),
+        import(`@wterm/ghostty`),
       ]);
+
+      const loaded = await GhosttyCore.load({wasmPath: ghosttyWasmUrl, scrollbackLines: 5000});
+
+      if (disposed) {
+        loaded.dispose();
+        return;
+      }
+
+      core = loaded;
+
+      term = new WTerm(mount, {
+        core,
+        cursorBlink: true,
+        onData(data) {
+          if (awaitingRestart) {
+            if (data.includes(`\r`))
+              startShell();
+
+            return;
+          }
+
+          shellRef.current?.write(data).catch(() => {});
+        },
+        onResize(cols, rows) {
+          shellRef.current?.resize(cols, rows);
+        },
+      });
+
+      await term.init();
 
       if (disposed)
         return;
 
-      fitAddon = new FitAddon();
-      term = new Terminal({
-        allowTransparency: true,
-        cursorBlink: true,
-        cursorStyle: `bar`,
-        fontFamily: `'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace`,
-        fontSize: 13,
-        lineHeight: 1.35,
-        scrollback: 5000,
-        ...getTerminalColors(siteThemeRef.current),
-      });
-
-      term.loadAddon(fitAddon);
-      term.open(mount);
-
-      term.onData(data => {
-        if (awaitingRestart) {
-          if (data.includes(`\r`))
-            startShell();
-
-          return;
-        }
-
-        shellRef.current?.write(data).catch(() => {});
-      });
-
-      term.parser.registerOscHandler(COMMAND_REPORT_OSC, data => {
-        const separator = data.indexOf(`;`);
-        const exitCode = Number(data.slice(0, separator));
-
-        if (separator !== -1 && Number.isInteger(exitCode))
-          onCommandRef.current?.(data.slice(separator + 1).trim(), exitCode);
-
-        return true;
-      });
-
-      term.onResize(({cols, rows}) => {
-        shellRef.current?.resize(cols, rows);
-      });
-
-      resizeObserver = new ResizeObserver(fit);
-      resizeObserver.observe(mount);
-
-      fit();
+      term.fit();
+      term.write(BAR_CURSOR);
 
       termRef.current = term;
+      coreRef.current = core;
       startShellRef.current = startShell;
 
       setTermReady(true);
       startShell();
     }
 
-    start(container);
+    start(host).catch(() => {
+      // The terminal couldn't start (the browser lacks WebAssembly); the
+      // stage still tells how the sandbox is doing.
+    });
 
     return () => {
       disposed = true;
       shellAttachedRef.current = false;
 
-      resizeObserver?.disconnect();
+      stopInterrupt();
 
       shellRef.current?.close().catch(() => {});
       shellRef.current = null;
 
       termRef.current = null;
+      coreRef.current = null;
       startShellRef.current = null;
 
-      term?.dispose();
+      term?.destroy();
+      core?.dispose();
     };
   }, [runtime]);
-
-  // The theme can change while the terminal is running: what's on screen is
-  // then painted again, in the new colors.
-  useEffect(() => {
-    const term = termRef.current;
-    if (!term || !termReady)
-      return;
-
-    const colors = getTerminalColors(siteTheme);
-
-    term.options.minimumContrastRatio = colors.minimumContrastRatio;
-    term.options.theme = colors.theme;
-  }, [siteTheme, termReady]);
 
   // Until the shell takes over the screen, it shows how the boot is going.
   useEffect(() => {
@@ -381,9 +571,10 @@ export const PlaygroundTerminal = forwardRef<PlaygroundTerminalHandle, Props>(({
 
   return (
     <div
-      ref={containerRef}
       className={`pg-terminal-mount`}
       onPointerDown={() => termRef.current?.focus()}
-    />
+    >
+      <div ref={hostRef} className={`pg-terminal`} />
+    </div>
   );
 });

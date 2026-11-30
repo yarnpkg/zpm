@@ -2,11 +2,11 @@ import {configureStore}  from '@reduxjs/toolkit';
 
 import {connectionSlice} from './slices/connectionSlice';
 import {historySlice}    from './slices/historySlice';
-import {jobsUiSlice}     from './slices/jobsUiSlice';
 import {metaSlice}       from './slices/metaSlice';
 import {readmeSlice}     from './slices/readmeSlice';
 import {statsSlice}      from './slices/statsSlice';
 import {tasksSlice}      from './slices/tasksSlice';
+import {uiSlice}         from './slices/uiSlice';
 
 export const store = configureStore({
   reducer: {
@@ -15,13 +15,9 @@ export const store = configureStore({
     tasks: tasksSlice.reducer,
     stats: statsSlice.reducer,
     history: historySlice.reducer,
-    jobsUi: jobsUiSlice.reducer,
     readme: readmeSlice.reducer,
+    ui: uiSlice.reducer,
   },
-  middleware: getDefaultMiddleware =>
-    getDefaultMiddleware({
-      serializableCheck: false,
-    }),
 });
 
 export type RootState = ReturnType<typeof store.getState>;

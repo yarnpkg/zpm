@@ -135,6 +135,7 @@ pub enum YarnCli {
     TaskRun(tasks::run::TaskRun),
     TaskStats(tasks::stats::TaskStats),
     TaskStop(tasks::stop::TaskStop),
+    TaskUi(tasks::ui::TaskUi),
     Unlink(unlink::Unlink),
     Unplug(unplug::Unplug),
     Up(up::Up),

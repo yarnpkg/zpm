@@ -93,6 +93,13 @@ pub enum DaemonRequest {
     WatchFile {
         path: String,
     },
+    /// Receive the status notifications of every task the daemon runs,
+    /// including the ones pushed by other clients, and their output lines
+    /// too when `output` is set. Sending it again replaces the previous
+    /// watch of the connection.
+    WatchTasks {
+        output: bool,
+    },
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
@@ -100,6 +107,12 @@ pub enum DaemonRequest {
 pub struct BufferedOutputLine {
     pub line: String,
     pub stream: String,
+    /// Position of the line among all the lines the task printed; the same
+    /// as in the `taskOutputLine` notification of the line, so that clients
+    /// can tell which notifications the buffer already contains.
+    #[serde(default)]
+    #[ts(type = "number")]
+    pub index: u64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
@@ -295,6 +308,7 @@ pub enum DaemonResponse {
         encoding: String,
     },
     FileWatched,
+    TasksWatched,
     Error {
         message: String,
     },
@@ -308,6 +322,10 @@ pub enum DaemonNotification {
         task_id: ContextualTaskId,
         line: String,
         stream: String,
+        /// Position of the line among all the lines the task printed
+        #[serde(default)]
+        #[ts(type = "number")]
+        index: u64,
     },
     TaskStarted {
         #[ts(type = "string")]
