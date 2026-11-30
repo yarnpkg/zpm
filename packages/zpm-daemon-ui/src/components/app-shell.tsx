@@ -3,6 +3,7 @@ import {useEffect, useState}                                                    
 
 import {useDaemon}                                                                from '../lib/daemon-context';
 import {isEditableTarget, isMac}                                                  from '../lib/hooks';
+import {formatVersion}                                                            from '../lib/runs';
 import {toggleTheme, useTheme}                                                    from '../lib/theme';
 import {useAppDispatch, useAppSelector}                                           from '../store/hooks';
 import {selectConnectionError, selectConnectionStatus}                            from '../store/slices/connectionSlice';
@@ -34,7 +35,7 @@ function ConnectionPill() {
   const meta = useAppSelector(selectMeta);
 
   const styles = {
-    connected: {dot: `bg-success text-success animate-pulse-dot`, label: meta ? `v${meta.version}` : `Connected`},
+    connected: {dot: `bg-success text-success animate-pulse-dot`, label: meta ? `v${formatVersion(meta.version)}` : `Connected`},
     connecting: {dot: `bg-warning text-warning animate-pulse-dot`, label: `Connecting…`},
     disconnected: {dot: `bg-danger text-danger`, label: `Offline`},
     rejected: {dot: `bg-danger text-danger`, label: `Rejected`},

@@ -1,21 +1,21 @@
-import {Link}                                                                                           from '@tanstack/react-router';
-import {lazy, Suspense, useMemo}                                                                        from 'react';
+import {Link}                                                                                                          from '@tanstack/react-router';
+import {lazy, Suspense, useMemo}                                                                                       from 'react';
 
-import {projectName}                                                                                    from '../components/app-shell';
-import {HistoryIcon, InfinityIcon, PlayIcon, StopIcon, TerminalIcon}                                    from '../components/icons';
-import {StatusDot, StatusPill}                                                                          from '../components/status';
-import {Button, Card, CardHeader, EmptyState, Spinner}                                                  from '../components/ui';
-import type {DeclaredTaskInfo}                                                                          from '../generated/daemon-protocol';
-import {useNow}                                                                                         from '../lib/hooks';
-import {formatDuration, formatRelative, isActiveStatus, runDuration, shortContextId, taskKey, type Run} from '../lib/runs';
-import {useTaskActions}                                                                                 from '../lib/task-actions';
-import {useAppSelector}                                                                                 from '../store/hooks';
-import {selectIsConnected}                                                                              from '../store/slices/connectionSlice';
-import {selectActiveRuns, selectHistoryLoaded, selectRuns, selectRunsByTask}                            from '../store/slices/historySlice';
-import {selectMeta}                                                                                     from '../store/slices/metaSlice';
-import {selectReadmeContent, selectReadmeLoading}                                                       from '../store/slices/readmeSlice';
-import {selectStats}                                                                                    from '../store/slices/statsSlice';
-import {selectDeclaredTasks, selectTaskfileErrors}                                                      from '../store/slices/tasksSlice';
+import {projectName}                                                                                                   from '../components/app-shell';
+import {HistoryIcon, InfinityIcon, PlayIcon, StopIcon, TerminalIcon}                                                   from '../components/icons';
+import {StatusDot, StatusPill}                                                                                         from '../components/status';
+import {Button, Card, CardHeader, EmptyState, Spinner}                                                                 from '../components/ui';
+import type {DeclaredTaskInfo}                                                                                         from '../generated/daemon-protocol';
+import {useNow}                                                                                                        from '../lib/hooks';
+import {formatDuration, formatRelative, formatVersion, isActiveStatus, runDuration, shortContextId, taskKey, type Run} from '../lib/runs';
+import {useTaskActions}                                                                                                from '../lib/task-actions';
+import {useAppSelector}                                                                                                from '../store/hooks';
+import {selectIsConnected}                                                                                             from '../store/slices/connectionSlice';
+import {selectActiveRuns, selectHistoryLoaded, selectRuns, selectRunsByTask}                                           from '../store/slices/historySlice';
+import {selectMeta}                                                                                                    from '../store/slices/metaSlice';
+import {selectReadmeContent, selectReadmeLoading}                                                                      from '../store/slices/readmeSlice';
+import {selectStats}                                                                                                   from '../store/slices/statsSlice';
+import {selectDeclaredTasks, selectTaskfileErrors}                                                                     from '../store/slices/tasksSlice';
 
 // The Markdown pipeline (and its emoji and HTML parsers) is most of the size
 // of the bundle; only this page needs it.
@@ -184,7 +184,7 @@ export function OverviewRoute() {
           </Card>
 
           <Card className={`overflow-hidden`}>
-            <CardHeader label={`Daemon`} title={meta ? `Yarn ${meta.version}` : `Daemon`} />
+            <CardHeader label={`Daemon`} title={meta ? `Yarn ${formatVersion(meta.version)}` : `Daemon`} />
             <dl className={`grid grid-cols-3 gap-px bg-line font-mono text-[11.5px]`}>
               {([
                 [`Tasks`, stats?.tasksCount],

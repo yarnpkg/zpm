@@ -16,6 +16,7 @@ use super::model::{
     format_clock,
     format_duration,
     format_relative,
+    format_version,
     short_context_id,
     Connection,
     Model,
@@ -99,7 +100,7 @@ impl View for HeaderView {
         match &model.connection {
             Connection::Connected => {
                 right.append_styled("● ", c.text(c.success));
-                right.append_styled(format!("daemon v{} ", model.version), c.text(c.dim));
+                right.append_styled(format!("daemon v{} ", format_version(&model.version)), c.text(c.dim));
             },
 
             Connection::Disconnected(reason) => {

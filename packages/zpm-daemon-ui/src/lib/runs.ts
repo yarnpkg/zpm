@@ -243,6 +243,11 @@ export function formatDay(ms: number, now: number): string {
   return day.toLocaleDateString([], {weekday: `long`, month: `short`, day: `numeric`});
 }
 
+/** Builds of a commit carry its full hash in their version, which is a mouthful to display. */
+export function formatVersion(version: string): string {
+  return version.replace(/(\.hash-[0-9a-f]{7})[0-9a-f]+$/, `$1`);
+}
+
 export function shortContextId(contextId: string): string {
   if (contextId === LONG_LIVED_CONTEXT_ID)
     return `long-lived`;

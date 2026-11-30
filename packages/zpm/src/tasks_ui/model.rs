@@ -754,6 +754,19 @@ fn parse_task_id(id: &str) -> Option<ContextualTaskId> {
     ContextualTaskId::from_file_string(id).ok()
 }
 
+/// Builds of a commit carry its full hash in their version
+/// (`6.0.0-git.20261130.hash-<40 hex digits>`), which is a mouthful to
+/// display; seven digits tell them apart well enough.
+pub fn format_version(version: &str) -> String {
+    match version.rsplit_once(".hash-") {
+        Some((base, hash)) if hash.len() > 7 && hash.bytes().all(|byte| byte.is_ascii_hexdigit()) => {
+            format!("{}.hash-{}", base, &hash[..7])
+        },
+
+        _ => version.to_string(),
+    }
+}
+
 pub fn format_duration(ms: Option<u64>) -> String {
     let Some(ms) = ms else {
         return "—".to_string();
@@ -1030,6 +1043,13 @@ mod tests {
             = model.output(&task_id).unwrap().lines.values().map(String::as_str).collect();
 
         assert_eq!(lines, vec!["a", "b", "c"]);
+    }
+
+    #[test]
+    fn shortens_commit_versions() {
+        assert_eq!(format_version("6.0.0-git.20261130.hash-dfbee4efe9ae2e4ce29d073b50cd9d500ef18740"), "6.0.0-git.20261130.hash-dfbee4e");
+        assert_eq!(format_version("6.0.0-rc.23"), "6.0.0-rc.23");
+        assert_eq!(format_version("6.0.0-rc.23.local"), "6.0.0-rc.23.local");
     }
 
     #[test]
