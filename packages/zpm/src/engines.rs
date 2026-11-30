@@ -76,7 +76,13 @@ impl Engines {
 }
 
 fn read_version_file(project_cwd: &Path, file_name: &'static str, ignored: &mut Vec<IgnoredVersionFile>) -> Result<Option<zpm_semver::Range>, Error> {
-    let Some(content) = project_cwd.with_join_str(file_name).fs_read_text().ok_missing()? else {
+    // Most projects don't have them; checking first avoids building (and
+    // capturing the backtrace of) an error for each missing file
+    let Some(path) = project_cwd.with_join_str(file_name).if_exists() else {
+        return Ok(None);
+    };
+
+    let Some(content) = path.fs_read_text().ok_missing()? else {
         return Ok(None);
     };
 
