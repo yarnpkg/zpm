@@ -608,22 +608,22 @@ fn island_own_python_version(project: &Project, island_id: &str) -> Option<Strin
 }
 
 /// The Python version of the island: its own `pythonVersion`, then the
-/// Python engine of the project (`devEngines.python`), then the global
+/// Python engine of the project (`.python-version`), then the global
 /// `pythonVersion` setting.
 pub fn island_python_version(project: &Project, install: &Install, island_id: &str) -> String {
     island_own_python_version(project, island_id)
-        .or_else(|| install.dev_engine_python_version.clone())
+        .or_else(|| install.engine_python_version.clone())
         .unwrap_or_else(|| project.config.settings.python_version.value.clone())
 }
 
-/// The interpreter of the Python engine of the project (`devEngines.python`),
+/// The interpreter of the Python engine of the project (`.python-version`),
 /// when it got installed. The venvs only point to it, the same way they do
 /// for the interpreters found on the system.
-fn dev_engine_interpreter(project: &Project, install: &Install, main_packages_by_location: &BTreeMap<Path, Locator>) -> Result<Option<Interpreter>, Error> {
+fn engine_interpreter(project: &Project, install: &Install, main_packages_by_location: &BTreeMap<Path, Locator>) -> Result<Option<Interpreter>, Error> {
     let root_workspace
         = project.root_workspace();
 
-    if root_workspace.manifest.dev_engines.python.is_none() {
+    if project.engines.python.is_none() {
         return Ok(None);
     }
 
@@ -686,7 +686,7 @@ pub async fn link_island_venv(project: &Project, install: &Install, island: &cra
     // project, since they're not necessarily the same Python versions
     let engine_interpreter = match island_own_python_version(project, &island.id) {
         Some(_) => None,
-        None => dev_engine_interpreter(project, install, main_packages_by_location)?,
+        None => engine_interpreter(project, install, main_packages_by_location)?,
     };
 
     let interpreter = match engine_interpreter {

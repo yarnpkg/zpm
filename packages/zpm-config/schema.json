@@ -786,7 +786,7 @@
           },
           "pythonVersion": {
             "type": ["string", "null"],
-            "description": "The Python version used by this island (overrides devEngines.python and the global pythonVersion setting)"
+            "description": "The Python version used by this island (overrides the .python-version file of the project and the global pythonVersion setting)"
           },
           "pypiSeedLockfile": {
             "type": ["string", "null"],

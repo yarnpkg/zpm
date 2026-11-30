@@ -248,7 +248,7 @@ impl<'a> LockfileTree<'a> {
             = self.manifests.get(workspace)?;
 
         let resolution
-            = workspace_resolution(&self.lockfile.project.workspace_profiles, workspace.locator(), manifest.clone(), workspace.rel_path.is_empty(), true).ok()?;
+            = workspace_resolution(&self.lockfile.project.workspace_profiles, workspace.locator(), manifest.clone(), workspace.rel_path.is_empty().then_some(&self.lockfile.project.engines), true).ok()?;
 
         let (dependencies, _, _)
             = normalize_resolutions_with(&self.normalizer, &resolution).ok()?;
@@ -319,7 +319,9 @@ impl<'a> TreeComparison<'a> {
                 && base.lockfile.project.package_extensions == current.lockfile.project.package_extensions;
 
         let same_workspace_rules
-            = same_rules && base.lockfile.project.workspace_profiles == current.lockfile.project.workspace_profiles;
+            = same_rules
+                && base.lockfile.project.workspace_profiles == current.lockfile.project.workspace_profiles
+                && base.lockfile.project.engines == current.lockfile.project.engines;
 
         Self {
             base,

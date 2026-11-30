@@ -4,7 +4,7 @@ use browser::BrowserField;
 use rkyv::Archive;
 use serde_with::{serde_as, DefaultOnError};
 use zpm_parsers::{Document, Value};
-use zpm_primitives::{BuiltinRange, Descriptor, Ident, PeerRange, descriptor_map_deserializer, descriptor_map_serializer};
+use zpm_primitives::{Descriptor, Ident, PeerRange, descriptor_map_deserializer, descriptor_map_serializer};
 use zpm_switch::PackageManagerField;
 use zpm_utils::{Path, Requirements, ToFileString};
 use bin::BinField;
@@ -67,46 +67,6 @@ impl Serialize for WorkspacesField {
         // Only emit the packages array — round-tripping `nohoist`
         // would pin the deprecated shape into manifests.
         self.packages.serialize(serializer)
-    }
-}
-
-/// The `devEngines` field. Only the runtimes Yarn provides itself are read
-/// from it (`devEngines.node` and `devEngines.python`, both semver ranges);
-/// they cause the matching `builtin:` package to be installed as a
-/// dependency of the project, and made available to every package through
-/// the `PATH`.
-///
-/// The field is also used by other tools, with other shapes (for example
-/// `devEngines.packageManager`); whatever we don't recognize is ignored
-/// rather than turned into a manifest parse error.
-#[serde_as]
-#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize, Serialize, Archive, rkyv::Serialize, rkyv::Deserialize)]
-pub struct DevEngines {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[serde_as(deserialize_as = "DefaultOnError")]
-    pub node: Option<zpm_semver::Range>,
-
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[serde_as(deserialize_as = "DefaultOnError")]
-    pub python: Option<zpm_semver::Range>,
-}
-
-impl DevEngines {
-    pub fn is_empty(&self) -> bool {
-        self.node.is_none() && self.python.is_none()
-    }
-
-    /// The builtin packages providing the engines, along with the ranges
-    /// they must satisfy.
-    pub fn descriptors(&self) -> Vec<Descriptor> {
-        [("@yarnpkg/node", &self.node), ("@yarnpkg/python", &self.python)].into_iter()
-            .filter_map(|(name, range)| {
-                let range
-                    = range.as_ref()?;
-
-                Some(Descriptor::new(Ident::new(name), BuiltinRange {range: range.clone()}.into()))
-            })
-            .collect()
     }
 }
 
@@ -336,11 +296,6 @@ pub struct Manifest {
     #[serde(default)]
     #[serde(skip_serializing_if = "ResolutionsField::is_empty")]
     pub resolutions: ResolutionsField,
-
-    #[serde(default)]
-    #[serde(skip_serializing_if = "DevEngines::is_empty")]
-    #[serde_as(deserialize_as = "DefaultOnError")]
-    pub dev_engines: DevEngines,
 }
 
 #[derive(Debug, Clone, Copy)]

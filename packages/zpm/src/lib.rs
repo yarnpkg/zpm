@@ -12,6 +12,7 @@ pub mod dedupe;
 pub mod descriptor_loose;
 pub mod diff_finder;
 pub mod manifest_finder;
+pub mod engines;
 pub mod error;
 pub mod fetchers;
 pub mod github;

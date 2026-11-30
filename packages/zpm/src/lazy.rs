@@ -3,7 +3,8 @@
 //!
 //! A package is lazy when the `dependenciesMeta` field of the root manifest
 //! says so (`"lazy": true`), or when it provides one of the engines of the
-//! project (`devEngines`), unless `dependenciesMeta` says otherwise.
+//! project (`.node-version`, `.python-version`), unless `dependenciesMeta`
+//! says otherwise.
 //! Variants of a lazy package (the per-platform builds of `@yarnpkg/node`,
 //! for example) are lazy as well.
 //!
@@ -47,7 +48,7 @@ pub struct LazyPolicy {
     dependencies_meta: Vec<(VersionFilter, PackageMeta)>,
 
     /// The packages providing the engines of the project, lazy by default
-    dev_engines: BTreeSet<Ident>,
+    engines: BTreeSet<Ident>,
 
     /// Packages that must be installed even if they're lazy, because the
     /// install itself needs them (the Python engine, when venv islands use
@@ -57,8 +58,8 @@ pub struct LazyPolicy {
 
 impl LazyPolicy {
     pub fn from_project(project: &Project) -> LazyPolicy {
-        let dev_engines
-            = project.root_workspace().manifest.dev_engines.descriptors().into_iter()
+        let engines
+            = project.engines.descriptors().into_iter()
                 .map(|descriptor| descriptor.ident)
                 .collect::<BTreeSet<_>>();
 
@@ -72,13 +73,13 @@ impl LazyPolicy {
         let mut eager
             = BTreeSet::new();
 
-        if dev_engines.contains(&python_ident) && venv_islands_use_the_engine {
+        if engines.contains(&python_ident) && venv_islands_use_the_engine {
             eager.insert(python_ident);
         }
 
         LazyPolicy {
             dependencies_meta: TopLevelConfiguration::from_project(project),
-            dev_engines,
+            engines,
             eager,
         }
     }
@@ -97,7 +98,7 @@ impl LazyPolicy {
         self.dependencies_meta.iter()
             .filter(|(selector, _)| selector.check(package_ident, version))
             .find_map(|(_, meta)| meta.lazy)
-            .unwrap_or_else(|| self.dev_engines.contains(package_ident))
+            .unwrap_or_else(|| self.engines.contains(package_ident))
     }
 }
 

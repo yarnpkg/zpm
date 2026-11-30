@@ -148,6 +148,14 @@ pub struct LockfileProject {
     #[serde(default)]
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub workspace_profiles: LockfileWorkspaceProfiles,
+
+    /**
+     * The engines of the project (`.node-version`, `.python-version`). They
+     * add dependencies to the root workspace without its manifest saying so.
+     */
+    #[serde(default)]
+    #[serde(skip_serializing_if = "crate::engines::Engines::is_empty")]
+    pub engines: crate::engines::Engines,
 }
 
 impl LockfileProject {
@@ -156,6 +164,7 @@ impl LockfileProject {
             && self.dependency_overrides.is_empty()
             && self.package_extensions.is_empty()
             && self.workspace_profiles.is_empty()
+            && self.engines.is_empty()
     }
 
     /**
@@ -236,6 +245,7 @@ impl LockfileProject {
             dependency_overrides: ResolutionsField::from_entries(dependency_overrides),
             package_extensions,
             workspace_profiles,
+            engines: project.engines.clone(),
         })
     }
 }

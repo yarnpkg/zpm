@@ -30,33 +30,45 @@ async function isCached(path: PortablePath, slug: string) {
   return (await xfs.readdirPromise(cachePath)).some(file => file.startsWith(`${slug}-`));
 }
 
+async function writeVersionFiles(path: PortablePath, versions: {node?: string, python?: string}) {
+  if (typeof versions.node !== `undefined`)
+    await xfs.writeFilePromise(ppath.join(path, `.node-version`), `${versions.node}\n`);
+
+  if (typeof versions.python !== `undefined`) {
+    await xfs.writeFilePromise(ppath.join(path, `.python-version`), `${versions.python}\n`);
+  }
+}
+
 describe(`Features`, () => {
-  describe(`devEngines`, () => {
+  describe(`Version files`, () => {
     test(
       `it should add the Node.js engine to the dependencies of the root workspace`,
       makeTemporaryEnv({
-        devEngines: {
-          node: `^21.0.0`,
-        },
       }, async ({path, run, source}) => {
+        await writeVersionFiles(path, {node: `^21.0.0`});
+
         await run(`install`, {env: linuxSystem});
 
         const lockfile = await xfs.readFilePromise(ppath.join(path, Filename.lockfile), `utf8`);
         expect(lockfile).toContain(`@yarnpkg/node@builtin:^21.0.0`);
         expect(lockfile).toContain(`@yarnpkg/node-linux-x64@builtin:21.0.0`);
+
+        // The engines affect the dependencies of the root workspace without
+        // its manifest saying so, so the lockfile records them
+        const lockfileData = JSON.parse(lockfile);
+        expect(lockfileData.project.engines).toEqual({node: `^21.0.0`});
       }),
     );
 
     test(
       `it should run the scripts of the root workspace with the Node.js engine`,
       makeTemporaryEnv({
-        devEngines: {
-          node: `^21.0.0`,
-        },
         scripts: {
           [`check-version`]: `node --version`,
         },
       }, async ({path, run, source}) => {
+        await writeVersionFiles(path, {node: `^21.0.0`});
+
         await run(`install`, {env: linuxSystem});
 
         await expect(run(`check-version`, {env: linuxSystem})).resolves.toMatchObject({
@@ -74,10 +86,9 @@ describe(`Features`, () => {
       makeTemporaryEnv({
         private: true,
         workspaces: [`packages/*`],
-        devEngines: {
-          node: `^21.0.0`,
-        },
       }, async ({path, run, source}) => {
+        await writeVersionFiles(path, {node: `^21.0.0`});
+
         await xfs.mkdirpPromise(ppath.join(path, `packages/foo`));
         await xfs.writeJsonPromise(ppath.join(path, `packages/foo/package.json`), {
           name: `foo`,
@@ -105,10 +116,9 @@ describe(`Features`, () => {
         dependencies: {
           [`dep`]: `file:./dep`,
         },
-        devEngines: {
-          node: `^21.0.0`,
-        },
       }, async ({path, run, source}) => {
+        await writeVersionFiles(path, {node: `^21.0.0`});
+
         await xfs.mkdirpPromise(ppath.join(path, `dep`));
         await xfs.writeJsonPromise(ppath.join(path, `dep/package.json`), {
           name: `dep`,
@@ -129,10 +139,9 @@ describe(`Features`, () => {
       makeTemporaryEnv({
         private: true,
         workspaces: [`packages/*`],
-        devEngines: {
-          node: `^21.0.0`,
-        },
       }, async ({path, run, source}) => {
+        await writeVersionFiles(path, {node: `^21.0.0`});
+
         await xfs.mkdirpPromise(ppath.join(path, `packages/foo`));
         await xfs.writeJsonPromise(ppath.join(path, `packages/foo/package.json`), {
           name: `foo`,
@@ -158,13 +167,12 @@ describe(`Features`, () => {
         devDependencies: {
           [`@yarnpkg/node`]: `builtin:^20.0.0`,
         },
-        devEngines: {
-          node: `^21.0.0`,
-        },
         scripts: {
           [`check-version`]: `node --version`,
         },
       }, async ({path, run, source}) => {
+        await writeVersionFiles(path, {node: `^21.0.0`});
+
         await run(`install`, {env: linuxSystem});
 
         await expect(run(`check-version`, {env: linuxSystem})).resolves.toMatchObject({
@@ -176,10 +184,9 @@ describe(`Features`, () => {
     test(
       `it should keep the lockfile fresh across installs`,
       makeTemporaryEnv({
-        devEngines: {
-          node: `^21.0.0`,
-        },
       }, async ({path, run, source}) => {
+        await writeVersionFiles(path, {node: `^21.0.0`});
+
         await run(`install`, {env: linuxSystem});
 
         await expect(run(`install`, `--immutable`, {env: linuxSystem})).resolves.toMatchObject({
@@ -191,17 +198,12 @@ describe(`Features`, () => {
     test(
       `it should update the lockfile when the engine changes`,
       makeTemporaryEnv({
-        devEngines: {
-          node: `^21.0.0`,
-        },
       }, async ({path, run, source}) => {
+        await writeVersionFiles(path, {node: `^21.0.0`});
+
         await run(`install`, {env: linuxSystem});
 
-        await xfs.writeJsonPromise(ppath.join(path, Filename.manifest), {
-          devEngines: {
-            node: `^20.0.0`,
-          },
-        });
+        await writeVersionFiles(path, {node: `^20.0.0`});
 
         await run(`install`, {env: linuxSystem});
 
@@ -212,19 +214,28 @@ describe(`Features`, () => {
     );
 
     test(
-      `it should ignore the devEngines entries it doesn't know about`,
-      makeTemporaryEnv({
-        devEngines: {
-          runtime: {
-            name: `node`,
-            version: `>=20`,
-          },
-          node: {
-            version: `^21.0.0`,
-          },
-        },
-      }, async ({path, run, source}) => {
+      `it should install again when a version file changes`,
+      makeTemporaryEnv({}, async ({path, run, source}) => {
+        await writeVersionFiles(path, {node: `^21.0.0`});
         await run(`install`, {env: linuxSystem});
+
+        // No manifest changed, but the install before running the command
+        // notices the new version
+        await writeVersionFiles(path, {node: `^20.0.0`});
+
+        await expect(run(`node`, `--version`, {env: linuxSystem})).resolves.toMatchObject({
+          stdout: `node-v20.0.0-linux-x64\n`,
+        });
+      }),
+    );
+
+    test(
+      `it should ignore the versions it can't install`,
+      makeTemporaryEnv({}, async ({path, run, source}) => {
+        await writeVersionFiles(path, {node: `lts/*`});
+
+        const {stdout} = await run(`install`, {env: linuxSystem});
+        expect(stdout).toContain(`.node-version: lts/* isn't a version Yarn can install; the file is ignored`);
 
         const lockfile = await xfs.readFilePromise(ppath.join(path, Filename.lockfile), `utf8`);
         expect(lockfile).not.toContain(`@yarnpkg/node`);
@@ -234,10 +245,9 @@ describe(`Features`, () => {
     test(
       `it should add the Python engine to the dependencies of the root workspace`,
       makeTemporaryEnv({
-        devEngines: {
-          python: `^3.11.0`,
-        },
       }, async ({path, run, source}) => {
+        await writeVersionFiles(path, {python: `^3.11.0`});
+
         await run(`install`, {env: linuxSystem});
 
         const lockfile = await xfs.readFilePromise(ppath.join(path, Filename.lockfile), `utf8`);
@@ -253,10 +263,9 @@ describe(`Features`, () => {
       makeTemporaryEnv({
         private: true,
         workspaces: [`packages/*`],
-        devEngines: {
-          python: `~3.11.0`,
-        },
       }, async ({path, run, source}) => {
+        await writeVersionFiles(path, {python: `~3.11.0`});
+
         await xfs.mkdirpPromise(ppath.join(path, `packages/foo`));
         await xfs.writeJsonPromise(ppath.join(path, `packages/foo/package.json`), {
           name: `foo`,
@@ -281,13 +290,12 @@ describe(`Features`, () => {
     test(
       `it should install the Python build pinned by the lockfile`,
       makeTemporaryEnv({
-        devEngines: {
-          python: `3.12.1-20240101`,
-        },
         scripts: {
           [`check-python`]: `python --version`,
         },
       }, async ({path, run, source}) => {
+        await writeVersionFiles(path, {python: `3.12.1-20240101`});
+
         await run(`install`, {env: linuxSystem});
 
         await expect(run(`check-python`, {env: linuxSystem})).resolves.toMatchObject({
@@ -299,14 +307,12 @@ describe(`Features`, () => {
     test(
       `it should support both engines at once`,
       makeTemporaryEnv({
-        devEngines: {
-          node: `^21.0.0`,
-          python: `^3.12.0`,
-        },
         scripts: {
           [`check-versions`]: `node --version && python --version`,
         },
       }, async ({path, run, source}) => {
+        await writeVersionFiles(path, {node: `^21.0.0`, python: `^3.12.0`});
+
         await run(`install`, {env: linuxSystem});
 
         await expect(run(`check-versions`, {env: linuxSystem})).resolves.toMatchObject({
@@ -321,10 +327,9 @@ describe(`Features`, () => {
         makeTemporaryEnv({
           private: true,
           workspaces: [`packages/*`],
-          devEngines: {
-            node: `^21.0.0`,
-          },
         }, async ({path, run}) => {
+          await writeVersionFiles(path, {node: `^21.0.0`});
+
           await xfs.mkdirpPromise(ppath.join(path, `packages/foo`));
           await xfs.writeJsonPromise(ppath.join(path, `packages/foo/package.json`), {
             name: `foo`,
@@ -356,15 +361,14 @@ describe(`Features`, () => {
       test(
         `it should let dependenciesMeta disable the laziness of the engines`,
         makeTemporaryEnv({
-          devEngines: {
-            node: `^21.0.0`,
-          },
           dependenciesMeta: {
             [`@yarnpkg/node`]: {
               lazy: false,
             },
           },
         }, async ({path, run}) => {
+          await writeVersionFiles(path, {node: `^21.0.0`});
+
           await run(`install`, {env: linuxSystem});
 
           await simulateFreshClone(path);
@@ -377,13 +381,12 @@ describe(`Features`, () => {
       test(
         `it should only download the Python engine of a fresh clone when it's called`,
         makeTemporaryEnv({
-          devEngines: {
-            python: `~3.11.0`,
-          },
           scripts: {
             [`check-python`]: `python --version`,
           },
         }, async ({path, run}) => {
+          await writeVersionFiles(path, {python: `~3.11.0`});
+
           await run(`install`, {env: linuxSystem});
 
           await simulateFreshClone(path);
@@ -403,12 +406,11 @@ describe(`Features`, () => {
         `it should always download the Python engine when venv islands use it`,
         makeTemporaryMonorepoEnv({
           workspaces: [`app`],
-          devEngines: {
-            python: `~3.11.0`,
-          },
         }, {
           [`app`]: {name: `app`, version: `1.0.0`},
         }, async ({path, run}) => {
+          await writeVersionFiles(path, {python: `~3.11.0`});
+
           await yarn.writeConfiguration(path, {
             unstableIslands: {
               main: {workspaces: [`app`], linker: `venv`},
@@ -446,12 +448,11 @@ describe(`Features`, () => {
         `it should resolve the PyPI packages of the islands for the Python engine`,
         makeTemporaryMonorepoEnv({
           workspaces: [`app`],
-          devEngines: {
-            python: `~3.12.0`,
-          },
         }, {
           [`app`]: {name: `app`, version: `1.0.0`, dependencies: {[`pypi-python-dep`]: `pypi:1.0.0`}},
         }, async ({path, run}) => {
+          await writeVersionFiles(path, {python: `~3.12.0`});
+
           await configureIsland(path);
 
           // pypi-python-dep only depends on pypi-no-deps on Python 3.13+; the
@@ -467,12 +468,11 @@ describe(`Features`, () => {
         `it should let the islands override the Python engine with their own pythonVersion`,
         makeTemporaryMonorepoEnv({
           workspaces: [`app`],
-          devEngines: {
-            python: `~3.12.0`,
-          },
         }, {
           [`app`]: {name: `app`, version: `1.0.0`, dependencies: {[`pypi-python-dep`]: `pypi:1.0.0`}},
         }, async ({path, run}) => {
+          await writeVersionFiles(path, {python: `~3.12.0`});
+
           await configureIsland(path, {pythonVersion: `3.13`});
 
           await run(`install`, `--mode=update-lockfile`, {env: linuxSystem});
@@ -485,19 +485,17 @@ describe(`Features`, () => {
         `it should resolve the islands again when the Python engine changes`,
         makeTemporaryMonorepoEnv({
           workspaces: [`app`],
-          devEngines: {
-            python: `~3.12.0`,
-          },
         }, {
           [`app`]: {name: `app`, version: `1.0.0`, dependencies: {[`pypi-python-dep`]: `pypi:1.0.0`}},
         }, async ({path, run}) => {
+          await writeVersionFiles(path, {python: `~3.12.0`});
+
           await configureIsland(path);
 
           await run(`install`, `--mode=update-lockfile`, {env: {...linuxSystem, YARN_PYTHON_VERSION: `3.12`}});
           await expect(islandHas(path, `pypi-no-deps`)).resolves.toEqual(false);
 
-          const manifest = await xfs.readJsonPromise(ppath.join(path, Filename.manifest));
-          await xfs.writeJsonPromise(ppath.join(path, Filename.manifest), {...manifest, devEngines: {python: `3.13.1-20240201`}});
+          await writeVersionFiles(path, {python: `3.13.1-20240201`});
 
           await run(`install`, `--mode=update-lockfile`, {env: {...linuxSystem, YARN_PYTHON_VERSION: `3.12`}});
           await expect(islandHas(path, `pypi-no-deps`)).resolves.toEqual(true);
@@ -509,12 +507,11 @@ describe(`Features`, () => {
         `it should create the venvs of the islands with the Python engine`,
         makeTemporaryMonorepoEnv({
           workspaces: [`app`],
-          devEngines: {
-            python: `~3.11.0`,
-          },
         }, {
           [`app`]: {name: `app`, version: `1.0.0`, dependencies: {[`pypi-no-deps`]: `pypi:1.0.0`}},
         }, async ({path, run}) => {
+          await writeVersionFiles(path, {python: `~3.11.0`});
+
           await configureIsland(path);
 
           await run(`install`, {env: linuxSystem});

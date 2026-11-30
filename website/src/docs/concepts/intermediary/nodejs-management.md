@@ -39,7 +39,7 @@ yarn up @yarnpkg/node@builtin:^24.0.0
 
 ### Downloading Node.js only when it's needed
 
-Node.js weighs over a hundred megabytes. If some of the people or CI jobs cloning the project never run JavaScript, mark it as lazy in the root `package.json` (the engines declared through [`devEngines`](#the-devengines-field) are lazy by default):
+Node.js weighs over a hundred megabytes. If some of the people or CI jobs cloning the project never run JavaScript, mark it as lazy in the root `package.json` (the engines declared through [version files](#the-version-files) are lazy by default):
 
 ```json
 {
@@ -55,21 +55,18 @@ Node.js is then only downloaded the first time `node` is called, whether by a sc
 
 Any package with binaries can be made lazy the same way. Those are downloaded when they're added to the project, so that the lockfile records their checksum, and then only when called on a fresh clone; Node.js skips the first download, since its builds are specific to each platform and the lockfile doesn't record their checksums.
 
-## The `devEngines` field
+## The version files
 
-Most projects want a single Node.js version for all their scripts. Instead of declaring `@yarnpkg/node` yourself, you can list it in the `devEngines` field of the `package.json` at the root of the project (new projects created with `yarn init` get one pointing at the latest Node.js release):
+Most projects want a single Node.js version for all their scripts. Instead of declaring `@yarnpkg/node` yourself, you can write it in a `.node-version` file at the root of the project, the file version managers such as nvm or fnm read too (new projects created with `yarn init` get one with the latest major of Node.js). Python works the same way, with the `.python-version` file pyenv and uv read:
 
-```json
-{
-  "name": "my-app",
-  "devEngines": {
-    "node": "^24.0.0",
-    "python": "^3.13.0"
-  }
-}
+```bash
+echo 24 > .node-version
+echo 3.13 > .python-version
 ```
 
-Each engine makes Yarn add the matching builtin package (`@yarnpkg/node`, or `@yarnpkg/python` for the [python-build-standalone](https://github.com/astral-sh/python-build-standalone) CPython builds) to the dependencies of the root workspace. Its binaries (`node`, or `python` and `python3`) are then added to the `PATH` of every script of the project: those of the root workspace, but also those of the other workspaces and the build scripts of your dependencies. They don't become dependencies of these packages, which keeps the dependency tree as it is.
+Yarn reads the first version of each file as a semver range: `24` stands for the latest 24.x release, `24.11.1` for that exact release, and the `v` (`v24`) and `cpython-` (`cpython-3.13`) prefixes are accepted. What it can't use as a version (`lts/*`, `system`, `pypy3.10`, ...) is ignored with a warning, since other tools may understand it.
+
+Each version file makes Yarn add the matching builtin package (`@yarnpkg/node`, or `@yarnpkg/python` for the [python-build-standalone](https://github.com/astral-sh/python-build-standalone) CPython builds) to the dependencies of the root workspace, and the lockfile records the engines along with the rest of the project. Its binaries (`node`, or `python` and `python3`) are then added to the `PATH` of every script of the project: those of the root workspace, but also those of the other workspaces and the build scripts of your dependencies. They don't become dependencies of these packages, which keeps the dependency tree as it is.
 
 The engines are [lazy](#downloading-nodejs-only-when-its-needed): a fresh clone only downloads them the first time one of their binaries is called, so projects whose scripts never run Node.js or Python don't pay for them. Setting `dependenciesMeta["@yarnpkg/node"].lazy` (or `@yarnpkg/python`) to `false` downloads them with the other packages instead. The Python engine is always downloaded when [venv islands](/protocol/pypi#python-version) use it as their interpreter, since the install needs it.
 

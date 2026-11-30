@@ -1087,9 +1087,9 @@ pub struct Install {
     pub installed_workspaces: Option<BTreeSet<Ident>>,
     pub production: bool,
     pub resolved_islands: Vec<crate::island::ResolvedIsland>,
-    /// The Python version of the `devEngines.python` field, which islands
+    /// The Python version of the `.python-version` file, which islands
     /// without their own `pythonVersion` use instead of the global setting.
-    pub dev_engine_python_version: Option<String>,
+    pub engine_python_version: Option<String>,
     pub skip_build: bool,
     pub skip_link_step: bool,
     pub skip_lockfile_update: bool,
@@ -1503,14 +1503,26 @@ impl<'a> InstallManager<'a> {
             }
         }
 
+        if let Some(project) = self.context.project {
+            for ignored in &project.ignored_version_files {
+                crate::report::if_active_async(|report| {
+                    report.warn(format!(
+                        "{}: {} isn't a version Yarn can install; the file is ignored",
+                        ignored.file_name,
+                        DataType::Code.colorize(&ignored.content),
+                    ));
+                }).await;
+            }
+        }
+
         // The Python engine of the project replaces the global pythonVersion
         // setting, for islands and PyPI packages alike
         if self.context.python_version.is_none() {
-            self.result.dev_engine_python_version
-                = crate::builtins::python::resolve_dev_engine_python_version(&self.context, &lockfile).await?;
+            self.result.engine_python_version
+                = crate::builtins::python::resolve_engine_python_version(&self.context, &lockfile).await?;
 
             self.context.python_version
-                = self.result.dev_engine_python_version.clone();
+                = self.result.engine_python_version.clone();
         }
 
         // --- Island resolution ---

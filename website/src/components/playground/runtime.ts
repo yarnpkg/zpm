@@ -164,7 +164,7 @@ const GIT_CONFIG = `[user]
 // generated are then brought over to the project, and so is its manifest:
 // the page puts the fields of the tutorial's manifest on top of it (cf
 // mergeManifests), so that the project gets everything `yarn init` sets up
-// (`packageManager`, `devEngines`, ...) whatever the Yarn at hand.
+// (`packageManager`, ...) whatever the Yarn at hand.
 //
 // The caches are dropped first: the page just rewrote the project folder from
 // its side, which the guest can take up to a second to notice.
@@ -174,7 +174,9 @@ const PREPARE_PROJECT_AS_ROOT = [
 ].join(`; `);
 
 const INIT_PATH = `/tmp/playground-init`;
-const INIT_FILES = [`.gitignore`, `.gitattributes`, `.editorconfig`, `README.md`, `yarn.lock`];
+// What `yarn init` creates, which the project keeps when it has its own.
+// Releases up to 6.0.0-rc.23 don't create `.node-version`.
+const INIT_FILES = [`.gitignore`, `.gitattributes`, `.editorconfig`, `.node-version`, `README.md`, `yarn.lock`];
 
 const PREPARE_PROJECT = `
 set -e
@@ -192,7 +194,7 @@ cd ${PROJECT_PATH}
 cp -R ${INIT_PATH}/.git .
 
 for file in ${INIT_FILES.join(` `)}; do
-  [ -e "$file" ] || cp "${INIT_PATH}/$file" .
+  [ -e "$file" ] || [ ! -e "${INIT_PATH}/$file" ] || cp "${INIT_PATH}/$file" .
 done
 
 # Whether a lockfile ends with a newline depends on the Yarn that wrote it.

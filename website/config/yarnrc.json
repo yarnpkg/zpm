@@ -809,7 +809,7 @@
     "pythonVersion": {
       "_package": "@yarnpkg/core",
       "title": "Python version used for PyPI packages and venv islands.",
-      "description": "Accepts a `major.minor` (`3.12`) or `major.minor.patch` (`3.12.11`) version. It's used to evaluate environment markers and `requires-python` when resolving `pypi:` dependencies, and to pick the interpreter of the `venv` islands. The `devEngines.python` field of the root `package.json` takes precedence over this setting, and each island can override both through its own `pythonVersion` field (see `unstableIslands`).",
+      "description": "Accepts a `major.minor` (`3.12`) or `major.minor.patch` (`3.12.11`) version. It's used to evaluate environment markers and `requires-python` when resolving `pypi:` dependencies, and to pick the interpreter of the `venv` islands. The `.python-version` file at the root of the project takes precedence over this setting, and each island can override both through its own `pythonVersion` field (see `unstableIslands`).",
       "type": "string",
       "default": "3.12",
       "examples": ["3.13"]
@@ -1658,7 +1658,7 @@
     "unstableIslands": {
       "_package": "@yarnpkg/core",
       "title": "Configuration of resolution islands.",
-      "description": "Each island resolves its transitive dependencies in isolation using a constraint solver, producing at most one version of each package per island. Each entry accepts:\n\n- `workspaces`: the workspace name glob patterns belonging to the island.\n- `linker`: `node-modules`, or `venv` for Python workspaces using the [`pypi:` protocol](/protocol/pypi).\n- `pythonVersion`: the Python version of the island, overriding both the `devEngines.python` field of the project and the global `pythonVersion` setting.\n- `pypiConstraints`: PEP 508 requirements restricting the versions the island may select, without adding the packages to the island (like uv's `constraint-dependencies`).\n- `pypiSeedLockfile`: the path (relative to the project root) of a `uv.lock` file whose versions are preferred while the island has no entry in the lockfile yet; `yarn import uv` sets it so that migrating doesn't upgrade anything.",
+      "description": "Each island resolves its transitive dependencies in isolation using a constraint solver, producing at most one version of each package per island. Each entry accepts:\n\n- `workspaces`: the workspace name glob patterns belonging to the island.\n- `linker`: `node-modules`, or `venv` for Python workspaces using the [`pypi:` protocol](/protocol/pypi).\n- `pythonVersion`: the Python version of the island, overriding both the `.python-version` file of the project and the global `pythonVersion` setting.\n- `pypiConstraints`: PEP 508 requirements restricting the versions the island may select, without adding the packages to the island (like uv's `constraint-dependencies`).\n- `pypiSeedLockfile`: the path (relative to the project root) of a `uv.lock` file whose versions are preferred while the island has no entry in the lockfile yet; `yarn import uv` sets it so that migrating doesn't upgrade anything.",
       "type": "object",
       "patternProperties": {
         "^(.+)$": {

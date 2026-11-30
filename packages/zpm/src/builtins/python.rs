@@ -156,15 +156,15 @@ async fn resolve_python_build(context: &InstallContext<'_>, descriptor: &Descrip
     Ok(build_version(&version, &release.tag))
 }
 
-/// The Python version the `devEngines.python` field of the project
-/// resolves to (`3.12.7`), if it has one. It's the version the PyPI packages
+/// The Python version the `.python-version` file of the project resolves
+/// to (`3.12.7`), if it has one. It's the version the PyPI packages
 /// get resolved for, unless an island says otherwise.
 ///
 /// It has to be known before the PyPI packages get resolved, which happens
 /// in parallel to the resolution of the other packages, so we compute it
 /// upfront: from the lockfile when it already pins a build, or by resolving
 /// the range otherwise (which is what the regular resolution would do).
-pub async fn resolve_dev_engine_python_version(context: &InstallContext<'_>, lockfile: &Lockfile) -> Result<Option<String>, Error> {
+pub async fn resolve_engine_python_version(context: &InstallContext<'_>, lockfile: &Lockfile) -> Result<Option<String>, Error> {
     let Some(project) = context.project else {
         return Ok(None);
     };
@@ -172,7 +172,7 @@ pub async fn resolve_dev_engine_python_version(context: &InstallContext<'_>, loc
     let root_workspace
         = project.root_workspace();
 
-    let Some(range) = &root_workspace.manifest.dev_engines.python else {
+    let Some(range) = &project.engines.python else {
         return Ok(None);
     };
 

@@ -217,6 +217,12 @@ pub struct Project {
     /// Whether an install got far enough to write the lockfile; from this
     /// point on the lockfile describes the manifests the project was loaded from.
     pub lockfile_written: bool,
+
+    /// The runtimes of the project (`.node-version`, `.python-version`)
+    pub engines: crate::engines::Engines,
+
+    /// The version files whose content Yarn can't use
+    pub ignored_version_files: Vec<crate::engines::IgnoredVersionFile>,
 }
 
 impl Project {
@@ -337,6 +343,9 @@ impl Project {
         let http_client
             = HttpClient::new(&config)?;
 
+        let (engines, ignored_version_files)
+            = crate::engines::Engines::load(&project_cwd)?;
+
         Ok(Project {
             shell_cwd: shell_cwd.relative_to(&project_cwd)?,
             package_cwd: package_cwd.relative_to(&project_cwd)?,
@@ -353,6 +362,9 @@ impl Project {
             clone_limiter,
 
             lockfile_written: false,
+
+            engines,
+            ignored_version_files,
         })
     }
 
@@ -1125,19 +1137,19 @@ impl Project {
                 = if let Some(workspace) = self.try_workspace_by_locator(&locator)? {
                     // The engines of the project are dependencies of its
                     // root workspace (unless it declares them itself)
-                    let dev_engines = match workspace.rel_path == self.root_workspace().rel_path {
-                        true => workspace.manifest.dev_engines.descriptors(),
+                    let engines = match workspace.rel_path == self.root_workspace().rel_path {
+                        true => self.engines.descriptors(),
                         false => vec![],
                     };
 
-                    let dev_engines = dev_engines.into_iter()
+                    let engines = engines.into_iter()
                         .filter(|descriptor| workspace.manifest.iter_hard_dependencies().all(|dependency| dependency.ident != &descriptor.ident));
 
                     workspace.manifest.remote.dependencies.values()
                         .chain(workspace.manifest.remote.optional_dependencies.values())
                         .chain(workspace.manifest.dev_dependencies.values())
                         .cloned()
-                        .chain(dev_engines)
+                        .chain(engines)
                         .collect::<Vec<_>>()
                 } else {
                     let Some(entry) = lockfile.entries.get(&locator) else {
@@ -1236,6 +1248,13 @@ impl Project {
         // and a same folder can be shared between different ones (think of
         // a project mounted into an Alpine container).
         writer.update(System::current().to_file_string().as_bytes());
+
+        // The engines are declared by files rather than by the manifests, so
+        // nothing else would notice that they changed
+        for range in [&self.engines.node, &self.engines.python] {
+            writer.update(range.as_ref().map(|range| range.to_file_string()).unwrap_or_default().as_bytes());
+            writer.update(b"\0");
+        }
 
         let mut settings
             = serde_json::to_value(&self.config.settings)
@@ -1634,11 +1653,11 @@ impl Project {
         Ok(install_state.locations_by_package.get(locator).cloned())
     }
 
-    /// The binaries of the engines listed in the `devEngines` field of the
-    /// project (`node`, `python`, ...). They're dependencies of the root
-    /// workspace only, but their binaries are visible from every package of
-    /// the project, so that all scripts run with the same engines.
-    pub fn dev_engine_binaries(&self) -> Result<BTreeMap<String, (Locator, Binary)>, Error> {
+    /// The binaries of the engines of the project (`.node-version`,
+    /// `.python-version`). They're dependencies of the root workspace only,
+    /// but their binaries are visible from every package of the project, so
+    /// that all scripts run with the same engines.
+    pub fn engine_binaries(&self) -> Result<BTreeMap<String, (Locator, Binary)>, Error> {
         let install_state = self.install_state.as_ref()
             .ok_or(Error::InstallStateNotFound)?;
 
@@ -1648,10 +1667,10 @@ impl Project {
         let mut all_bins
             = BTreeMap::new();
 
-        let dev_engines
-            = root_workspace.manifest.dev_engines.descriptors();
+        let engines
+            = self.engines.descriptors();
 
-        if dev_engines.is_empty() {
+        if engines.is_empty() {
             return Ok(all_bins);
         }
 
@@ -1661,9 +1680,9 @@ impl Project {
             return Ok(all_bins);
         };
 
-        for dev_engine in dev_engines {
+        for engine in engines {
             // Production installs don't install the engines
-            let Some(descriptor) = root_resolution.dependencies.get(&dev_engine.ident) else {
+            let Some(descriptor) = root_resolution.dependencies.get(&engine.ident) else {
                 continue;
             };
 
@@ -1766,7 +1785,7 @@ impl Project {
         // The engines come first, so that the binaries of the package's own
         // dependencies take precedence over them
         let mut all_bins
-            = self.dev_engine_binaries()?;
+            = self.engine_binaries()?;
 
         for (ident, descriptor) in &resolution.dependencies {
             let dependency_locator = install_state.resolution_tree.descriptor_to_locator.get(descriptor)

@@ -49,12 +49,13 @@ pub fn applicable_profiles<'a>(profiles: &'a LockfileWorkspaceProfiles, manifest
 /// that the dependencies of a workspace can be computed the exact same way
 /// for the project we're in and for the one a past lockfile describes.
 ///
-/// The engines listed in the `devEngines` field of the root workspace are
-/// dependencies of that workspace only; the other packages get them through
-/// their PATH instead (cf `Project::dev_engine_binaries`), which avoids
-/// growing the dependency graph. A dependency explicitly declared by the
-/// root workspace takes precedence.
-pub fn workspace_resolution(profiles: &LockfileWorkspaceProfiles, locator: Locator, mut manifest: Manifest, is_root_workspace: bool, include_dev_dependencies: bool) -> Result<Resolution, Error> {
+/// The engines of the project (`.node-version`, `.python-version`) are
+/// given for the root workspace only, since they're dependencies of that
+/// workspace only; the other packages get them through their PATH instead
+/// (cf `Project::engine_binaries`), which avoids growing the dependency
+/// graph. A dependency explicitly declared by the root workspace takes
+/// precedence.
+pub fn workspace_resolution(profiles: &LockfileWorkspaceProfiles, locator: Locator, mut manifest: Manifest, engines: Option<&crate::engines::Engines>, include_dev_dependencies: bool) -> Result<Resolution, Error> {
     let extended_profiles = applicable_profiles(profiles, &manifest)?
         .into_iter()
         .map(|name| name.to_string())
@@ -72,8 +73,8 @@ pub fn workspace_resolution(profiles: &LockfileWorkspaceProfiles, locator: Locat
         }
     }
 
-    if is_root_workspace {
-        for descriptor in manifest.dev_engines.descriptors() {
+    if let Some(engines) = engines {
+        for descriptor in engines.descriptors() {
             let is_declared
                 = manifest.remote.dependencies.contains_key(&descriptor.ident)
                     || manifest.remote.optional_dependencies.contains_key(&descriptor.ident)
@@ -157,7 +158,10 @@ fn resolve_workspace(context: &InstallContext<'_>, locator: Locator, manifest: M
         _ => false,
     };
 
-    workspace_resolution(&context.workspace_profiles, locator, manifest, is_root_workspace, !context.prune_dev_dependencies)?
+    let engines
+        = is_root_workspace.then_some(&project.engines);
+
+    workspace_resolution(&context.workspace_profiles, locator, manifest, engines, !context.prune_dev_dependencies)?
         .into_resolution_result(context)
 }
 

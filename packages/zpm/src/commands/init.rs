@@ -24,9 +24,9 @@ use crate::{
 ///
 /// If the `-w,--workspace` option is set, the package will be configured to accept a set of workspaces in the `packages/` directory.
 ///
-/// At the root of a project, the `devEngines.node` field of the manifest is set to the latest Node.js release (unless it already has one), which makes
-/// Yarn install it and run every script of the project with it. The `--node-version` option sets another range instead (`latest` being the
-/// default), and `--no-node-version` leaves the field out.
+/// At the root of a project, a `.node-version` file is created with the major of the latest Node.js release (unless there's one already), which
+/// makes Yarn install that Node.js and run every script of the project with it. The `--node-version` option writes another version or range
+/// instead (`latest` being the default), and `--no-node-version` doesn't create the file.
 ///
 /// When a template is provided, Yarn initializes the project, installs the template in a temporary context, and runs its binary from the new project.
 ///
@@ -50,7 +50,7 @@ use crate::{
 ///
 /// Create a new package using Node.js 24 rather than the latest release
 ///
-/// `yarn init --node-version=^24.0.0`
+/// `yarn init --node-version=24`
 ///
 #[cli::command(proxy)]
 #[cli::path("init")]
@@ -68,7 +68,7 @@ pub struct InitWithTemplate {
     #[cli::option("-n,--name")]
     name: Option<String>,
 
-    /// Node.js range to write to `devEngines.node` (the latest release by default; `--no-node-version` to leave it out)
+    /// Node.js version or range to write to `.node-version` (the latest major by default; `--no-node-version` to create no file)
     #[cli::option("--node-version", default = Some(NodeVersion::Latest))]
     node_version: Option<NodeVersion>,
 
@@ -164,7 +164,7 @@ pub struct Init {
     #[cli::option("-n,--name")]
     name: Option<String>,
 
-    /// Node.js range to write to `devEngines.node` (the latest release by default; `--no-node-version` to leave it out)
+    /// Node.js version or range to write to `.node-version` (the latest major by default; `--no-node-version` to create no file)
     #[cli::option("--node-version", default = Some(NodeVersion::Latest))]
     node_version: Option<NodeVersion>,
 
@@ -210,11 +210,11 @@ pub struct InitParams {
     node_version: Option<NodeVersion>,
 }
 
-/// What `yarn init` writes to the `devEngines.node` field of new projects
-/// (`--node-version`); `--no-node-version` writes nothing.
+/// What `yarn init` writes to the `.node-version` file of new projects
+/// (`--node-version`); `--no-node-version` creates no file.
 #[derive(Clone, Debug)]
 pub enum NodeVersion {
-    /// The latest Node.js release, as a caret range
+    /// The major of the latest Node.js release
     Latest,
 
     /// A range given on the command line, written as-is
@@ -293,10 +293,12 @@ fn json_to_parser_value(value: &serde_json::Value) -> Value {
     }
 }
 
-/// The caret range of the latest Node.js release. We don't fail the init
-/// when the release list can't be fetched (for example when offline); the
-/// project is then simply created without engine.
-async fn latest_node_range(init_cwd: &Path) -> Result<Option<zpm_semver::Range>, Error> {
+/// The major of the latest Node.js release (`24`), which is how version
+/// managers usually read `.node-version`, and what Yarn reads as any 24.x
+/// release. We don't fail the init when the release list can't be fetched
+/// (for example when offline); the project is then simply created without
+/// engine.
+async fn latest_node_major(init_cwd: &Path) -> Result<Option<String>, Error> {
     let Ok(project) = Project::new(Some(init_cwd.clone())).await else {
         return Ok(None);
     };
@@ -306,7 +308,7 @@ async fn latest_node_range(init_cwd: &Path) -> Result<Option<zpm_semver::Range>,
             .with_project(Some(&project));
 
     let descriptor
-        = Descriptor::new(Ident::new("@yarnpkg/node"), BuiltinRange {range: zpm_semver::Range::any()}.into());
+        = Descriptor::new(Ident::new(crate::engines::NODE_IDENT), BuiltinRange {range: zpm_semver::Range::any()}.into());
 
     let Range::Builtin(params) = &descriptor.range else {
         unreachable!("The descriptor was just created with a builtin range");
@@ -316,25 +318,7 @@ async fn latest_node_range(init_cwd: &Path) -> Result<Option<zpm_semver::Range>,
         return Ok(None);
     };
 
-    Ok(Some(resolution_result.resolution.version.to_range(zpm_semver::RangeKind::Caret)))
-}
-
-fn set_node_dev_engine(manifest_path: &Path, range: &zpm_semver::Range) -> Result<(), Error> {
-    let manifest_content
-        = manifest_path.fs_read_prealloc()?;
-
-    let mut document
-        = JsonDocument::new(manifest_content)?;
-
-    document.set_path(
-        &zpm_parsers::Path::from_segments(vec!["devEngines".to_string(), "node".to_string()]),
-        Value::String(range.to_file_string()),
-    )?;
-
-    manifest_path
-        .fs_change(&document.input, false)?;
-
-    Ok(())
+    Ok(Some(resolution_result.resolution.version.major.to_string()))
 }
 
 pub async fn init_project(init_cwd: &Path, params: InitParams) -> Result<Project, Error> {
@@ -536,17 +520,25 @@ pub async fn init_project(init_cwd: &Path, params: InitParams) -> Result<Project
             );
         }
 
-        // New projects get a Node.js engine (the latest release unless told
+        // New projects get a Node.js engine (the latest major unless told
         // otherwise), which makes it available to all their scripts
-        if manifest.dev_engines.node.is_none() {
-            let range = match &params.node_version {
-                Some(NodeVersion::Latest) => latest_node_range(init_cwd).await?,
-                Some(NodeVersion::Range(range)) => Some(range.clone()),
+        let node_version_path
+            = init_cwd.with_join_str(crate::engines::NODE_VERSION_FILE);
+
+        if !node_version_path.fs_exists() {
+            let version = match &params.node_version {
+                Some(NodeVersion::Latest) => latest_node_major(init_cwd).await?,
+                Some(NodeVersion::Range(range)) => Some(range.to_file_string()),
                 None => None,
             };
 
-            if let Some(range) = range {
-                set_node_dev_engine(&manifest_path, &range)?;
+            if let Some(version) = version {
+                node_version_path
+                    .fs_write_text(&format!("{}\n", version))?;
+
+                changed_paths.push(
+                    node_version_path.clone(),
+                );
             }
         }
 
