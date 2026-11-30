@@ -1,7 +1,7 @@
 use clipanion::cli;
 use zpm_parsers::{Document, JsonDocument, Value};
 use zpm_primitives::{BuiltinRange, Descriptor, Ident, Range};
-use zpm_utils::{IoResultExt, Path, ToFileString};
+use zpm_utils::{FromFileString, IoResultExt, Path, ToFileString};
 use serde::Deserialize;
 use std::collections::BTreeMap;
 
@@ -24,6 +24,10 @@ use crate::{
 ///
 /// If the `-w,--workspace` option is set, the package will be configured to accept a set of workspaces in the `packages/` directory.
 ///
+/// At the root of a project, the `devEngines.node` field of the manifest is set to the latest Node.js release (unless it already has one), which makes
+/// Yarn install it and run every script of the project with it. The `--node-version` option sets another range instead, and `--no-node-version`
+/// leaves the field out.
+///
 /// When a template is provided, Yarn initializes the project, installs the template in a temporary context, and runs its binary from the new project.
 ///
 /// ## Examples
@@ -44,6 +48,10 @@ use crate::{
 ///
 /// `yarn init -n my-package`
 ///
+/// Create a new package using Node.js 24 rather than the latest release
+///
+/// `yarn init --node-version=^24.0.0`
+///
 #[cli::command(proxy)]
 #[cli::path("init")]
 #[cli::category("Project management")]
@@ -59,6 +67,17 @@ pub struct InitWithTemplate {
     /// Package name to write to the manifest
     #[cli::option("-n,--name")]
     name: Option<String>,
+
+    // Must be declared before `--node-version`: Clipanion also generates a
+    // `--no-node-version` flag for it, which merely unsets it, and the
+    // option declared first is the one that wins.
+    /// Don't set `devEngines.node`
+    #[cli::option("--no-node-version", default = false)]
+    no_node_version: bool,
+
+    /// Node.js range to write to `devEngines.node` (the latest release by default)
+    #[cli::option("--node-version")]
+    node_version: Option<String>,
 
     /// Template package to install and run
     template: LooseDescriptor,
@@ -85,6 +104,7 @@ impl InitWithTemplate {
             workspace: self.workspace,
             name: self.name.clone(),
             version: self.cli_environment.info.version.clone(),
+            node_version: NodeVersionRequest::from_options(self.node_version.as_deref(), self.no_node_version)?,
         };
 
         let mut project
@@ -151,6 +171,17 @@ pub struct Init {
     #[cli::option("-n,--name")]
     name: Option<String>,
 
+    // Must be declared before `--node-version`: Clipanion also generates a
+    // `--no-node-version` flag for it, which merely unsets it, and the
+    // option declared first is the one that wins.
+    /// Don't set `devEngines.node`
+    #[cli::option("--no-node-version", default = false)]
+    no_node_version: bool,
+
+    /// Node.js range to write to `devEngines.node` (the latest release by default)
+    #[cli::option("--node-version")]
+    node_version: Option<String>,
+
     // Hidden legacy options
     /// Hidden legacy Yarn 1 compatibility flag
     #[cli::option("-2", default = false)]
@@ -171,6 +202,7 @@ impl Init {
             workspace: self.workspace,
             name: self.name.clone(),
             version: self.cli_environment.info.version.clone(),
+            node_version: NodeVersionRequest::from_options(self.node_version.as_deref(), self.no_node_version)?,
         };
 
         let mut project
@@ -189,6 +221,37 @@ pub struct InitParams {
     workspace: bool,
     name: Option<String>,
     version: String,
+    node_version: NodeVersionRequest,
+}
+
+/// What `yarn init` writes to the `devEngines.node` field of new projects.
+pub enum NodeVersionRequest {
+    /// The latest Node.js release, as a caret range
+    Latest,
+
+    /// The range given through `--node-version`, as-is
+    Range(zpm_semver::Range),
+
+    /// Nothing (`--no-node-version`)
+    None,
+}
+
+impl NodeVersionRequest {
+    fn from_options(node_version: Option<&str>, no_node_version: bool) -> Result<Self, Error> {
+        match (node_version, no_node_version) {
+            (Some(_), true)
+                => Err(Error::ConflictingOptions("--node-version and --no-node-version can't be used together".to_string())),
+
+            (Some(range), false)
+                => Ok(NodeVersionRequest::Range(zpm_semver::Range::from_file_string(range)?)),
+
+            (None, true)
+                => Ok(NodeVersionRequest::None),
+
+            (None, false)
+                => Ok(NodeVersionRequest::Latest),
+        }
+    }
 }
 
 #[derive(Deserialize)]
@@ -252,12 +315,12 @@ fn json_to_parser_value(value: &serde_json::Value) -> Value {
     }
 }
 
-/// Sets `devEngines.node` to the latest Node.js release. We don't fail the
-/// init when the release list can't be fetched (for example when offline);
-/// the project is then simply created without engine.
-async fn add_node_dev_engine(init_cwd: &Path, manifest_path: &Path) -> Result<(), Error> {
+/// The caret range of the latest Node.js release. We don't fail the init
+/// when the release list can't be fetched (for example when offline); the
+/// project is then simply created without engine.
+async fn latest_node_range(init_cwd: &Path) -> Result<Option<zpm_semver::Range>, Error> {
     let Ok(project) = Project::new(Some(init_cwd.clone())).await else {
-        return Ok(());
+        return Ok(None);
     };
 
     let install_context
@@ -272,12 +335,13 @@ async fn add_node_dev_engine(init_cwd: &Path, manifest_path: &Path) -> Result<()
     };
 
     let Ok(resolution_result) = resolvers::builtin::resolve_builtin_descriptor(&install_context, &descriptor, params).await else {
-        return Ok(());
+        return Ok(None);
     };
 
-    let range
-        = resolution_result.resolution.version.to_range(zpm_semver::RangeKind::Caret);
+    Ok(Some(resolution_result.resolution.version.to_range(zpm_semver::RangeKind::Caret)))
+}
 
+fn set_node_dev_engine(manifest_path: &Path, range: &zpm_semver::Range) -> Result<(), Error> {
     let manifest_content
         = manifest_path.fs_read_prealloc()?;
 
@@ -494,10 +558,18 @@ pub async fn init_project(init_cwd: &Path, params: InitParams) -> Result<Project
             );
         }
 
-        // New projects get the latest Node.js release as engine, which
-        // makes it available to all their scripts
+        // New projects get a Node.js engine (the latest release unless told
+        // otherwise), which makes it available to all their scripts
         if manifest.dev_engines.node.is_none() {
-            add_node_dev_engine(init_cwd, &manifest_path).await?;
+            let range = match &params.node_version {
+                NodeVersionRequest::Latest => latest_node_range(init_cwd).await?,
+                NodeVersionRequest::Range(range) => Some(range.clone()),
+                NodeVersionRequest::None => None,
+            };
+
+            if let Some(range) = range {
+                set_node_dev_engine(&manifest_path, &range)?;
+            }
         }
 
         let git_path = init_cwd

@@ -76,6 +76,59 @@ describe(`Commands`, () => {
     );
 
     test(
+      `it should set the Node.js engine given with --node-version`,
+      makeTemporaryEnv({}, async ({path, run, source}) => {
+        await xfs.mktempPromise(async tmpDir => {
+          const pkgDir = ppath.join(tmpDir, `my-package`);
+          await xfs.mkdirpPromise(pkgDir);
+
+          await run(`init`, `--node-version=20.0.0`, {
+            cwd: pkgDir,
+          });
+
+          await expect(xfs.readJsonPromise(ppath.join(pkgDir, Filename.manifest))).resolves.toMatchObject({
+            devEngines: {
+              node: `20.0.0`,
+            },
+          });
+        });
+      }),
+    );
+
+    test(
+      `it shouldn't set a Node.js engine with --no-node-version`,
+      makeTemporaryEnv({}, async ({path, run, source}) => {
+        await xfs.mktempPromise(async tmpDir => {
+          const pkgDir = ppath.join(tmpDir, `my-package`);
+          await xfs.mkdirpPromise(pkgDir);
+
+          await run(`init`, `--no-node-version`, {
+            cwd: pkgDir,
+          });
+
+          const manifest = await xfs.readJsonPromise(ppath.join(pkgDir, Filename.manifest));
+          expect(manifest).not.toHaveProperty(`devEngines`);
+        });
+      }),
+    );
+
+    test(
+      `it should reject --node-version and --no-node-version together`,
+      makeTemporaryEnv({}, async ({path, run, source}) => {
+        await xfs.mktempPromise(async tmpDir => {
+          const pkgDir = ppath.join(tmpDir, `my-package`);
+          await xfs.mkdirpPromise(pkgDir);
+
+          await expect(run(`init`, `--node-version=20.0.0`, `--no-node-version`, {
+            cwd: pkgDir,
+          })).rejects.toMatchObject({
+            stdout: expect.stringContaining(`Conflicting options`),
+          });
+        });
+      }),
+    );
+
+    test(
       `it should keep the Node.js engine of an existing manifest`,
       makeTemporaryEnv({}, async ({path, run, source}) => {
         await xfs.mktempPromise(async tmpDir => {
