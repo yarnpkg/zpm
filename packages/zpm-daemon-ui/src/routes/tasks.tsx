@@ -362,7 +362,7 @@ function TerminalPanel({run}: {run: Run | null}) {
   };
 
   return (
-    <div className={`relative flex min-h-0 flex-1 flex-col`} onKeyDown={onPanelKeyDown}>
+    <div className={`relative flex min-h-0 flex-1 flex-col`} onKeyDownCapture={onPanelKeyDown}>
       <div className={`flex h-10 shrink-0 items-center gap-2 border-b border-line px-3`}>
         <TerminalIcon size={14} className={`text-fg-mute`} />
         <span className={`eyebrow`}>Output</span>

@@ -6940,34 +6940,6 @@
         }
       }
     },
-    "@xterm/addon-fit@npm:^0.11.0": {
-      "checksum": "a05c0e82a26ba37332b9bd161f46858fab22e4f42ebd731faa1d32c8f70d8f6d3c9e4582b2f625df96c9bb6f6120a59c55e35c8e09485f425dabf9cbeac0a8bf",
-      "resolution": {
-        "resolution": "@xterm/addon-fit@npm:0.11.0",
-        "version": "0.11.0"
-      }
-    },
-    "@xterm/addon-search@npm:^0.16.0": {
-      "checksum": "3a36bae82ba96d3bd0c943ddd7c3cb2681a05fecb5c7b1d0c7c21cafd5bb3658d5107dc36c0354fbc917fccf0e812e67fae078b823c504ac8adc6eeb61b17680",
-      "resolution": {
-        "resolution": "@xterm/addon-search@npm:0.16.0",
-        "version": "0.16.0"
-      }
-    },
-    "@xterm/addon-web-links@npm:^0.12.0": {
-      "checksum": "7036ef252e07c263d268abe5f392c451b23490cc4cfbb37c0614ce00ac1873989c5c1d2edbebc3d5bfb481a5d0e644970c52dd5a61ce493bf9609c9a3e8ba762",
-      "resolution": {
-        "resolution": "@xterm/addon-web-links@npm:0.12.0",
-        "version": "0.12.0"
-      }
-    },
-    "@xterm/xterm@npm:^6.0.0": {
-      "checksum": "a01ee32c59659d96226ffc908d846f388022527f8f8b36f6002e86e7a4930897a891d257e6e48279698b97ee8be10c159185bf0d09cadea5c3921f90c4e90c37",
-      "resolution": {
-        "resolution": "@xterm/xterm@npm:6.0.0",
-        "version": "6.0.0"
-      }
-    },
     "@yarnpkg/cli@npm:^4.12.0": {
       "checksum": "b8ae95e4a8c38f2f3bc887e34ef141627135f4e6d5dc7e05b5c47a2073dbb84db313490a24d6e45d975759ca87dad24ae0b2788aa313140187a8182a1ae17465",
       "resolution": {

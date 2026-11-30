@@ -1,92 +1,62 @@
-import '@xterm/xterm/css/xterm.css';
-import {FitAddon}                                           from '@xterm/addon-fit';
-import {SearchAddon}                                        from '@xterm/addon-search';
-import {WebLinksAddon}                                      from '@xterm/addon-web-links';
-import {Terminal, type ITheme}                              from '@xterm/xterm';
-import {forwardRef, useEffect, useImperativeHandle, useRef} from 'react';
+import '@wterm/dom/css';
+import {WTerm}                                                        from '@wterm/dom';
+import ghosttyWasmUrl                                                 from '@wterm/ghostty/ghostty-vt.wasm?url';
+import {GhosttyCore}                                                  from '@wterm/ghostty';
+import {forwardRef, useEffect, useImperativeHandle, useRef, useState} from 'react';
 
-import {useDaemon}                                          from '../lib/daemon-context';
-import {streamTaskOutput}                                   from '../lib/output';
-import {useTheme, type Theme}                               from '../lib/theme';
+import {useDaemon}                                                    from '../lib/daemon-context';
+import {streamTaskOutput}                                             from '../lib/output';
 
-// The palettes of the terminal of the playground (website/src/components/
-// playground/PlaygroundTerminal.tsx). Tasks mostly print with these sixteen
-// colors, so what they printed follows the theme when it changes.
-const DARK_THEME: ITheme = {
-  background: `#00000000`,
-  black: `#0f172a`,
-  blue: `#7dd3fc`,
-  brightBlack: `#64748b`,
-  brightBlue: `#bae6fd`,
-  brightCyan: `#a5f3fc`,
-  brightGreen: `#bbf7d0`,
-  brightMagenta: `#e9d5ff`,
-  brightRed: `#fecaca`,
-  brightWhite: `#f8fafc`,
-  brightYellow: `#fef08a`,
-  cursor: `#00000000`,
-  cursorAccent: `#00000000`,
-  cyan: `#67e8f9`,
-  foreground: `#e8ecff`,
-  green: `#86efac`,
-  magenta: `#d8b4fe`,
-  red: `#fca5a5`,
-  selectionBackground: `#a4aaff44`,
-  white: `#e2e8f0`,
-  yellow: `#fde047`,
-  scrollbarSliderBackground: `rgba(168, 176, 212, 0.18)`,
-  scrollbarSliderHoverBackground: `rgba(168, 176, 212, 0.32)`,
-  scrollbarSliderActiveBackground: `rgba(168, 176, 212, 0.4)`,
-};
+// A full reset, which also drops the history.
+const RESET = `\x1bc\x1b[3J`;
 
-const LIGHT_THEME: ITheme = {
-  background: `#00000000`,
-  black: `#0c1030`,
-  blue: `#0859ac`,
-  brightBlack: `#5c6588`,
-  brightBlue: `#2763d7`,
-  brightCyan: `#007e8f`,
-  brightGreen: `#008433`,
-  brightMagenta: `#a32ebb`,
-  brightRed: `#d40924`,
-  brightWhite: `#0c1030`,
-  brightYellow: `#966800`,
-  cursor: `#00000000`,
-  cursorAccent: `#00000000`,
-  cyan: `#006b79`,
-  foreground: `#0c1030`,
-  green: `#006b2d`,
-  magenta: `#86269b`,
-  red: `#b71824`,
-  selectionBackground: `#483eb533`,
-  white: `#515a7a`,
-  yellow: `#845b00`,
-  scrollbarSliderBackground: `rgba(12, 16, 48, 0.16)`,
-  scrollbarSliderHoverBackground: `rgba(12, 16, 48, 0.28)`,
-  scrollbarSliderActiveBackground: `rgba(12, 16, 48, 0.36)`,
-};
+// Clears the screen and the history, as `clear` does.
+const CLEAR = `\x1b[H\x1b[2J\x1b[3J`;
 
-// Colors that aren't from the palette are adjusted until they're readable on
-// the light background; dark colors on a dark background are rare enough to
-// leave what tasks print as it is in the dark theme.
-function terminalOptions(theme: Theme) {
-  return theme === `light`
-    ? {theme: LIGHT_THEME, minimumContrastRatio: 4.5}
-    : {theme: DARK_THEME, minimumContrastRatio: 1};
+// What tasks print as links, minus the punctuation that usually follows them.
+const URL_PATTERN = /https?:\/\/[^\s"'<>`]*[^\s"'<>`.,;:!?)\]}]/g;
+
+function caretFromPoint(x: number, y: number): {node: Node, offset: number} | null {
+  if (typeof document.caretPositionFromPoint === `function`) {
+    const position = document.caretPositionFromPoint(x, y);
+    return position ? {node: position.offsetNode, offset: position.offset} : null;
+  }
+
+  const range = document.caretRangeFromPoint?.(x, y);
+  return range ? {node: range.startContainer, offset: range.startOffset} : null;
 }
 
-const SEARCH_DECORATIONS = {
-  matchBackground: `#a4aaff40`,
-  matchBorder: `#a4aaff80`,
-  matchOverviewRuler: `#a4aaff`,
-  activeMatchBackground: `#a4aaffa0`,
-  activeMatchBorder: `#ffffff`,
-  activeMatchColorOverviewRuler: `#ffffff`,
-};
+/**
+ * The URL printed under the pointer, if any: wterm only links what tasks
+ * print as OSC 8 hyperlinks, while most of them print bare URLs (the address
+ * of a development server, for instance).
+ */
+function linkFromPoint(x: number, y: number): string | null {
+  const caret = caretFromPoint(x, y);
+  if (!caret)
+    return null;
+
+  const element = caret.node instanceof Element ? caret.node : caret.node.parentElement;
+  const row = element?.closest(`.term-row`);
+  if (!row)
+    return null;
+
+  const range = document.createRange();
+  range.setStart(row, 0);
+  range.setEnd(caret.node, caret.offset);
+
+  const offset = range.toString().length;
+
+  for (const match of (row.textContent ?? ``).matchAll(URL_PATTERN))
+    if (match.index <= offset && offset <= match.index + match[0].length)
+      return match[0];
+
+  return null;
+}
 
 export interface TaskTerminalHandle {
-  findNext: (query: string) => boolean;
-  findPrevious: (query: string) => boolean;
+  findNext: (query: string) => void;
+  findPrevious: (query: string) => void;
   clearSearch: () => void;
   clear: () => void;
   scrollToBottom: () => void;
@@ -98,11 +68,9 @@ export const TaskTerminal = forwardRef<TaskTerminalHandle, {
   onSearchResults?: (results: {index: number, count: number}) => void;
 }>(({taskId, onLineCount, onSearchResults}, ref) => {
   const daemon = useDaemon();
-  const theme = useTheme();
 
   const containerRef = useRef<HTMLDivElement>(null);
-  const termRef = useRef<Terminal | null>(null);
-  const searchRef = useRef<SearchAddon | null>(null);
+  const [term, setTerm] = useState<WTerm | null>(null);
   const lineCountRef = useRef(0);
 
   const onLineCountRef = useRef(onLineCount);
@@ -111,90 +79,105 @@ export const TaskTerminal = forwardRef<TaskTerminalHandle, {
   const onSearchResultsRef = useRef(onSearchResults);
   onSearchResultsRef.current = onSearchResults;
 
-  useImperativeHandle(ref, () => ({
-    findNext: query => searchRef.current?.findNext(query, {decorations: SEARCH_DECORATIONS}) ?? false,
-    findPrevious: query => searchRef.current?.findPrevious(query, {decorations: SEARCH_DECORATIONS}) ?? false,
-    clearSearch: () => searchRef.current?.clearDecorations(),
-    clear: () => termRef.current?.clear(),
-    scrollToBottom: () => termRef.current?.scrollToBottom(),
-  }), []);
+  useImperativeHandle(ref, () => {
+    // A new query starts a new search, which shows its first match; the same
+    // one moves through its matches.
+    const find = (query: string, direction: 1 | -1) => {
+      if (!term)
+        return;
+
+      if (term.getSearchState().query !== query) {
+        term.search(query);
+      } else if (direction === 1) {
+        term.findNext();
+      } else {
+        term.findPrevious();
+      }
+    };
+
+    return {
+      findNext: query => find(query, 1),
+      findPrevious: query => find(query, -1),
+      clearSearch: () => term?.clearSearch(),
+      clear: () => term?.write(CLEAR),
+      scrollToBottom: () => term?.element.scrollTo({top: term.element.scrollHeight}),
+    };
+  }, [term]);
 
   useEffect(() => {
     const container = containerRef.current;
     if (!container)
       return undefined;
 
-    const term = new Terminal({
-      allowProposedApi: true,
-      allowTransparency: true,
-      convertEol: true,
-      cursorBlink: false,
-      cursorInactiveStyle: `none`,
-      disableStdin: true,
-      fontFamily: `"JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace`,
-      fontSize: 12.5,
-      lineHeight: 1.35,
-      scrollback: 10_000,
-      ...terminalOptions(document.documentElement.getAttribute(`data-theme`) === `light` ? `light` : `dark`),
-    });
-
-    const fitAddon = new FitAddon();
-    const searchAddon = new SearchAddon();
-
-    term.loadAddon(fitAddon);
-    term.loadAddon(searchAddon);
-    term.loadAddon(new WebLinksAddon());
-    term.open(container);
-
-    searchAddon.onDidChangeResults(({resultIndex, resultCount}) => {
-      onSearchResultsRef.current?.({index: resultIndex, count: resultCount});
-    });
-
-    termRef.current = term;
-    searchRef.current = searchAddon;
-
-    // The web font may load after the terminal measured its cells.
     let disposed = false;
-    document.fonts?.ready.then(() => {
-      if (!disposed) {
-        fitAddon.fit();
+    let instance: WTerm | null = null;
+    let core: GhosttyCore | null = null;
+
+    (async () => {
+      core = await GhosttyCore.load({wasmPath: ghosttyWasmUrl, scrollbackLines: 10_000});
+      if (disposed) {
+        core.dispose();
+        return;
       }
+
+      instance = new WTerm(container, {
+        core,
+        cursorBlink: false,
+        onSearchChange: ({activeIndex, count}) => {
+          onSearchResultsRef.current?.({index: Math.max(activeIndex, 0), count});
+        },
+      });
+
+      await instance.init();
+      if (disposed)
+        return;
+
+      // The web font may load after the terminal measured its cells.
+      document.fonts?.ready.then(() => {
+        if (!disposed) {
+          instance?.fit();
+        }
+      });
+
+      setTerm(instance);
+    })().catch(error => {
+      console.error(`The terminal failed to start`, error);
     });
 
-    const resizeObserver = new ResizeObserver(() => {
-      if (container.clientWidth > 0 && container.clientHeight > 0) {
-        fitAddon.fit();
-      }
-    });
+    // Bare URLs open in a new tab; the pointer shows which text is one.
+    const onPointerMove = (event: PointerEvent) => {
+      container.style.cursor = linkFromPoint(event.clientX, event.clientY) ? `pointer` : ``;
+    };
 
-    resizeObserver.observe(container);
-    fitAddon.fit();
+    const onClick = (event: MouseEvent) => {
+      if (instance?.getSelectionText())
+        return;
+
+      const link = linkFromPoint(event.clientX, event.clientY);
+      if (link) {
+        window.open(link, `_blank`, `noopener,noreferrer`);
+      }
+    };
+
+    container.addEventListener(`pointermove`, onPointerMove);
+    container.addEventListener(`click`, onClick);
 
     return () => {
       disposed = true;
-      resizeObserver.disconnect();
-      term.dispose();
-      termRef.current = null;
-      searchRef.current = null;
+      container.removeEventListener(`pointermove`, onPointerMove);
+      container.removeEventListener(`click`, onClick);
+      instance?.destroy();
+      core?.dispose();
+      setTerm(null);
     };
   }, []);
 
   useEffect(() => {
-    const term = termRef.current;
-    if (!term)
-      return;
-
-    const {theme: palette, minimumContrastRatio} = terminalOptions(theme);
-    term.options.theme = palette;
-    term.options.minimumContrastRatio = minimumContrastRatio;
-  }, [theme]);
-
-  useEffect(() => {
-    const term = termRef.current;
     if (!term)
       return undefined;
 
-    term.reset();
+    term.clearSearch();
+    term.write(RESET);
     lineCountRef.current = 0;
     onLineCountRef.current?.(0);
 
@@ -206,7 +189,7 @@ export const TaskTerminal = forwardRef<TaskTerminalHandle, {
       lineCountRef.current += lines.length;
       onLineCountRef.current?.(lineCountRef.current);
     });
-  }, [daemon, taskId]);
+  }, [term, daemon, taskId]);
 
   return (
     <div ref={containerRef} className={`task-terminal h-full w-full`} />

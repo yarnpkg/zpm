@@ -292,16 +292,85 @@ body {
   font-weight: 500;
 }
 
-/* xterm draws on a transparent canvas so the glass of its panel shows. */
-.task-terminal .xterm,
-.task-terminal .xterm-viewport,
-.task-terminal .xterm-screen {
-  background-color: transparent !important;
-}
+/*
+ * The terminal of the output, with the palettes of the terminal of the
+ * playground (website/src/styles/playground.css). Tasks mostly print with
+ * these sixteen colors, so what they printed follows the theme when it
+ * changes. Its background is transparent so the glass of its panel shows;
+ * `--term-bg` here is the one of wterm, which answers the color queries of
+ * the programs, not the token of the panel.
+ */
+.task-terminal.wterm {
+  --term-font-family: var(--font-mono);
+  --term-font-size: 12.5px;
+  --term-line-height: 1.35;
 
-.task-terminal .xterm-viewport {
+  --term-bg: #080a1a;
+  --term-fg: #e8ecff;
+  --term-cursor: transparent;
+  --term-color-0: #0f172a;
+  --term-color-1: #fca5a5;
+  --term-color-2: #86efac;
+  --term-color-3: #fde047;
+  --term-color-4: #7dd3fc;
+  --term-color-5: #d8b4fe;
+  --term-color-6: #67e8f9;
+  --term-color-7: #e2e8f0;
+  --term-color-8: #64748b;
+  --term-color-9: #fecaca;
+  --term-color-10: #bbf7d0;
+  --term-color-11: #fef08a;
+  --term-color-12: #bae6fd;
+  --term-color-13: #e9d5ff;
+  --term-color-14: #a5f3fc;
+  --term-color-15: #f8fafc;
+
+  --term-selection-bg: #a4aaff44;
+  --term-search-match: #a4aaff40;
+  --term-search-active: #a4aaffa0;
+  --term-search-border: #ffffff;
+
+  background: transparent;
+  padding: 0;
+  border-radius: 0;
+  box-shadow: none;
   scrollbar-width: thin;
   scrollbar-color: var(--line-strong) transparent;
+}
+
+[data-theme="light"] .task-terminal.wterm {
+  --term-bg: #fcfcff;
+  --term-fg: #0c1030;
+  --term-color-0: #0c1030;
+  --term-color-1: #b71824;
+  --term-color-2: #006b2d;
+  --term-color-3: #845b00;
+  --term-color-4: #0859ac;
+  --term-color-5: #86269b;
+  --term-color-6: #006b79;
+  --term-color-7: #515a7a;
+  --term-color-8: #5c6588;
+  --term-color-9: #d40924;
+  --term-color-10: #008433;
+  --term-color-11: #966800;
+  --term-color-12: #2763d7;
+  --term-color-13: #a32ebb;
+  --term-color-14: #007e8f;
+  --term-color-15: #0c1030;
+
+  --term-selection-bg: #483eb533;
+  --term-search-match: #483eb526;
+  --term-search-active: #483eb566;
+  --term-search-border: #0c1030;
+}
+
+.task-terminal.wterm ::selection {
+  background: var(--term-selection-bg);
+}
+
+/* Nothing can be typed in the output. */
+.task-terminal .term-cursor {
+  display: none;
 }
 
 /* README content — aligned with the package pages of the website. */
