@@ -2,22 +2,20 @@
   "title": "Pinning Node.js",
   "description": "Let Yarn install the Node.js release a project needs, for all its workspaces.",
   "open": [
-    ".yarnrc.yml",
-    "packages/api/package.json"
+    "package.json",
+    "packages/web/package.json"
   ],
   "checks": [
     {
-      "id": "node-profile",
-      "label": "Declare Node.js in the default profile",
+      "id": "web-node",
+      "label": "Pin Node.js 22 for @acme/web",
       "set": {
-        "path": ".yarnrc.yml",
+        "path": "packages/web/package.json",
         "key": [
-          "workspaceProfiles",
-          "default",
           "devDependencies",
           "@yarnpkg/node"
         ],
-        "value": "builtin:^24"
+        "value": "builtin:^22"
       }
     }
   ]
