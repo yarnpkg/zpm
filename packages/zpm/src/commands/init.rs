@@ -3,7 +3,7 @@ use zpm_parsers::{Document, JsonDocument, Value};
 use zpm_primitives::{BuiltinRange, Descriptor, Ident, Range};
 use zpm_utils::{FromFileString, IoResultExt, Path, ToFileString};
 use serde::Deserialize;
-use std::collections::BTreeMap;
+use std::{collections::BTreeMap, str::FromStr};
 
 use crate::{
     commands::dlx::{install_and_run_single, InstallAndRunOptions},
@@ -25,8 +25,8 @@ use crate::{
 /// If the `-w,--workspace` option is set, the package will be configured to accept a set of workspaces in the `packages/` directory.
 ///
 /// At the root of a project, the `devEngines.node` field of the manifest is set to the latest Node.js release (unless it already has one), which makes
-/// Yarn install it and run every script of the project with it. The `--node-version` option sets another range instead, and `--no-node-version`
-/// leaves the field out.
+/// Yarn install it and run every script of the project with it. The `--node-version` option sets another range instead (`latest` being the
+/// default), and `--no-node-version` leaves the field out.
 ///
 /// When a template is provided, Yarn initializes the project, installs the template in a temporary context, and runs its binary from the new project.
 ///
@@ -68,16 +68,9 @@ pub struct InitWithTemplate {
     #[cli::option("-n,--name")]
     name: Option<String>,
 
-    // Must be declared before `--node-version`: Clipanion also generates a
-    // `--no-node-version` flag for it, which merely unsets it, and the
-    // option declared first is the one that wins.
-    /// Don't set `devEngines.node`
-    #[cli::option("--no-node-version", default = false)]
-    no_node_version: bool,
-
-    /// Node.js range to write to `devEngines.node` (the latest release by default)
-    #[cli::option("--node-version")]
-    node_version: Option<String>,
+    /// Node.js range to write to `devEngines.node` (the latest release by default; `--no-node-version` to leave it out)
+    #[cli::option("--node-version", default = Some(NodeVersion::Latest))]
+    node_version: Option<NodeVersion>,
 
     /// Template package to install and run
     template: LooseDescriptor,
@@ -104,7 +97,7 @@ impl InitWithTemplate {
             workspace: self.workspace,
             name: self.name.clone(),
             version: self.cli_environment.info.version.clone(),
-            node_version: NodeVersionRequest::from_options(self.node_version.as_deref(), self.no_node_version)?,
+            node_version: self.node_version.clone(),
         };
 
         let mut project
@@ -171,16 +164,9 @@ pub struct Init {
     #[cli::option("-n,--name")]
     name: Option<String>,
 
-    // Must be declared before `--node-version`: Clipanion also generates a
-    // `--no-node-version` flag for it, which merely unsets it, and the
-    // option declared first is the one that wins.
-    /// Don't set `devEngines.node`
-    #[cli::option("--no-node-version", default = false)]
-    no_node_version: bool,
-
-    /// Node.js range to write to `devEngines.node` (the latest release by default)
-    #[cli::option("--node-version")]
-    node_version: Option<String>,
+    /// Node.js range to write to `devEngines.node` (the latest release by default; `--no-node-version` to leave it out)
+    #[cli::option("--node-version", default = Some(NodeVersion::Latest))]
+    node_version: Option<NodeVersion>,
 
     // Hidden legacy options
     /// Hidden legacy Yarn 1 compatibility flag
@@ -202,7 +188,7 @@ impl Init {
             workspace: self.workspace,
             name: self.name.clone(),
             version: self.cli_environment.info.version.clone(),
-            node_version: NodeVersionRequest::from_options(self.node_version.as_deref(), self.no_node_version)?,
+            node_version: self.node_version.clone(),
         };
 
         let mut project
@@ -221,35 +207,27 @@ pub struct InitParams {
     workspace: bool,
     name: Option<String>,
     version: String,
-    node_version: NodeVersionRequest,
+    node_version: Option<NodeVersion>,
 }
 
-/// What `yarn init` writes to the `devEngines.node` field of new projects.
-pub enum NodeVersionRequest {
+/// What `yarn init` writes to the `devEngines.node` field of new projects
+/// (`--node-version`); `--no-node-version` writes nothing.
+#[derive(Clone, Debug)]
+pub enum NodeVersion {
     /// The latest Node.js release, as a caret range
     Latest,
 
-    /// The range given through `--node-version`, as-is
+    /// A range given on the command line, written as-is
     Range(zpm_semver::Range),
-
-    /// Nothing (`--no-node-version`)
-    None,
 }
 
-impl NodeVersionRequest {
-    fn from_options(node_version: Option<&str>, no_node_version: bool) -> Result<Self, Error> {
-        match (node_version, no_node_version) {
-            (Some(_), true)
-                => Err(Error::ConflictingOptions("--node-version and --no-node-version can't be used together".to_string())),
+impl FromStr for NodeVersion {
+    type Err = zpm_semver::Error;
 
-            (Some(range), false)
-                => Ok(NodeVersionRequest::Range(zpm_semver::Range::from_file_string(range)?)),
-
-            (None, true)
-                => Ok(NodeVersionRequest::None),
-
-            (None, false)
-                => Ok(NodeVersionRequest::Latest),
+    fn from_str(value: &str) -> Result<Self, Self::Err> {
+        match value {
+            "latest" => Ok(NodeVersion::Latest),
+            _ => Ok(NodeVersion::Range(zpm_semver::Range::from_file_string(value)?)),
         }
     }
 }
@@ -562,9 +540,9 @@ pub async fn init_project(init_cwd: &Path, params: InitParams) -> Result<Project
         // otherwise), which makes it available to all their scripts
         if manifest.dev_engines.node.is_none() {
             let range = match &params.node_version {
-                NodeVersionRequest::Latest => latest_node_range(init_cwd).await?,
-                NodeVersionRequest::Range(range) => Some(range.clone()),
-                NodeVersionRequest::None => None,
+                Some(NodeVersion::Latest) => latest_node_range(init_cwd).await?,
+                Some(NodeVersion::Range(range)) => Some(range.clone()),
+                None => None,
             };
 
             if let Some(range) = range {

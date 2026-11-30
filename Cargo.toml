@@ -42,7 +42,8 @@ chrono = { version = "0.4.38", features = ["serde"] }
 crc32fast = "1.4.2"
 convert_case = "0.8.0"
 dashmap = "6"
-clipanion = { git = "https://github.com/arcanis/clipanion-rs.git", features = ["serde", "tokens"] }
+# TODO: drop the branch once arcanis/clipanion-rs#12 is merged
+clipanion = { git = "https://github.com/arcanis/clipanion-rs.git", branch = "claude/happy-hawking-hzclty", features = ["serde", "tokens"] }
 colored = "3.0.0"
 dialoguer = { git = "https://github.com/arcanis/dialoguer.git", branch = "mael/confirm-prompt-height", default-features = false, features = ["password"] }
 dotenvy = "0.15.7"

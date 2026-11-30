@@ -113,17 +113,18 @@ describe(`Commands`, () => {
     );
 
     test(
-      `it should reject --node-version and --no-node-version together`,
+      `it should let --no-node-version override an earlier --node-version`,
       makeTemporaryEnv({}, async ({path, run, source}) => {
         await xfs.mktempPromise(async tmpDir => {
           const pkgDir = ppath.join(tmpDir, `my-package`);
           await xfs.mkdirpPromise(pkgDir);
 
-          await expect(run(`init`, `--node-version=20.0.0`, `--no-node-version`, {
+          await run(`init`, `--node-version=20.0.0`, `--no-node-version`, {
             cwd: pkgDir,
-          })).rejects.toMatchObject({
-            stdout: expect.stringContaining(`Conflicting options`),
           });
+
+          const manifest = await xfs.readJsonPromise(ppath.join(pkgDir, Filename.manifest));
+          expect(manifest).not.toHaveProperty(`devEngines`);
         });
       }),
     );
