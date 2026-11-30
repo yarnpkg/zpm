@@ -111,6 +111,14 @@ pub fn check_tsconfig(context: &ConfigurationContext) -> bool {
         .any(|cwd| cwd.with_join_str("tsconfig.json").fs_exists())
 }
 
+/// True when running in a CI environment.
+/// Drives the default of `enableImmutableInstalls`.
+/// Reads from `context.env` so tests can stub without mutating the
+/// process environment.
+pub fn is_ci(context: &ConfigurationContext) -> bool {
+    zpm_utils::is_ci_with(|key| context.env.get(key)).is_some()
+}
+
 /// True when running in a public-repo GitHub Actions PR workflow.
 /// Drives the auto-enable of `enableHardenedMode` against fork PRs.
 /// Reads from `context.env` so tests can stub without mutating the

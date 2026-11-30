@@ -1,5 +1,6 @@
 use std::process::ExitStatus;
 
+use zpm_config::Source;
 use zpm_parsers::{Document, JsonDocument, Value};
 use zpm_utils::{Path, ToFileString};
 use clipanion::cli;
@@ -159,6 +160,10 @@ pub async fn install_dependencies(workspace_path: &Path, loose_resolutions: Vec<
 
     let mut project
         = Project::new(Some(workspace_path.clone())).await?;
+
+    // Ephemeral dlx installs always create a fresh lockfile in a temporary
+    // folder, so CI or inherited immutable-install settings must not block them.
+    project.config.settings.enable_immutable_installs.force(false, Source::Cli);
 
     let enforced_resolutions
         = loose_resolutions.into_iter()

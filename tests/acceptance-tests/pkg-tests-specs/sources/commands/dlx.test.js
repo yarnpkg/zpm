@@ -198,5 +198,18 @@ describe(`Commands`, () => {
         },
       ),
     );
+
+    test(
+      `it should work on CI even though immutable installs are enabled by default`,
+      makeTemporaryEnv({}, async ({run}) => {
+        await expect(run(`dlx`, `-q`, `has-bin-entries`, `--foo`, {
+          env: {
+            CI: `true`,
+          },
+        })).resolves.toMatchObject({
+          stdout: `--foo\n`,
+        });
+      }),
+    );
   });
 });
