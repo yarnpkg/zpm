@@ -11,6 +11,7 @@ mod run_interlaced;
 mod run_silent_dependencies;
 pub mod stats;
 pub mod stop;
+pub mod ui;
 
 use zpm_tasks::TaskName;
 

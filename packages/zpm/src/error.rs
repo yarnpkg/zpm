@@ -523,6 +523,12 @@ pub enum Error {
     #[error("Task push failed: {0}")]
     TaskPushFailed(String),
 
+    #[error("The task interface requires an interactive terminal")]
+    TasksUiRequiresTerminal,
+
+    #[error("The task interface failed: {0}")]
+    TasksUiFailed(String),
+
     #[error("Task execution failed: {0}")]
     TaskExecutionFailed(String),
 
