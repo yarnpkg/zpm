@@ -6913,6 +6913,33 @@
         ]
       }
     },
+    "@wterm/core@npm:0.6.1, @wterm/core@npm:^0.6.1": {
+      "checksum": "718390486e70993012ce1b3738ede0168508ba742a6764ade81de999c6b5a297bebc1ea9fa34f32bc4f7e416c8b291acb5dc09291ceeed551ca7da76b4188c70",
+      "resolution": {
+        "resolution": "@wterm/core@npm:0.6.1",
+        "version": "0.6.1"
+      }
+    },
+    "@wterm/dom@npm:^0.6.1": {
+      "checksum": "44ebeac63d3ed2334d05aec36ca0e5cc7724eba26b754db6c30a21482e9a456f952bb6ef43fcac8bb6f417318d17cf5655b78cfe1c6a6748db7e23bdecb0913f",
+      "resolution": {
+        "resolution": "@wterm/dom@npm:0.6.1",
+        "version": "0.6.1",
+        "dependencies": {
+          "@wterm/core": "0.6.1"
+        }
+      }
+    },
+    "@wterm/ghostty@npm:^0.6.1": {
+      "checksum": "708ea4b82c32a50429bbb3634d35c3bcc3f125cfd773b70a9b7280ce4305fe41fab413bcf9b4083c93a507695ffe914f0cb8934f08a90085b08a08f0ff311433",
+      "resolution": {
+        "resolution": "@wterm/ghostty@npm:0.6.1",
+        "version": "0.6.1",
+        "dependencies": {
+          "@wterm/core": "0.6.1"
+        }
+      }
+    },
     "@xterm/addon-fit@npm:^0.11.0": {
       "checksum": "a05c0e82a26ba37332b9bd161f46858fab22e4f42ebd731faa1d32c8f70d8f6d3c9e4582b2f625df96c9bb6f6120a59c55e35c8e09485f425dabf9cbeac0a8bf",
       "resolution": {
