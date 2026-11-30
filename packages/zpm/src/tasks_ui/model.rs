@@ -655,39 +655,21 @@ impl Model {
         })
     }
 
-    /// Moves the selection by `delta` rows, counting only the rows that can
-    /// be selected that way: the tasks, and the workspaces that are folded
-    /// (the others are in the way rather than worth stopping on).
     pub fn move_selection(&mut self, delta: isize) {
         let rows
             = self.rows();
 
-        let stops: Vec<usize> = rows.iter()
-            .enumerate()
-            .filter(|(_, row)| !matches!(row, Row::Workspace { collapsed: false, .. }))
-            .map(|(index, _)| index)
-            .collect();
-
-        if stops.is_empty() {
+        if rows.is_empty() {
             return;
         }
 
-        // From a row that isn't a stop (an unfolded workspace), the stops
-        // after it count from it
-        let current = match self.selected_row_index(&rows) {
-            Some(index) => match stops.binary_search(&index) {
-                Ok(position) => position as isize,
-                Err(position) if delta > 0 => position as isize - 1,
-                Err(position) => position as isize,
-            },
-
-            None => -1,
-        };
+        let current
+            = self.selected_row_index(&rows).map(|index| index as isize).unwrap_or(-1);
 
         let next
-            = (current + delta).clamp(0, stops.len() as isize - 1) as usize;
+            = (current + delta).clamp(0, rows.len() as isize - 1) as usize;
 
-        self.select_row(&rows[stops[next]].clone());
+        self.select_row(&rows[next]);
     }
 
     pub fn select_first_match(&mut self) {
@@ -1005,34 +987,8 @@ mod tests {
         model.move_selection(1);
         assert_eq!(model.selected_key(), Some("app:dev"));
 
-        // The header of the workspace isn't in the way
         model.move_selection(-2);
-        assert_eq!(model.selected_key(), Some("app:build"));
-    }
-
-    #[test]
-    fn stops_on_folded_workspaces() {
-        let mut model
-            = Model::new("/acme".to_string(), "6.0.0".to_string());
-
-        model.set_tasks(vec![task("app", "build", false), task("lib", "build", false), task("lib", "test", false)], vec![]);
-
-        model.move_selection(1);
-        assert_eq!(model.selected_key(), Some("lib:build"));
-
-        model.toggle_workspace("lib");
-        model.selection = Some(Selection::Workspace("lib".to_string()));
-
-        model.move_selection(-1);
-        assert_eq!(model.selected_key(), Some("app:build"));
-
-        model.move_selection(1);
-        assert_eq!(model.selection, Some(Selection::Workspace("lib".to_string())));
-
-        // From an unfolded workspace, the next task is the one below it
-        model.toggle_workspace("lib");
-        model.move_selection(1);
-        assert_eq!(model.selected_key(), Some("lib:build"));
+        assert_eq!(model.selection, Some(Selection::Workspace("app".to_string())));
     }
 
     #[test]

@@ -5,10 +5,9 @@
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use cursive::event::{Event, EventResult, Key, MouseButton, MouseEvent};
-use cursive::style::{Color, ColorStyle, Style};
+use cursive::style::Style;
 use cursive::utils::markup::StyledString;
-use cursive::view::{CannotFocus, ViewWrapper};
-use cursive::views::PaddedView;
+use cursive::view::CannotFocus;
 use cursive::direction::Direction;
 use cursive::{Printer, Vec2, View};
 
@@ -59,86 +58,6 @@ fn fill_row(printer: &Printer, y: usize, style: Style) {
     });
 }
 
-fn fill(printer: &Printer) {
-    for y in 0..printer.size.y {
-        printer.print_hline((0, y), printer.size.x, " ");
-    }
-}
-
-/// Paints the whole screen in the color behind the cards, which is also the
-/// one the views drawn directly on it (the header) get as their background.
-pub struct Backdrop<V> {
-    view: V,
-    back: Color,
-}
-
-impl<V> Backdrop<V> {
-    pub fn new(view: V, back: Color) -> Self {
-        Self {view, back}
-    }
-}
-
-impl<V: View> ViewWrapper for Backdrop<V> {
-    cursive::wrap_impl!(self.view: V);
-
-    fn wrap_draw(&self, printer: &Printer) {
-        printer.with_style(ColorStyle::back(self.back), |printer| {
-            fill(printer);
-            self.view.draw(printer);
-        });
-    }
-}
-
-/// A surface of the interface, like the cards of the web panel: a block of
-/// color rather than borders. Borders are made of box characters, whose
-/// vertical lines don't join in terminals that space their lines out (the
-/// one of the playground of the website, for instance).
-pub struct Card<V> {
-    view: PaddedView<V>,
-    back: Color,
-}
-
-impl<V> Card<V> {
-    pub fn new(view: V, back: Color) -> Self {
-        Self {view: PaddedView::lrtb(1, 1, 0, 0, view), back}
-    }
-}
-
-impl<V: View> ViewWrapper for Card<V> {
-    cursive::wrap_impl!(self.view: PaddedView<V>);
-
-    fn wrap_draw(&self, printer: &Printer) {
-        printer.with_style(ColorStyle::back(self.back), |printer| {
-            fill(printer);
-            self.view.draw(printer);
-        });
-    }
-}
-
-/// Draws a view in the color of its background, which makes invisible what
-/// it draws without a style of its own: the track of the scrollbar of a
-/// scroll view, which cursive draws with `|`.
-pub struct Quiet<V> {
-    view: V,
-    back: Color,
-}
-
-impl<V> Quiet<V> {
-    pub fn new(view: V, back: Color) -> Self {
-        Self {view, back}
-    }
-}
-
-impl<V: View> ViewWrapper for Quiet<V> {
-    cursive::wrap_impl!(self.view: V);
-
-    fn wrap_draw(&self, printer: &Printer) {
-        printer.with_style(ColorStyle::new(self.back, self.back), |printer| {
-            self.view.draw(printer);
-        });
-    }
-}
-
 /// The bar at the top: the project, and the state of the daemon.
 pub struct HeaderView {
     model: SharedModel,
@@ -167,58 +86,37 @@ impl View for HeaderView {
         left.append_styled("  ·  ", c.text(c.mute));
         left.append_styled(model.project_name.clone(), c.bold(c.fg));
 
+        let mut right
+            = StyledString::new();
+
         let active
             = model.active_run_count();
 
-        // From the most detailed to the shortest: the first one that leaves
-        // room for the name of the project is shown.
-        let variants: Vec<StyledString> = (0..3).map(|level| {
-            let mut right
-                = StyledString::new();
+        if active > 0 {
+            right.append_styled(format!("◉ {} running", active), c.text(c.accent));
+            right.append_styled("   ", c.text(c.mute));
+        }
 
-            if active > 0 && level < 2 {
-                right.append_styled(format!("◉ {} running", active), c.text(c.accent));
-                right.append_styled("   ", c.text(c.mute));
-            }
+        match &model.connection {
+            Connection::Connected => {
+                right.append_styled("● ", c.text(c.success));
+                right.append_styled(format!("daemon v{} ", format_version(&model.version)), c.text(c.dim));
+            },
 
-            match &model.connection {
-                Connection::Connected => {
-                    right.append_styled("● ", c.text(c.success));
-
-                    if level == 0 {
-                        right.append_styled(format!("daemon v{} ", format_version(&model.version)), c.text(c.dim));
-                    }
-                },
-
-                Connection::Disconnected(reason) => {
-                    right.append_styled("● ", c.text(c.danger));
-
-                    match level {
-                        0 => right.append_styled(format!("disconnected: {} ", reason), c.text(c.danger)),
-                        1 => right.append_styled("disconnected ", c.text(c.danger)),
-                        _ => {},
-                    }
-                },
-            }
-
-            right
-        }).collect();
-
-        let width
-            = printer.size.x;
-
-        let right = variants.iter()
-            .find(|right| left.width() + right.width() < width)
-            .unwrap_or_else(|| variants.last().unwrap());
+            Connection::Disconnected(reason) => {
+                right.append_styled("● ", c.text(c.danger));
+                right.append_styled(format!("disconnected: {} ", reason), c.text(c.danger));
+            },
+        }
 
         let right_width
-            = right.width().min(width);
+            = right.width().min(printer.size.x);
 
         let left_width
-            = width.saturating_sub(right_width + 1);
+            = printer.size.x.saturating_sub(right_width + 1);
 
         print_clipped(printer, 0, 0, &left, left_width);
-        print_clipped(printer, width - right_width, 0, right, right_width);
+        print_clipped(printer, printer.size.x - right_width, 0, &right, right_width);
     }
 
     fn required_size(&mut self, constraint: Vec2) -> Vec2 {
@@ -803,24 +701,19 @@ impl View for FooterView {
         let editing
             = model.editing_filter;
 
-        // The keys that always show, and the others in the order they're
-        // dropped from the end when the terminal is too narrow for them all
-        type Keys<'a> = &'a [(&'a str, &'a str)];
-
-        let (keys, always): (Keys, Keys) = if editing {
-            (&[("↑↓", "select"), ("enter", "done")], &[("type", "filter"), ("esc", "clear")])
+        let keys: &[(&str, &str)] = if editing {
+            &[("type", "filter"), ("↑↓", "select"), ("enter", "done"), ("esc", "clear")]
         } else {
-            (&[("↵", "run"), ("s", "stop"), ("r", "restart"), ("/", "filter"), ("[ ]", "runs"), ("h", "history"), ("tab", "output")], &[("?", "help"), ("q", "quit")])
+            &[("↵", "run"), ("s", "stop"), ("r", "restart"), ("/", "filter"), ("[ ]", "runs"), ("tab", "output"), ("h", "history"), ("?", "help"), ("q", "quit")]
         };
 
-        let hint = |key: &str, label: &str| {
-            let mut hint
-                = StyledString::new();
+        let mut hints
+            = StyledString::new();
 
-            hint.append_styled(format!(" {}", key), bar.combine(cursive::style::Effect::Bold));
-            hint.append_styled(format!(" {} ", label), bar);
-            hint
-        };
+        for (key, label) in keys {
+            hints.append_styled(format!(" {}", key), bar.combine(cursive::style::Effect::Bold));
+            hints.append_styled(format!(" {} ", label), bar);
+        }
 
         let mut message
             = StyledString::new();
@@ -839,48 +732,7 @@ impl View for FooterView {
         let message_width
             = message.width().min(printer.size.x / 2);
 
-        let available
-            = printer.size.x.saturating_sub(message_width + 1);
-
-        let tail: Vec<StyledString>
-            = always.iter().map(|(key, label)| hint(key, label)).collect();
-
-        let mut used
-            = tail.iter().map(StyledString::width).sum::<usize>();
-
-        let mut hints
-            = StyledString::new();
-
-        for (key, label) in keys {
-            let candidate
-                = hint(key, label);
-
-            if used + candidate.width() > available {
-                break;
-            }
-
-            used += candidate.width();
-            hints.append(candidate);
-        }
-
-        if editing {
-            // "type filter" reads first
-            let mut ordered
-                = StyledString::new();
-
-            for part in tail {
-                ordered.append(part);
-            }
-
-            ordered.append(hints);
-            hints = ordered;
-        } else {
-            for part in tail {
-                hints.append(part);
-            }
-        }
-
-        print_clipped(printer, 0, 0, &hints, available);
+        print_clipped(printer, 0, 0, &hints, printer.size.x.saturating_sub(message_width + 1));
         print_clipped(printer, printer.size.x - message_width, 0, &message, message_width);
     }
 

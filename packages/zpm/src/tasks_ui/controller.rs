@@ -5,10 +5,9 @@ use std::collections::HashSet;
 
 use cursive::event::{Event, Key};
 use cursive::traits::{Nameable, Resizable, Scrollable};
-use cursive::style::ColorStyle;
 use cursive::utils::markup::{ansi, StyledString};
 use cursive::view::ScrollStrategy;
-use cursive::views::{BoxedView, Dialog, DummyView, LinearLayout, NamedView, OnEventView, PaddedView, Panel, ScrollView, SelectView, TextView, ThemedView};
+use cursive::views::{BoxedView, Dialog, LinearLayout, NamedView, OnEventView, Panel, ScrollView, SelectView, TextView, ThemedView};
 use cursive::Cursive;
 
 use crate::daemon::{BufferedOutputLine, ContextualTaskId, TaskEvent};
@@ -16,7 +15,7 @@ use crate::daemon::{BufferedOutputLine, ContextualTaskId, TaskEvent};
 use super::bridge::{Command, CommandSender};
 use super::model::{format_clock, format_duration, Connection, Model, RunStatus, Tone};
 use super::theme::{status_glyph, Colors};
-use super::views::{Backdrop, Card, DetailView, FooterView, HeaderView, Quiet, SharedModel, TaskListView, DETAIL_HEIGHT};
+use super::views::{DetailView, FooterView, HeaderView, SharedModel, TaskListView, DETAIL_HEIGHT};
 use super::now_ms;
 
 const TASKS_VIEW: &str = "tasks";
@@ -79,33 +78,24 @@ pub fn install(siv: &mut Cursive, model: SharedModel, commands: CommandSender, c
         = framed(colors, "Tasks", TaskListView::new(model.clone(), colors).with_name(TASKS_VIEW))
             .fixed_width(list_width);
 
-    // The text doesn't inherit the style of the view around it (see Quiet)
     let output
         = TextView::new("")
-            .style(ColorStyle::primary())
             .with_name(OUTPUT_TEXT_VIEW)
             .scrollable()
             .scroll_strategy(ScrollStrategy::StickToBottom)
             .with_name(OUTPUT_VIEW);
-
-    let output
-        = ThemedView::new(colors.scroll_theme(), Quiet::new(output, colors.panel));
 
     let detail = framed(colors, "Output", LinearLayout::vertical()
         .child(DetailView::new(model.clone(), colors).fixed_height(DETAIL_HEIGHT))
         .child(output.full_height()))
         .full_width();
 
-    // The cards stand apart by their color; without colors, by their borders
-    let gap
-        = DummyView.fixed_width(if colors.enabled {1} else {0});
-
     let layout = LinearLayout::vertical()
         .child(HeaderView::new(model.clone(), colors))
-        .child(LinearLayout::horizontal().child(tasks).child(gap).child(detail).full_height())
+        .child(LinearLayout::horizontal().child(tasks).child(detail).full_height())
         .child(FooterView::new(model.clone(), colors));
 
-    siv.add_fullscreen_layer(Backdrop::new(layout, colors.background));
+    siv.add_fullscreen_layer(layout);
     siv.set_user_data(App {model, commands, colors, output: OutputState::default()});
 
     let _ = siv.focus_name(TASKS_VIEW);
@@ -155,41 +145,23 @@ pub fn install(siv: &mut Cursive, model: SharedModel, commands: CommandSender, c
     sync_output(siv);
 }
 
-/// A card, like the ones of the web panel. Without colors, a panel with
-/// borders instead; cursive draws them with the primary color, which the
-/// contents use for their text, so the borders get a theme of their own, and
-/// the contents get the regular theme back.
-fn framed(colors: Colors, title: &str, content: impl cursive::View) -> BoxedView {
-    if colors.enabled {
-        return BoxedView::boxed(Card::new(content, colors.panel));
-    }
-
-    BoxedView::boxed(ThemedView::new(colors.border_theme(), Panel::new(ThemedView::new(colors.theme(), content))
+/// A panel with hairline borders, like the cards of the web panel. Cursive
+/// draws the borders with the primary color, which the contents use for
+/// their text; so the borders get a theme of their own, and the contents get
+/// the regular theme back.
+fn framed(colors: Colors, title: &str, content: impl cursive::View) -> impl cursive::View {
+    ThemedView::new(colors.border_theme(), Panel::new(ThemedView::new(colors.theme(), content))
         .title(title)
-        .title_position(cursive::align::HAlign::Left)))
+        .title_position(cursive::align::HAlign::Left))
 }
 
-/// A dialog on a card of its own, raised above the others, closed with esc
-/// (or the key that opened it).
+/// A dialog with the same hairline borders, closed with esc (or the key that
+/// opened it).
 fn dialog(colors: Colors, title: &str, content: impl cursive::View, toggle: char) -> impl cursive::View {
-    let view: BoxedView = if colors.enabled {
-        let mut heading
-            = StyledString::new();
+    let dialog = Dialog::around(ThemedView::new(colors.theme(), content))
+        .title(format!("{} · esc closes", title));
 
-        heading.append_styled(title.to_string(), colors.bold(colors.accent));
-        heading.append_styled("  esc closes", colors.text(colors.mute));
-
-        let body = LinearLayout::vertical()
-            .child(TextView::new(heading))
-            .child(DummyView.fixed_height(1))
-            .child(content);
-
-        BoxedView::boxed(ThemedView::new(colors.raised_theme(), Card::new(PaddedView::lrtb(1, 1, 1, 1, body), colors.raised)))
-    } else {
-        BoxedView::boxed(Dialog::around(content).title(format!("{} · esc closes", title)))
-    };
-
-    OnEventView::new(view)
+    OnEventView::new(ThemedView::new(colors.border_theme(), dialog))
         .on_event(toggle, |siv| { siv.pop_layer(); })
 }
 
