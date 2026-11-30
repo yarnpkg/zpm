@@ -265,10 +265,19 @@ pub async fn resolve_python_variant_locator(context: &InstallContext<'_>, locato
         = split_build_version(build)
             .ok_or_else(|| Error::InvalidResolution(format!("Invalid Python build: {}", build.to_file_string())))?;
 
+    // The binaries are listed in the resolution so that the package can be
+    // lazy (cf the `lazy` module)
+    let bin_path
+        = Path::from_str(&variant.bin_file(&version)).unwrap();
+
     let mut resolution
         = Resolution::new_empty(locator.clone(), version);
 
     resolution.requirements = variant.system.to_requirements();
+    resolution.bin = BTreeMap::from([
+        ("python".to_string(), bin_path.clone()),
+        ("python3".to_string(), bin_path),
+    ]);
 
     resolution.into_resolution_result(context)
 }

@@ -9,6 +9,27 @@ const linuxSystem = {
   YARN_LIBC_OVERRIDE: `glibc`,
 };
 
+// What a fresh clone of the project looks like: the lockfile, but nothing
+// installed and an empty cache (the tests don't use the global one)
+async function simulateFreshClone(path: PortablePath) {
+  await xfs.removePromise(ppath.join(path, `.yarn`));
+  await xfs.removePromise(ppath.join(path, `node_modules`));
+
+  for (const file of await xfs.readdirPromise(path)) {
+    if (file.startsWith(`.pnp.`)) {
+      await xfs.removePromise(ppath.join(path, file));
+    }
+  }
+}
+
+async function isCached(path: PortablePath, slug: string) {
+  const cachePath = ppath.join(path, `.yarn/cache`);
+  if (!xfs.existsSync(cachePath))
+    return false;
+
+  return (await xfs.readdirPromise(cachePath)).some(file => file.startsWith(`${slug}-`));
+}
+
 describe(`Features`, () => {
   describe(`devEngines`, () => {
     test(
@@ -293,6 +314,115 @@ describe(`Features`, () => {
         });
       }),
     );
+
+    describe(`laziness`, () => {
+      test(
+        `it should only download the Node.js engine of a fresh clone when it's called`,
+        makeTemporaryEnv({
+          private: true,
+          workspaces: [`packages/*`],
+          devEngines: {
+            node: `^21.0.0`,
+          },
+        }, async ({path, run}) => {
+          await xfs.mkdirpPromise(ppath.join(path, `packages/foo`));
+          await xfs.writeJsonPromise(ppath.join(path, `packages/foo/package.json`), {
+            name: `foo`,
+            scripts: {
+              [`check-version`]: `node --version`,
+            },
+          });
+
+          await run(`install`, {env: linuxSystem});
+
+          // Engines are downloaded when they're added to the project
+          await expect(isCached(path, `@yarnpkg-node-linux-x64-builtin-21.0.0`)).resolves.toEqual(true);
+
+          await simulateFreshClone(path);
+          await run(`install`, {env: linuxSystem});
+
+          await expect(isCached(path, `@yarnpkg-node-linux-x64-builtin-21.0.0`)).resolves.toEqual(false);
+
+          // The scripts of the other workspaces download it through their PATH
+          await expect(run(`check-version`, {cwd: ppath.join(path, `packages/foo`), env: linuxSystem})).resolves.toMatchObject({
+            stdout: `node-v21.0.0-linux-x64\n`,
+          });
+
+          await expect(isCached(path, `@yarnpkg-node-linux-x64-builtin-21.0.0`)).resolves.toEqual(true);
+        }),
+      );
+
+      test(
+        `it should let dependenciesMeta disable the laziness of the engines`,
+        makeTemporaryEnv({
+          devEngines: {
+            node: `^21.0.0`,
+          },
+          dependenciesMeta: {
+            [`@yarnpkg/node`]: {
+              lazy: false,
+            },
+          },
+        }, async ({path, run}) => {
+          await run(`install`, {env: linuxSystem});
+
+          await simulateFreshClone(path);
+          await run(`install`, {env: linuxSystem});
+
+          await expect(isCached(path, `@yarnpkg-node-linux-x64-builtin-21.0.0`)).resolves.toEqual(true);
+        }),
+      );
+
+      test(
+        `it should only download the Python engine of a fresh clone when it's called`,
+        makeTemporaryEnv({
+          devEngines: {
+            python: `~3.11.0`,
+          },
+          scripts: {
+            [`check-python`]: `python --version`,
+          },
+        }, async ({path, run}) => {
+          await run(`install`, {env: linuxSystem});
+
+          await simulateFreshClone(path);
+          await run(`install`, {env: linuxSystem});
+
+          await expect(isCached(path, `@yarnpkg-python-linux-x64-builtin-3.11.9-20240301`)).resolves.toEqual(false);
+
+          await expect(run(`check-python`, {env: linuxSystem})).resolves.toMatchObject({
+            stdout: `cpython-3.11.9-x86_64-unknown-linux-gnu\n`,
+          });
+
+          await expect(isCached(path, `@yarnpkg-python-linux-x64-builtin-3.11.9-20240301`)).resolves.toEqual(true);
+        }),
+      );
+
+      test(
+        `it should always download the Python engine when venv islands use it`,
+        makeTemporaryMonorepoEnv({
+          workspaces: [`app`],
+          devEngines: {
+            python: `~3.11.0`,
+          },
+        }, {
+          [`app`]: {name: `app`, version: `1.0.0`},
+        }, async ({path, run}) => {
+          await yarn.writeConfiguration(path, {
+            unstableIslands: {
+              main: {workspaces: [`app`], linker: `venv`},
+            },
+          });
+
+          await run(`install`, {env: linuxSystem});
+
+          await simulateFreshClone(path);
+          await run(`install`, {env: linuxSystem});
+
+          await expect(isCached(path, `@yarnpkg-python-linux-x64-builtin-3.11.9-20240301`)).resolves.toEqual(true);
+        }),
+      );
+    });
 
     describe(`venv islands`, () => {
       const configureIsland = async (path: PortablePath, island: Record<string, any> = {}) => {
