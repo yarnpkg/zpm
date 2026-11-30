@@ -524,6 +524,110 @@ describe(`Commands`, () => {
     );
 
     test(
+      `it should enable --immutable by default on CI`,
+      makeTemporaryEnv({
+        dependencies: {
+          [`no-deps`]: `1.0.0`,
+        },
+      }, async ({path, run}) => {
+        await expect(run(`install`, {
+          env: {
+            CI: `true`,
+          },
+        })).rejects.toThrow(/The lockfile would have been created by this install/);
+
+        await run(`install`);
+
+        await xfs.writeJsonPromise(ppath.join(path, Filename.manifest), {
+          dependencies: {
+            [`no-deps`]: `2.0.0`,
+          },
+        });
+
+        await expect(run(`install`, {
+          env: {
+            CI: `true`,
+          },
+        })).rejects.toThrow(/The lockfile would have been modified by this install/);
+
+        await expect(run(`install`, {
+          env: {
+            GITHUB_ACTIONS: `true`,
+          },
+        })).rejects.toThrow(/The lockfile would have been modified by this install/);
+      }),
+    );
+
+    test(
+      `it should not enable --immutable when CI is false or 0`,
+      makeTemporaryEnv({
+        dependencies: {
+          [`no-deps`]: `1.0.0`,
+        },
+      }, async ({path, run}) => {
+        await run(`install`, {
+          env: {
+            CI: `false`,
+          },
+        });
+
+        await xfs.writeJsonPromise(ppath.join(path, Filename.manifest), {
+          dependencies: {
+            [`no-deps`]: `2.0.0`,
+          },
+        });
+
+        await run(`install`, {
+          env: {
+            CI: `0`,
+          },
+        });
+      }),
+    );
+
+    test(
+      `it should allow opting out of CI --immutable via --no-immutable, yarnrc, or YARN_ENABLE_IMMUTABLE_INSTALLS`,
+      makeTemporaryEnv({
+        dependencies: {
+          [`no-deps`]: `1.0.0`,
+        },
+      }, async ({path, run}) => {
+        await run(`install`, `--no-immutable`, {
+          env: {
+            CI: `true`,
+          },
+        });
+
+        await xfs.writeJsonPromise(ppath.join(path, Filename.manifest), {
+          dependencies: {
+            [`no-deps`]: `2.0.0`,
+          },
+        });
+
+        await run(`install`, {
+          env: {
+            CI: `true`,
+            YARN_ENABLE_IMMUTABLE_INSTALLS: `0`,
+          },
+        });
+
+        await xfs.writeFilePromise(ppath.join(path, Filename.rc), `enableImmutableInstalls: false\n`);
+
+        await xfs.writeJsonPromise(ppath.join(path, Filename.manifest), {
+          dependencies: {
+            [`no-deps`]: `1.0.0`,
+          },
+        });
+
+        await run(`install`, {
+          env: {
+            CI: `true`,
+          },
+        });
+      }),
+    );
+
+    test(
       `it should enable --refresh-lockfile --immutable by default in public PR CIs`,
       makeTemporaryEnv({
         dependencies: {
