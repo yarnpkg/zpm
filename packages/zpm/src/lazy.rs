@@ -20,12 +20,15 @@
 //! extracted there; the download then only extracts the package to that
 //! location. The next install links it like any other package.
 
+use std::{io::{IsTerminal, Write}, sync::{Arc, atomic::{AtomicU8, Ordering}}, time::Duration};
+
 use zpm_primitives::{Locator, Reference, VersionFilter};
 use zpm_utils::{Hash64, Path, ToFileString, ToHumanString};
 
 use crate::{
     error::Error,
     fetchers::{self, PackageData},
+    http::{DOWNLOAD_PROGRESS, DownloadProgress},
     install::{FetchResult, InstallContext, InstallOpResult},
     linker::helpers::{PackageMeta, TopLevelConfiguration},
     project::Project,
@@ -125,6 +128,70 @@ pub async fn ensure_lazy_package(project: &Project, locator: &Locator) -> Result
         return Ok(location);
     }
 
+    // Several processes may call the binaries of the package at the same
+    // time; the first one downloads it, and the others wait for it to be
+    // done rather than downloading it as well
+    let lock_path
+        = project.ignore_path()
+            .with_join_str("lazy-locks")
+            .with_join_str(format!("{}.lock", locator.slug()));
+
+    let progress
+        = DownloadProgressBar::start(project, locator);
+
+    let result = async {
+        let _lock
+            = acquire_lock(lock_path, &progress).await?;
+
+        // Another process may have downloaded it while we were waiting
+        if !location.with_join_str(READY_MARKER).fs_exists() {
+            progress.set_state(PROGRESS_DOWNLOADING);
+            download_and_extract(project, locator, &location, &progress).await?;
+        }
+
+        Ok::<(), Error>(())
+    }.await;
+
+    progress.stop();
+
+    result?;
+
+    Ok(location)
+}
+
+/// Takes an exclusive lock on the given file, waiting for it as long as
+/// another process holds it. The lock is released when the file is dropped
+/// (including when the process exits).
+async fn acquire_lock(lock_path: Path, progress: &DownloadProgressBar) -> Result<std::fs::File, Error> {
+    lock_path.fs_create_parent()?;
+
+    let file = std::fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(lock_path.to_path_buf())?;
+
+    match file.try_lock() {
+        Ok(()) => {
+            return Ok(file);
+        },
+
+        Err(std::fs::TryLockError::WouldBlock) => {
+            progress.set_state(PROGRESS_WAITING);
+        },
+
+        Err(std::fs::TryLockError::Error(error)) => {
+            return Err(error.into());
+        },
+    }
+
+    tokio::task::spawn_blocking(move || -> Result<std::fs::File, Error> {
+        file.lock()?;
+        Ok(file)
+    }).await.unwrap()
+}
+
+async fn download_and_extract(project: &Project, locator: &Locator, location: &Path, progress: &DownloadProgressBar) -> Result<(), Error> {
     let package_cache
         = project.package_cache()?;
 
@@ -133,9 +200,14 @@ pub async fn ensure_lazy_package(project: &Project, locator: &Locator) -> Result
             .with_package_cache(Some(&package_cache))
             .with_project(Some(project));
 
-    let fetch_result = crate::report::with_context_result(crate::report::ReportContext::Locator(locator.clone()), async {
+    let fetch_future = crate::report::with_context_result(crate::report::ReportContext::Locator(locator.clone()), async {
         fetch_with_dependencies(&context, locator).await
-    }).await?;
+    });
+
+    let fetch_result
+        = DOWNLOAD_PROGRESS.scope(progress.counters.clone(), fetch_future).await?;
+
+    progress.set_state(PROGRESS_EXTRACTING);
 
     let PackageData::Zip {archive_path, ..} = &fetch_result.package_data else {
         return Err(Error::LazyPackageNotArchive(locator.clone()));
@@ -196,5 +268,161 @@ pub async fn ensure_lazy_package(project: &Project, locator: &Locator) -> Result
         return Err(Error::LazyPackageExtraction(locator.clone(), location.to_print_string()));
     }
 
-    Ok(location)
+    Ok(())
+}
+
+/// A progress bar for the download of a lazy package, drawn on the standard
+/// error: the binary that triggered the download may be writing on the
+/// standard output, which other programs may be reading. It's only drawn
+/// when the standard error is a terminal and progress bars are enabled.
+struct DownloadProgressBar {
+    counters: Arc<DownloadProgress>,
+    state: Arc<AtomicU8>,
+    thread: Option<std::thread::JoinHandle<()>>,
+}
+
+const PROGRESS_STARTING: u8 = 0;
+const PROGRESS_WAITING: u8 = 1;
+const PROGRESS_DOWNLOADING: u8 = 2;
+const PROGRESS_EXTRACTING: u8 = 3;
+const PROGRESS_DONE: u8 = 4;
+
+impl DownloadProgressBar {
+    fn start(project: &Project, locator: &Locator) -> DownloadProgressBar {
+        let counters
+            = Arc::new(DownloadProgress::default());
+        let state
+            = Arc::new(AtomicU8::new(PROGRESS_STARTING));
+
+        let is_enabled
+            = project.config.settings.enable_progress_bars.value && std::io::stderr().is_terminal();
+
+        let thread = is_enabled.then(|| {
+            let counters
+                = counters.clone();
+            let state
+                = state.clone();
+            let label
+                = locator.to_print_string();
+
+            std::thread::spawn(move || {
+                let mut frame
+                    = 0usize;
+
+                loop {
+                    let current_state
+                        = state.load(Ordering::Relaxed);
+
+                    let mut stderr
+                        = std::io::stderr();
+
+                    if current_state == PROGRESS_DONE {
+                        let _ = write!(stderr, "\x1b[2K\r");
+                        let _ = stderr.flush();
+                        break;
+                    }
+
+                    let spinner
+                        = SPINNER_FRAMES[frame % SPINNER_FRAMES.len()];
+
+                    let line = match current_state {
+                        PROGRESS_WAITING => Some(format!("{} Waiting for another process to download {}", spinner, label)),
+                        PROGRESS_DOWNLOADING => Some(format_download_progress(spinner, &label, counters.received.load(Ordering::Relaxed), counters.total.load(Ordering::Relaxed))),
+                        PROGRESS_EXTRACTING => Some(format!("{} Extracting {}", spinner, label)),
+                        _ => None,
+                    };
+
+                    if let Some(line) = line {
+                        let _ = write!(stderr, "\x1b[2K\r{}", line);
+                        let _ = stderr.flush();
+                    }
+
+                    frame += 1;
+                    std::thread::sleep(Duration::from_millis(100));
+                }
+            })
+        });
+
+        DownloadProgressBar {
+            counters,
+            state,
+            thread,
+        }
+    }
+
+    fn set_state(&self, state: u8) {
+        self.state.store(state, Ordering::Relaxed);
+    }
+
+    fn stop(mut self) {
+        self.state.store(PROGRESS_DONE, Ordering::Relaxed);
+
+        if let Some(thread) = self.thread.take() {
+            let _ = thread.join();
+        }
+    }
+}
+
+const SPINNER_FRAMES: &[&str] = &["◴", "◷", "◶", "◵"];
+
+const PROGRESS_BAR_WIDTH: u64 = 20;
+
+fn format_bytes(bytes: u64) -> String {
+    format!("{:.1} MiB", bytes as f64 / (1024.0 * 1024.0))
+}
+
+/// The line showing how far the download went. Packages found in a mirror
+/// aren't downloaded at all, servers don't always tell the size of what they
+/// send, and archives have to be converted once received; those cases get
+/// a spinner rather than a bar.
+fn format_download_progress(spinner: &str, label: &str, received: u64, total: u64) -> String {
+    if total == 0 && received == 0 {
+        return format!("{} Fetching {}", spinner, label);
+    }
+
+    if total == 0 {
+        return format!("{} Downloading {} ({})", spinner, label, format_bytes(received));
+    }
+
+    if received >= total {
+        return format!("{} Preparing {}", spinner, label);
+    }
+
+    let filled
+        = received * PROGRESS_BAR_WIDTH / total;
+
+    format!(
+        "Downloading {} [{}{}] {} / {}",
+        label,
+        "=".repeat(filled as usize),
+        " ".repeat((PROGRESS_BAR_WIDTH - filled) as usize),
+        format_bytes(received),
+        format_bytes(total),
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::format_download_progress;
+
+    #[test]
+    fn shows_how_far_the_download_went() {
+        assert_eq!(format_download_progress("◴", "pkg", 5 * 1024 * 1024, 10 * 1024 * 1024), "Downloading pkg [==========          ] 5.0 MiB / 10.0 MiB");
+        assert_eq!(format_download_progress("◴", "pkg", 1, 10 * 1024 * 1024), "Downloading pkg [                    ] 0.0 MiB / 10.0 MiB");
+    }
+
+    #[test]
+    fn shows_a_spinner_once_the_download_is_complete() {
+        assert_eq!(format_download_progress("◴", "pkg", 10 * 1024 * 1024, 10 * 1024 * 1024), "◴ Preparing pkg");
+    }
+
+    #[test]
+    fn shows_the_amount_received_when_the_size_is_unknown() {
+        assert_eq!(format_download_progress("◴", "pkg", 3 * 1024 * 1024, 0), "◴ Downloading pkg (3.0 MiB)");
+    }
+
+    #[test]
+    fn shows_a_spinner_when_nothing_is_downloaded() {
+        assert_eq!(format_download_progress("◴", "pkg", 0, 0), "◴ Fetching pkg");
+    }
 }

@@ -1,5 +1,5 @@
 import {Filename, PortablePath, ppath, xfs} from '@yarnpkg/fslib';
-import {yarn}                               from 'pkg-tests-core';
+import {tests, yarn}                        from 'pkg-tests-core';
 
 const linuxSystem = {
   YARN_CPU_OVERRIDE: `x64`,
@@ -320,6 +320,32 @@ describe(`Features`, () => {
         await expect(run(`node`, `--version`, {env: linuxSystem})).resolves.toMatchObject({
           stdout: `node-v21.0.0-linux-x64\n`,
         });
+      }),
+    );
+
+    test(
+      `it should only download a lazy package once when its binaries are called in parallel`,
+      makeTemporaryEnv({
+        dependencies: {
+          [`@yarnpkg/node`]: `builtin:^21.0.0`,
+        },
+        dependenciesMeta: lazyNode,
+        scripts: {
+          [`parallel-calls`]: `node --version & node --version & node --version & wait`,
+        },
+      }, async ({path, run}) => {
+        await run(`install`, {env: linuxSystem});
+
+        await simulateFreshClone(path);
+        await run(`install`, {env: linuxSystem});
+
+        const downloadCount = tests.getNodeDistDownloadCount(`node-v21.0.0-linux-x64`);
+
+        await expect(run(`parallel-calls`, {env: linuxSystem})).resolves.toMatchObject({
+          stdout: `node-v21.0.0-linux-x64\n`.repeat(3),
+        });
+
+        expect(tests.getNodeDistDownloadCount(`node-v21.0.0-linux-x64`) - downloadCount).toEqual(1);
       }),
     );
   });
