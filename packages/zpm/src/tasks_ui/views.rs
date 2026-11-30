@@ -52,6 +52,33 @@ fn print_clipped(printer: &Printer, x: usize, y: usize, text: &StyledString, wid
     text.width().min(width)
 }
 
+/// Splits a text into lines of at most `width` columns, between words.
+fn wrap_words(text: &str, width: usize) -> Vec<String> {
+    let mut lines
+        = vec![];
+
+    let mut line
+        = String::new();
+
+    for word in text.split_whitespace() {
+        if !line.is_empty() && line.chars().count() + 1 + word.chars().count() > width {
+            lines.push(std::mem::take(&mut line));
+        }
+
+        if !line.is_empty() {
+            line.push(' ');
+        }
+
+        line.push_str(word);
+    }
+
+    if !line.is_empty() {
+        lines.push(line);
+    }
+
+    lines
+}
+
 fn fill_row(printer: &Printer, y: usize, style: Style) {
     printer.with_style(style, |printer| {
         printer.print_hline((0, y), printer.size.x, " ");
@@ -86,37 +113,58 @@ impl View for HeaderView {
         left.append_styled("  ·  ", c.text(c.mute));
         left.append_styled(model.project_name.clone(), c.bold(c.fg));
 
-        let mut right
-            = StyledString::new();
-
         let active
             = model.active_run_count();
 
-        if active > 0 {
-            right.append_styled(format!("◉ {} running", active), c.text(c.accent));
-            right.append_styled("   ", c.text(c.mute));
-        }
+        // From the most detailed to the shortest: the first one that leaves
+        // room for the name of the project is shown.
+        let variants: Vec<StyledString> = (0..3).map(|level| {
+            let mut right
+                = StyledString::new();
 
-        match &model.connection {
-            Connection::Connected => {
-                right.append_styled("● ", c.text(c.success));
-                right.append_styled(format!("daemon v{} ", format_version(&model.version)), c.text(c.dim));
-            },
+            if active > 0 && level < 2 {
+                right.append_styled(format!("◉ {} running", active), c.text(c.accent));
+                right.append_styled("   ", c.text(c.mute));
+            }
 
-            Connection::Disconnected(reason) => {
-                right.append_styled("● ", c.text(c.danger));
-                right.append_styled(format!("disconnected: {} ", reason), c.text(c.danger));
-            },
-        }
+            match &model.connection {
+                Connection::Connected => {
+                    right.append_styled("● ", c.text(c.success));
+
+                    if level == 0 {
+                        right.append_styled(format!("daemon v{} ", format_version(&model.version)), c.text(c.dim));
+                    }
+                },
+
+                Connection::Disconnected(reason) => {
+                    right.append_styled("● ", c.text(c.danger));
+
+                    match level {
+                        0 => right.append_styled(format!("disconnected: {} ", reason), c.text(c.danger)),
+                        1 => right.append_styled("disconnected ", c.text(c.danger)),
+                        _ => {},
+                    }
+                },
+            }
+
+            right
+        }).collect();
+
+        let width
+            = printer.size.x;
+
+        let right = variants.iter()
+            .find(|right| left.width() + right.width() < width)
+            .unwrap_or_else(|| variants.last().unwrap());
 
         let right_width
-            = right.width().min(printer.size.x);
+            = right.width().min(width);
 
         let left_width
-            = printer.size.x.saturating_sub(right_width + 1);
+            = width.saturating_sub(right_width + 1);
 
         print_clipped(printer, 0, 0, &left, left_width);
-        print_clipped(printer, printer.size.x - right_width, 0, &right, right_width);
+        print_clipped(printer, width - right_width, 0, right, right_width);
     }
 
     fn required_size(&mut self, constraint: Vec2) -> Vec2 {
@@ -544,8 +592,13 @@ impl View for DetailView {
         });
 
         let Some(key) = model.selected_key().map(str::to_string) else {
-            let text = StyledString::styled(" Select a task to see its output. Its runs show up here live, wherever they're started from.", c.text(c.mute));
-            print_clipped(printer, 0, 1, &text, width);
+            let lines
+                = wrap_words("Select a task to see its output. Its runs show up here live, wherever they're started from.", width.saturating_sub(2));
+
+            for (y, line) in lines.into_iter().take(DETAIL_HEIGHT - 2).enumerate() {
+                print_clipped(printer, 1, 1 + y, &StyledString::styled(line, c.text(c.mute)), width.saturating_sub(2));
+            }
+
             return;
         };
 
@@ -701,19 +754,24 @@ impl View for FooterView {
         let editing
             = model.editing_filter;
 
-        let keys: &[(&str, &str)] = if editing {
-            &[("type", "filter"), ("↑↓", "select"), ("enter", "done"), ("esc", "clear")]
+        // The keys that always show, and the others in the order they're
+        // dropped from the end when the terminal is too narrow for them all
+        type Keys<'a> = &'a [(&'a str, &'a str)];
+
+        let (keys, always): (Keys, Keys) = if editing {
+            (&[("↑↓", "select"), ("enter", "done")], &[("type", "filter"), ("esc", "clear")])
         } else {
-            &[("↵", "run"), ("s", "stop"), ("r", "restart"), ("/", "filter"), ("[ ]", "runs"), ("tab", "output"), ("h", "history"), ("?", "help"), ("q", "quit")]
+            (&[("↵", "run"), ("s", "stop"), ("r", "restart"), ("/", "filter"), ("[ ]", "runs"), ("h", "history"), ("tab", "output")], &[("?", "help"), ("q", "quit")])
         };
 
-        let mut hints
-            = StyledString::new();
+        let hint = |key: &str, label: &str| {
+            let mut hint
+                = StyledString::new();
 
-        for (key, label) in keys {
-            hints.append_styled(format!(" {}", key), bar.combine(cursive::style::Effect::Bold));
-            hints.append_styled(format!(" {} ", label), bar);
-        }
+            hint.append_styled(format!(" {}", key), bar.combine(cursive::style::Effect::Bold));
+            hint.append_styled(format!(" {} ", label), bar);
+            hint
+        };
 
         let mut message
             = StyledString::new();
@@ -732,11 +790,64 @@ impl View for FooterView {
         let message_width
             = message.width().min(printer.size.x / 2);
 
-        print_clipped(printer, 0, 0, &hints, printer.size.x.saturating_sub(message_width + 1));
+        let available
+            = printer.size.x.saturating_sub(message_width + 1);
+
+        let tail: Vec<StyledString>
+            = always.iter().map(|(key, label)| hint(key, label)).collect();
+
+        let mut used
+            = tail.iter().map(StyledString::width).sum::<usize>();
+
+        let mut hints
+            = StyledString::new();
+
+        for (key, label) in keys {
+            let candidate
+                = hint(key, label);
+
+            if used + candidate.width() > available {
+                break;
+            }
+
+            used += candidate.width();
+            hints.append(candidate);
+        }
+
+        if editing {
+            // "type filter" reads first
+            let mut ordered
+                = StyledString::new();
+
+            for part in tail {
+                ordered.append(part);
+            }
+
+            ordered.append(hints);
+            hints = ordered;
+        } else {
+            for part in tail {
+                hints.append(part);
+            }
+        }
+
+        print_clipped(printer, 0, 0, &hints, available);
         print_clipped(printer, printer.size.x - message_width, 0, &message, message_width);
     }
 
     fn required_size(&mut self, constraint: Vec2) -> Vec2 {
         Vec2::new(constraint.x, 1)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::wrap_words;
+
+    #[test]
+    fn wraps_between_words() {
+        assert_eq!(wrap_words("Select a task to see its output.", 12), vec!["Select a", "task to see", "its output."]);
+        assert_eq!(wrap_words("Select a task", 40), vec!["Select a task"]);
+        assert_eq!(wrap_words("unbreakable", 4), vec!["unbreakable"]);
     }
 }
