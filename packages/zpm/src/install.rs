@@ -310,6 +310,9 @@ struct ResolutionEvent {
     /// Whether the resolution lists binaries, which lazy packages need to
     /// be usable before being downloaded
     has_binaries: bool,
+    /// Whether the package only applies to some systems, in which case the
+    /// lockfile doesn't record its checksum
+    is_conditional: bool,
     variants: Vec<Descriptor>,
 }
 
@@ -421,15 +424,20 @@ async fn resolve_all<'a>(
 
 /// Whether the install can skip downloading a lazy package. It can't
 /// when the package was just added to the project (its checksum has to be
-/// recorded in the lockfile), when its binaries aren't known (it couldn't
-/// be used at all), or when it's already in the cache (it's then installed
-/// like any other package).
+/// recorded in the lockfile, unless the package only applies to some
+/// systems: the lockfile doesn't record the checksums of those), when its
+/// binaries aren't known (it couldn't be used at all), or when it's already
+/// in the cache (it's then installed like any other package).
 fn should_skip_lazy_fetch(event: &ResolutionEvent, ctx: &InstallContext<'_>, lockfile: &Lockfile) -> bool {
     if ctx.fetch_lazy == crate::lazy::FetchLazy::All {
         return false;
     }
 
-    if !event.has_binaries || !lockfile.entries.contains_key(&event.locator) {
+    if !event.has_binaries {
+        return false;
+    }
+
+    if !lockfile.entries.contains_key(&event.locator) && !event.is_conditional {
         return false;
     }
 
@@ -635,8 +643,11 @@ fn enqueue_resolution(
     let variants
         = result.resolution.variants.clone();
 
+    let is_conditional
+        = result.resolution.requirements.is_conditional();
+
     maps.resolution_tx
-        .send(ResolutionEvent {children, locator, is_mock_request, has_variants, descriptor: descriptor.clone(), is_lazy, has_binaries, variants})
+        .send(ResolutionEvent {children, locator, is_mock_request, has_variants, descriptor: descriptor.clone(), is_lazy, has_binaries, is_conditional, variants})
         .expect("resolution receiver cannot close during resolution");
 }
 
@@ -1076,6 +1087,9 @@ pub struct Install {
     pub installed_workspaces: Option<BTreeSet<Ident>>,
     pub production: bool,
     pub resolved_islands: Vec<crate::island::ResolvedIsland>,
+    /// The Python version of the `.python-version` file, which islands
+    /// without their own `pythonVersion` use instead of the global setting.
+    pub engine_python_version: Option<String>,
     pub skip_build: bool,
     pub skip_link_step: bool,
     pub skip_lockfile_update: bool,
@@ -1489,12 +1503,34 @@ impl<'a> InstallManager<'a> {
             }
         }
 
+        if let Some(project) = self.context.project {
+            for ignored in &project.ignored_version_files {
+                crate::report::if_active_async(|report| {
+                    report.warn(format!(
+                        "{}: {} isn't a version Yarn can install; the file is ignored",
+                        ignored.path.to_file_string(),
+                        DataType::Code.colorize(&ignored.content),
+                    ));
+                }).await;
+            }
+        }
+
+        // The Python engine of the project replaces the global pythonVersion
+        // setting, for islands and PyPI packages alike
+        if self.context.python_version.is_none() {
+            self.result.engine_python_version
+                = crate::builtins::python::resolve_engine_python_version(&self.context, &lockfile).await?;
+
+            self.context.python_version
+                = self.result.engine_python_version.clone();
+        }
+
         // --- Island resolution ---
         // Resolve islands from project config and partition roots between
         // island resolution (pubgrub) and greedy resolution.
         let project = self.context.project;
 
-        let resolved_islands = if let Some(project) = project {
+        let mut resolved_islands = if let Some(project) = project {
             let island_config = &project.config.settings.unstable_islands;
             if !island_config.is_empty() {
                 Some(crate::island::resolve_islands(island_config, &project.workspaces)?)
@@ -1504,6 +1540,19 @@ impl<'a> InstallManager<'a> {
         } else {
             None
         };
+
+        // The islands with a `.python-version` of their own resolve their
+        // PyPI packages for it, so its version must be known upfront
+        if let (Some(project), Some(islands)) = (project, resolved_islands.as_mut()) {
+            for island in islands.iter_mut() {
+                let Some(range) = project.island_engines.get(&island.id).and_then(|engines| engines.python.as_ref()) else {
+                    continue;
+                };
+
+                island.engine_python_version
+                    = crate::builtins::python::resolve_island_python_version(&self.context, &lockfile, &island.id, range).await?;
+            }
+        }
 
         // Island workspaces are fully handled by pubgrub — they don't go
         // through greedy resolution or the PnP linker. Remove them from roots.

@@ -33,7 +33,7 @@ use crate::{
     install::Install,
     linker::LinkResult,
     project::Project,
-    python_env::{PythonEnv, PythonTargets, evaluate_marker_str},
+    python_env::{PythonEnv, PythonTargets, PythonVersion, evaluate_marker_str},
     python_interpreter::{Interpreter, ensure_interpreter},
 };
 
@@ -61,6 +61,11 @@ fn physical_range(range: &Range) -> &Range {
 struct VenvPackages {
     packages: BTreeMap<Ident, Locator>,
     workspaces: BTreeSet<Locator>,
+
+    /// The builtin packages (the engines of the island's version files,
+    /// say); they hold runtimes rather than Python modules, so they're
+    /// installed next to the venvs rather than in them
+    builtins: BTreeSet<Locator>,
 }
 
 /// Walks the island's own resolution maps (the project-wide tree merges
@@ -83,6 +88,8 @@ fn collect_venv_packages(install: &Install, island_id: &str, workspace_locator: 
     let mut packages
         = BTreeMap::<Ident, Locator>::new();
     let mut workspaces
+        = BTreeSet::new();
+    let mut builtins
         = BTreeSet::new();
 
     let mut seen
@@ -129,10 +136,15 @@ fn collect_venv_packages(install: &Install, island_id: &str, workspace_locator: 
                 }
             }
 
-            queue.push(dependency_locator.clone());
-
             let physical_locator
                 = dependency_locator.physical_locator();
+
+            if matches!(physical_locator.reference, Reference::Builtin(_)) {
+                builtins.insert(physical_locator);
+                continue;
+            }
+
+            queue.push(dependency_locator.clone());
 
             if physical_locator.reference.is_workspace_reference() {
                 workspaces.insert(physical_locator);
@@ -158,7 +170,7 @@ fn collect_venv_packages(install: &Install, island_id: &str, workspace_locator: 
 
     workspaces.remove(workspace_locator);
 
-    Ok(VenvPackages {packages, workspaces})
+    Ok(VenvPackages {packages, workspaces, builtins})
 }
 
 fn is_pypi_locator(locator: &Locator) -> bool {
@@ -601,18 +613,129 @@ fn venv_state(interpreter: &Interpreter, packages: &[(Locator, Option<Hash64>)],
     parts.join("\n")
 }
 
-pub fn island_python_version(project: &Project, island_id: &str) -> String {
+/// The `pythonVersion` of the island, if it has one of its own.
+fn island_own_python_version(project: &Project, island_id: &str) -> Option<String> {
     project.config.settings.unstable_islands.get(island_id)
         .and_then(|definition| definition.python_version.value.clone())
+}
+
+/// The Python version of the island: its own `pythonVersion`, then the
+/// one of its own `.python-version`, then the Python engine of the project,
+/// then the global `pythonVersion` setting.
+pub fn island_python_version(project: &Project, install: &Install, island: &crate::island::ResolvedIsland) -> String {
+    island_own_python_version(project, &island.id)
+        .or_else(|| island.engine_python_version.clone())
+        .or_else(|| install.engine_python_version.clone())
         .unwrap_or_else(|| project.config.settings.python_version.value.clone())
 }
 
-pub async fn link_island_venv(project: &Project, install: &Install, island: &crate::island::ResolvedIsland) -> Result<LinkResult, Error> {
+/// The interpreter of the Python engine of the project (`.python-version`),
+/// when it got installed. The venvs only point to it, the same way they do
+/// for the interpreters found on the system.
+fn engine_interpreter(project: &Project, install: &Install, main_packages_by_location: &BTreeMap<Path, Locator>) -> Result<Option<Interpreter>, Error> {
+    let root_workspace
+        = project.root_workspace();
+
+    if project.engines.python.is_none() {
+        return Ok(None);
+    }
+
+    let resolution_tree
+        = &install.install_state.resolution_tree;
+
+    // Production installs don't install the engines
+    let Some(descriptor) = resolution_tree.locator_resolutions.get(&root_workspace.locator())
+        .and_then(|resolution| resolution.dependencies.get(&Ident::new("@yarnpkg/python"))) else {
+        return Ok(None);
+    };
+
+    // The descriptor resolves to the variant of the current system
+    let Some(locator) = resolution_tree.descriptor_to_locator.get(descriptor) else {
+        return Ok(None);
+    };
+
+    let Some(location) = main_packages_by_location.iter().find(|(_, candidate)| *candidate == locator).map(|(location, _)| location) else {
+        return Ok(None);
+    };
+
+    Ok(interpreter_at(project, install, locator, location))
+}
+
+/// The interpreter of a `@yarnpkg/python` package installed at the given
+/// location (relative to the project).
+fn interpreter_at(project: &Project, install: &Install, locator: &Locator, location: &Path) -> Option<Interpreter> {
+    let binary = install.install_state.content_flags.get(&locator.physical_locator())
+        .and_then(|content_flags| content_flags.binaries.get("python"));
+
+    let Some(crate::content_flags::Binary::Node(bin_path)) = binary else {
+        return None;
+    };
+
+    let version = install.install_state.resolution_tree.locator_resolutions.get(locator)
+        .and_then(|resolution| PythonVersion::parse(&resolution.version.to_file_string()))?;
+
+    let executable
+        = project.project_cwd
+            .with_join(location)
+            .with_join(bin_path);
+
+    Some(Interpreter {
+        home: executable.dirname().unwrap(),
+        executable,
+        version,
+    })
+}
+
+/// Where the builtin packages of the venv islands get installed. They're
+/// shared by the venvs of the island, and the venvs of the island only
+/// refer to them (as interpreter, or through the `PATH` of the scripts).
+fn builtin_package_location(project: &Project, locator: &Locator) -> Result<Path, Error> {
+    Ok(project.ignore_path()
+        .with_join_str("island-builtins")
+        .with_join_str(locator.slug())
+        .relative_to(&project.project_cwd)?)
+}
+
+/// Installs the builtin packages the workspaces of a venv island depend on,
+/// and returns their locations.
+fn link_island_builtins(project: &Project, install: &Install, island: &crate::island::ResolvedIsland, env: &PythonEnv) -> Result<BTreeMap<Locator, Path>, Error> {
+    let mut builtins
+        = BTreeSet::new();
+
+    for workspace_ident in &island.workspace_idents {
+        let workspace
+            = project.workspace_by_ident(workspace_ident)?;
+
+        builtins.extend(collect_venv_packages(install, &island.id, &workspace.locator(), env)?.builtins);
+    }
+
+    let mut locations
+        = BTreeMap::new();
+
+    for locator in builtins {
+        let Some(package_data) = install.package_data.get(&locator) else {
+            continue;
+        };
+
+        let location
+            = builtin_package_location(project, &locator)?;
+
+        if let PackageData::Zip {..} = package_data {
+            crate::linker::helpers::fs_extract_archive(&project.project_cwd.with_join(&location), package_data)?;
+        }
+
+        locations.insert(locator, location);
+    }
+
+    Ok(locations)
+}
+
+pub async fn link_island_venv(project: &Project, install: &Install, island: &crate::island::ResolvedIsland, main_packages_by_location: &BTreeMap<Path, Locator>) -> Result<LinkResult, Error> {
     let mut packages_by_location
         = BTreeMap::new();
 
     let python_version
-        = island_python_version(project, &island.id);
+        = island_python_version(project, install, island);
 
     let targets
         = PythonTargets::from_config(&project.config, Some(&python_version));
@@ -620,8 +743,30 @@ pub async fn link_island_venv(project: &Project, install: &Install, island: &cra
     let env
         = targets.current_env();
 
-    let interpreter
-        = ensure_interpreter(&project.config, &project.http_client, &python_version).await?;
+    let builtin_locations
+        = link_island_builtins(project, install, island, &env)?;
+
+    for (locator, location) in &builtin_locations {
+        packages_by_location.insert(location.clone(), locator.clone());
+    }
+
+    // An island with its own pythonVersion doesn't use the engines, since
+    // they're not necessarily the same Python versions; one with its own
+    // `.python-version` uses its own engine rather than the project's
+    let engine_interpreter = match (island_own_python_version(project, &island.id), &island.engine_python_version) {
+        (Some(_), _) => None,
+
+        (None, Some(_)) => builtin_locations.iter()
+            .filter(|(locator, _)| locator.ident.as_str().starts_with("@yarnpkg/python-"))
+            .find_map(|(locator, location)| interpreter_at(project, install, locator, location)),
+
+        (None, None) => engine_interpreter(project, install, main_packages_by_location)?,
+    };
+
+    let interpreter = match engine_interpreter {
+        Some(interpreter) => interpreter,
+        None => ensure_interpreter(&project.config, &project.http_client, &python_version).await?,
+    };
 
     let use_clone
         = crate::linker::helpers::clonefile_supported(&store_root(project), &project.project_cwd);

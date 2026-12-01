@@ -1,5 +1,6 @@
 # A stand-in for a real app: it can't do anything without its dependencies.
-# The sandbox has no Node.js, so all this one does is read their manifests.
+# Node.js is slow to start in the sandbox, so all this one does is read
+# their manifests.
 
 for dir in node_modules/*; do
   # Yarn links the project itself in there too; that's not a dependency.

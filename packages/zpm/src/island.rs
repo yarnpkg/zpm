@@ -21,6 +21,10 @@ pub struct ResolvedIsland {
     pub workspace_idents: BTreeSet<Ident>,
     pub root_descriptors: BTreeSet<Descriptor>,
     pub linker: zpm_config::IslandLinker,
+
+    /// The Python version of the island's own `.python-version`, once
+    /// resolved (cf `Project::island_engines`)
+    pub engine_python_version: Option<String>,
 }
 
 /// The result of resolving an island's dependency graph.
@@ -73,6 +77,7 @@ pub fn resolve_islands(
             workspace_idents,
             root_descriptors,
             linker: island_def.linker.value,
+            engine_python_version: None,
         });
     }
 
@@ -139,6 +144,20 @@ pub async fn resolve_island(
         if !ctx.prune_dev_dependencies {
             for (ident, descriptor) in &workspace.manifest.dev_dependencies {
                 deps.insert(ident.clone(), descriptor.clone());
+            }
+
+            // The engines of the island's own version files are development
+            // dependencies of its workspaces, whose binaries then take
+            // precedence over those of the engines of the project
+            if let Some(engines) = project.island_engines.get(&island.id) {
+                for descriptor in engines.descriptors() {
+                    let is_declared
+                        = workspace.manifest.iter_hard_dependencies().any(|dependency| dependency.ident == &descriptor.ident);
+
+                    if !is_declared {
+                        deps.insert(descriptor.ident.clone(), descriptor);
+                    }
+                }
             }
         }
 
@@ -349,8 +368,12 @@ fn island_context<'a>(ctx: &InstallContext<'a>, island: &ResolvedIsland) -> Inst
     let definition
         = project.config.settings.unstable_islands.get(&island.id);
 
+    // Islands without a pythonVersion of their own use the one of their
+    // `.python-version`, then the one of the project
     island_ctx.python_version = definition
-        .and_then(|definition| definition.python_version.value.clone());
+        .and_then(|definition| definition.python_version.value.clone())
+        .or_else(|| island.engine_python_version.clone())
+        .or_else(|| ctx.python_version.clone());
 
     island_ctx.pypi_constraints = definition
         .map(|definition| definition.pypi_constraints.iter().map(|constraint| constraint.value.clone()).collect())

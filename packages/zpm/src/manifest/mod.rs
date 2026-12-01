@@ -217,6 +217,7 @@ pub enum ManifestNpmPublishAccess {
     Restricted,
 }
 
+#[serde_as]
 #[derive(Clone, Debug, Default, Deserialize, Serialize, Archive, rkyv::Serialize, rkyv::Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Manifest {

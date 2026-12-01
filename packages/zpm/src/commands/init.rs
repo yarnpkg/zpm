@@ -1,9 +1,9 @@
 use clipanion::cli;
 use zpm_parsers::{Document, JsonDocument, Value};
-use zpm_primitives::Ident;
-use zpm_utils::{IoResultExt, Path, ToFileString};
+use zpm_primitives::{BuiltinRange, Descriptor, Ident, Range};
+use zpm_utils::{FromFileString, IoResultExt, Path, ToFileString};
 use serde::Deserialize;
-use std::collections::BTreeMap;
+use std::{collections::BTreeMap, str::FromStr};
 
 use crate::{
     commands::dlx::{install_and_run_single, InstallAndRunOptions},
@@ -12,6 +12,7 @@ use crate::{
     install::InstallContext,
     manifest::Manifest,
     project::{Project, RunInstallOptions},
+    resolvers,
     script::ScriptEnvironment,
 };
 
@@ -22,6 +23,10 @@ use crate::{
 /// If the `-p,--private` or `-w,--workspace` options are set, the package will be private by default.
 ///
 /// If the `-w,--workspace` option is set, the package will be configured to accept a set of workspaces in the `packages/` directory.
+///
+/// At the root of a project, a `.node-version` file is created with the major of the latest Node.js release (unless there's one already), which
+/// makes Yarn install that Node.js and run every script of the project with it. The `--node-version` option writes another version or range
+/// instead (`latest` being the default), and `--no-node-version` doesn't create the file.
 ///
 /// When a template is provided, Yarn initializes the project, installs the template in a temporary context, and runs its binary from the new project.
 ///
@@ -43,6 +48,10 @@ use crate::{
 ///
 /// `yarn init -n my-package`
 ///
+/// Create a new package using Node.js 24 rather than the latest release
+///
+/// `yarn init --node-version=24`
+///
 #[cli::command(proxy)]
 #[cli::path("init")]
 #[cli::category("Project management")]
@@ -58,6 +67,10 @@ pub struct InitWithTemplate {
     /// Package name to write to the manifest
     #[cli::option("-n,--name")]
     name: Option<String>,
+
+    /// Node.js version or range to write to `.node-version` (the latest major by default; `--no-node-version` to create no file)
+    #[cli::option("--node-version", default = Some(NodeVersion::Latest))]
+    node_version: Option<NodeVersion>,
 
     /// Template package to install and run
     template: LooseDescriptor,
@@ -84,6 +97,7 @@ impl InitWithTemplate {
             workspace: self.workspace,
             name: self.name.clone(),
             version: self.cli_environment.info.version.clone(),
+            node_version: self.node_version.clone(),
         };
 
         let mut project
@@ -150,6 +164,10 @@ pub struct Init {
     #[cli::option("-n,--name")]
     name: Option<String>,
 
+    /// Node.js version or range to write to `.node-version` (the latest major by default; `--no-node-version` to create no file)
+    #[cli::option("--node-version", default = Some(NodeVersion::Latest))]
+    node_version: Option<NodeVersion>,
+
     // Hidden legacy options
     /// Hidden legacy Yarn 1 compatibility flag
     #[cli::option("-2", default = false)]
@@ -170,6 +188,7 @@ impl Init {
             workspace: self.workspace,
             name: self.name.clone(),
             version: self.cli_environment.info.version.clone(),
+            node_version: self.node_version.clone(),
         };
 
         let mut project
@@ -188,6 +207,29 @@ pub struct InitParams {
     workspace: bool,
     name: Option<String>,
     version: String,
+    node_version: Option<NodeVersion>,
+}
+
+/// What `yarn init` writes to the `.node-version` file of new projects
+/// (`--node-version`); `--no-node-version` creates no file.
+#[derive(Clone, Debug)]
+pub enum NodeVersion {
+    /// The major of the latest Node.js release
+    Latest,
+
+    /// A range given on the command line, written as-is
+    Range(zpm_semver::Range),
+}
+
+impl FromStr for NodeVersion {
+    type Err = zpm_semver::Error;
+
+    fn from_str(value: &str) -> Result<Self, Self::Err> {
+        match value {
+            "latest" => Ok(NodeVersion::Latest),
+            _ => Ok(NodeVersion::Range(zpm_semver::Range::from_file_string(value)?)),
+        }
+    }
 }
 
 #[derive(Deserialize)]
@@ -249,6 +291,34 @@ fn json_to_parser_value(value: &serde_json::Value) -> Value {
                 .collect(),
         ),
     }
+}
+
+/// The major of the latest Node.js release (`24`), which is how version
+/// managers usually read `.node-version`, and what Yarn reads as any 24.x
+/// release. We don't fail the init when the release list can't be fetched
+/// (for example when offline); the project is then simply created without
+/// engine.
+async fn latest_node_major(init_cwd: &Path) -> Result<Option<String>, Error> {
+    let Ok(project) = Project::new(Some(init_cwd.clone())).await else {
+        return Ok(None);
+    };
+
+    let install_context
+        = InstallContext::default()
+            .with_project(Some(&project));
+
+    let descriptor
+        = Descriptor::new(Ident::new(crate::engines::NODE_IDENT), BuiltinRange {range: zpm_semver::Range::any()}.into());
+
+    let Range::Builtin(params) = &descriptor.range else {
+        unreachable!("The descriptor was just created with a builtin range");
+    };
+
+    let Ok(resolution_result) = resolvers::builtin::resolve_builtin_descriptor(&install_context, &descriptor, params).await else {
+        return Ok(None);
+    };
+
+    Ok(Some(resolution_result.resolution.version.major.to_string()))
 }
 
 pub async fn init_project(init_cwd: &Path, params: InitParams) -> Result<Project, Error> {
@@ -448,6 +518,28 @@ pub async fn init_project(init_cwd: &Path, params: InitParams) -> Result<Project
             changed_paths.push(
                 editorconfig_path.clone(),
             );
+        }
+
+        // New projects get a Node.js engine (the latest major unless told
+        // otherwise), which makes it available to all their scripts
+        let node_version_path
+            = init_cwd.with_join_str(crate::engines::NODE_VERSION_FILE);
+
+        if !node_version_path.fs_exists() {
+            let version = match &params.node_version {
+                Some(NodeVersion::Latest) => latest_node_major(init_cwd).await?,
+                Some(NodeVersion::Range(range)) => Some(range.to_file_string()),
+                None => None,
+            };
+
+            if let Some(version) = version {
+                node_version_path
+                    .fs_write_text(&format!("{}\n", version))?;
+
+                changed_paths.push(
+                    node_version_path.clone(),
+                );
+            }
         }
 
         let git_path = init_cwd

@@ -55,4 +55,4 @@ Then run it, and watch the folder go.
 yarn clean
 ```
 
-> These scripts stick to shell commands because the sandbox doesn't have Node.js — yet. In a real project they would mostly call tools from your dependencies (`tsc`, `vitest`, `eslint`…), which Yarn makes available to scripts without any setup.
+> These scripts stick to shell commands because Node.js is slow to download and to start in this sandbox, which emulates its processor; a later tutorial is about the Node.js of a project. In a real project they would mostly call tools from your dependencies (`tsc`, `vitest`, `eslint`…), which Yarn makes available to scripts without any setup.

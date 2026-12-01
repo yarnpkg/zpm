@@ -2,13 +2,18 @@
 //! binaries gets called.
 //!
 //! A package is lazy when the `dependenciesMeta` field of the root manifest
-//! says so (`"lazy": true`). Variants of a lazy package (the per-platform
-//! builds of `@yarnpkg/node`, for example) are lazy as well.
+//! says so (`"lazy": true`), or when it provides one of the engines of the
+//! project (`.node-version`, `.python-version`), unless `dependenciesMeta`
+//! says otherwise.
+//! Variants of a lazy package (the per-platform builds of `@yarnpkg/node`,
+//! for example) are lazy as well.
 //!
 //! Lazy packages are still resolved and locked like any other package. They
-//! are downloaded when they're added to the project (so that the lockfile
-//! records their checksum), and by installs that find them in the cache; the
-//! other installs skip them. Their binaries are then exposed through
+//! are downloaded when they're added to the project so that the lockfile
+//! records their checksum (except for the packages that only apply to some
+//! systems, like the per-platform builds of `@yarnpkg/node`, whose checksums
+//! the lockfile doesn't record), and by installs that find them in the
+//! cache; the other installs skip them. Their binaries are then exposed through
 //! wrappers that download the package on first use, using the binaries
 //! listed in the lockfile.
 //!
@@ -20,9 +25,9 @@
 //! extracted there; the download then only extracts the package to that
 //! location. The next install links it like any other package.
 
-use std::{io::{IsTerminal, Write}, sync::{Arc, atomic::{AtomicU8, Ordering}}, time::Duration};
+use std::{collections::BTreeSet, io::{IsTerminal, Write}, sync::{Arc, atomic::{AtomicU8, Ordering}}, time::Duration};
 
-use zpm_primitives::{Locator, Reference, VersionFilter};
+use zpm_primitives::{Ident, Locator, Reference, VersionFilter};
 use zpm_utils::{Hash64, Path, ToFileString, ToHumanString};
 
 use crate::{
@@ -41,12 +46,46 @@ const READY_MARKER: &str = ".yarn-lazy-ready";
 #[derive(Debug, Default)]
 pub struct LazyPolicy {
     dependencies_meta: Vec<(VersionFilter, PackageMeta)>,
+
+    /// The packages providing the engines of the project, lazy by default
+    engines: BTreeSet<Ident>,
+
+    /// Packages that must be installed even if they're lazy, because the
+    /// install itself needs them (the Python engine, when venv islands use
+    /// it as interpreter)
+    eager: BTreeSet<Ident>,
 }
 
 impl LazyPolicy {
     pub fn from_project(project: &Project) -> LazyPolicy {
+        let engines
+            = project.engines.descriptors().into_iter()
+                .map(|descriptor| descriptor.ident)
+                .collect::<BTreeSet<_>>();
+
+        let python_ident
+            = Ident::new("@yarnpkg/python");
+
+        let venv_islands_use_the_engine
+            = project.config.settings.unstable_islands.iter()
+                .any(|(island_id, island)| {
+                    let has_own_python = island.python_version.value.is_some()
+                        || project.island_engines.get(island_id).is_some_and(|engines| engines.python.is_some());
+
+                    island.linker.value == zpm_config::IslandLinker::Venv && !has_own_python
+                });
+
+        let mut eager
+            = BTreeSet::new();
+
+        if engines.contains(&python_ident) && venv_islands_use_the_engine {
+            eager.insert(python_ident);
+        }
+
         LazyPolicy {
             dependencies_meta: TopLevelConfiguration::from_project(project),
+            engines,
+            eager,
         }
     }
 
@@ -57,10 +96,14 @@ impl LazyPolicy {
             _ => &locator.ident,
         };
 
+        if self.eager.contains(package_ident) {
+            return false;
+        }
+
         self.dependencies_meta.iter()
             .filter(|(selector, _)| selector.check(package_ident, version))
             .find_map(|(_, meta)| meta.lazy)
-            .unwrap_or(false)
+            .unwrap_or_else(|| self.engines.contains(package_ident))
     }
 }
 

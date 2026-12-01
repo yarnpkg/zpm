@@ -56,6 +56,88 @@ describe(`Commands`, () => {
     );
 
     test(
+      `it should write the latest Node.js major to .node-version`,
+      makeTemporaryEnv({}, async ({path, run, source}) => {
+        await xfs.mktempPromise(async tmpDir => {
+          const pkgDir = ppath.join(tmpDir, `my-package`);
+          await xfs.mkdirpPromise(pkgDir);
+
+          await run(`init`, {
+            cwd: pkgDir,
+          });
+
+          await expect(xfs.readFilePromise(ppath.join(pkgDir, `.node-version`), `utf8`)).resolves.toEqual(`22\n`);
+        });
+      }),
+    );
+
+    test(
+      `it should write the Node.js version given with --node-version`,
+      makeTemporaryEnv({}, async ({path, run, source}) => {
+        await xfs.mktempPromise(async tmpDir => {
+          const pkgDir = ppath.join(tmpDir, `my-package`);
+          await xfs.mkdirpPromise(pkgDir);
+
+          await run(`init`, `--node-version=20.0.0`, {
+            cwd: pkgDir,
+          });
+
+          await expect(xfs.readFilePromise(ppath.join(pkgDir, `.node-version`), `utf8`)).resolves.toEqual(`20.0.0\n`);
+        });
+      }),
+    );
+
+    test(
+      `it shouldn't write a .node-version with --no-node-version`,
+      makeTemporaryEnv({}, async ({path, run, source}) => {
+        await xfs.mktempPromise(async tmpDir => {
+          const pkgDir = ppath.join(tmpDir, `my-package`);
+          await xfs.mkdirpPromise(pkgDir);
+
+          await run(`init`, `--no-node-version`, {
+            cwd: pkgDir,
+          });
+
+          expect(xfs.existsSync(ppath.join(pkgDir, `.node-version`))).toEqual(false);
+        });
+      }),
+    );
+
+    test(
+      `it should let --no-node-version override an earlier --node-version`,
+      makeTemporaryEnv({}, async ({path, run, source}) => {
+        await xfs.mktempPromise(async tmpDir => {
+          const pkgDir = ppath.join(tmpDir, `my-package`);
+          await xfs.mkdirpPromise(pkgDir);
+
+          await run(`init`, `--node-version=20.0.0`, `--no-node-version`, {
+            cwd: pkgDir,
+          });
+
+          expect(xfs.existsSync(ppath.join(pkgDir, `.node-version`))).toEqual(false);
+        });
+      }),
+    );
+
+    test(
+      `it should keep an existing .node-version`,
+      makeTemporaryEnv({}, async ({path, run, source}) => {
+        await xfs.mktempPromise(async tmpDir => {
+          const pkgDir = ppath.join(tmpDir, `my-package`);
+          await xfs.mkdirpPromise(pkgDir);
+
+          await xfs.writeFilePromise(ppath.join(pkgDir, `.node-version`), `20\n`);
+
+          await run(`init`, {
+            cwd: pkgDir,
+          });
+
+          await expect(xfs.readFilePromise(ppath.join(pkgDir, `.node-version`), `utf8`)).resolves.toEqual(`20\n`);
+        });
+      }),
+    );
+
+    test(
       `it shouldn't mark the package as private by default`,
       makeTemporaryEnv({}, async ({path, run, source}) => {
         await xfs.mktempPromise(async tmpDir => {

@@ -48,7 +48,14 @@ pub fn applicable_profiles<'a>(profiles: &'a LockfileWorkspaceProfiles, manifest
 /// The profiles are taken as data rather than from the configuration, so
 /// that the dependencies of a workspace can be computed the exact same way
 /// for the project we're in and for the one a past lockfile describes.
-pub fn workspace_resolution(profiles: &LockfileWorkspaceProfiles, locator: Locator, mut manifest: Manifest, include_dev_dependencies: bool) -> Result<Resolution, Error> {
+///
+/// The engines of the project (`.node-version`, `.python-version`) are
+/// given for the root workspace only, since they're dependencies of that
+/// workspace only; the other packages get them through their PATH instead
+/// (cf `Project::engine_binaries`), which avoids growing the dependency
+/// graph. A dependency explicitly declared by the root workspace takes
+/// precedence.
+pub fn workspace_resolution(profiles: &LockfileWorkspaceProfiles, locator: Locator, mut manifest: Manifest, engines: Option<&crate::engines::Engines>, include_dev_dependencies: bool) -> Result<Resolution, Error> {
     let extended_profiles = applicable_profiles(profiles, &manifest)?
         .into_iter()
         .map(|name| name.to_string())
@@ -62,6 +69,19 @@ pub fn workspace_resolution(profiles: &LockfileWorkspaceProfiles, locator: Locat
                 if !manifest.dev_dependencies.contains_key(ident) {
                     manifest.dev_dependencies.insert(ident.clone(), Descriptor::new_bound(ident.clone(), range.clone(), None));
                 }
+            }
+        }
+    }
+
+    if let Some(engines) = engines {
+        for descriptor in engines.descriptors() {
+            let is_declared
+                = manifest.remote.dependencies.contains_key(&descriptor.ident)
+                    || manifest.remote.optional_dependencies.contains_key(&descriptor.ident)
+                    || manifest.dev_dependencies.contains_key(&descriptor.ident);
+
+            if !is_declared {
+                manifest.dev_dependencies.insert(descriptor.ident.clone(), descriptor);
             }
         }
     }
@@ -126,7 +146,22 @@ fn order_profiles<'a>(extends: Vec<&'a str>, get_profile_extends: impl Fn(&'a st
 }
 
 fn resolve_workspace(context: &InstallContext<'_>, locator: Locator, manifest: Manifest) -> Result<ResolutionResult, Error> {
-    workspace_resolution(&context.workspace_profiles, locator, manifest, !context.prune_dev_dependencies)?
+    let project = context.project
+        .expect("The project is required for resolving a workspace package");
+
+    let root_workspace
+        = project.root_workspace();
+
+    let is_root_workspace = match &locator.reference {
+        Reference::WorkspaceIdent(params) => params.ident == root_workspace.name,
+        Reference::WorkspacePath(params) => params.path == root_workspace.rel_path,
+        _ => false,
+    };
+
+    let engines
+        = is_root_workspace.then_some(&project.engines);
+
+    workspace_resolution(&context.workspace_profiles, locator, manifest, engines, !context.prune_dev_dependencies)?
         .into_resolution_result(context)
 }
 

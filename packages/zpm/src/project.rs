@@ -217,6 +217,17 @@ pub struct Project {
     /// Whether an install got far enough to write the lockfile; from this
     /// point on the lockfile describes the manifests the project was loaded from.
     pub lockfile_written: bool,
+
+    /// The runtimes of the project (`.node-version`, `.python-version`)
+    pub engines: crate::engines::Engines,
+
+    /// The engines the islands declare in the folders of their workspaces,
+    /// which override those of the project in these islands (only the
+    /// islands with version files of their own are listed)
+    pub island_engines: BTreeMap<String, crate::engines::Engines>,
+
+    /// The version files whose content Yarn can't use
+    pub ignored_version_files: Vec<crate::engines::IgnoredVersionFile>,
 }
 
 impl Project {
@@ -337,6 +348,30 @@ impl Project {
         let http_client
             = HttpClient::new(&config)?;
 
+        let (engines, mut ignored_version_files)
+            = crate::engines::Engines::load(&project_cwd)?;
+
+        let mut island_engines
+            = BTreeMap::new();
+
+        for (island_id, island) in &config.settings.unstable_islands {
+            // The root folder holds the version files of the project
+            let workspace_folders = workspaces.iter()
+                .filter(|workspace| !workspace.rel_path.is_empty())
+                .filter(|workspace| island.workspaces.iter().any(|glob| glob.value.check(&workspace.name)))
+                .map(|workspace| workspace.rel_path.clone())
+                .collect::<Vec<_>>();
+
+            let (engines, ignored)
+                = crate::engines::Engines::load_island(&project_cwd, island_id, &workspace_folders)?;
+
+            ignored_version_files.extend(ignored);
+
+            if !engines.is_empty() {
+                island_engines.insert(island_id.clone(), engines);
+            }
+        }
+
         Ok(Project {
             shell_cwd: shell_cwd.relative_to(&project_cwd)?,
             package_cwd: package_cwd.relative_to(&project_cwd)?,
@@ -353,6 +388,10 @@ impl Project {
             clone_limiter,
 
             lockfile_written: false,
+
+            engines,
+            island_engines,
+            ignored_version_files,
         })
     }
 
@@ -1123,10 +1162,21 @@ impl Project {
 
             let dependency_descriptors
                 = if let Some(workspace) = self.try_workspace_by_locator(&locator)? {
+                    // The engines of the project are dependencies of its
+                    // root workspace (unless it declares them itself)
+                    let engines = match workspace.rel_path == self.root_workspace().rel_path {
+                        true => self.engines.descriptors(),
+                        false => vec![],
+                    };
+
+                    let engines = engines.into_iter()
+                        .filter(|descriptor| workspace.manifest.iter_hard_dependencies().all(|dependency| dependency.ident != &descriptor.ident));
+
                     workspace.manifest.remote.dependencies.values()
                         .chain(workspace.manifest.remote.optional_dependencies.values())
                         .chain(workspace.manifest.dev_dependencies.values())
                         .cloned()
+                        .chain(engines)
                         .collect::<Vec<_>>()
                 } else {
                     let Some(entry) = lockfile.entries.get(&locator) else {
@@ -1225,6 +1275,17 @@ impl Project {
         // and a same folder can be shared between different ones (think of
         // a project mounted into an Alpine container).
         writer.update(System::current().to_file_string().as_bytes());
+
+        // The engines are declared by files rather than by the manifests, so
+        // nothing else would notice that they changed
+        let island_engines = self.island_engines.iter()
+            .flat_map(|(island_id, engines)| [(Some(island_id), &engines.node), (Some(island_id), &engines.python)]);
+
+        for (island_id, range) in [(None, &self.engines.node), (None, &self.engines.python)].into_iter().chain(island_engines) {
+            writer.update(island_id.map(|island_id| island_id.as_str()).unwrap_or_default().as_bytes());
+            writer.update(range.as_ref().map(|range| range.to_file_string()).unwrap_or_default().as_bytes());
+            writer.update(b"\0");
+        }
 
         let mut settings
             = serde_json::to_value(&self.config.settings)
@@ -1623,6 +1684,61 @@ impl Project {
         Ok(install_state.locations_by_package.get(locator).cloned())
     }
 
+    /// The binaries of the engines of the project (`.node-version`,
+    /// `.python-version`). They're dependencies of the root workspace only,
+    /// but their binaries are visible from every package of the project, so
+    /// that all scripts run with the same engines.
+    pub fn engine_binaries(&self) -> Result<BTreeMap<String, (Locator, Binary)>, Error> {
+        let install_state = self.install_state.as_ref()
+            .ok_or(Error::InstallStateNotFound)?;
+
+        let root_workspace
+            = self.root_workspace();
+
+        let mut all_bins
+            = BTreeMap::new();
+
+        let engines
+            = self.engines.descriptors();
+
+        if engines.is_empty() {
+            return Ok(all_bins);
+        }
+
+        // The root workspace may not be part of the install (for example
+        // when focusing on a subset of the workspaces)
+        let Some(root_resolution) = install_state.resolution_tree.locator_resolutions.get(&root_workspace.locator()) else {
+            return Ok(all_bins);
+        };
+
+        for engine in engines {
+            // Production installs don't install the engines
+            let Some(descriptor) = root_resolution.dependencies.get(&engine.ident) else {
+                continue;
+            };
+
+            let Some(dependency_locator) = install_state.resolution_tree.descriptor_to_locator.get(descriptor) else {
+                continue;
+            };
+
+            if install_state.lazy_locators.contains(dependency_locator) {
+                all_bins.extend(self.lazy_package_binaries(dependency_locator)?.into_iter()
+                    .map(|(name, binary)| (name, (dependency_locator.clone(), binary))));
+
+                continue;
+            }
+
+            let Some(dependency_location) = install_state.locations_by_package.get(dependency_locator) else {
+                continue;
+            };
+
+            all_bins.extend(self.package_binaries_at(dependency_locator, dependency_location)?.into_iter()
+                .map(|(name, binary)| (name, (dependency_locator.clone(), binary))));
+        }
+
+        Ok(all_bins)
+    }
+
     /// The binaries of a lazy package the install didn't download, as
     /// listed in its resolution. Until the package is downloaded, calling
     /// them downloads it (cf the `lazy` module).
@@ -1697,8 +1813,10 @@ impl Project {
         let package_location = install_state.locations_by_package.get(locator)
             .unwrap_or_else(|| panic!("Expected {} to have a package location", locator.to_print_string()));
 
+        // The engines come first, so that the binaries of the package's own
+        // dependencies take precedence over them
         let mut all_bins
-            = BTreeMap::new();
+            = self.engine_binaries()?;
 
         for (ident, descriptor) in &resolution.dependencies {
             let dependency_locator = install_state.resolution_tree.descriptor_to_locator.get(descriptor)
