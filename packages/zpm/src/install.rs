@@ -1508,7 +1508,7 @@ impl<'a> InstallManager<'a> {
                 crate::report::if_active_async(|report| {
                     report.warn(format!(
                         "{}: {} isn't a version Yarn can install; the file is ignored",
-                        ignored.file_name,
+                        ignored.path.to_file_string(),
                         DataType::Code.colorize(&ignored.content),
                     ));
                 }).await;
@@ -1530,7 +1530,7 @@ impl<'a> InstallManager<'a> {
         // island resolution (pubgrub) and greedy resolution.
         let project = self.context.project;
 
-        let resolved_islands = if let Some(project) = project {
+        let mut resolved_islands = if let Some(project) = project {
             let island_config = &project.config.settings.unstable_islands;
             if !island_config.is_empty() {
                 Some(crate::island::resolve_islands(island_config, &project.workspaces)?)
@@ -1540,6 +1540,19 @@ impl<'a> InstallManager<'a> {
         } else {
             None
         };
+
+        // The islands with a `.python-version` of their own resolve their
+        // PyPI packages for it, so its version must be known upfront
+        if let (Some(project), Some(islands)) = (project, resolved_islands.as_mut()) {
+            for island in islands.iter_mut() {
+                let Some(range) = project.island_engines.get(&island.id).and_then(|engines| engines.python.as_ref()) else {
+                    continue;
+                };
+
+                island.engine_python_version
+                    = crate::builtins::python::resolve_island_python_version(&self.context, &lockfile, &island.id, range).await?;
+            }
+        }
 
         // Island workspaces are fully handled by pubgrub — they don't go
         // through greedy resolution or the PnP linker. Remove them from roots.

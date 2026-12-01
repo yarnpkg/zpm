@@ -67,8 +67,13 @@ impl LazyPolicy {
             = Ident::new("@yarnpkg/python");
 
         let venv_islands_use_the_engine
-            = project.config.settings.unstable_islands.values()
-                .any(|island| island.linker.value == zpm_config::IslandLinker::Venv && island.python_version.value.is_none());
+            = project.config.settings.unstable_islands.iter()
+                .any(|(island_id, island)| {
+                    let has_own_python = island.python_version.value.is_some()
+                        || project.island_engines.get(island_id).is_some_and(|engines| engines.python.is_some());
+
+                    island.linker.value == zpm_config::IslandLinker::Venv && !has_own_python
+                });
 
         let mut eager
             = BTreeSet::new();

@@ -653,6 +653,13 @@ pub enum Error {
     #[error("Invalid resolution: {0}")]
     InvalidResolution(String),
 
+    #[error("The workspaces of the {island} island disagree on the version to use: {} and {} differ, and an island only has one", first.to_print_string(), second.to_print_string())]
+    ConflictingIslandEngines {
+        island: String,
+        first: Path,
+        second: Path,
+    },
+
     #[error("{} is lazy, but isn't an archive that can be extracted", .0.to_print_string())]
     LazyPackageNotArchive(Locator),
 

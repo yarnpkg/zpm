@@ -221,6 +221,11 @@ pub struct Project {
     /// The runtimes of the project (`.node-version`, `.python-version`)
     pub engines: crate::engines::Engines,
 
+    /// The engines the islands declare in the folders of their workspaces,
+    /// which override those of the project in these islands (only the
+    /// islands with version files of their own are listed)
+    pub island_engines: BTreeMap<String, crate::engines::Engines>,
+
     /// The version files whose content Yarn can't use
     pub ignored_version_files: Vec<crate::engines::IgnoredVersionFile>,
 }
@@ -343,8 +348,29 @@ impl Project {
         let http_client
             = HttpClient::new(&config)?;
 
-        let (engines, ignored_version_files)
+        let (engines, mut ignored_version_files)
             = crate::engines::Engines::load(&project_cwd)?;
+
+        let mut island_engines
+            = BTreeMap::new();
+
+        for (island_id, island) in &config.settings.unstable_islands {
+            // The root folder holds the version files of the project
+            let workspace_folders = workspaces.iter()
+                .filter(|workspace| !workspace.rel_path.is_empty())
+                .filter(|workspace| island.workspaces.iter().any(|glob| glob.value.check(&workspace.name)))
+                .map(|workspace| workspace.rel_path.clone())
+                .collect::<Vec<_>>();
+
+            let (engines, ignored)
+                = crate::engines::Engines::load_island(&project_cwd, island_id, &workspace_folders)?;
+
+            ignored_version_files.extend(ignored);
+
+            if !engines.is_empty() {
+                island_engines.insert(island_id.clone(), engines);
+            }
+        }
 
         Ok(Project {
             shell_cwd: shell_cwd.relative_to(&project_cwd)?,
@@ -364,6 +390,7 @@ impl Project {
             lockfile_written: false,
 
             engines,
+            island_engines,
             ignored_version_files,
         })
     }
@@ -1251,7 +1278,11 @@ impl Project {
 
         // The engines are declared by files rather than by the manifests, so
         // nothing else would notice that they changed
-        for range in [&self.engines.node, &self.engines.python] {
+        let island_engines = self.island_engines.iter()
+            .flat_map(|(island_id, engines)| [(Some(island_id), &engines.node), (Some(island_id), &engines.python)]);
+
+        for (island_id, range) in [(None, &self.engines.node), (None, &self.engines.python)].into_iter().chain(island_engines) {
+            writer.update(island_id.map(|island_id| island_id.as_str()).unwrap_or_default().as_bytes());
             writer.update(range.as_ref().map(|range| range.to_file_string()).unwrap_or_default().as_bytes());
             writer.update(b"\0");
         }

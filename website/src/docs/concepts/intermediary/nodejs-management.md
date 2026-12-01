@@ -76,6 +76,21 @@ A same Python version may be built in several python-build-standalone releases, 
 
 The Python engine is also the Python version of the [islands](/protocol/pypi#python-version) that don't set their own `pythonVersion`: their PyPI packages are resolved for it, and their venvs are created from it.
 
+### Island version files
+
+[Islands](/protocol/pypi) can use other versions than the rest of the project: a `.node-version` or `.python-version` file in the folder of one of the workspaces of an island overrides the one at the root of the project for the whole island. The other workspaces keep the engines of the project.
+
+```
+.node-version            24
+.python-version          3.13
+packages/
+  legacy-api/
+    .node-version        20     (the island of legacy-api uses Node.js 20)
+    .python-version      3.11   (and Python 3.11)
+```
+
+The engines of an island are development dependencies of its workspaces, resolved along with the rest of the island and recorded in the island's part of the lockfile; they're downloaded with the island rather than lazily. An island only has one version of each engine, so its workspaces can't declare different ones. The Python version of an island's `.python-version` is the one its PyPI packages are resolved for and its venvs are created from, unless the island sets its own `pythonVersion`.
+
 ## Why manage Node.js through Yarn?
 
 There are several advantages to managing Node.js as a dependency:

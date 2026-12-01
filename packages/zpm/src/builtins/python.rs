@@ -201,6 +201,25 @@ pub async fn resolve_engine_python_version(context: &InstallContext<'_>, lockfil
     Ok(split_build_version(&build).map(|(version, _)| version.to_file_string()))
 }
 
+/// The Python version of an island with a `.python-version` file of its
+/// own: the build the island has locked, or the one the range resolves to.
+pub async fn resolve_island_python_version(context: &InstallContext<'_>, lockfile: &Lockfile, island_id: &str, range: &zpm_semver::Range) -> Result<Option<String>, Error> {
+    let descriptor
+        = Descriptor::new(Ident::new("@yarnpkg/python"), BuiltinRange {range: range.clone()}.into());
+
+    let locked_locator = match context.enforced_resolutions.get(&descriptor) {
+        Some(enforced_locator) => enforced_locator.clone(),
+        None => lockfile.islands.get(island_id).and_then(|island| island.get(&descriptor)).cloned(),
+    };
+
+    let build = match locked_locator.map(|locator| locator.reference) {
+        Some(Reference::Builtin(reference)) => reference.version,
+        _ => resolve_python_build(context, &descriptor, range).await?,
+    };
+
+    Ok(split_build_version(&build).map(|(version, _)| version.to_file_string()))
+}
+
 pub async fn resolve_python_descriptor(context: &InstallContext<'_>, descriptor: &Descriptor, params: &BuiltinRange) -> Result<ResolutionResult, Error> {
     let build
         = resolve_python_build(context, descriptor, &params.range).await?;

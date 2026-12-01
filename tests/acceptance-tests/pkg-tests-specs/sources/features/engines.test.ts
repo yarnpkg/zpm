@@ -526,5 +526,172 @@ describe(`Features`, () => {
         }),
       );
     });
+
+    describe(`island version files`, () => {
+      const configureIsland = async (path: PortablePath, island: Record<string, any>) => {
+        const registryUrl = await tests.startPackageServer();
+
+        await yarn.writeConfiguration(path, {
+          pypiRegistryServer: `${registryUrl}/simple/`,
+          unstableIslands: {
+            main: island,
+          },
+        });
+      };
+
+      const islandHas = async (path: PortablePath, ident: string) => {
+        const lockfile = await xfs.readJsonPromise(ppath.join(path, Filename.lockfile));
+        return JSON.stringify(lockfile.islands.main).includes(`"${ident}@`);
+      };
+
+      test(
+        `it should run the scripts of an island with the Node.js version of its own .node-version`,
+        makeTemporaryMonorepoEnv({
+          workspaces: [`app`, `other`],
+        }, {
+          [`app`]: {name: `app`, version: `1.0.0`, scripts: {[`check-version`]: `node --version`}},
+          [`other`]: {name: `other`, version: `1.0.0`, scripts: {[`check-version`]: `node --version`}},
+        }, async ({path, run}) => {
+          await writeVersionFiles(path, {node: `^21.0.0`});
+          await writeVersionFiles(ppath.join(path, `app`), {node: `^20.0.0`});
+
+          await configureIsland(path, {workspaces: [`app`], linker: `node-modules`});
+
+          await run(`install`, {env: linuxSystem});
+
+          await expect(islandHas(path, `@yarnpkg/node`)).resolves.toEqual(true);
+
+          await expect(run(`check-version`, {cwd: ppath.join(path, `app`), env: linuxSystem})).resolves.toMatchObject({
+            stdout: `node-v20.0.0-linux-x64\n`,
+          });
+
+          // The workspaces outside of the island keep the engine of the project
+          await expect(run(`check-version`, {cwd: ppath.join(path, `other`), env: linuxSystem})).resolves.toMatchObject({
+            stdout: `node-v21.0.0-linux-x64\n`,
+          });
+        }),
+      );
+
+      test(
+        `it should resolve the PyPI packages of an island for the Python version of its own .python-version`,
+        makeTemporaryMonorepoEnv({
+          workspaces: [`app`],
+        }, {
+          [`app`]: {name: `app`, version: `1.0.0`, dependencies: {[`pypi-python-dep`]: `pypi:1.0.0`}},
+        }, async ({path, run}) => {
+          await writeVersionFiles(path, {python: `~3.12.0`});
+          await writeVersionFiles(ppath.join(path, `app`), {python: `3.13.1-20240201`});
+
+          await configureIsland(path, {workspaces: [`app`], linker: `venv`});
+
+          // pypi-python-dep only depends on pypi-no-deps on Python 3.13+
+          await run(`install`, `--mode=update-lockfile`, {env: linuxSystem});
+
+          await expect(islandHas(path, `@yarnpkg/python`)).resolves.toEqual(true);
+          await expect(islandHas(path, `pypi-no-deps`)).resolves.toEqual(true);
+        }),
+      );
+
+      test(
+        `it should use the Python version of the project for the islands without a .python-version`,
+        makeTemporaryMonorepoEnv({
+          workspaces: [`app`],
+        }, {
+          [`app`]: {name: `app`, version: `1.0.0`, dependencies: {[`pypi-python-dep`]: `pypi:1.0.0`}},
+        }, async ({path, run}) => {
+          await writeVersionFiles(path, {python: `~3.12.0`});
+          await writeVersionFiles(ppath.join(path, `app`), {node: `^20.0.0`});
+
+          await configureIsland(path, {workspaces: [`app`], linker: `venv`});
+
+          await run(`install`, `--mode=update-lockfile`, {env: {...linuxSystem, YARN_PYTHON_VERSION: `3.13`}});
+
+          await expect(islandHas(path, `@yarnpkg/python`)).resolves.toEqual(false);
+          await expect(islandHas(path, `pypi-no-deps`)).resolves.toEqual(false);
+        }),
+      );
+
+      test(
+        `it should let the pythonVersion of an island take precedence over its .python-version`,
+        makeTemporaryMonorepoEnv({
+          workspaces: [`app`],
+        }, {
+          [`app`]: {name: `app`, version: `1.0.0`, dependencies: {[`pypi-python-dep`]: `pypi:1.0.0`}},
+        }, async ({path, run}) => {
+          await writeVersionFiles(ppath.join(path, `app`), {python: `~3.12.0`});
+
+          await configureIsland(path, {workspaces: [`app`], linker: `venv`, pythonVersion: `3.13`});
+
+          await run(`install`, `--mode=update-lockfile`, {env: linuxSystem});
+
+          await expect(islandHas(path, `pypi-no-deps`)).resolves.toEqual(true);
+        }),
+      );
+
+      test(
+        `it should reject islands whose workspaces declare different versions`,
+        makeTemporaryMonorepoEnv({
+          workspaces: [`app`, `lib`],
+        }, {
+          [`app`]: {name: `app`, version: `1.0.0`},
+          [`lib`]: {name: `lib`, version: `1.0.0`},
+        }, async ({path, run}) => {
+          await writeVersionFiles(ppath.join(path, `app`), {node: `^20.0.0`});
+          await writeVersionFiles(ppath.join(path, `lib`), {node: `^21.0.0`});
+
+          await configureIsland(path, {workspaces: [`app`, `lib`], linker: `node-modules`});
+
+          await expect(run(`install`, {env: linuxSystem})).rejects.toMatchObject({
+            stdout: expect.stringContaining(`The workspaces of the main island disagree on the version to use`),
+          });
+        }),
+      );
+
+      test(
+        `it should warn about the island version files Yarn can't use`,
+        makeTemporaryMonorepoEnv({
+          workspaces: [`app`],
+        }, {
+          [`app`]: {name: `app`, version: `1.0.0`},
+        }, async ({path, run}) => {
+          await writeVersionFiles(ppath.join(path, `app`), {node: `lts/*`});
+
+          await configureIsland(path, {workspaces: [`app`], linker: `node-modules`});
+
+          const {stdout} = await run(`install`, {env: linuxSystem});
+          expect(stdout).toContain(`app/.node-version: lts/* isn't a version Yarn can install; the file is ignored`);
+        }),
+      );
+
+      testIf(
+        `venvLinker`,
+        `it should create the venvs of an island with the Python version of its own .python-version`,
+        makeTemporaryMonorepoEnv({
+          workspaces: [`app`],
+        }, {
+          [`app`]: {name: `app`, version: `1.0.0`, dependencies: {[`pypi-no-deps`]: `pypi:1.0.0`}, scripts: {[`check-versions`]: `node --version && python --version`}},
+        }, async ({path, run}) => {
+          await writeVersionFiles(path, {python: `~3.11.0`});
+          await writeVersionFiles(ppath.join(path, `app`), {node: `^20.0.0`, python: `~3.12.0`});
+
+          await configureIsland(path, {workspaces: [`app`], linker: `venv`});
+
+          await run(`install`, {env: linuxSystem});
+
+          const pyvenvCfg = await xfs.readFilePromise(ppath.join(path, `app/.venv/pyvenv.cfg`), `utf8`);
+
+          expect(pyvenvCfg).toContain(`version = 3.12.2\n`);
+          expect(pyvenvCfg).toMatch(/^executable = .*python-linux-x64.*\/bin\/python3\.12$/m);
+
+          // The engines aren't Python modules; they stay out of the venv
+          expect(xfs.existsSync(ppath.join(path, `app/.venv/lib/python3.12/site-packages/pypi_no_deps`))).toEqual(true);
+          expect(xfs.existsSync(ppath.join(path, `app/.venv/lib/python3.12/site-packages/@yarnpkg`))).toEqual(false);
+
+          await expect(run(`check-versions`, {cwd: ppath.join(path, `app`), env: linuxSystem})).resolves.toMatchObject({
+            stdout: `node-v20.0.0-linux-x64\ncpython-3.12.2-x86_64-unknown-linux-gnu\n`,
+          });
+        }),
+      );
+    });
   });
 });

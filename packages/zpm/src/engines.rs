@@ -8,6 +8,10 @@
 //! `Project::engine_binaries`). They're also lazy by default (cf the `lazy`
 //! module), and the Python one is the Python version of the islands that
 //! don't set their own.
+//!
+//! An island can have its own version files, in the folders of its
+//! workspaces; they override the ones of the project for that island (cf
+//! `Project::island_engines`).
 
 use serde::{Deserialize, Serialize};
 use zpm_primitives::{BuiltinRange, Descriptor, Ident};
@@ -26,7 +30,8 @@ pub const PYTHON_IDENT: &str = "@yarnpkg/python";
 /// it; installs say so.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct IgnoredVersionFile {
-    pub file_name: &'static str,
+    /// The path of the file, relative to the project
+    pub path: Path,
     pub content: String,
 }
 
@@ -50,11 +55,70 @@ impl Engines {
             = Vec::new();
 
         let engines = Engines {
-            node: read_version_file(project_cwd, NODE_VERSION_FILE, &mut ignored)?,
-            python: read_version_file(project_cwd, PYTHON_VERSION_FILE, &mut ignored)?,
+            node: read_version_file(project_cwd, &Path::new(), NODE_VERSION_FILE, &mut ignored)?,
+            python: read_version_file(project_cwd, &Path::new(), PYTHON_VERSION_FILE, &mut ignored)?,
         };
 
         Ok((engines, ignored))
+    }
+
+    /// Reads the version files of an island, which can be in the folder of
+    /// any of its workspaces (given relative to the project). An island has
+    /// a single version of each engine, so they must all agree.
+    pub fn load_island(project_cwd: &Path, island_id: &str, workspace_folders: &[Path]) -> Result<(Engines, Vec<IgnoredVersionFile>), Error> {
+        let mut ignored
+            = Vec::new();
+
+        let mut engines
+            = Engines::default();
+
+        let mut sources: [Option<Path>; 2]
+            = [None, None];
+
+        for folder in workspace_folders {
+            let found = [
+                read_version_file(project_cwd, folder, NODE_VERSION_FILE, &mut ignored)?,
+                read_version_file(project_cwd, folder, PYTHON_VERSION_FILE, &mut ignored)?,
+            ];
+
+            for (index, range) in found.into_iter().enumerate() {
+                let Some(range) = range else {
+                    continue;
+                };
+
+                let (field, file_name) = match index {
+                    0 => (&mut engines.node, NODE_VERSION_FILE),
+                    _ => (&mut engines.python, PYTHON_VERSION_FILE),
+                };
+
+                match field {
+                    Some(existing) if *existing != range => {
+                        return Err(Error::ConflictingIslandEngines {
+                            island: island_id.to_string(),
+                            first: sources[index].clone().unwrap().with_join_str(file_name),
+                            second: folder.with_join_str(file_name),
+                        });
+                    },
+
+                    Some(_) => {},
+
+                    None => {
+                        *field = Some(range);
+                        sources[index] = Some(folder.clone());
+                    },
+                }
+            }
+        }
+
+        Ok((engines, ignored))
+    }
+
+    /// These engines, with those of `overrides` taking precedence.
+    pub fn overridden_by(&self, overrides: &Engines) -> Engines {
+        Engines {
+            node: overrides.node.clone().or_else(|| self.node.clone()),
+            python: overrides.python.clone().or_else(|| self.python.clone()),
+        }
     }
 
     pub fn is_empty(&self) -> bool {
@@ -75,10 +139,13 @@ impl Engines {
     }
 }
 
-fn read_version_file(project_cwd: &Path, file_name: &'static str, ignored: &mut Vec<IgnoredVersionFile>) -> Result<Option<zpm_semver::Range>, Error> {
+fn read_version_file(project_cwd: &Path, folder: &Path, file_name: &'static str, ignored: &mut Vec<IgnoredVersionFile>) -> Result<Option<zpm_semver::Range>, Error> {
+    let rel_path
+        = folder.with_join_str(file_name);
+
     // Most projects don't have them; checking first avoids building (and
     // capturing the backtrace of) an error for each missing file
-    let Some(path) = project_cwd.with_join_str(file_name).if_exists() else {
+    let Some(path) = project_cwd.with_join(&rel_path).if_exists() else {
         return Ok(None);
     };
 
@@ -91,7 +158,7 @@ fn read_version_file(project_cwd: &Path, file_name: &'static str, ignored: &mut 
 
     if range.is_none() && !content.trim().is_empty() {
         ignored.push(IgnoredVersionFile {
-            file_name,
+            path: rel_path,
             content: content.trim().to_string(),
         });
     }
