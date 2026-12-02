@@ -1160,7 +1160,7 @@ describe(`Commands`, () => {
           `@long-lived`,
           `server:`,
           `  echo started >> server-starts`,
-          `  echo $$ > server.pid`,
+          `  ${ECHO_PID} > server.pid`,
           `  sleep 60`,
           ``,
           `client: server`,
@@ -1367,11 +1367,11 @@ describe(`Commands`, () => {
             await xfs.writeFilePromise(ppath.join(path, `taskfile`), [
               `@long-lived`,
               `server:`,
-              `  echo $$ > server.pid`,
+              `  ${ECHO_PID} > server.pid`,
               `  sleep 60`,
               ``,
               `client: server`,
-              `  echo $$ > client.pid`,
+              `  ${ECHO_PID} > client.pid`,
               `  sleep 30`,
             ].join(`\n`));
 
@@ -1388,7 +1388,7 @@ describe(`Commands`, () => {
             const serverPid = await readServerPid(path);
             const clientPid = parseInt(await xfs.readFilePromise(ppath.join(path, `client.pid`), `utf8`), 10);
 
-            child.kill(`SIGINT`);
+            await interrupt(child);
             expect((await closed).code).toBe(130);
 
             // The run and its own tasks are cancelled; the server is shared
@@ -2347,6 +2347,7 @@ describe(`Commands`, () => {
           await xfs.writeFilePromise(ppath.join(path, `taskfile`), [
             `slow-dep:`,
             `  echo "slow-dep-started"`,
+            `  touch slow-dep.started`,
             `  sleep 5`,
             ``,
             `no-script-target: slow-dep`,
@@ -2362,8 +2363,8 @@ describe(`Commands`, () => {
             [`YARN_DAEMON_SERVER`]: daemon.stdout.trim(),
           });
 
-          // Wait for slow-dep to actually start running, with diagnostic info on timeout
-          await new Promise(resolve => setTimeout(resolve, 500));
+          // Wait for slow-dep to actually start running
+          await waitUntil(() => xfs.existsPromise(ppath.join(path, `slow-dep.started`)));
 
           // Send SIGINT → triggers cancel_context in the daemon
           await interrupt(child);
@@ -2399,6 +2400,7 @@ describe(`Commands`, () => {
           await xfs.writeFilePromise(ppath.join(path, `taskfile`), [
             `slow-leaf:`,
             `  echo "slow-leaf-started"`,
+            `  touch slow-leaf.started`,
             `  sleep 5`,
             ``,
             `mid-aggregator: slow-leaf`,
@@ -2416,7 +2418,8 @@ describe(`Commands`, () => {
             [`YARN_DAEMON_SERVER`]: daemon.stdout.trim(),
           });
 
-          await new Promise(resolve => setTimeout(resolve, 500));
+          // Wait for slow-leaf to actually start running
+          await waitUntil(() => xfs.existsPromise(ppath.join(path, `slow-leaf.started`)));
 
           await interrupt(child);
           const result = await closed;
@@ -2450,6 +2453,7 @@ describe(`Commands`, () => {
           await xfs.writeFilePromise(ppath.join(path, `taskfile`), [
             `slow-base:`,
             `  echo "slow-base-started"`,
+            `  touch slow-base.started`,
             `  sleep 5`,
             ``,
             `scripted-target: slow-base`,
@@ -2468,7 +2472,8 @@ describe(`Commands`, () => {
             [`YARN_DAEMON_SERVER`]: daemon.stdout.trim(),
           });
 
-          await new Promise(resolve => setTimeout(resolve, 500));
+          // Wait for slow-base to actually start running
+          await waitUntil(() => xfs.existsPromise(ppath.join(path, `slow-base.started`)));
 
           await interrupt(child);
           const result = await closed;
@@ -2507,6 +2512,7 @@ describe(`Commands`, () => {
           await xfs.writeFilePromise(ppath.join(path, `taskfile`), [
             `slow-dep:`,
             `  echo "slow-dep-started"`,
+            `  touch slow-dep.started`,
             `  sleep 5`,
             ``,
             `target: slow-dep`,
@@ -2518,7 +2524,7 @@ describe(`Commands`, () => {
           const taskPromise = runSwitch(`tasks`, `run`, `--json`, `target`).catch(e => e);
 
           // Wait for slow-dep to start
-          await new Promise(resolve => setTimeout(resolve, 500));
+          await waitUntil(() => xfs.existsPromise(ppath.join(path, `slow-dep.started`)));
 
           // Use task history to confirm slow-dep was started before cancellation
           const {stdout: historyBefore} = await runSwitch(`tasks`, `history`, `--json`);
@@ -2790,30 +2796,39 @@ describe(`Commands`, () => {
           // the same ContextualTaskId because long-lived tasks use a fixed
           // context ID.
           //
-          // Timeline (warmup = 500ms):
-          //   t=0:     start server → timer #1 fires at t=500ms
-          //   t=100ms: stop server → timer #1 is cancelled, process exits
-          //   t=~120ms: restart server → timer #2 fires at t=~620ms
+          // Timeline (warmup = 2s):
+          //   t=0:     start server → timer #1 fires at t=2s
+          //   t=~x:    stop server once it runs → timer #1 is cancelled
+          //   t=~y:    restart server → timer #2 fires at t=y+2s
           //
-          // Without timer cancellation, timer #1 would fire at t=500ms and
+          // Without timer cancellation, timer #1 would fire at t=2s and
           // produce a duplicate "live" event for the new instance.
+          //
+          // The warm-up is longer than in the other tests, since the server
+          // has to be stopped once it runs but before it's live; how long it
+          // takes to start, and to be stopped, depends on the machine.
           await xfs.writeFilePromise(ppath.join(path, `taskfile`), [
             `@long-lived`,
             `server:`,
-            `  echo "server-started"`,
+            `  echo started >> server-starts`,
             `  sleep 10`,
           ].join(`\n`));
 
+          const countStarts = async () => {
+            const content = await xfs.readFilePromise(ppath.join(path, `server-starts`), `utf8`).catch(() => ``);
+            return content.split(`\n`).filter(Boolean).length;
+          };
+
           await run(`install`);
 
-          await runSwitch(`switch`, `daemon`, `--open`);
+          await runSwitch(`switch`, `daemon`, `--open`, {env: {YARN_DAEMON_DEFAULT_WARMUP_PERIOD: `2s`}});
           await new Promise(resolve => setTimeout(resolve, 200));
 
-          // Start the server (first run) → timer #1 set for now+500ms
+          // Start the server (first run) → timer #1 set for 2s after it starts
           const run1 = runSwitch(`tasks`, `run`, `server`).catch(() => {});
 
-          // Stop quickly — 100ms into the 500ms warm-up
-          await new Promise(resolve => setTimeout(resolve, 100));
+          // Stop it once it runs, during its warm-up
+          await waitUntil(async () => await countStarts() === 1);
           await runSwitch(`tasks`, `stop`, `server`);
 
           // Restart IMMEDIATELY after stop. The process exits almost instantly
@@ -2823,8 +2838,10 @@ describe(`Commands`, () => {
           // the task was stopped.
           const run2 = runSwitch(`tasks`, `run`, `server`).catch(() => {});
 
-          // Wait long enough for timer #2 to fire (500ms from restart).
-          await new Promise(resolve => setTimeout(resolve, 1500));
+          // Wait long enough for timer #2 to fire (2s from restart); timer #1
+          // would have fired before it
+          await waitUntil(async () => await countStarts() === 2);
+          await new Promise(resolve => setTimeout(resolve, 3000));
 
           const {stdout: historyStdout} = await runSwitch(`tasks`, `history`, `--json`);
           const historyEvents = historyStdout.trim().split(`\n`).filter(Boolean).map((line: string) => JSON.parse(line));
@@ -2846,7 +2863,7 @@ describe(`Commands`, () => {
           // Clean up
           await runSwitch(`tasks`, `stop`, `server`).catch(() => {});
         })),
-        15000,
+        30000,
       );
     });
 
@@ -3094,19 +3111,11 @@ describe(`Commands`, () => {
           // Read the server PID that was written before client started
           const serverPid = parseInt(await xfs.readFilePromise(pidFile, `utf8`), 10);
 
-          // Wait a moment for cleanup
-          await new Promise(resolve => setTimeout(resolve, 1000));
+          // The server process should have been killed when the handle was
+          // dropped; give it the time to exit, which a loaded machine needs
+          await waitUntil(async () => !isProcessAlive(serverPid), 5000);
 
-          // The server process should have been killed when the handle was dropped
-          let processStillRunning = false;
-          try {
-            process.kill(serverPid, 0);
-            processStillRunning = true;
-          } catch {
-            processStillRunning = false;
-          }
-
-          expect(processStillRunning).toBe(false);
+          expect(isProcessAlive(serverPid)).toBe(false);
         }),
         15000,
       );

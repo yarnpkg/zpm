@@ -79,8 +79,7 @@ jobs:
 
   test:
     strategy:
-      # The test jobs only generate reports; one platform shouldn't prevent
-      # the others from producing theirs
+      # One platform failing shouldn't prevent the others from reporting
       fail-fast: false
       matrix:
         include:
@@ -126,9 +125,10 @@ jobs:
           export TEST_BINARY=$root/artifacts/yarn-bin${{matrix.ext}}
           export TEST_SWITCH_BINARY=$root/artifacts/yarn${{matrix.ext}}
 
-          yarn ./tests/acceptance-tests jest --json --outputFile=$root/report.json || true
+          yarn ./tests/acceptance-tests jest --json --outputFile=$root/report.json
 
       - name: Upload test report
+        if: ${{!cancelled()}}
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
         with:
           name: yarn-${{matrix.target}}-test-report
@@ -137,6 +137,7 @@ jobs:
   report:
     name: Reporting test results
     needs: [test]
+    if: ${{!cancelled()}}
     runs-on: ubuntu-latest
 
     environment:

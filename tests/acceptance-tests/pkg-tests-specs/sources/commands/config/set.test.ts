@@ -241,7 +241,7 @@ describe(`Commands`, () => {
         await run(`config`, `set`, `npmMinimalAgeGate`, `1d`, WITHOUT_ENV_OVERRIDES);
         await expect(readRc(path)).resolves.toEqual(`npmMinimalAgeGate: 1d\n`);
 
-        await expect(run(`add`, `release-date@1.1.1`, WITHOUT_ENV_OVERRIDES)).rejects.toThrowError(`No candidates found`);
+        await expect(run(`add`, `release-date@1.1.1`, WITHOUT_ENV_OVERRIDES)).rejects.toThrowError(`No candidates old enough for npm:1.1.1`);
 
         await run(`config`, `set`, `npmMinimalAgeGate`, `0`, WITHOUT_ENV_OVERRIDES);
         await expect(readRc(path)).resolves.toEqual(`npmMinimalAgeGate: 0s\n`);
@@ -268,7 +268,7 @@ describe(`Commands`, () => {
           `    npmMinimalAgeGate: 1d\n`,
         ].join(``));
 
-        await expect(run(`add`, `release-date@1.1.1`, WITHOUT_ENV_OVERRIDES)).rejects.toThrowError(`No candidates found`);
+        await expect(run(`add`, `release-date@1.1.1`, WITHOUT_ENV_OVERRIDES)).rejects.toThrowError(`No candidates old enough for npm:1.1.1`);
 
         await run(`add`, `release-date@^1.0.0`, WITHOUT_ENV_OVERRIDES);
         await expect(source(`require('release-date/package.json').version`, WITHOUT_ENV_OVERRIDES)).resolves.toEqual(`1.1.0`);

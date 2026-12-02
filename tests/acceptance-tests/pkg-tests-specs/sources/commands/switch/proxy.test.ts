@@ -29,7 +29,7 @@ describe(`Commands`, () => {
       `it should exit with code 0 when a long-lived task receives SIGINT`,
       makeTemporaryEnv({
         name: `test-package`,
-      }, cleanupDaemon(async ({path, run, yarnBinary}) => {
+      }, cleanupDaemon(async ({path, run, runSwitch, yarnBinary}) => {
         await xfs.writeFilePromise(ppath.join(path, `taskfile`), [
           `@long-lived`,
           `server:`,
@@ -39,10 +39,14 @@ describe(`Commands`, () => {
 
         await run(`install`);
 
+        // Only a shared daemon lets the long-lived task be detached from; on
+        // CI, `tasks run` would otherwise default to a standalone daemon
+        const daemon = await runSwitch(`switch`, `daemon`, `--open`);
+
         // Spawn the long-lived task
         const child = spawnInterruptible(yarnBinary, [`tasks`, `run`, `server`], {
           cwd: npath.fromPortablePath(path),
-          env: {...process.env},
+          env: {...process.env, [`YARN_DAEMON_SERVER`]: daemon.stdout.trim()},
           stdio: [`ignore`, `pipe`, `pipe`],
         });
 
@@ -77,6 +81,9 @@ describe(`Commands`, () => {
 
         // The process should exit with code 0, not 130 (SIGINT)
         expect(await closed).toBe(0);
+
+        // It detached from the task rather than stopping it
+        await runSwitch(`tasks`, `stop`, `server`);
       })),
     );
 

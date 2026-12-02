@@ -1,6 +1,16 @@
 import {Filename, ppath, PortablePath, xfs} from '@yarnpkg/fslib';
 import {yarn}                               from 'pkg-tests-core';
 
+// The Node.js builds served by the test registry only print their name. The
+// system is pinned when running them too, not only when installing them, or
+// Yarn would run the build of the host instead. The libc is part of it: hosts
+// that aren't Linux systems have none, so no Linux build would match.
+const linuxSystem = {
+  YARN_CPU_OVERRIDE: `x64`,
+  YARN_OS_OVERRIDE: `linux`,
+  YARN_LIBC_OVERRIDE: `glibc`,
+};
+
 describe(`Features`, () => {
   describe(`Node.js Versioning`, () => {
     test(
@@ -10,15 +20,9 @@ describe(`Features`, () => {
           [`@yarnpkg/node`]: `builtin:^22.0.0`,
         },
       }, async ({path, run, source}) => {
-        await run(`install`, {
-          env: {
-            YARN_CPU_OVERRIDE: `x64`,
-            YARN_OS_OVERRIDE: `linux`,
-            YARN_LIBC_OVERRIDE: `glibc`,
-          },
-        });
+        await run(`install`, {env: linuxSystem});
 
-        const {stdout} = await run(`node`, `--version`);
+        const {stdout} = await run(`node`, `--version`, {env: linuxSystem});
         expect(stdout.trim()).toMatch(/^node-v22.0.0-linux-x64$/);
       }),
     );
@@ -30,15 +34,9 @@ describe(`Features`, () => {
           [`@yarnpkg/node`]: `builtin:^22.0.0`,
         },
       }, async ({path, run, source}) => {
-        await run(`install`, {
-          env: {
-            YARN_CPU_OVERRIDE: `x64`,
-            YARN_OS_OVERRIDE: `linux`,
-            YARN_LIBC_OVERRIDE: `glibc`,
-          },
-        });
+        await run(`install`, {env: linuxSystem});
 
-        const {stdout} = await run(`exec`, `node`, `--version`);
+        const {stdout} = await run(`exec`, `node`, `--version`, {env: linuxSystem});
         expect(stdout.trim()).toMatch(/^node-v22.0.0-linux-x64$/);
       }),
     );
@@ -53,15 +51,9 @@ describe(`Features`, () => {
           [`check-version`]: `node --version`,
         },
       }, async ({path, run, source}) => {
-        await run(`install`, {
-          env: {
-            YARN_CPU_OVERRIDE: `x64`,
-            YARN_OS_OVERRIDE: `linux`,
-            YARN_LIBC_OVERRIDE: `glibc`,
-          },
-        });
+        await run(`install`, {env: linuxSystem});
 
-        const {stdout} = await run(`check-version`);
+        const {stdout} = await run(`check-version`, {env: linuxSystem});
         expect(stdout.trim()).toMatch(/^node-v22.0.0-linux-x64$/);
       }),
     );
@@ -73,13 +65,7 @@ describe(`Features`, () => {
           [`@yarnpkg/node`]: `builtin:^22.0.0`,
         },
       }, async ({path, run, source}) => {
-        await run(`install`, {
-          env: {
-            YARN_CPU_OVERRIDE: `x64`,
-            YARN_OS_OVERRIDE: `linux`,
-            YARN_LIBC_OVERRIDE: `glibc`,
-          },
-        });
+        await run(`install`, {env: linuxSystem});
 
         await xfs.writeFilePromise(ppath.join(path, `yarn.config.cjs`), `
           exports.constraints = () => {};
@@ -88,7 +74,7 @@ describe(`Features`, () => {
         // The Node.js builds served by the test registry only print their
         // name, so the command can't complete; what matters is which binary
         // it attempted to run the constraints with.
-        await expect(run(`constraints`)).rejects.toMatchObject({
+        await expect(run(`constraints`, {env: linuxSystem})).rejects.toMatchObject({
           stdout: expect.stringContaining(`node-v22.0.0-linux-x64`),
         });
       }),
@@ -283,16 +269,10 @@ describe(`Features`, () => {
               },
             });
 
-            await run(`install`, {
-              env: {
-                YARN_CPU_OVERRIDE: `x64`,
-                YARN_OS_OVERRIDE: `linux`,
-                YARN_LIBC_OVERRIDE: `glibc`,
-              },
-            });
+            await run(`install`, {env: linuxSystem});
 
             // Should be able to use the managed Node.js from the workspace
-            const {stdout} = await run(`node`, `--version`, {cwd: `${path}/packages/workspace-a` as PortablePath});
+            const {stdout} = await run(`node`, `--version`, {cwd: `${path}/packages/workspace-a` as PortablePath, env: linuxSystem});
             expect(stdout.trim()).toMatch(/^node-v22.0.0-linux-x64$/);
           },
         ),
@@ -307,15 +287,9 @@ describe(`Features`, () => {
             [`@yarnpkg/node`]: `builtin:^20.0.0`,
           },
         }, async ({path, run, source}) => {
-          await run(`install`, {
-            env: {
-              YARN_CPU_OVERRIDE: `x64`,
-              YARN_OS_OVERRIDE: `linux`,
-              YARN_LIBC_OVERRIDE: `glibc`,
-            },
-          });
+          await run(`install`, {env: linuxSystem});
 
-          const {stdout} = await run(`node`, `--version`);
+          const {stdout} = await run(`node`, `--version`, {env: linuxSystem});
           expect(stdout.trim()).toMatch(/^node-v20.0.0-linux-x64$/);
         }),
       );
@@ -327,26 +301,15 @@ describe(`Features`, () => {
             [`@yarnpkg/node`]: `builtin:^22.0.0`,
           },
         }, async ({path, run, source}) => {
-          await run(`install`, {
-            env: {
-              YARN_CPU_OVERRIDE: `x64`,
-              YARN_OS_OVERRIDE: `linux`,
-              YARN_LIBC_OVERRIDE: `glibc`,
-            },
-          });
+          await run(`install`, {env: linuxSystem});
 
-          const {stdout} = await run(`node`, `--version`);
+          const {stdout} = await run(`node`, `--version`, {env: linuxSystem});
           expect(stdout.trim()).toMatch(/^node-v22.0.0-linux-x64$/);
         }),
       );
     });
 
     describe(`Upgrades`, () => {
-      const env = {
-        YARN_CPU_OVERRIDE: `x64`,
-        YARN_OS_OVERRIDE: `linux`,
-      };
-
       test(
         `it should move the lockfile to the best release when running 'yarn up' with a builtin range`,
         makeTemporaryEnv({
@@ -354,19 +317,19 @@ describe(`Features`, () => {
             [`@yarnpkg/node`]: `builtin:>=20.0.0`,
           },
         }, async ({path, run, source}) => {
-          await run(`install`, {env});
+          await run(`install`, {env: linuxSystem});
 
           // Simulates a lockfile generated back when 20.0.0 was the latest release
           const lockfilePath = ppath.join(path, Filename.lockfile);
           const lockfile = await xfs.readFilePromise(lockfilePath, `utf8`);
           await xfs.writeFilePromise(lockfilePath, lockfile.replaceAll(`22.0.0`, `20.0.0`));
 
-          await run(`install`, {env});
-          await expect(run(`node`, `--version`)).resolves.toMatchObject({
+          await run(`install`, {env: linuxSystem});
+          await expect(run(`node`, `--version`, {env: linuxSystem})).resolves.toMatchObject({
             stdout: `node-v20.0.0-linux-x64\n`,
           });
 
-          await run(`up`, `@yarnpkg/node@builtin:>=20.0.0`, {env});
+          await run(`up`, `@yarnpkg/node@builtin:>=20.0.0`, {env: linuxSystem});
 
           await expect(yarn.readManifest(path)).resolves.toMatchObject({
             dependencies: {
@@ -374,7 +337,7 @@ describe(`Features`, () => {
             },
           });
 
-          await expect(run(`node`, `--version`)).resolves.toMatchObject({
+          await expect(run(`node`, `--version`, {env: linuxSystem})).resolves.toMatchObject({
             stdout: `node-v22.0.0-linux-x64\n`,
           });
         }),
@@ -387,9 +350,9 @@ describe(`Features`, () => {
             [`@yarnpkg/node`]: `builtin:^20.0.0`,
           },
         }, async ({path, run, source}) => {
-          await run(`install`, {env});
+          await run(`install`, {env: linuxSystem});
 
-          await run(`up`, `@yarnpkg/node`, {env});
+          await run(`up`, `@yarnpkg/node`, {env: linuxSystem});
 
           await expect(yarn.readManifest(path)).resolves.toMatchObject({
             dependencies: {
@@ -397,7 +360,7 @@ describe(`Features`, () => {
             },
           });
 
-          await expect(run(`node`, `--version`)).resolves.toMatchObject({
+          await expect(run(`node`, `--version`, {env: linuxSystem})).resolves.toMatchObject({
             stdout: `node-v22.0.0-linux-x64\n`,
           });
         }),
@@ -410,9 +373,9 @@ describe(`Features`, () => {
             [`@yarnpkg/node`]: `builtin:^20.0.0`,
           },
         }, async ({path, run, source}) => {
-          await run(`install`, {env});
+          await run(`install`, {env: linuxSystem});
 
-          await run(`up`, `@yarnpkg/node`, `--exact`, {env});
+          await run(`up`, `@yarnpkg/node`, `--exact`, {env: linuxSystem});
 
           await expect(yarn.readManifest(path)).resolves.toMatchObject({
             devDependencies: {
@@ -429,9 +392,9 @@ describe(`Features`, () => {
             [`@yarnpkg/node`]: `builtin:^20.0.0`,
           },
         }, async ({path, run, source}) => {
-          await run(`install`, {env});
+          await run(`install`, {env: linuxSystem});
 
-          await run(`up`, `@yarnpkg/node@^21.0.0`, {env});
+          await run(`up`, `@yarnpkg/node@^21.0.0`, {env: linuxSystem});
 
           await expect(yarn.readManifest(path)).resolves.toMatchObject({
             dependencies: {
@@ -439,7 +402,7 @@ describe(`Features`, () => {
             },
           });
 
-          await expect(run(`node`, `--version`)).resolves.toMatchObject({
+          await expect(run(`node`, `--version`, {env: linuxSystem})).resolves.toMatchObject({
             stdout: `node-v21.0.0-linux-x64\n`,
           });
         }),
@@ -456,13 +419,13 @@ describe(`Features`, () => {
             ``,
           ].join(`\n`));
 
-          await run(`install`, {env});
+          await run(`install`, {env: linuxSystem});
 
-          await expect(run(`node`, `--version`)).resolves.toMatchObject({
+          await expect(run(`node`, `--version`, {env: linuxSystem})).resolves.toMatchObject({
             stdout: `node-v20.0.0-linux-x64\n`,
           });
 
-          await run(`up`, `@yarnpkg/node`, {env});
+          await run(`up`, `@yarnpkg/node`, {env: linuxSystem});
 
           await expect(xfs.readFilePromise(ppath.join(path, Filename.rc), `utf8`)).resolves.toEqual([
             `workspaceProfiles:`,
@@ -472,7 +435,7 @@ describe(`Features`, () => {
             ``,
           ].join(`\n`));
 
-          await expect(run(`node`, `--version`)).resolves.toMatchObject({
+          await expect(run(`node`, `--version`, {env: linuxSystem})).resolves.toMatchObject({
             stdout: `node-v22.0.0-linux-x64\n`,
           });
         }),
@@ -480,15 +443,10 @@ describe(`Features`, () => {
     });
 
     describe(`Adding Node.js`, () => {
-      const env = {
-        YARN_CPU_OVERRIDE: `x64`,
-        YARN_OS_OVERRIDE: `linux`,
-      };
-
       test(
         `it should add the latest release through the builtin protocol when running 'yarn add' with the package name only`,
         makeTemporaryEnv({}, async ({path, run, source}) => {
-          await run(`add`, `@yarnpkg/node`, {env});
+          await run(`add`, `@yarnpkg/node`, {env: linuxSystem});
 
           await expect(yarn.readManifest(path)).resolves.toMatchObject({
             dependencies: {
@@ -496,7 +454,7 @@ describe(`Features`, () => {
             },
           });
 
-          await expect(run(`node`, `--version`)).resolves.toMatchObject({
+          await expect(run(`node`, `--version`, {env: linuxSystem})).resolves.toMatchObject({
             stdout: `node-v22.0.0-linux-x64\n`,
           });
         }),
@@ -505,7 +463,7 @@ describe(`Features`, () => {
       test(
         `it should honor the range modifiers and the target field when running 'yarn add' with the package name only`,
         makeTemporaryEnv({}, async ({path, run, source}) => {
-          await run(`add`, `--dev`, `--exact`, `@yarnpkg/node`, {env});
+          await run(`add`, `--dev`, `--exact`, `@yarnpkg/node`, {env: linuxSystem});
 
           await expect(yarn.readManifest(path)).resolves.toMatchObject({
             devDependencies: {
@@ -518,7 +476,7 @@ describe(`Features`, () => {
       test(
         `it should use the builtin protocol when running 'yarn add' with a bare semver range`,
         makeTemporaryEnv({}, async ({path, run, source}) => {
-          await run(`add`, `@yarnpkg/node@^20.0.0`, {env});
+          await run(`add`, `@yarnpkg/node@^20.0.0`, {env: linuxSystem});
 
           await expect(yarn.readManifest(path)).resolves.toMatchObject({
             dependencies: {
@@ -526,7 +484,7 @@ describe(`Features`, () => {
             },
           });
 
-          await expect(run(`node`, `--version`)).resolves.toMatchObject({
+          await expect(run(`node`, `--version`, {env: linuxSystem})).resolves.toMatchObject({
             stdout: `node-v20.0.0-linux-x64\n`,
           });
         }),
@@ -535,7 +493,7 @@ describe(`Features`, () => {
       test(
         `it should use the builtin protocol when running 'yarn add' with the latest tag`,
         makeTemporaryEnv({}, async ({path, run, source}) => {
-          await run(`add`, `@yarnpkg/node@latest`, {env});
+          await run(`add`, `@yarnpkg/node@latest`, {env: linuxSystem});
 
           await expect(yarn.readManifest(path)).resolves.toMatchObject({
             dependencies: {
@@ -554,13 +512,7 @@ describe(`Features`, () => {
             [`@yarnpkg/node`]: `builtin:^22.0.0`,
           },
         }, async ({path, run, source}) => {
-          await run(`install`, {
-            env: {
-              YARN_CPU_OVERRIDE: `x64`,
-              YARN_OS_OVERRIDE: `linux`,
-              YARN_LIBC_OVERRIDE: `glibc`,
-            },
-          });
+          await run(`install`, {env: linuxSystem});
 
           const allCachedFiles = await xfs.readdirPromise(ppath.join(path, `.yarn/cache`));
           const nodeFiles = allCachedFiles.sort().filter(file => file.startsWith(`@yarnpkg-node-`));
@@ -585,13 +537,7 @@ describe(`Features`, () => {
             },
           });
 
-          await run(`install`, {
-            env: {
-              YARN_CPU_OVERRIDE: `x64`,
-              YARN_OS_OVERRIDE: `linux`,
-              YARN_LIBC_OVERRIDE: `glibc`,
-            },
-          });
+          await run(`install`, {env: linuxSystem});
 
           const allCachedFiles = await xfs.readdirPromise(ppath.join(path, `.yarn/cache`));
           const nodeFiles = allCachedFiles.sort().filter(file => file.startsWith(`@yarnpkg-node-`));
@@ -617,13 +563,7 @@ describe(`Features`, () => {
             },
           });
 
-          await run(`install`, {
-            env: {
-              YARN_CPU_OVERRIDE: `x64`,
-              YARN_OS_OVERRIDE: `linux`,
-              YARN_LIBC_OVERRIDE: `glibc`,
-            },
-          });
+          await run(`install`, {env: linuxSystem});
 
           const lockfileLinux = await xfs.readFilePromise(ppath.join(path, Filename.lockfile), `utf8`);
 
@@ -654,13 +594,7 @@ describe(`Features`, () => {
             },
           });
 
-          await run(`install`, {
-            env: {
-              YARN_CPU_OVERRIDE: `x64`,
-              YARN_OS_OVERRIDE: `linux`,
-              YARN_LIBC_OVERRIDE: `glibc`,
-            },
-          });
+          await run(`install`, {env: linuxSystem});
 
           const allCachedFiles = await xfs.readdirPromise(ppath.join(path, `.yarn/cache`));
           const nodeFiles = allCachedFiles.sort().filter(file => file.startsWith(`@yarnpkg-node-`));

@@ -27,6 +27,22 @@ pub struct RunLazyBinary {
     args: Vec<String>,
 }
 
+fn default_binary_command(path: &Path) -> std::process::Command {
+    // Windows ignores shebangs, so we must spawn the interpreter ourselves
+    #[cfg(windows)]
+    if let Some((program, interpreter_args)) = crate::shims::get_windows_interpreter(path) {
+        let mut command
+            = std::process::Command::new(program);
+
+        command.args(interpreter_args);
+        command.arg(zpm_utils::ToFileString::to_file_string(path));
+
+        return command;
+    }
+
+    std::process::Command::new(path.to_path_buf())
+}
+
 impl RunLazyBinary {
     pub async fn execute(&self) -> Result<ExitStatus, Error> {
         let project_cwd
@@ -63,7 +79,7 @@ impl RunLazyBinary {
             },
 
             BinaryKind::Default => {
-                std::process::Command::new(path.to_path_buf())
+                default_binary_command(&path)
             },
         };
 
