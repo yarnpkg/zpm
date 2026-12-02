@@ -45,6 +45,11 @@ async function waitUntil(predicate: () => Promise<boolean>, timeout = 10000) {
 
 const env = {YARN_TASK_CONCURRENCY: `4`};
 
+// Windows knows nothing about the pids Git Bash gives to its processes
+const ECHO_PID = process.platform === `win32`
+  ? `cat /proc/$$/winpid`
+  : `echo $$`;
+
 /**
  * Run tasks through the background daemon, which outlives the command. A run
  * that never completes is reported as an error rather than left to time the
@@ -233,7 +238,7 @@ describe(`Commands`, () => {
         await writeTaskfile(path, `taskfile`, [
           `@long-lived`,
           `dev:`,
-          `  echo $$ > dev.pid`,
+          `  ${ECHO_PID} > dev.pid`,
           `  sleep 60`,
         ]);
 

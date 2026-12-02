@@ -1160,7 +1160,7 @@ describe(`Commands`, () => {
           `@long-lived`,
           `server:`,
           `  echo started >> server-starts`,
-          `  echo $$ > server.pid`,
+          `  ${ECHO_PID} > server.pid`,
           `  sleep 60`,
           ``,
           `client: server`,
@@ -1367,11 +1367,11 @@ describe(`Commands`, () => {
             await xfs.writeFilePromise(ppath.join(path, `taskfile`), [
               `@long-lived`,
               `server:`,
-              `  echo $$ > server.pid`,
+              `  ${ECHO_PID} > server.pid`,
               `  sleep 60`,
               ``,
               `client: server`,
-              `  echo $$ > client.pid`,
+              `  ${ECHO_PID} > client.pid`,
               `  sleep 30`,
             ].join(`\n`));
 
@@ -1388,7 +1388,7 @@ describe(`Commands`, () => {
             const serverPid = await readServerPid(path);
             const clientPid = parseInt(await xfs.readFilePromise(ppath.join(path, `client.pid`), `utf8`), 10);
 
-            child.kill(`SIGINT`);
+            await interrupt(child);
             expect((await closed).code).toBe(130);
 
             // The run and its own tasks are cancelled; the server is shared

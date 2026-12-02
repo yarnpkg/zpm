@@ -620,6 +620,8 @@ describe(`Features`, () => {
             const env = {
               YARN_CPU_OVERRIDE: `x64`,
               YARN_OS_OVERRIDE: `linux`,
+              // Hosts that aren't Linux systems have no libc to match the build with
+              YARN_LIBC_OVERRIDE: `glibc`,
             };
 
             await run(`install`, {env});

@@ -1,6 +1,7 @@
 import {xfs, npath, ppath, Filename} from '@yarnpkg/fslib';
 
 const {
+  fs: {toYarnPath},
   tests: {getPackageDirectoryPath},
 } = require(`pkg-tests-core`);
 
@@ -253,7 +254,8 @@ describe(`Protocols`, () => {
 
             expect(error).toMatchObject({code: 1});
 
-            expect(error.stdout).toContain(`The patch file for no-deps@npm:1.0.0 doesn't exist: ${patchPath}`);
+            // Native paths are printed with forward slashes (`C:/foo` on Windows)
+            expect(error.stdout).toContain(`The patch file for no-deps@npm:1.0.0 doesn't exist: ${toYarnPath(patchPath)}`);
 
             expect(error.stdout).not.toContain(`Format error`);
             expect(error.stdout).not.toContain(`No such file or directory`);
