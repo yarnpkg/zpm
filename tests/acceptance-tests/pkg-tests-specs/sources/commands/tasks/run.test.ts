@@ -2790,30 +2790,39 @@ describe(`Commands`, () => {
           // the same ContextualTaskId because long-lived tasks use a fixed
           // context ID.
           //
-          // Timeline (warmup = 500ms):
-          //   t=0:     start server → timer #1 fires at t=500ms
-          //   t=100ms: stop server → timer #1 is cancelled, process exits
-          //   t=~120ms: restart server → timer #2 fires at t=~620ms
+          // Timeline (warmup = 2s):
+          //   t=0:     start server → timer #1 fires at t=2s
+          //   t=~x:    stop server once it runs → timer #1 is cancelled
+          //   t=~y:    restart server → timer #2 fires at t=y+2s
           //
-          // Without timer cancellation, timer #1 would fire at t=500ms and
+          // Without timer cancellation, timer #1 would fire at t=2s and
           // produce a duplicate "live" event for the new instance.
+          //
+          // The warm-up is longer than in the other tests, since the server
+          // has to be stopped once it runs but before it's live; how long it
+          // takes to start, and to be stopped, depends on the machine.
           await xfs.writeFilePromise(ppath.join(path, `taskfile`), [
             `@long-lived`,
             `server:`,
-            `  echo "server-started"`,
+            `  echo started >> server-starts`,
             `  sleep 10`,
           ].join(`\n`));
 
+          const countStarts = async () => {
+            const content = await xfs.readFilePromise(ppath.join(path, `server-starts`), `utf8`).catch(() => ``);
+            return content.split(`\n`).filter(Boolean).length;
+          };
+
           await run(`install`);
 
-          await runSwitch(`switch`, `daemon`, `--open`);
+          await runSwitch(`switch`, `daemon`, `--open`, {env: {YARN_DAEMON_DEFAULT_WARMUP_PERIOD: `2s`}});
           await new Promise(resolve => setTimeout(resolve, 200));
 
-          // Start the server (first run) → timer #1 set for now+500ms
+          // Start the server (first run) → timer #1 set for 2s after it starts
           const run1 = runSwitch(`tasks`, `run`, `server`).catch(() => {});
 
-          // Stop quickly — 100ms into the 500ms warm-up
-          await new Promise(resolve => setTimeout(resolve, 100));
+          // Stop it once it runs, during its warm-up
+          await waitUntil(async () => await countStarts() === 1);
           await runSwitch(`tasks`, `stop`, `server`);
 
           // Restart IMMEDIATELY after stop. The process exits almost instantly
@@ -2823,8 +2832,10 @@ describe(`Commands`, () => {
           // the task was stopped.
           const run2 = runSwitch(`tasks`, `run`, `server`).catch(() => {});
 
-          // Wait long enough for timer #2 to fire (500ms from restart).
-          await new Promise(resolve => setTimeout(resolve, 1500));
+          // Wait long enough for timer #2 to fire (2s from restart); timer #1
+          // would have fired before it
+          await waitUntil(async () => await countStarts() === 2);
+          await new Promise(resolve => setTimeout(resolve, 3000));
 
           const {stdout: historyStdout} = await runSwitch(`tasks`, `history`, `--json`);
           const historyEvents = historyStdout.trim().split(`\n`).filter(Boolean).map((line: string) => JSON.parse(line));
@@ -2846,7 +2857,7 @@ describe(`Commands`, () => {
           // Clean up
           await runSwitch(`tasks`, `stop`, `server`).catch(() => {});
         })),
-        15000,
+        30000,
       );
     });
 
