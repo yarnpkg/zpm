@@ -2347,6 +2347,7 @@ describe(`Commands`, () => {
           await xfs.writeFilePromise(ppath.join(path, `taskfile`), [
             `slow-dep:`,
             `  echo "slow-dep-started"`,
+            `  touch slow-dep.started`,
             `  sleep 5`,
             ``,
             `no-script-target: slow-dep`,
@@ -2362,8 +2363,8 @@ describe(`Commands`, () => {
             [`YARN_DAEMON_SERVER`]: daemon.stdout.trim(),
           });
 
-          // Wait for slow-dep to actually start running, with diagnostic info on timeout
-          await new Promise(resolve => setTimeout(resolve, 500));
+          // Wait for slow-dep to actually start running
+          await waitUntil(() => xfs.existsPromise(ppath.join(path, `slow-dep.started`)));
 
           // Send SIGINT → triggers cancel_context in the daemon
           await interrupt(child);
@@ -2399,6 +2400,7 @@ describe(`Commands`, () => {
           await xfs.writeFilePromise(ppath.join(path, `taskfile`), [
             `slow-leaf:`,
             `  echo "slow-leaf-started"`,
+            `  touch slow-leaf.started`,
             `  sleep 5`,
             ``,
             `mid-aggregator: slow-leaf`,
@@ -2416,7 +2418,8 @@ describe(`Commands`, () => {
             [`YARN_DAEMON_SERVER`]: daemon.stdout.trim(),
           });
 
-          await new Promise(resolve => setTimeout(resolve, 500));
+          // Wait for slow-leaf to actually start running
+          await waitUntil(() => xfs.existsPromise(ppath.join(path, `slow-leaf.started`)));
 
           await interrupt(child);
           const result = await closed;
@@ -2450,6 +2453,7 @@ describe(`Commands`, () => {
           await xfs.writeFilePromise(ppath.join(path, `taskfile`), [
             `slow-base:`,
             `  echo "slow-base-started"`,
+            `  touch slow-base.started`,
             `  sleep 5`,
             ``,
             `scripted-target: slow-base`,
@@ -2468,7 +2472,8 @@ describe(`Commands`, () => {
             [`YARN_DAEMON_SERVER`]: daemon.stdout.trim(),
           });
 
-          await new Promise(resolve => setTimeout(resolve, 500));
+          // Wait for slow-base to actually start running
+          await waitUntil(() => xfs.existsPromise(ppath.join(path, `slow-base.started`)));
 
           await interrupt(child);
           const result = await closed;
@@ -2507,6 +2512,7 @@ describe(`Commands`, () => {
           await xfs.writeFilePromise(ppath.join(path, `taskfile`), [
             `slow-dep:`,
             `  echo "slow-dep-started"`,
+            `  touch slow-dep.started`,
             `  sleep 5`,
             ``,
             `target: slow-dep`,
@@ -2518,7 +2524,7 @@ describe(`Commands`, () => {
           const taskPromise = runSwitch(`tasks`, `run`, `--json`, `target`).catch(e => e);
 
           // Wait for slow-dep to start
-          await new Promise(resolve => setTimeout(resolve, 500));
+          await waitUntil(() => xfs.existsPromise(ppath.join(path, `slow-dep.started`)));
 
           // Use task history to confirm slow-dep was started before cancellation
           const {stdout: historyBefore} = await runSwitch(`tasks`, `history`, `--json`);
