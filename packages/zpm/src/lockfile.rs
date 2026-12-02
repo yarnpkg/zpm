@@ -6,13 +6,13 @@ use serde_with::{serde_as, DefaultOnError};
 use zpm_config::Configuration;
 use zpm_parsers::JsonDocument;
 use zpm_primitives::{Descriptor, Ident, Locator, PeerRange, Range, Reference, RegistryReference, RegistrySemverRange, SemverDescriptor};
-use zpm_utils::{FromFileString, Hash64, Hash64Writer, Path, ToFileString, UrlEncoded};
+use zpm_utils::{FromFileString, Hash64, Path, ToFileString, UrlEncoded};
 
 use crate::{
-    error::Error, http_npm, install::{DependencyNormalizer, InstallContext, normalize_resolutions_with}, manifest::resolutions::ResolutionsField, npm, primitives_exts::RangeExt, project::Project, resolvers::Resolution
+    error::Error, http_npm, install::{DependencyNormalizer, InstallContext, normalize_resolutions_with}, manifest::resolutions::ResolutionsField, npm, primitives_exts::RangeExt, project::Project, resolvers::{Resolution, workspace::applicable_profiles}
 };
 
-const LOCKFILE_VERSION: u64 = 9;
+const LOCKFILE_VERSION: u64 = 11;
 
 #[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
@@ -69,22 +69,52 @@ pub fn catalogs_from_config(catalogs: &BTreeMap<String, BTreeMap<Ident, zpm_conf
 }
 
 /**
- * Project-level information that, together with the lockfile entries, is
- * enough to reconstruct the dependency tree without having to look at the
- * project the lockfile was generated from (which may not be around anymore,
- * typically when the lockfile is read from a past commit).
+ * A workspace profile, reduced to what it brings to the dependencies of the
+ * workspaces that extend it.
+ */
+#[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct LockfileWorkspaceProfile {
+    #[serde(default)]
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub extends: Vec<String>,
+
+    #[serde(default)]
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub dev_dependencies: BTreeMap<Ident, Range>,
+}
+
+pub type LockfileWorkspaceProfiles = BTreeMap<String, LockfileWorkspaceProfile>;
+
+pub fn workspace_profiles_from_config(profiles: &BTreeMap<String, zpm_config::WorkspaceProfile>) -> LockfileWorkspaceProfiles {
+    profiles.iter()
+        .map(|(name, profile)| {
+            let extends = profile.extends.iter()
+                .map(|name| name.value.clone())
+                .collect();
+
+            let dev_dependencies = profile.dev_dependencies.iter()
+                .map(|(ident, range)| (ident.clone(), range.value.clone()))
+                .collect();
+
+            (name.clone(), LockfileWorkspaceProfile {extends, dev_dependencies})
+        })
+        .collect()
+}
+
+/**
+ * Project-level rules that, together with the lockfile entries and the
+ * manifests of the workspaces, are enough to reconstruct the dependency tree
+ * without having to load the configuration the lockfile was generated with
+ * (which may not be around anymore, typically when the lockfile is read from
+ * a past commit).
+ *
+ * The workspaces themselves aren't stored: their manifests are the source of
+ * truth, and whoever needs them as of a past commit can ask git for them.
  */
 #[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct LockfileProject {
-    /**
-     * Hash of the normalized dependencies of each workspace. It only covers
-     * the dependencies the workspace itself declares, not their own
-     * dependencies; those must be obtained by walking the lockfile.
-     */
-    #[serde(default)]
-    pub workspaces: BTreeMap<Ident, Hash64>,
-
     /**
      * The entries from the `catalog` and `catalogs` settings that are
      * referenced by the project; the former is stored under the `default`
@@ -109,25 +139,44 @@ pub struct LockfileProject {
     #[serde(default)]
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub package_extensions: BTreeMap<SemverDescriptor, LockfilePackageExtension>,
+
+    /**
+     * The entries from the `workspaceProfiles` setting that apply to at
+     * least one workspace. They add dependencies to the workspaces without
+     * their manifests saying so.
+     */
+    #[serde(default)]
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub workspace_profiles: LockfileWorkspaceProfiles,
+
+    /**
+     * The engines of the project (`.node-version`, `.python-version`). They
+     * add dependencies to the root workspace without its manifest saying so.
+     */
+    #[serde(default)]
+    #[serde(skip_serializing_if = "crate::engines::Engines::is_empty")]
+    pub engines: crate::engines::Engines,
 }
 
 impl LockfileProject {
+    pub fn is_empty(&self) -> bool {
+        self.catalogs.is_empty()
+            && self.dependency_overrides.is_empty()
+            && self.package_extensions.is_empty()
+            && self.workspace_profiles.is_empty()
+            && self.engines.is_empty()
+    }
+
     /**
      * Snapshots the rules the given project applies on its dependency tree.
-     * We only keep those that have an actual effect on the given packages, so
-     * that the lockfile doesn't change when unrelated settings are modified.
+     * We only keep those that have an actual effect on the given packages
+     * (workspaces included), so that the lockfile doesn't change when
+     * unrelated settings are modified.
      */
     pub fn from_project<'a>(project: &Project, resolutions: impl IntoIterator<Item = &'a Resolution>) -> Result<Self, Error> {
         let context
             = InstallContext::default()
                 .with_project(Some(project));
-
-        let mut workspaces
-            = BTreeMap::new();
-
-        for (ident, dependencies) in project.workspace_dependencies_with(&context) {
-            workspaces.insert(ident, hash_workspace_dependencies(&dependencies?));
-        }
 
         let all_overrides
             = &context.dependency_overrides;
@@ -143,11 +192,7 @@ impl LockfileProject {
             let normalizer
                 = DependencyNormalizer::from_context(&context);
 
-            // The workspaces have already been accounted for when we retrieved their dependencies
-            let package_resolutions = resolutions.into_iter()
-                .filter(|resolution| !resolution.locator.reference.is_workspace_reference());
-
-            for resolution in package_resolutions {
+            for resolution in resolutions {
                 normalize_resolutions_with(&normalizer, resolution)?;
             }
         }
@@ -183,30 +228,34 @@ impl LockfileProject {
             .map(|(descriptor, extension)| (descriptor.clone(), extension.clone()))
             .collect();
 
+        let mut workspace_profiles
+            = LockfileWorkspaceProfiles::new();
+
+        for workspace in &project.workspaces {
+            for name in applicable_profiles(&context.workspace_profiles, &workspace.manifest)? {
+                if let Some(profile) = context.workspace_profiles.get(name) {
+                    workspace_profiles.entry(name.to_string())
+                        .or_insert_with(|| profile.clone());
+                }
+            }
+        }
+
         Ok(Self {
-            workspaces,
             catalogs,
             dependency_overrides: ResolutionsField::from_entries(dependency_overrides),
             package_extensions,
+            workspace_profiles,
+            engines: project.engines.clone(),
         })
     }
 }
 
 /**
- * Hashes the dependencies of a workspace. They're expected to be normalized
- * (ie. to be the descriptors that get resolved rather than the ones found
- * in the manifest), so that the hash changes should a catalog be updated.
+ * Whether the given resolution must be recomputed by every install rather
+ * than be reused from the lockfile.
  */
-pub fn hash_workspace_dependencies(dependencies: &BTreeMap<Ident, Descriptor>) -> Hash64 {
-    let mut writer
-        = Hash64Writer::new();
-
-    for descriptor in dependencies.values() {
-        writer.update(descriptor.to_file_string());
-        writer.update([0]);
-    }
-
-    writer.finalize()
+fn is_transient_resolution(descriptor: &Descriptor) -> bool {
+    descriptor.range.details().transient_resolution
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq, Archive, rkyv::Serialize, rkyv::Deserialize)]
@@ -229,12 +278,22 @@ pub struct Lockfile {
      * Transient resolutions are recomputed by every install, so they're kept
      * out of the regular resolution tables to guarantee that nothing ever
      * reuses them. They're only stored in the lockfile so that the dependency
-     * tree can be reconstructed from the lockfile alone.
+     * tree can be reconstructed without having to fetch what they point at.
+     *
+     * Workspaces aren't part of them: they're resolved from the manifests,
+     * which is also where the dependency tree gets them from.
      */
     pub transient_resolutions: BTreeMap<Descriptor, Locator>,
     pub transient_entries: BTreeMap<Locator, LockfileEntry>,
 
     pub islands: BTreeMap<String, BTreeMap<Descriptor, Locator>>,
+
+    /**
+     * Hash of the inputs each island was resolved from (workspace
+     * dependencies, overrides, constraints, Python targets). When it
+     * doesn't change the island is reused as-is, without running the solver.
+     */
+    pub island_hashes: BTreeMap<String, Hash64>,
 }
 
 impl Lockfile {
@@ -247,6 +306,7 @@ impl Lockfile {
             transient_resolutions: BTreeMap::new(),
             transient_entries: BTreeMap::new(),
             islands: BTreeMap::new(),
+            island_hashes: BTreeMap::new(),
         }
     }
 
@@ -275,16 +335,16 @@ impl<'de> Deserialize<'de> for Lockfile {
         lockfile.project = payload.project;
 
         for (key, entry) in payload.entries {
-            // Workspaces are always resolved from the project itself. We don't
-            // write them in the lockfile, but older versions used to when a
-            // registry range happened to be fulfilled by a workspace.
+            // Workspaces are always resolved from the project itself, whatever
+            // the range that led to them. We don't write them in the lockfile,
+            // but some older versions did.
             if entry.resolution.locator.reference.is_workspace_reference() {
                 continue;
             }
 
             let (transient_descriptors, descriptors): (Vec<_>, Vec<_>)
                 = key.0.into_iter()
-                    .partition(|descriptor| descriptor.range.details().transient_resolution);
+                    .partition(is_transient_resolution);
 
             if !transient_descriptors.is_empty() {
                 for descriptor in transient_descriptors {
@@ -315,6 +375,8 @@ impl<'de> Deserialize<'de> for Lockfile {
             lockfile.islands.insert(island_id, island_resolutions);
         }
 
+        lockfile.island_hashes = payload.island_hashes;
+
         Ok(lockfile)
     }
 }
@@ -333,8 +395,10 @@ impl Serialize for Lockfile {
 
         let mut descriptors_to_resolutions: BTreeMap<Locator, MultiKeyLockfileEntry> = BTreeMap::new();
         for (descriptor, locator) in recorded_resolutions {
-            // Workspaces are always resolved from the project itself; we
-            // only keep track of the hash of their dependencies.
+            // Workspaces are always resolved from the project itself (a
+            // transparent workspace can even be reached through a regular
+            // registry range), and their manifests already say everything
+            // there is to know about them.
             if locator.reference.is_workspace_reference() {
                 continue;
             }
@@ -356,7 +420,7 @@ impl Serialize for Lockfile {
             // either: keys that are entirely transient are hydrated into the
             // side tables, which installs never look at. Keys shared with a
             // regular descriptor (an alias and its inner package) keep theirs.
-            if entry.key.0.iter().all(|descriptor| descriptor.range.details().transient_resolution) {
+            if entry.key.0.iter().all(is_transient_resolution) {
                 entry.inner.checksum = None;
             }
 
@@ -393,6 +457,7 @@ impl Serialize for Lockfile {
             project: self.project.clone(),
             entries,
             islands: islands_payload,
+            island_hashes: self.island_hashes.clone(),
         };
 
         payload.serialize(serializer)
@@ -517,8 +582,11 @@ impl<'de, T: FromFileString> Deserialize<'de> for MultiKey<T> where <T as FromFi
 
                 chunks.push(current);
 
+                // Only the space following the separator is formatting;
+                // trailing whitespace can be part of the descriptor itself
+                // (`dir-compare@4.2.0` depends on `p-limit@^3.1.0 `)
                 let result = chunks.into_iter()
-                    .map(|s| T::from_file_string(s.trim()))
+                    .map(|s| T::from_file_string(s.trim_start()))
                     .collect::<Result<Vec<_>, _>>()
                     .map_err(de::Error::custom)?;
 
@@ -568,6 +636,7 @@ struct LockfilePayload {
     // The project section is only informative; should we fail to make sense
     // of it, the next install will regenerate it anyway.
     #[serde(default)]
+    #[serde(skip_serializing_if = "LockfileProject::is_empty")]
     #[serde_as(deserialize_as = "DefaultOnError")]
     project: LockfileProject,
 
@@ -577,6 +646,10 @@ struct LockfilePayload {
     #[serde(default)]
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     islands: BTreeMap<String, BTreeMap<MultiKey<Descriptor>, LockfileEntry>>,
+
+    #[serde(default, rename = "__islandHashes")]
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    island_hashes: BTreeMap<String, Hash64>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -594,10 +667,6 @@ struct LegacyBerryLockfilePayload {
 }
 
 pub fn from_legacy_berry_lockfile(data: &str) -> Result<Lockfile, Error> {
-    if data.starts_with("# THIS IS AN AUTOGENERATED FILE. DO NOT EDIT THIS FILE DIRECTLY.") {
-        return Err(Error::LockfileV1Error);
-    }
-
     let payload: LegacyBerryLockfilePayload = serde_yaml::from_str(data)
         .map_err(|err| Error::LegacyLockfileParseError(Arc::new(err)))?;
 
@@ -648,6 +717,29 @@ pub fn from_legacy_berry_lockfile(data: &str) -> Result<Lockfile, Error> {
     Ok(lockfile)
 }
 
+/// Returns the `__metadata.version` of a Berry (Yarn 2+) YAML lockfile, or
+/// `None` if the content isn't one. Berry always writes the `__metadata`
+/// block right after the header comments, so we only look at the first
+/// lines rather than parsing the whole lockfile.
+pub fn legacy_berry_lockfile_version(data: &str) -> Option<u64> {
+    if !data.starts_with('#') || data.starts_with("# THIS IS AN AUTOGENERATED FILE. DO NOT EDIT THIS FILE DIRECTLY.") {
+        return None;
+    }
+
+    let mut lines = data.lines()
+        .map(|line| line.trim_end())
+        .skip_while(|line| line.is_empty() || line.starts_with('#'));
+
+    if lines.next() != Some("__metadata:") {
+        return None;
+    }
+
+    lines
+        .take_while(|line| line.starts_with(' '))
+        .find_map(|line| line.trim_start().strip_prefix("version:"))
+        .and_then(|version| version.trim().trim_matches(|c| c == '"' || c == '\'').parse().ok())
+}
+
 /// Dependency entry from pnpm list --json output
 #[derive(Debug, Deserialize, Clone)]
 struct PnpmListDependency {
@@ -662,6 +754,23 @@ struct PnpmListDependency {
 
     #[serde(default)]
     dependencies: BTreeMap<String, PnpmListDependency>,
+}
+
+/// The command running pnpm. When installed through npm on Windows, pnpm is
+/// a `.cmd` wrapper, which the standard library doesn't look for.
+fn pnpm_command() -> std::process::Command {
+    #[cfg(windows)]
+    {
+        let program
+            = std::env::var("PATH").ok()
+                .and_then(|path| crate::shims::windows::resolve_program("pnpm", &path));
+
+        if let Some(program) = program {
+            return std::process::Command::new(program);
+        }
+    }
+
+    std::process::Command::new("pnpm")
 }
 
 /// Builds a lockfile from pnpm's installed packages using `pnpm list --json`.
@@ -681,7 +790,7 @@ pub fn from_pnpm_node_modules(project_cwd: &Path, config: &Configuration) -> Res
         return Ok(Lockfile::new());
     }
 
-    let depth_flag = std::process::Command::new("pnpm")
+    let depth_flag = pnpm_command()
         .arg("--version")
         .output()
         .ok()
@@ -690,9 +799,9 @@ pub fn from_pnpm_node_modules(project_cwd: &Path, config: &Configuration) -> Res
         .filter(|v| *v >= zpm_semver::Version::from_file_string("10.29.3").unwrap())
         .map_or("--depth=3", |_| "--depth=Infinity");
 
-    let output = std::process::Command::new("pnpm")
+    let output = pnpm_command()
         .args(["list", "-r", "--json", depth_flag])
-        .current_dir(project_cwd.as_str())
+        .current_dir(project_cwd.to_path_buf())
         .output()
         .map_err(|_| Error::PnpmNodeModulesReadError)?;
 
@@ -829,14 +938,15 @@ pub fn from_pnpm_node_modules(project_cwd: &Path, config: &Configuration) -> Res
 
     Ok(lockfile)
 }
-
 #[cfg(test)]
 mod tests {
     use zpm_parsers::JsonDocument;
     use zpm_primitives::{Descriptor, Ident, Locator};
     use zpm_utils::FromFileString;
 
-    use super::Lockfile;
+    use crate::resolvers::Resolution;
+
+    use super::{Lockfile, LockfileEntry, legacy_berry_lockfile_version};
 
     fn descriptor(src: &str) -> Descriptor {
         Descriptor::from_file_string(src).unwrap()
@@ -851,9 +961,6 @@ mod tests {
     "version": 9
   },
   "project": {
-    "workspaces": {
-      "root": "786a02f742015903c6c6fd852552d272912f4740e15847618a86e217f71f5419d25e1031afee585313896444934eb04b903a685b1448b755d56f701afe9be2ce"
-    },
     "catalogs": {
       "default": {
         "bar": "npm:^2.0.0"
@@ -878,6 +985,21 @@ mod tests {
           }
         }
       }
+    },
+    "workspaceProfiles": {
+      "base": {
+        "devDependencies": {
+          "typescript": "^5.0.0"
+        }
+      },
+      "testing": {
+        "extends": [
+          "base"
+        ],
+        "devDependencies": {
+          "jest": "catalog:"
+        }
+      }
     }
   },
   "entries": {
@@ -886,6 +1008,13 @@ mod tests {
       "resolution": {
         "resolution": "foo@npm:1.0.0",
         "version": "1.0.0"
+      }
+    },
+    "left-pad@npm:^1.3.0, left-pad@npm:^1.3.0 ": {
+      "checksum": null,
+      "resolution": {
+        "resolution": "left-pad@npm:1.3.0",
+        "version": "1.3.0"
       }
     },
     "linked@link:./linked::parent=root@workspace:root": {
@@ -917,13 +1046,18 @@ mod tests {
         let lockfile: Lockfile
             = JsonDocument::hydrate_from_str(LOCKFILE).unwrap();
 
+        // Ranges can end with whitespace (some published manifests do), so
+        // it must survive a lockfile round-trip
         assert_eq!(lockfile.resolutions.keys().cloned().collect::<Vec<_>>(), vec![
             descriptor("foo@npm:^1.0.0"),
+            descriptor("left-pad@npm:^1.3.0"),
+            descriptor("left-pad@npm:^1.3.0 "),
             descriptor("typescript@npm:^5.0.0"),
         ]);
 
         assert_eq!(lockfile.entries.keys().cloned().collect::<Vec<_>>(), vec![
             locator("foo@npm:1.0.0"),
+            locator("left-pad@npm:1.3.0"),
             locator("typescript@npm:5.9.3"),
         ]);
 
@@ -964,7 +1098,7 @@ mod tests {
 
         // The overrides are stored verbatim; the catalogs they reference are kept on the side
         let ranges = lockfile.project.dependency_overrides.iter()
-            .map(|(_, range)| zpm_utils::ToFileString::to_file_string(range))
+            .map(|(_, range)| zpm_utils::ToFileString::to_file_string(range.as_ref().unwrap()))
             .collect::<Vec<_>>();
 
         assert_eq!(ranges, vec!["catalog:legacy", "catalog:", "npm:1.2.3"]);
@@ -982,6 +1116,36 @@ mod tests {
     }
 
     #[test]
+    fn should_keep_git_commits_when_importing_berry_lockfiles() {
+        let commit = "0123456789abcdef0123456789abcdef01234567";
+
+        let entries = [
+            ("a", "git://example.com/a.git", "git://example.com/a.git", "git:git://example.com/a.git"),
+            ("b", "git://github.com/user/b.git#tag=v1.0.0", "https://github.com/user/b.git", "git:github:user/b"),
+            ("c", "git+ssh://git@example.com/c.git#head=main", "git+ssh://git@example.com/c.git", "git:git+ssh://git@example.com/c.git"),
+            ("d", "ssh://git@example.com/d.git", "ssh://git@example.com/d.git", "git:ssh://git@example.com/d.git"),
+            ("e", "git@example.com:user/e.git", "git@example.com:user/e.git", "git:git@example.com:user/e.git"),
+        ];
+
+        let mut data
+            = "# This file is generated by running \"yarn install\" inside your project.\n\n__metadata:\n  version: 8\n  cacheKey: 10c0\n".to_string();
+
+        for (name, range, url, _) in &entries {
+            data.push_str(&format!("\n\"{name}@{range}\":\n  version: 1.0.0\n  resolution: \"{name}@{url}#commit={commit}\"\n  languageName: node\n  linkType: hard\n"));
+        }
+
+        let lockfile
+            = super::from_legacy_berry_lockfile(&data).unwrap();
+
+        for (name, range, _, expected) in &entries {
+            assert_eq!(
+                lockfile.resolutions.get(&descriptor(&format!("{name}@{range}"))),
+                Some(&locator(&format!("{name}@{expected}#commit={commit}"))),
+            );
+        }
+    }
+
+    #[test]
     fn should_discard_the_workspaces_stored_by_older_versions() {
         let lockfile: Lockfile = JsonDocument::hydrate_from_str(r#"{
             "__metadata": {"version": 9},
@@ -996,12 +1160,60 @@ mod tests {
             }
         }"#).unwrap();
 
-        // The hashes older versions stored at the top-level covered the whole
-        // dependency tree, so they can't be compared with the current ones.
-        assert!(lockfile.project.workspaces.is_empty());
-
         assert!(lockfile.resolutions.is_empty());
         assert!(lockfile.entries.is_empty());
+    }
+
+    #[test]
+    fn should_discard_the_workspace_entries_stored_by_older_versions() {
+        let lockfile: Lockfile = JsonDocument::hydrate_from_str(r#"{
+            "__metadata": {"version": 10},
+            "entries": {
+                "lib@npm:^1.0.0, lib@workspace:^": {
+                    "checksum": null,
+                    "resolution": {"resolution": "lib@workspace:lib", "version": "1.0.0", "dependencies": {"foo": "^1.0.0"}}
+                },
+                "foo@npm:^1.0.0": {
+                    "checksum": null,
+                    "resolution": {"resolution": "foo@npm:1.0.0", "version": "1.0.0"}
+                }
+            }
+        }"#).unwrap();
+
+        assert_eq!(lockfile.resolutions.keys().cloned().collect::<Vec<_>>(), vec![descriptor("foo@npm:^1.0.0")]);
+        assert_eq!(lockfile.entries.keys().cloned().collect::<Vec<_>>(), vec![locator("foo@npm:1.0.0")]);
+
+        assert!(lockfile.transient_resolutions.is_empty());
+        assert!(lockfile.transient_entries.is_empty());
+    }
+
+    #[test]
+    fn should_not_write_the_workspaces() {
+        let mut lockfile: Lockfile = JsonDocument::hydrate_from_str(r#"{
+            "__metadata": {"version": 11},
+            "entries": {
+                "foo@npm:^1.0.0": {
+                    "checksum": null,
+                    "resolution": {"resolution": "foo@npm:1.0.0", "version": "1.0.0"}
+                }
+            }
+        }"#).unwrap();
+
+        let expected
+            = JsonDocument::to_string_pretty(&lockfile).unwrap();
+
+        // Installs work on resolution tables that include the workspaces,
+        // whatever the range that led to them
+        for workspace_descriptor in ["lib@workspace:^", "lib@npm:^1.0.0"] {
+            lockfile.resolutions.insert(descriptor(workspace_descriptor), locator("lib@workspace:lib"));
+        }
+
+        lockfile.entries.insert(locator("lib@workspace:lib"), LockfileEntry {
+            checksum: None,
+            resolution: Resolution::new_empty(locator("lib@workspace:lib"), Default::default()),
+        });
+
+        assert_eq!(JsonDocument::to_string_pretty(&lockfile).unwrap(), expected);
     }
 
     #[test]
@@ -1022,5 +1234,21 @@ mod tests {
 
         assert_eq!(lockfile.project, Default::default());
         assert_eq!(lockfile.resolutions.len(), 1);
+    }
+
+    #[test]
+    fn should_read_the_version_of_berry_lockfiles() {
+        let lockfile = "# This file is generated by running \"yarn install\" inside your project.\n# Manual changes might be lost - proceed with caution!\n\n__metadata:\n  version: 8\n  cacheKey: 10c0\n\n\"no-deps@npm:^1.0.0\":\n  version: 1.0.0\n";
+        assert_eq!(legacy_berry_lockfile_version(lockfile), Some(8));
+
+        let lockfile = "# header\r\n\r\n__metadata:\r\n  cacheKey: 10c0\r\n  version: 6\r\n";
+        assert_eq!(legacy_berry_lockfile_version(lockfile), Some(6));
+    }
+
+    #[test]
+    fn should_not_read_a_version_from_other_lockfiles() {
+        assert_eq!(legacy_berry_lockfile_version("{\n  \"__metadata\": {\n    \"version\": 10\n  }\n}\n"), None);
+        assert_eq!(legacy_berry_lockfile_version("# THIS IS AN AUTOGENERATED FILE. DO NOT EDIT THIS FILE DIRECTLY.\n# yarn lockfile v1\n"), None);
+        assert_eq!(legacy_berry_lockfile_version("# header\n\n\"no-deps@npm:^1.0.0\":\n  version: 1.0.0\n"), None);
     }
 }

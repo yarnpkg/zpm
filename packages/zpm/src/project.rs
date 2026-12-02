@@ -1,14 +1,14 @@
 use std::{collections::{BTreeMap, BTreeSet, HashSet}, io::ErrorKind, sync::{Arc, mpsc}, time::{Duration, UNIX_EPOCH}};
 
 use colored::Colorize;
-use globset::{GlobBuilder, GlobSetBuilder};
-use zpm_config::{Configuration, ConfigurationContext, IslandLinker, Source};
+use globset::{GlobBuilder, GlobSet, GlobSetBuilder};
+use zpm_config::{Configuration, ConfigurationContext, IslandLinker, Settings, Source};
 use zpm_macro_enum::zpm_enum;
 use zpm_parsers::JsonDocument;
 use zpm_primitives::{Descriptor, Ident, Locator, Range, Reference, WorkspaceIdentReference, WorkspaceMagicRange, WorkspacePathReference};
 use zpm_switch::get_bin_version;
-use zpm_tasks::{parse as parse_taskfile, ResolvedTasks, TaskFile, TaskId};
-use zpm_utils::{DataType, Glob, Hash64, Hash64Writer, IoResultExt, LastModifiedAt, Path, ToFileString, ToHumanString, is_terminal, start_progress};
+use zpm_tasks::{apply_workspace_defaults, extract_workspace_defaults, parse as parse_taskfile, strip_workspace_defaults, ResolvedTasks, Task, TaskFile, TaskId, TaskName};
+use zpm_utils::{DataType, Glob, Hash64, Hash64Writer, IoResultExt, LastModifiedAt, Path, System, ToFileString, ToHumanString, is_terminal};
 use serde::Deserialize;
 use zpm_formats::zip::ZipSupport;
 
@@ -22,6 +22,8 @@ use crate::{
     http_npm,
     install::{InstallContext, InstallManager, InstallResult, InstallState},
     lockfile::{Lockfile, LockfileMetadata, LockfileProject, from_legacy_berry_lockfile, from_pnpm_node_modules},
+    lockfile_classic::{from_classic_lockfile, is_classic_lockfile},
+    lockfile_migration::{LockfileMigration, migrate_legacy_lockfile_settings},
     manifest::{Manifest, helpers::read_manifest_with_size},
     manifest_finder::CachedManifestFinder,
     npm::NpmEntryExt,
@@ -125,9 +127,76 @@ pub struct RunInstallOptions {
     pub refresh_lockfile: bool,
     pub roots: Option<BTreeSet<Ident>>,
     pub silent_or_error: bool,
+    /// What to show, along with a spinner, while a `silent_or_error`
+    /// install has nothing to print.
+    pub silent_progress: Option<String>,
+    /// Temporary installs have no constraints configuration to check.
+    pub skip_constraints_check: bool,
+    pub skip_auto_dedupe: bool,
     pub json: bool,
     pub inline_builds: bool,
     pub force: bool,
+    /// Changes to the manifests that the install would have made but
+    /// isn't allowed to (immutable installs), as listed in the error the
+    /// install fails with once it checked the lockfile.
+    pub refused_manifest_changes: Option<String>,
+    /// The lazy packages to download even if they aren't needed yet
+    pub fetch_lazy: crate::lazy::FetchLazy,
+}
+
+/// What has to be written for the lockfile on disk to match the one an
+/// install came up with. Only `Project::prepare_lockfile` makes them, so
+/// the lockfile can't be written without having been checked first.
+pub struct LockfileUpdate {
+    /// `None` when the lockfile on disk is already the right one.
+    contents: Option<String>,
+}
+
+/// What a command needs the last install to have put in place.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct InstallRequest {
+    /// The workspaces whose dependencies must be installed; `None` for
+    /// all of them.
+    pub workspaces: Option<BTreeSet<Ident>>,
+
+    /// Whether their devDependencies must be installed as well.
+    pub dev_dependencies: bool,
+
+    /// Whether the install must have gone all the way, with nothing left
+    /// for `yarn install` to do or to repair: builds, constraints, linker
+    /// artifacts. Commands that only need the packages to be there (lazy
+    /// installs) don't ask for it.
+    pub complete: bool,
+}
+
+impl InstallRequest {
+    /// Whether what the install put on disk includes what's asked for.
+    fn is_covered_by(&self, install_state: &InstallState) -> bool {
+        if self.dev_dependencies && install_state.production {
+            return false;
+        }
+
+        match (&install_state.installed_workspaces, &self.workspaces) {
+            (None, _) => true,
+            (Some(_), None) => false,
+            (Some(installed_workspaces), Some(workspaces)) => workspaces.is_subset(installed_workspaces),
+        }
+    }
+}
+
+/// How the last install compares to an `InstallRequest`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum InstallCheck {
+    /// It satisfies the request; there's nothing to install.
+    Satisfied,
+
+    /// It doesn't, but it was a focused install that can remain one:
+    /// installing these workspaces (the ones it covered, plus the ones
+    /// the request needs) is enough.
+    ExtendFocus(BTreeSet<Ident>),
+
+    /// The whole project has to be installed.
+    InstallAll,
 }
 
 pub struct Project {
@@ -144,6 +213,21 @@ pub struct Project {
     pub install_state: Option<InstallState>,
     pub http_client: std::sync::Arc<HttpClient>,
     pub clone_limiter: std::sync::Arc<tokio::sync::Semaphore>,
+
+    /// Whether an install got far enough to write the lockfile; from this
+    /// point on the lockfile describes the manifests the project was loaded from.
+    pub lockfile_written: bool,
+
+    /// The runtimes of the project (`.node-version`, `.python-version`)
+    pub engines: crate::engines::Engines,
+
+    /// The engines the islands declare in the folders of their workspaces,
+    /// which override those of the project in these islands (only the
+    /// islands with version files of their own are listed)
+    pub island_engines: BTreeMap<String, crate::engines::Engines>,
+
+    /// The version files whose content Yarn can't use
+    pub ignored_version_files: Vec<crate::engines::IgnoredVersionFile>,
 }
 
 impl Project {
@@ -217,6 +301,17 @@ impl Project {
         if config.settings.enable_migration_mode.value {
             config.settings.enable_global_cache.value = true;
             config.settings.enable_global_cache.source = config.settings.enable_migration_mode.source;
+
+            // The root lockfile keeps the format of the release we migrate
+            // from, so we can't persist the lockfile migration settings; we
+            // apply them to every command instead (so that the install config
+            // hash stays stable between installs).
+            if let Some(migration) = LockfileMigration::detect(&config, &project_cwd)? {
+                let source
+                    = config.settings.enable_migration_mode.source;
+
+                migration.apply(&mut config.settings, source);
+            }
         }
 
         let clone_concurrency
@@ -253,9 +348,33 @@ impl Project {
         let http_client
             = HttpClient::new(&config)?;
 
+        let (engines, mut ignored_version_files)
+            = crate::engines::Engines::load(&project_cwd)?;
+
+        let mut island_engines
+            = BTreeMap::new();
+
+        for (island_id, island) in &config.settings.unstable_islands {
+            // The root folder holds the version files of the project
+            let workspace_folders = workspaces.iter()
+                .filter(|workspace| !workspace.rel_path.is_empty())
+                .filter(|workspace| island.workspaces.iter().any(|glob| glob.value.check(&workspace.name)))
+                .map(|workspace| workspace.rel_path.clone())
+                .collect::<Vec<_>>();
+
+            let (engines, ignored)
+                = crate::engines::Engines::load_island(&project_cwd, island_id, &workspace_folders)?;
+
+            ignored_version_files.extend(ignored);
+
+            if !engines.is_empty() {
+                island_engines.insert(island_id.clone(), engines);
+            }
+        }
+
         Ok(Project {
-            shell_cwd: shell_cwd.relative_to(&project_cwd),
-            package_cwd: package_cwd.relative_to(&project_cwd),
+            shell_cwd: shell_cwd.relative_to(&project_cwd)?,
+            package_cwd: package_cwd.relative_to(&project_cwd)?,
             project_cwd,
 
             config,
@@ -267,6 +386,12 @@ impl Project {
             install_state: None,
             http_client,
             clone_limiter,
+
+            lockfile_written: false,
+
+            engines,
+            island_engines,
+            ignored_version_files,
         })
     }
 
@@ -375,7 +500,37 @@ impl Project {
             let source_lockfile
                 = Project::lockfile_from(&source_lockfile_path, &self.config)?;
 
-            lockfile.resolutions.extend(source_lockfile.resolutions.into_iter());
+            // The resolutions from the main lockfile take precedence so that
+            // migrated installs follow the changes made by the other
+            // contributors. They must come with their entries, or with a
+            // lockfile version that tells the install to only use them as
+            // pins (lockfiles from other Yarn releases don't have usable
+            // entries).
+            let source_has_entries
+                = source_lockfile.metadata.version == lockfile.metadata.version;
+
+            let mut requires_pinning
+                = false;
+
+            for (descriptor, locator) in source_lockfile.resolutions {
+                if !lockfile.entries.contains_key(&locator) {
+                    match source_lockfile.entries.get(&locator) {
+                        Some(entry) if source_has_entries => {
+                            lockfile.entries.insert(locator.clone(), entry.clone());
+                        },
+
+                        _ => {
+                            requires_pinning = true;
+                        },
+                    }
+                }
+
+                lockfile.resolutions.insert(descriptor, locator);
+            }
+
+            if requires_pinning {
+                lockfile.metadata.version = source_lockfile.metadata.version;
+            }
         }
 
         Ok(lockfile)
@@ -401,6 +556,27 @@ impl Project {
 
         if src.is_empty() {
             return Ok(Lockfile::new());
+        }
+
+        if is_classic_lockfile(&src) {
+            // Migrating the lockfile is a modification like any other, but
+            // we prefer to explain why it happens rather than show a diff
+            if config.settings.enable_immutable_installs.value {
+                return Err(Error::ClassicLockfileImmutableMigration);
+            }
+
+            let import
+                = from_classic_lockfile(&src, config)?;
+
+            crate::report::if_active(|report| {
+                report.info(format!("Migrating from a Yarn Classic lockfile; {} descriptors will keep the version they were locked to", import.pinned_count));
+
+                for warning in import.warnings {
+                    report.warn(warning);
+                }
+            });
+
+            return Ok(import.lockfile);
         }
 
         if src.starts_with('#') {
@@ -433,6 +609,22 @@ impl Project {
             = Some(install_state);
 
         Ok(self)
+    }
+
+    /// Loads the install state so that `check_install` can be asked about
+    /// it; a missing or unreadable one is the same as no install at all.
+    pub fn refresh_install_state(&mut self) -> Result<(), Error> {
+        match self.import_install_state() {
+            Ok(_) => Ok(()),
+
+            Err(Error::InstallStateNotFound | Error::InvalidInstallState) => {
+                // Don't use stale install states.
+                self.install_state = None;
+                Ok(())
+            },
+
+            Err(e) => Err(e),
+        }
     }
 
     pub fn attach_install_state(&mut self, install_state: InstallState) -> Result<(), Error> {
@@ -476,40 +668,90 @@ impl Project {
         Ok(())
     }
 
-    pub fn write_lockfile(&self, lockfile: &Lockfile) -> Result<(), Error> {
-        let lockfile_path
-            = self.lockfile_path();
-
-        let contents
-            = JsonDocument::to_string_pretty(lockfile)?;
-
-        if self.config.settings.enable_immutable_installs.value {
-            let current_content = lockfile_path
-                .fs_read()
+    /// Compares the lockfile an install came up with to the one on disk,
+    /// and fails if they differ while the install isn't allowed to change
+    /// it (immutable installs). Nothing is written: the returned update
+    /// is what `write_lockfile` later applies.
+    ///
+    /// Installs call this as soon as the content of their lockfile is
+    /// final, so that the ones that get refused leave the project as they
+    /// found it.
+    pub fn prepare_lockfile(&self, lockfile: &Lockfile) -> Result<LockfileUpdate, Error> {
+        // The lockfile is missing on first install; work on the io::Result
+        // so that this doesn't build an error
+        let current_content
+            = std::fs::read(self.lockfile_path().to_path_buf())
                 .ok_missing()?;
 
-            if current_content.as_ref().is_some_and(|current| current.as_slice() == contents.as_bytes()) {
-                return Ok(());
-            }
+        let contents
+            = format!("{}\n", JsonDocument::to_string_pretty(lockfile)?);
 
-            let diff
-                = render_lockfile_diff(current_content.clone(), contents.into_bytes());
+        // Lockfiles checked out on Windows often use CRLF line endings (Git's
+        // default); we preserve them rather than reporting them as changes.
+        let contents = match &current_content {
+            Some(current) if current.windows(2).any(|w| w == b"\r\n") => contents.replace('\n', "\r\n"),
+            _ => contents,
+        };
 
-            if let Some(diff) = diff {
-                crate::report::if_active(|report| {
-                    report.add_log_format("Lockfile changes".to_string(), diff);
-                });
-            }
-
-            return Err(match current_content {
-                Some(_) => Error::ImmutableLockfileModification,
-                None => Error::ImmutableLockfileCreation,
-            });
-        } else {
-            lockfile_path.fs_change(contents, false)?;
+        if current_content.as_deref() == Some(contents.as_bytes()) {
+            return Ok(LockfileUpdate {contents: None});
         }
 
+        if self.config.settings.enable_immutable_installs.value {
+            // The migration lockfile is derived from the main lockfile (which
+            // may have been updated by other contributors since it was last
+            // written, or may not have been converted yet), so immutable
+            // installs are allowed to refresh it as long as they don't add or
+            // change any resolution
+            let is_allowed_refresh
+                = self.config.settings.enable_migration_mode.value && self.is_lockfile_refresh(lockfile)?;
+
+            if !is_allowed_refresh {
+                let diff
+                    = render_lockfile_diff(current_content.clone(), contents.into_bytes());
+
+                if let Some(diff) = diff {
+                    crate::report::if_active(|report| {
+                        report.add_log_format("Lockfile changes".to_string(), diff);
+                    });
+                }
+
+                return Err(match current_content {
+                    Some(_) => Error::ImmutableLockfileModification,
+                    None => Error::ImmutableLockfileCreation,
+                });
+            }
+        }
+
+        Ok(LockfileUpdate {contents: Some(contents)})
+    }
+
+    pub fn write_lockfile(&mut self, update: LockfileUpdate) -> Result<(), Error> {
+        if let Some(contents) = update.contents {
+            // The migration lockfile lives in a folder that may not exist yet
+            self.lockfile_path()
+                .fs_create_parent()?
+                .fs_write(contents)?;
+        }
+
+        self.lockfile_written = true;
+
         Ok(())
+    }
+
+    fn is_lockfile_refresh(&self, lockfile: &Lockfile) -> Result<bool, Error> {
+        let recorded_lockfile
+            = self.lockfile()?;
+
+        // Workspaces are always resolved from the project itself, and
+        // builtin patches follow the resolution of the package they patch
+        // (other Yarn releases also record them in a different format)
+        let is_refresh = lockfile.resolutions.iter()
+            .filter(|(_, locator)| !locator.reference.is_workspace_reference())
+            .filter(|(descriptor, _)| !matches!(&descriptor.range, Range::Patch(params) if params.path == "<builtin>"))
+            .all(|(descriptor, locator)| recorded_lockfile.resolutions.get(descriptor) == Some(locator));
+
+        Ok(is_refresh)
     }
 
     pub fn package_cache(&self) -> Result<CompositeCache, Error> {
@@ -539,8 +781,11 @@ impl Project {
         let enable_immutable_cache
             = self.config.settings.enable_immutable_cache.value;
 
+        // We only prune the local cache when it lives in the folder Yarn picks by
+        // default; a custom cacheFolder may be shared or contain unrelated files.
         let cleanable_local_cache
-            = matches!(self.config.settings.cache_folder.source, Source::Default);
+            = self.config.settings.enable_local_cache_cleanup.value
+                && matches!(self.config.settings.cache_folder.source, Source::Default);
 
         let name_suffix = match compression_algorithm {
             Some(zpm_formats::CompressionAlgorithm::Deflate(_)) => format!("-d{}", compression_algorithm.unwrap().to_file_string()),
@@ -675,48 +920,15 @@ impl Project {
     }
 
     pub fn try_workspace_by_descriptor(&self, descriptor: &Descriptor) -> Result<Option<&Workspace>, Error> {
-        match &descriptor.range {
-            Range::WorkspaceIdent(params) => {
-                Ok(Some(self.workspace_by_ident(&params.ident)?))
-            },
+        self.workspace_set().try_by_descriptor(descriptor, self.config.settings.enable_transparent_workspaces.value, |workspace| Some(&workspace.manifest))
+    }
 
-            Range::WorkspacePath(params) => {
-                Ok(Some(self.workspace_by_rel_path(&params.path)?))
-            },
-
-            Range::WorkspaceSemver(_) => {
-                Ok(Some(self.workspace_by_ident(&descriptor.ident)?))
-            },
-
-            Range::WorkspaceMagic(_) => {
-                Ok(Some(self.workspace_by_ident(&descriptor.ident)?))
-            },
-
-            Range::RegistryTag(_) if self.config.settings.enable_transparent_workspaces.value => {
-                let workspace
-                    = self.workspaces_by_ident.get(&descriptor.ident)
-                        .map(|idx| &self.workspaces[*idx]);
-
-                Ok(workspace)
-            },
-
-            Range::RegistrySemver(params) if self.config.settings.enable_transparent_workspaces.value => {
-                let workspace
-                    = self.workspaces_by_ident.get(params.ident.as_ref().unwrap_or(&descriptor.ident))
-                        .map(|idx| &self.workspaces[*idx]);
-
-                if let Some(workspace) = workspace {
-                    if params.range.check(&workspace.manifest.remote.version.clone().unwrap_or_default()) {
-                        return Ok(Some(workspace));
-                    }
-                }
-
-                Ok(None)
-            },
-
-            _ => {
-                Ok(None)
-            },
+    /// The workspaces of the project, without anything else from it.
+    pub fn workspace_set(&self) -> WorkspaceSet<'_> {
+        WorkspaceSet {
+            workspaces: &self.workspaces,
+            by_ident: &self.workspaces_by_ident,
+            by_rel_path: &self.workspaces_by_rel_path,
         }
     }
 
@@ -950,10 +1162,21 @@ impl Project {
 
             let dependency_descriptors
                 = if let Some(workspace) = self.try_workspace_by_locator(&locator)? {
+                    // The engines of the project are dependencies of its
+                    // root workspace (unless it declares them itself)
+                    let engines = match workspace.rel_path == self.root_workspace().rel_path {
+                        true => self.engines.descriptors(),
+                        false => vec![],
+                    };
+
+                    let engines = engines.into_iter()
+                        .filter(|descriptor| workspace.manifest.iter_hard_dependencies().all(|dependency| dependency.ident != &descriptor.ident));
+
                     workspace.manifest.remote.dependencies.values()
                         .chain(workspace.manifest.remote.optional_dependencies.values())
                         .chain(workspace.manifest.dev_dependencies.values())
                         .cloned()
+                        .chain(engines)
                         .collect::<Vec<_>>()
                 } else {
                     let Some(entry) = lockfile.entries.get(&locator) else {
@@ -1048,7 +1271,38 @@ impl Project {
         // in ways the other freshness checks can't see.
         writer.update(get_bin_version().as_bytes());
 
-        writer.update(serde_json::to_vec(&self.config.settings)
+        // The system decides which variants of the packages get installed,
+        // and a same folder can be shared between different ones (think of
+        // a project mounted into an Alpine container).
+        writer.update(System::current().to_file_string().as_bytes());
+
+        // The engines are declared by files rather than by the manifests, so
+        // nothing else would notice that they changed
+        let island_engines = self.island_engines.iter()
+            .flat_map(|(island_id, engines)| [(Some(island_id), &engines.node), (Some(island_id), &engines.python)]);
+
+        for (island_id, range) in [(None, &self.engines.node), (None, &self.engines.python)].into_iter().chain(island_engines) {
+            writer.update(island_id.map(|island_id| island_id.as_str()).unwrap_or_default().as_bytes());
+            writer.update(range.as_ref().map(|range| range.to_file_string()).unwrap_or_default().as_bytes());
+            writer.update(b"\0");
+        }
+
+        let mut settings
+            = serde_json::to_value(&self.config.settings)
+                .expect("configuration settings should always be serializable");
+
+        // Settings marked with `"affectsInstall": false` in the schema only
+        // validate an install or shape the output, so they can't change
+        // what gets installed. Hashing them would make every `--immutable`
+        // install (which forces enableImmutableInstalls) invalidate the
+        // next lazy install.
+        if let Some(settings) = settings.as_object_mut() {
+            for key in Settings::install_insensitive_setting_names() {
+                settings.remove(*key);
+            }
+        }
+
+        writer.update(serde_json::to_vec(&settings)
             .expect("configuration settings should always be serializable"));
 
         writer.finalize()
@@ -1230,10 +1484,28 @@ impl Project {
         Ok(true)
     }
 
-    /// Modification time of the lockfile, in nanoseconds since the
-    /// epoch; `None` when the lockfile doesn't exist.
+    /// Modification time of the lockfile (in migration mode, the most
+    /// recent of the migration and main lockfiles), in nanoseconds since
+    /// the epoch; `None` when the lockfile doesn't exist.
     pub fn lockfile_changed_at(&self) -> Result<Option<u128>, Error> {
-        let metadata = match self.lockfile_path().fs_metadata() {
+        let Some(changed_at) = Project::file_changed_at(&self.lockfile_path())? else {
+            return Ok(None);
+        };
+
+        // Migrated installs also read the main lockfile, so the install must
+        // be considered stale when it changes (for example after a pull)
+        if self.config.settings.enable_migration_mode.value {
+            let source_changed_at
+                = Project::file_changed_at(&self.project_cwd.with_join_str(LOCKFILE_NAME))?;
+
+            return Ok(Some(changed_at.max(source_changed_at.unwrap_or(0))));
+        }
+
+        Ok(Some(changed_at))
+    }
+
+    fn file_changed_at(path: &Path) -> Result<Option<u128>, Error> {
+        let metadata = match path.fs_metadata() {
             Ok(metadata) => metadata,
             Err(err) => return match err.io_kind() {
                 Some(ErrorKind::NotFound) | Some(ErrorKind::NotADirectory) => Ok(None),
@@ -1246,55 +1518,89 @@ impl Project {
             .as_nanos()))
     }
 
-    /// Cheap check that the artifacts of the last install are still
-    /// current: the install state is fresh, the configuration didn't
-    /// change, the lockfile wasn't edited out-of-band, and the cache
-    /// and linker outputs are still on disk. `yarn install` uses this
-    /// to skip installs that are provably no-ops; anything uncertain
-    /// falls through to a full install.
-    pub fn is_install_up_to_date(&mut self) -> Result<bool, Error> {
-        match self.import_install_state() {
-            Ok(_) => {},
-
-            Err(Error::InstallStateNotFound | Error::InvalidInstallState) => {
-                self.install_state = None;
-                return Ok(false);
-            },
-
-            Err(e) => {
-                return Err(e);
-            },
-        };
-
+    /// Tells whether the last install (as recorded by the install state,
+    /// see `refresh_install_state`) satisfies a request, and how much has
+    /// to be installed when it doesn't.
+    ///
+    /// Every decision to skip an install or to narrow it is taken here,
+    /// from the request alone: `yarn install` asks for the whole project
+    /// and a complete install, lazy installs for the workspaces of the
+    /// command they precede. Anything that makes an install worth less
+    /// than another one belongs here, where no caller can overlook it.
+    ///
+    /// Lazy installs ask before every script, so what doesn't depend on
+    /// `request.complete` must remain a handful of `stat` calls.
+    pub fn check_install(&self, request: &InstallRequest) -> Result<InstallCheck, Error> {
         let Some(install_state) = &self.install_state else {
-            return Ok(false);
+            return Ok(InstallCheck::InstallAll);
         };
 
-        // A focused install may have skipped part of the project; an
-        // explicit `yarn install` must bring everything up to date.
-        if install_state.installed_workspaces.is_some() {
+        let cache_exists
+            = self.preferred_cache_path().fs_exists();
+
+        // Did the install cover what's requested, and is the project still
+        // what it installed: same manifests and configuration files, same
+        // settings, same lockfile (which can change without anything else
+        // changing: think `git pull`), packages still in the cache?
+        let is_satisfied = request.is_covered_by(install_state)
+            && cache_exists
+            && !self.last_modified_at.has_changed_since(install_state.last_installed_at)
+            && install_state.lockfile_changed_at == self.lockfile_changed_at()?
+            && install_state.install_config_hash.as_ref() == Some(&self.install_config_hash())
+            && (!request.complete || self.is_install_complete(install_state)?);
+
+        if is_satisfied {
+            return Ok(InstallCheck::Satisfied);
+        }
+
+        // A focused install only resolved part of the project. As long as
+        // the lockfile doesn't need to change, the next one can do the same
+        // and add the requested workspaces to those it already covered.
+        if let (Some(installed_workspaces), Some(workspaces)) = (&install_state.installed_workspaces, &request.workspaces) {
+            if cache_exists && self.is_lockfile_fresh()? {
+                let roots = installed_workspaces.iter()
+                    .chain(workspaces.iter())
+                    .cloned();
+
+                return Ok(InstallCheck::ExtendFocus(self.workspace_dependency_closure(roots, request.dev_dependencies)?));
+            }
+        }
+
+        Ok(InstallCheck::InstallAll)
+    }
+
+    /// The part of `check_install` that only `yarn install` cares about:
+    /// whether a full install would find something left to do or to
+    /// repair. Anything uncertain counts as something to do.
+    fn is_install_complete(&self, install_state: &InstallState) -> Result<bool, Error> {
+        // Builds or constraints didn't go through (or didn't run at all);
+        // only another install can tell whether they now do.
+        if !install_state.complete {
             return Ok(false);
         }
 
-        if self.last_modified_at.has_changed_since(install_state.last_installed_at) {
+        // Full installs always leave a lockfile behind them.
+        if install_state.lockfile_changed_at.is_none() {
             return Ok(false);
         }
 
-        if install_state.install_config_hash.as_ref() != Some(&self.install_config_hash()) {
-            return Ok(false);
-        }
-
-        if !self.config.settings.unstable_islands.is_empty() {
-            return Ok(false);
-        }
-
-        if install_state.lockfile_changed_at.is_none()
-            || install_state.lockfile_changed_at != self.lockfile_changed_at()?
+        // Explicit dedupe commands may have checked without changing anything,
+        // or only deduplicated selected patterns. Don't treat such a graph as
+        // current when a full install would still automatically deduplicate it.
+        if self.config.settings.enable_auto_dedupe.value
+            && !crate::dedupe::prepare_highest_dedupe(install_state, &[]).is_empty()
         {
             return Ok(false);
         }
 
-        if !self.preferred_cache_path().fs_exists() {
+        // Islands are covered by the same checks as the rest of the project
+        // (manifests, configuration, lockfile); we only need to make sure
+        // their venvs haven't been removed.
+        let venvs_missing = self.workspaces.iter()
+            .filter(|workspace| self.try_island_by_rel_path(&workspace.rel_path, IslandLinker::Venv).is_some())
+            .any(|workspace| !workspace.path.with_join_str(".venv/bin/python").fs_exists());
+
+        if venvs_missing {
             return Ok(false);
         }
 
@@ -1339,6 +1645,16 @@ impl Project {
             }
         }
 
+        // Lazy packages downloaded since the install (because one of their
+        // binaries got called) are now in the cache; an install links them
+        // like the other packages, which they can then be required from.
+        let lazy_packages_downloaded = install_state.lazy_locators.iter()
+            .any(|locator| crate::lazy::is_lazy_package_ready(self, locator));
+
+        if lazy_packages_downloaded {
+            return Ok(false);
+        }
+
         // Transient ranges (file:, exec:, patches, portals) resolve
         // from content that can change without any manifest or
         // lockfile edit; re-derive their hashes and compare them with
@@ -1368,7 +1684,126 @@ impl Project {
         Ok(install_state.locations_by_package.get(locator).cloned())
     }
 
+    /// The binaries of the engines of the project (`.node-version`,
+    /// `.python-version`). They're dependencies of the root workspace only,
+    /// but their binaries are visible from every package of the project, so
+    /// that all scripts run with the same engines.
+    pub fn engine_binaries(&self) -> Result<BTreeMap<String, (Locator, Binary)>, Error> {
+        let install_state = self.install_state.as_ref()
+            .ok_or(Error::InstallStateNotFound)?;
+
+        let root_workspace
+            = self.root_workspace();
+
+        let mut all_bins
+            = BTreeMap::new();
+
+        let engines
+            = self.engines.descriptors();
+
+        if engines.is_empty() {
+            return Ok(all_bins);
+        }
+
+        // The root workspace may not be part of the install (for example
+        // when focusing on a subset of the workspaces)
+        let Some(root_resolution) = install_state.resolution_tree.locator_resolutions.get(&root_workspace.locator()) else {
+            return Ok(all_bins);
+        };
+
+        for engine in engines {
+            // Production installs don't install the engines
+            let Some(descriptor) = root_resolution.dependencies.get(&engine.ident) else {
+                continue;
+            };
+
+            let Some(dependency_locator) = install_state.resolution_tree.descriptor_to_locator.get(descriptor) else {
+                continue;
+            };
+
+            if install_state.lazy_locators.contains(dependency_locator) {
+                all_bins.extend(self.lazy_package_binaries(dependency_locator)?.into_iter()
+                    .map(|(name, binary)| (name, (dependency_locator.clone(), binary))));
+
+                continue;
+            }
+
+            let Some(dependency_location) = install_state.locations_by_package.get(dependency_locator) else {
+                continue;
+            };
+
+            all_bins.extend(self.package_binaries_at(dependency_locator, dependency_location)?.into_iter()
+                .map(|(name, binary)| (name, (dependency_locator.clone(), binary))));
+        }
+
+        Ok(all_bins)
+    }
+
+    /// The binaries of a lazy package the install didn't download, as
+    /// listed in its resolution. Until the package is downloaded, calling
+    /// them downloads it (cf the `lazy` module).
+    pub fn lazy_package_binaries(&self, locator: &Locator) -> Result<BTreeMap<String, Binary>, Error> {
+        let install_state = self.install_state.as_ref()
+            .ok_or(Error::InstallStateNotFound)?;
+
+        let Some(resolution) = install_state.normalized_resolutions.get(locator) else {
+            return Ok(BTreeMap::new());
+        };
+
+        let location
+            = crate::lazy::lazy_package_location(self, locator)?;
+
+        let is_ready
+            = crate::lazy::is_lazy_package_ready(self, locator);
+
+        let binaries = resolution.bin.iter()
+            .map(|(name, path)| {
+                let binary = match is_ready {
+                    true => Binary::new_path(self, location.with_join(path)),
+                    false => Binary::Lazy {
+                        project_cwd: self.project_cwd.clone(),
+                        locator: locator.clone(),
+                        name: name.clone(),
+                    },
+                };
+
+                (name.clone(), binary)
+            })
+            .collect();
+
+        Ok(binaries)
+    }
+
+    /// Downloads the lazy package providing the binary, if it's lazy, and
+    /// returns the binary as it is once downloaded.
+    pub async fn ensure_binary(&self, binary: Binary) -> Result<Binary, Error> {
+        let Binary::Lazy {locator, name, ..} = &binary else {
+            return Ok(binary);
+        };
+
+        let location
+            = crate::lazy::ensure_lazy_package(self, locator).await?;
+
+        let path = self.install_state.as_ref()
+            .and_then(|install_state| install_state.normalized_resolutions.get(locator))
+            .and_then(|resolution| resolution.bin.get(name))
+            .ok_or_else(|| Error::LazyBinaryNotFound(locator.clone(), name.clone()))?;
+
+        Ok(Binary::new_path(self, location.with_join(path)))
+    }
+
     pub fn package_visible_binaries(&self, locator: &Locator) -> Result<BTreeMap<String, Binary>, Error> {
+        let binaries = self.package_visible_binaries_with_providers(locator)?
+            .into_iter()
+            .map(|(name, (_, binary))| (name, binary))
+            .collect();
+
+        Ok(binaries)
+    }
+
+    /// Same as `package_visible_binaries`, but also returns the locator of
+    /// the package that provides each binary.
+    pub fn package_visible_binaries_with_providers(&self, locator: &Locator) -> Result<BTreeMap<String, (Locator, Binary)>, Error> {
         let install_state = self.install_state.as_ref()
             .ok_or(Error::InstallStateNotFound)?;
 
@@ -1378,25 +1813,36 @@ impl Project {
         let package_location = install_state.locations_by_package.get(locator)
             .unwrap_or_else(|| panic!("Expected {} to have a package location", locator.to_print_string()));
 
+        // The engines come first, so that the binaries of the package's own
+        // dependencies take precedence over them
         let mut all_bins
-            = BTreeMap::new();
+            = self.engine_binaries()?;
 
         for (ident, descriptor) in &resolution.dependencies {
-            let locator = install_state.resolution_tree.descriptor_to_locator.get(descriptor)
+            let dependency_locator = install_state.resolution_tree.descriptor_to_locator.get(descriptor)
                 .expect("Expected resolution to be found in the resolution tree");
+
+            if install_state.lazy_locators.contains(dependency_locator) {
+                all_bins.extend(self.lazy_package_binaries(dependency_locator)?.into_iter()
+                    .map(|(name, binary)| (name, (dependency_locator.clone(), binary))));
+
+                continue;
+            }
 
             // Packages may be missing from locations_by_package when they
             // haven't been installed due to being unsupported on the current
             // platform. In this case, we ignore its binaries.
             //
-            if let Some(dependency_location) = self.find_visible_dependency_location(package_location, ident, locator)? {
-                all_bins.extend(self.package_binaries_at(locator, &dependency_location)?);
+            if let Some(dependency_location) = self.find_visible_dependency_location(package_location, ident, dependency_locator)? {
+                all_bins.extend(self.package_binaries_at(dependency_locator, &dependency_location)?.into_iter()
+                    .map(|(name, binary)| (name, (dependency_locator.clone(), binary))));
             }
         }
 
-        all_bins.extend(self.package_binaries_at(locator, package_location)?);
+        all_bins.extend(self.package_binaries_at(locator, package_location)?.into_iter()
+            .map(|(name, binary)| (name, (locator.clone(), binary))));
 
-        Ok(BTreeMap::from_iter(all_bins.into_iter()))
+        Ok(all_bins)
     }
 
     pub fn find_binary(&self, name: &str) -> Result<Binary, Error> {
@@ -1458,115 +1904,66 @@ impl Project {
     }
 
     pub async fn lazy_install(&mut self) -> Result<(), Error> {
-        match self.import_install_state() {
-            Ok(_) => {},
+        self.lazy_install_with_auto_dedupe(true).await
+    }
 
-            Err(Error::InstallStateNotFound | Error::InvalidInstallState) => {
-                // Don't use stale install states.
-                self.install_state = None;
-            }
+    pub(crate) async fn lazy_install_with_auto_dedupe(&mut self, auto_dedupe: bool) -> Result<(), Error> {
+        self.refresh_install_state()?;
 
-            Err(e) => {
-                return Err(e);
-            },
-        };
-
-        let cache_exists = if self.config.settings.enable_global_cache.value {
-            self.global_cache_path().fs_exists()
-        } else {
-            self.local_cache_path().fs_exists()
-        };
+        // After a production install, the user explicitly asked to leave
+        // devDependencies out; don't undo that by extending the install
+        let production
+            = self.install_state.as_ref().is_some_and(|install_state| install_state.production);
+        let include_dev_dependencies
+            = !production;
 
         let required_workspaces
             = self.try_workspace_by_rel_path(&self.package_cwd)?
-                .map(|workspace| self.workspace_dependency_closure([workspace.name.clone()], true))
+                .map(|workspace| self.workspace_dependency_closure([workspace.name.clone()], include_dev_dependencies))
                 .transpose()?;
 
-        if cache_exists {
-            if let Some(install_state) = &self.install_state {
-                if !self.last_modified_at.has_changed_since(install_state.last_installed_at) {
-                    if install_state.install_config_hash.as_ref() == Some(&self.install_config_hash()) {
-                        match &required_workspaces {
-                            None => return Ok(()),
-                            Some(required_workspaces) => {
-                                match &install_state.installed_workspaces {
-                                    None => return Ok(()),
-                                    Some(installed_workspaces) => {
-                                        if self.config.settings.lazy_install_mode.value == zpm_config::LazyInstallMode::All {
-                                            // When mode is All, only skip if all workspaces were installed
-                                        } else if required_workspaces.is_subset(installed_workspaces) {
-                                            return Ok(());
-                                        }
-                                    },
-                                }
-                            },
-                        }
-                    }
-                }
-            }
-        }
+        let request = InstallRequest {
+            workspaces: match (self.config.settings.lazy_install_mode.value, required_workspaces) {
+                // Commands that run outside of the workspaces (say, from
+                // the folder of a dependency) don't need any of them
+                (_, None) => Some(BTreeSet::new()),
 
-        let install_roots = if self.config.settings.lazy_install_mode.value != zpm_config::LazyInstallMode::Focused
-            || !cache_exists
-        {
-            None
-        } else if let (Some(install_state), Some(required_workspaces)) = (&self.install_state, &required_workspaces) {
-            match &install_state.installed_workspaces {
-                None => None,
-                Some(installed_workspaces) => {
-                    if self.is_lockfile_fresh()? {
-                        let roots = installed_workspaces.iter()
-                            .chain(required_workspaces.iter())
-                            .cloned();
+                (zpm_config::LazyInstallMode::All, Some(_)) => None,
+                (zpm_config::LazyInstallMode::Focused, Some(required_workspaces)) => Some(required_workspaces),
+            },
 
-                        Some(self.workspace_dependency_closure(roots, true)?)
-                    } else {
-                        None
-                    }
-                },
-            }
-        } else {
-            None
+            dev_dependencies: include_dev_dependencies,
+
+            // The packages are all the command needs; what a previous
+            // install left to do (builds that were skipped or that failed,
+            // constraints) is for `yarn install` to bring up.
+            complete: false,
         };
 
-        let install = self.run_install(RunInstallOptions {
+        let install_roots = match self.check_install(&request)? {
+            InstallCheck::Satisfied => return Ok(()),
+            InstallCheck::ExtendFocus(workspaces) => Some(workspaces),
+            InstallCheck::InstallAll => None,
+        };
+
+        // The spinner is the report's to draw: it's the one that knows when
+        // the install has something to print instead
+        let silent_progress
+            = is_terminal().then(|| "Installing dependencies...".to_string());
+
+        self.run_install(RunInstallOptions {
             check_checksums: false,
             check_resolutions: false,
             enforced_resolutions: BTreeMap::new(),
-            prune_dev_dependencies: false,
+            prune_dev_dependencies: production,
             refresh_lockfile: false,
             silent_or_error: true,
+            silent_progress,
+            skip_auto_dedupe: !auto_dedupe,
             mode: None,
             roots: install_roots,
             ..Default::default()
-        });
-
-        tokio::pin!(install);
-
-        if !is_terminal() {
-            install.await?;
-            return Ok(());
-        }
-
-        tokio::select! {
-            result = &mut install => {
-                result?;
-                return Ok(());
-            },
-
-            _ = tokio::time::sleep(Duration::from_millis(200)) => {
-            }
-        }
-
-        let mut progress_handle
-            = start_progress(|_| "Installing dependencies...".to_string());
-
-        let install_result
-            = install.await;
-
-        progress_handle.stop();
-
-        install_result?;
+        }).await?;
 
         Ok(())
     }
@@ -1582,6 +1979,7 @@ impl Project {
             include_version: true,
             json: options.json,
             silent_or_error: options.silent_or_error,
+            silent_progress: options.silent_progress,
             ..StreamReportConfig::from_config(&self.config)
         });
 
@@ -1595,6 +1993,11 @@ impl Project {
             = background_writes.clone();
 
         let install_outcome = with_report_result(report, async {
+            // Must run before anything reads the settings it may change
+            // (linker, git approvals, age gate, build scripts), since the
+            // legacy lockfile gets replaced at the end of this install.
+            migrate_legacy_lockfile_settings(self)?;
+
             let package_cache
                 = self.package_cache()?;
 
@@ -1609,6 +2012,14 @@ impl Project {
 
                 for workspace in self.workspaces.iter().skip(1) {
                     if workspace.manifest.resolutions.is_empty() {
+                        continue;
+                    }
+
+                    // Island workspaces apply their resolutions to their island
+                    let in_island = self.config.settings.unstable_islands.values()
+                        .any(|island| island.workspaces.iter().any(|glob| glob.value.check(&workspace.name)));
+
+                    if in_island {
                         continue;
                     }
 
@@ -1638,7 +2049,7 @@ impl Project {
 
                     ScriptEnvironment::new()?
                         .with_cwd(self.project_cwd.clone())
-                        .run_exec("git", vec!["checkout", git_operation.true_theirs(), lockfile_path.as_str()])
+                        .run_exec("git", vec!["checkout", git_operation.true_theirs(), &lockfile_path.to_native_string()])
                         .await?
                         .ok()
                         .map_err(|e| Error::LockfileAutofixGitError(e.to_string()))?;
@@ -1648,7 +2059,7 @@ impl Project {
                 }
             }
 
-            let install_context
+            let mut install_context
                 = InstallContext::default()
                     .with_package_cache(Some(&package_cache))
                     .with_project(Some(self))
@@ -1659,28 +2070,51 @@ impl Project {
                     .set_refresh_lockfile(options.refresh_lockfile)
                     .set_mode(options.mode)
                     .set_inline_builds(options.inline_builds)
+                    .with_lazy_policy(Some(Arc::new(crate::lazy::LazyPolicy::from_project(self))))
+                    .set_fetch_lazy(options.fetch_lazy.clone())
                     .with_systems(Some(&systems))
                     .with_background_writes(Some(background_writes.clone()));
 
-            let roots
+            let roots: BTreeSet<_>
                 = self.workspaces.iter()
                     .filter(|w| options.roots.as_ref().map_or(true, |r| r.contains(&w.name)))
                     .map(|w| w.descriptor())
                     .collect();
 
-            let install_result
-                = InstallManager::new()
-                    .with_context(install_context)
-                    .with_lockfile(lockfile?)
+            let make_manager = |context, lockfile| {
+                InstallManager::new()
+                    .with_context(context)
+                    .with_lockfile(lockfile)
                     .with_previous_state(self.install_state.as_ref())
-                    .with_roots(roots)
+                    .with_roots(roots.clone())
                     .with_installed_workspaces(options.roots.clone())
-                    .with_constraints_check(!options.silent_or_error && self.config.settings.enable_constraints_checks.value && options.roots.is_none())
+                    .with_constraints_check(!options.silent_or_error && !options.skip_constraints_check && self.config.settings.enable_constraints_checks.value && options.roots.is_none())
                     .with_skip_link_step(options.mode == Some(InstallMode::UpdateLockfile))
                     .with_skip_lockfile_update(options.roots.is_some())
                     .with_force(options.force)
-                    .resolve_and_fetch().await?
-                    .link_and_build(self).await?;
+                    .with_refused_manifest_changes(options.refused_manifest_changes.clone())
+            };
+
+            let mut install = make_manager(install_context.clone(), lockfile?)
+                .resolve_and_fetch().await?;
+
+            // Use the freshly resolved graph so versions introduced by this
+            // install can be reused. Focused installs preserve the lockfile's
+            // resolutions.
+            if self.config.settings.enable_auto_dedupe.value && !options.skip_auto_dedupe && options.roots.is_none() {
+                let dedupe_resolutions = crate::dedupe::prepare_highest_dedupe(&install.install_state, &[]);
+
+                if !dedupe_resolutions.is_empty() {
+                    install_context.enforced_resolutions = dedupe_resolutions.into_iter()
+                        .map(|(descriptor, locator)| (descriptor, Some(locator)))
+                        .collect();
+
+                    install = make_manager(install_context, install.lockfile)
+                        .resolve_and_fetch().await?;
+                }
+            }
+
+            let install_result = install.link_and_build(self).await?;
 
             Ok(install_result)
         }).await;
@@ -1691,39 +2125,159 @@ impl Project {
         install_outcome
     }
 
+    /// Parse the `@defaultTask` default tasks declared in the root taskfile.
+    pub fn workspace_task_defaults(&self) -> BTreeMap<TaskName, Task> {
+        self.try_workspace_task_defaults().unwrap_or_default()
+    }
+
+    /// Like `workspace_task_defaults`, but returns `None` when the root
+    /// taskfile exists and can't be parsed (rather than no defaults).
+    pub fn try_workspace_task_defaults(&self) -> Option<BTreeMap<TaskName, Task>> {
+        let root_task_file_path
+            = self.root_workspace().taskfile_path();
+
+        let Ok(content) = root_task_file_path.fs_read_text() else {
+            return Some(BTreeMap::new());
+        };
+
+        let root_task_file
+            = parse_taskfile(&content).ok()?;
+
+        Some(extract_workspace_defaults(&root_task_file))
+    }
+
+    /// Load the effective taskfile of a workspace: its own `taskfile` layered
+    /// over the `@defaultTask` defaults of the root taskfile. Returns the paths
+    /// of the files that were read so callers can watch them.
+    pub fn load_workspace_taskfile(&self, workspace: &Workspace, defaults: &BTreeMap<TaskName, Task>) -> (Option<TaskFile>, Vec<Path>) {
+        let task_file_path
+            = workspace.taskfile_path();
+
+        let local_task_file
+            = task_file_path.fs_read_text().ok()
+                .and_then(|content| parse_taskfile(&content).ok());
+
+        let mut sources
+            = Vec::new();
+
+        if local_task_file.is_some() {
+            sources.push(task_file_path);
+        }
+
+        // The defaults are templates for the other workspaces; like with
+        // turbo, the root workspace only runs the tasks it declares itself.
+        if workspace.rel_path == Path::new() {
+            let task_file = local_task_file.map(|mut task_file| {
+                strip_workspace_defaults(&mut task_file);
+                task_file
+            });
+
+            return (task_file, sources);
+        }
+
+        if !defaults.is_empty() {
+            sources.push(self.root_workspace().taskfile_path());
+        }
+
+        let task_file
+            = apply_workspace_defaults(local_task_file, defaults, |name| {
+                workspace.manifest.scripts.contains_key(name)
+            });
+
+        (task_file, sources)
+    }
+
     /// Resolve a task and all its dependencies.
     pub fn resolve_task(&self, root_task: &TaskId) -> Result<ResolveTaskResult, Error> {
+        self.resolve_tasks(std::slice::from_ref(root_task), None)
+    }
+
+    /// Resolve multiple tasks (typically the same task across many
+    /// workspaces) into a single deduplicated graph. When `workspace_filter`
+    /// is set, cross-workspace dependencies (`*:build`, `pkg:build`) pointing
+    /// outside of it are ignored (turbo's `--only`).
+    pub fn resolve_tasks(&self, root_tasks: &[TaskId], workspace_filter: Option<&BTreeSet<Ident>>) -> Result<ResolveTaskResult, Error> {
+        self.resolve_tasks_detached(root_tasks, workspace_filter, |_| false)
+    }
+
+    /// Like `resolve_tasks`, but the dependencies matching `is_detached`
+    /// are listed without their own dependencies (see
+    /// `zpm_tasks::resolve_many_detached`).
+    pub fn resolve_tasks_detached(&self, root_tasks: &[TaskId], workspace_filter: Option<&BTreeSet<Ident>>, is_detached: impl Fn(&Task) -> bool) -> Result<ResolveTaskResult, Error> {
         let source_files
             = std::cell::RefCell::new(Vec::<Path>::new());
 
+        let defaults
+            = self.workspace_task_defaults();
+
+        // A workspace that doesn't exist is an error; one without taskfile
+        // merely has no tasks
         let get_task_file = |ident: &Ident, path: Option<&str>| {
-            let workspace = self.workspace_by_ident(ident).ok()?;
-            let task_file_path = match path {
-                Some(custom_path) => workspace.path.with_join_str(custom_path),
-                None => workspace.taskfile_path(),
-            };
-            let content = task_file_path.fs_read_text().ok()?;
-            let task_file = parse_taskfile(&content).ok()?;
-            source_files.borrow_mut().push(task_file_path);
-            Some(task_file)
+            let workspace
+                = self.workspace_by_ident(ident)
+                    .map_err(|_| zpm_tasks::Error::WorkspaceNotFound(ident.clone()))?;
+
+            if let Some(custom_path) = path {
+                let task_file_path
+                    = workspace.path.with_join_str(custom_path);
+
+                let task_file
+                    = task_file_path.fs_read_text().ok()
+                        .and_then(|content| parse_taskfile(&content).ok());
+
+                if task_file.is_some() {
+                    source_files.borrow_mut().push(task_file_path);
+                }
+
+                return Ok(task_file);
+            }
+
+            let (task_file, sources)
+                = self.load_workspace_taskfile(workspace, &defaults);
+
+            source_files.borrow_mut().extend(sources);
+            Ok(task_file)
         };
 
         let resolve_ident_glob = |glob: &zpm_primitives::IdentGlob, context: &Ident| {
             // Get the context workspace to check its dependencies
             let Some(context_ws) = self.workspace_by_ident(context).ok() else {
-                return vec![];
+                return Ok(vec![]);
             };
 
+            let is_context_dependency = |ident: &Ident| {
+                context_ws.manifest.remote.dependencies.contains_key(ident)
+                    || context_ws.manifest.dev_dependencies.contains_key(ident)
+            };
+
+            // A glob skips the workspaces whose tasks can't be depended on;
+            // a reference without wildcard names one, so it's a mistake
+            if let Some(ident) = glob.as_ident() {
+                if self.workspace_by_ident(&ident).is_err() {
+                    return Err(zpm_tasks::Error::DependencyWorkspaceNotFound {
+                        workspace: context.clone(),
+                        dependency: ident,
+                    });
+                }
+
+                if !is_context_dependency(&ident) {
+                    return Err(zpm_tasks::Error::DependencyNotListed {
+                        workspace: context.clone(),
+                        dependency: ident,
+                    });
+                }
+            }
+
             // Only match workspaces that are dependencies of the context workspace
-            self.workspaces
+            Ok(self.workspaces
                 .iter()
                 .filter(|ws| {
                     glob.check(&ws.name)
-                        && (context_ws.manifest.remote.dependencies.contains_key(&ws.name)
-                            || context_ws.manifest.dev_dependencies.contains_key(&ws.name))
+                        && is_context_dependency(&ws.name)
+                        && workspace_filter.map_or(true, |filter| filter.contains(&ws.name))
                 })
                 .map(|ws| ws.name.clone())
-                .collect()
+                .collect())
         };
 
         let is_dependency = |workspace: &Ident, include_ident: &Ident| {
@@ -1736,23 +2290,88 @@ impl Project {
                 || ws.manifest.dev_dependencies.contains_key(include_ident)
         };
 
-        let resolved = zpm_tasks::resolve(root_task, get_task_file, resolve_ident_glob, is_dependency)
+        let resolved = zpm_tasks::resolve_many_detached(root_tasks, get_task_file, resolve_ident_glob, is_dependency, is_detached)
             .map_err(Error::TaskResolveError)?;
+
+        let mut source_files
+            = source_files.into_inner();
+
+        source_files.sort();
+        source_files.dedup();
 
         Ok(ResolveTaskResult {
             resolved,
-            source_files: source_files.into_inner(),
+            source_files,
         })
     }
 
-    /// Get the parsed taskfile and its source file paths for a workspace.
-    /// Returns `None` if the taskfile doesn't exist or fails to parse.
-    pub fn get_workspace_taskfile(&self, workspace: &Workspace) -> Option<(TaskFile, Vec<Path>)> {
-        let task_file_path = workspace.taskfile_path();
-        let content = task_file_path.fs_read_text().ok()?;
-        let task_file = parse_taskfile(&content).ok()?;
+    /// Like `get_workspace_taskfile`, but returns an error when the
+    /// workspace taskfile or the root one (for its defaults) exists and can't
+    /// be parsed, so that callers can keep the previous version.
+    pub fn try_get_workspace_taskfile(&self, workspace: &Workspace) -> Result<Option<(TaskFile, Vec<Path>)>, ()> {
+        let defaults = match workspace.rel_path == Path::new() {
+            true => BTreeMap::new(),
+            false => self.try_workspace_task_defaults().ok_or(())?,
+        };
 
-        let mut sources = vec![task_file_path];
+        if let Ok(content) = workspace.taskfile_path().fs_read_text() {
+            parse_taskfile(&content).map_err(|_| ())?;
+        }
+
+        Ok(self.get_workspace_taskfile_with(workspace, &defaults))
+    }
+
+    /// Return the definition of a task as seen from a workspace (local
+    /// taskfile, then root defaults, then includes), without resolving
+    /// its dependencies.
+    pub fn find_workspace_task(&self, workspace: &Workspace, task_name: &TaskName, defaults: &BTreeMap<TaskName, Task>) -> Option<Task> {
+        let (task_file, _)
+            = self.load_workspace_taskfile(workspace, defaults);
+
+        let task_file
+            = task_file?;
+
+        if let Some(task) = task_file.tasks.get(task_name.as_str()) {
+            return Some(task.clone());
+        }
+
+        for include in &task_file.includes {
+            let Ok(inc_ws) = self.workspace_by_ident(&include.ident) else {
+                continue;
+            };
+
+            let inc_path = match &include.path {
+                Some(p) => inc_ws.path.with_join_str(p),
+                None => inc_ws.taskfile_path(),
+            };
+
+            let included
+                = inc_path.fs_read_text().ok()
+                    .and_then(|content| parse_taskfile(&content).ok());
+
+            if let Some(task) = included.and_then(|tf| tf.tasks.get(task_name.as_str()).cloned()) {
+                return Some(task);
+            }
+        }
+
+        None
+    }
+
+    /// Get the effective taskfile (including root defaults) and its source
+    /// file paths for a workspace. Returns `None` if the workspace has no tasks.
+    pub fn get_workspace_taskfile(&self, workspace: &Workspace) -> Option<(TaskFile, Vec<Path>)> {
+        let defaults
+            = self.workspace_task_defaults();
+
+        self.get_workspace_taskfile_with(workspace, &defaults)
+    }
+
+    fn get_workspace_taskfile_with(&self, workspace: &Workspace, defaults: &BTreeMap<TaskName, Task>) -> Option<(TaskFile, Vec<Path>)> {
+        let (task_file, mut sources)
+            = self.load_workspace_taskfile(workspace, defaults);
+
+        let task_file
+            = task_file?;
 
         for include in &task_file.includes {
             if let Ok(inc_ws) = self.workspace_by_ident(&include.ident) {
@@ -1781,6 +2400,143 @@ pub struct Workspace {
     pub rel_path: Path,
     pub manifest: Manifest,
     pub last_changed_at: u128,
+}
+
+/// The workspaces of a project, and nothing more. Whoever holds this can
+/// tell which workspace a descriptor points to, but can't look at the
+/// configuration; that's what the code reconstructing past dependency trees
+/// is given, so that it can't come to depend on settings that only exist in
+/// the working tree.
+#[derive(Clone, Copy)]
+pub struct WorkspaceSet<'a> {
+    workspaces: &'a [Workspace],
+    by_ident: &'a BTreeMap<Ident, usize>,
+    by_rel_path: &'a BTreeMap<Path, usize>,
+}
+
+impl<'a> WorkspaceSet<'a> {
+    pub fn root(&self) -> &'a Workspace {
+        &self.workspaces[0]
+    }
+
+    pub fn iter(&self) -> std::slice::Iter<'a, Workspace> {
+        self.workspaces.iter()
+    }
+
+    pub fn try_by_ident(&self, ident: &Ident) -> Option<&'a Workspace> {
+        self.by_ident.get(ident)
+            .map(|idx| &self.workspaces[*idx])
+    }
+
+    fn by_ident(&self, ident: &Ident) -> Result<&'a Workspace, Error> {
+        self.try_by_ident(ident)
+            .ok_or_else(|| Error::WorkspaceNotFound(ident.clone()))
+    }
+
+    fn by_rel_path(&self, rel_path: &Path) -> Result<&'a Workspace, Error> {
+        self.by_rel_path.get(rel_path)
+            .map(|idx| &self.workspaces[*idx])
+            .ok_or_else(|| Error::WorkspacePathNotFound(rel_path.clone()))
+    }
+
+    /// Returns the workspace a descriptor resolves to, if any.
+    ///
+    /// The manifests are the ones returned by the callback, which aren't
+    /// always the ones from the working tree; `None` means that the
+    /// workspace doesn't exist as far as the caller is concerned.
+    ///
+    /// `transparent_workspaces` tells whether registry ranges can resolve
+    /// to workspaces whose version match. It's a parameter rather than
+    /// something we'd read from the configuration: the install passes the
+    /// setting, and those who work from a lockfile don't need it (a range
+    /// that went to the registry has an entry there).
+    pub fn try_by_descriptor<'m>(&self, descriptor: &Descriptor, transparent_workspaces: bool, manifest_of: impl Fn(&'a Workspace) -> Option<&'m Manifest>) -> Result<Option<&'a Workspace>, Error> {
+        let workspace = match &descriptor.range {
+            Range::WorkspaceIdent(params) => {
+                Some(self.by_ident(&params.ident)?)
+            },
+
+            Range::WorkspacePath(params) => {
+                Some(self.by_rel_path(&params.path)?)
+            },
+
+            Range::WorkspaceSemver(_) => {
+                Some(self.by_ident(&descriptor.ident)?)
+            },
+
+            Range::WorkspaceMagic(_) => {
+                Some(self.by_ident(&descriptor.ident)?)
+            },
+
+            Range::RegistryTag(_) if transparent_workspaces => {
+                self.try_by_ident(&descriptor.ident)
+            },
+
+            Range::RegistrySemver(params) if transparent_workspaces => {
+                let Some(workspace) = self.try_by_ident(params.ident.as_ref().unwrap_or(&descriptor.ident)) else {
+                    return Ok(None);
+                };
+
+                let Some(manifest) = manifest_of(workspace) else {
+                    return Ok(None);
+                };
+
+                return Ok(params.range.check(&manifest.remote.version.clone().unwrap_or_default()).then_some(workspace));
+            },
+
+            _ => {
+                None
+            },
+        };
+
+        Ok(workspace.filter(|workspace| manifest_of(workspace).is_some()))
+    }
+}
+
+/// Tells which folders are covered by the `workspaces` patterns of a
+/// workspace. The project loader goes through it to list the workspaces,
+/// and so does whoever needs to know which folders were workspaces in a
+/// past revision of the project; they can't disagree on what a pattern
+/// means.
+pub struct WorkspacePatterns {
+    positive: GlobSet,
+    negative: GlobSet,
+}
+
+impl WorkspacePatterns {
+    /// `base_path` is the folder of the workspace declaring the patterns,
+    /// relative to the project root (as are the paths later matched).
+    pub fn new(base_path: &Path, patterns: &[String]) -> Result<Self, Error> {
+        let mut positive
+            = GlobSetBuilder::new();
+        let mut negative
+            = GlobSetBuilder::new();
+
+        for pattern in patterns {
+            let (pattern, builder) = match pattern.strip_prefix('!') {
+                Some(pattern) => (pattern, &mut negative),
+                None => (pattern.as_str(), &mut positive),
+            };
+
+            let pattern_path
+                = base_path.with_join_str(pattern);
+
+            let glob = GlobBuilder::new(pattern_path.as_str())
+                .literal_separator(true)
+                .build()?;
+
+            builder.add(glob);
+        }
+
+        Ok(Self {
+            positive: positive.build()?,
+            negative: negative.build()?,
+        })
+    }
+
+    pub fn is_match(&self, rel_path: &Path) -> bool {
+        self.positive.is_match(rel_path.as_str()) && !self.negative.is_match(rel_path.as_str())
+    }
 }
 
 pub struct WorkspaceInfo {
@@ -1920,46 +2676,8 @@ impl Workspace {
                 = HashSet::new();
 
             while let Some((base_path, current_patterns)) = workspace_queue.pop() {
-                let glob_patterns
-                    = current_patterns.into_iter()
-                        .map(|pattern| {
-                            let (pattern, is_positive)
-                                = if pattern.starts_with('!') {
-                                    (&pattern[1..], false)
-                                } else {
-                                    (pattern.as_ref(), true)
-                                };
-
-                            let pattern_path
-                                = base_path.with_join_str(pattern);
-
-                            GlobBuilder::new(pattern_path.as_str())
-                                .literal_separator(true)
-                                .build()
-                                .map(|glob| (glob, is_positive))
-                        })
-                        .collect::<Result<Vec<_>, _>>()?;
-
-                let (positive_patterns, negative_patterns): (Vec<_>, Vec<_>)
-                    = glob_patterns.into_iter()
-                        .partition(|(_, is_positive)| *is_positive);
-
-                let mut positive_builder
-                    = GlobSetBuilder::new();
-                for (glob, _) in positive_patterns {
-                    positive_builder.add(glob);
-                }
-
-                let mut negative_builder
-                    = GlobSetBuilder::new();
-                for (glob, _) in negative_patterns {
-                    negative_builder.add(glob);
-                }
-
-                let positive_glob_set
-                    = positive_builder.build()?;
-                let negative_glob_set
-                    = negative_builder.build()?;
+                let workspace_patterns
+                    = WorkspacePatterns::new(&base_path, &current_patterns)?;
 
                 let workspace_paths
                     = lookup_state.cache.iter()
@@ -1971,10 +2689,7 @@ impl Workspace {
                                 = p.dirname()
                                     .expect("Expected this path to have a parent directory, since it's supposed to be the relative path to a package.json file");
 
-                            let dir_str
-                                = candidate_workspace_rel_dir.as_str();
-
-                            positive_glob_set.is_match(dir_str) && !negative_glob_set.is_match(dir_str)
+                            workspace_patterns.is_match(&candidate_workspace_rel_dir)
                         })
                         .collect::<Vec<_>>();
 
@@ -2016,5 +2731,80 @@ impl Workspace {
         }
 
         Ok(workspaces)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn idents(names: &[&str]) -> BTreeSet<Ident> {
+        names.iter()
+            .map(|name| Ident::new(*name))
+            .collect()
+    }
+
+    fn install_state(installed_workspaces: Option<&[&str]>, production: bool) -> InstallState {
+        InstallState {
+            installed_workspaces: installed_workspaces.map(idents),
+            production,
+            ..Default::default()
+        }
+    }
+
+    fn request(workspaces: Option<&[&str]>, dev_dependencies: bool) -> InstallRequest {
+        InstallRequest {
+            workspaces: workspaces.map(idents),
+            dev_dependencies,
+            complete: false,
+        }
+    }
+
+    #[test]
+    fn full_install_covers_every_request() {
+        let state
+            = install_state(None, false);
+
+        assert!(request(None, true).is_covered_by(&state));
+        assert!(request(None, false).is_covered_by(&state));
+        assert!(request(Some(&["foo"]), true).is_covered_by(&state));
+    }
+
+    #[test]
+    fn production_install_does_not_cover_dev_dependencies() {
+        let state
+            = install_state(None, true);
+
+        assert!(!request(None, true).is_covered_by(&state));
+        assert!(!request(Some(&["foo"]), true).is_covered_by(&state));
+
+        assert!(request(None, false).is_covered_by(&state));
+        assert!(request(Some(&["foo"]), false).is_covered_by(&state));
+    }
+
+    #[test]
+    fn focused_install_only_covers_its_workspaces() {
+        let state
+            = install_state(Some(&["foo", "bar"]), false);
+
+        assert!(!request(None, true).is_covered_by(&state));
+        assert!(!request(None, false).is_covered_by(&state));
+        assert!(!request(Some(&["foo", "baz"]), true).is_covered_by(&state));
+
+        assert!(request(Some(&["foo"]), true).is_covered_by(&state));
+        assert!(request(Some(&["foo", "bar"]), false).is_covered_by(&state));
+        assert!(request(Some(&[]), true).is_covered_by(&state));
+    }
+
+    #[test]
+    fn focused_production_install_covers_neither() {
+        let state
+            = install_state(Some(&["foo"]), true);
+
+        assert!(!request(None, false).is_covered_by(&state));
+        assert!(!request(Some(&["foo"]), true).is_covered_by(&state));
+        assert!(!request(Some(&["bar"]), false).is_covered_by(&state));
+
+        assert!(request(Some(&["foo"]), false).is_covered_by(&state));
     }
 }

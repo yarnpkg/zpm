@@ -9,6 +9,8 @@ sidebar:
 
 Task dependencies allow you to define the execution order of tasks in your project. When running a task, Yarn automatically resolves and executes all required dependencies first, ensuring that prerequisites are met before each task starts.
 
+If you already use Turborepo, see [Migrating from Turbo](/getting-started/migrating-from-turbo) for equivalent task definitions and behavior differences.
+
 ## Defining tasks
 
 Tasks are defined in a `taskfile` at the root of each workspace. Each task has a name, optional dependencies, and a script to execute:
@@ -21,7 +23,60 @@ test: build
   echo "Running tests"
 ```
 
-In this example, running `yarn test` will first execute `build`, then `test`.
+In this example, running `yarn tasks run test` will first execute `build`, then `test`. Use `yarn tasks run <name>` to explicitly run a task: `yarn run <name>` executes a matching `package.json` script first, if one exists.
+
+Task names start with a letter or underscore and can contain letters, digits, underscores, and hyphens. Colons are reserved for `workspace:task` references. A package script with a colon in its name can still be invoked explicitly:
+
+```text
+test-ci:
+  yarn run test:ci "$@"
+```
+
+## Default tasks for workspaces
+
+Annotate a task in the **root taskfile** with `@defaultTask` to supply its definition to every **non-root workspace**:
+
+```text
+# Root taskfile
+@defaultTask
+build: *:build
+```
+
+Each child workspace gets a `build` task, even if it has no taskfile. The `*:build` dependency waits for the `build` tasks of its dependency workspaces. Those tasks aren't ordered against each other: they run in parallel, each one after its own dependencies.
+
+An inherited task without commands runs the workspace's matching `package.json` script, when present, forwarding arguments to it. Otherwise, it only waits for its task dependencies.
+
+For example, suppose `app` depends on `bridge`, which depends on `core`. Both `app` and `core` have a `build` script; `bridge` has none. Running `yarn tasks run build` in `app` follows this order:
+
+```text
+core:build   → runs core's build script
+bridge:build → completes without running a command
+app:build    → runs app's build script
+```
+
+The task in `bridge` preserves the dependency chain, so `app` still waits for `core` to build.
+
+A default can also provide commands explicitly. These commands run in each workspace that inherits the task:
+
+```text
+@defaultTask
+check:
+  yarn run typecheck "$@"
+  yarn run lint "$@"
+```
+
+A local task with the same name replaces the **entire default**, including its dependencies and commands. For example:
+
+```text
+# packages/app/taskfile
+build: *:build
+  yarn run build "$@"
+  yarn run generate-manifest
+```
+
+Keep `*:build` in the local definition if it should still wait for dependency builds. An empty local task does not inherit commands or implicitly run a matching package script.
+
+`@defaultTask` definitions are templates for child workspaces; they aren't tasks of the root workspace itself. The annotation supplies definitions and does not start tasks across the project.
 
 ## Sequential dependencies
 
@@ -66,6 +121,8 @@ Now when you run `yarn build`:
 
 Parallel execution can significantly speed up your build pipeline when tasks are independent of each other.
 
+The number of tasks that actually run at the same time is capped by the [`taskConcurrency`](/configuration/yarnrc#field-taskconcurrency) setting, which defaults to the number of CPUs available. On a machine (or in a container) with a single CPU, parallel dependencies therefore run one at a time unless you raise it; `&` only means that they don't have to wait for each other.
+
 ## Mixing sequential and parallel dependencies
 
 You can combine sequential and parallel dependencies in a single task definition. Tasks with `&` form parallel groups, while tasks without `&` create sequential barriers:
@@ -105,7 +162,15 @@ build: pkg-utils:build pkg-core:build
   echo "Building app"
 ```
 
-This ensures that both `pkg-utils` and `pkg-core` are built before `app`. Note that `pkg-utils` and `pkg-core` must be declared as dependencies (or devDependencies) of `app` in its `package.json`.
+This ensures that both `pkg-utils` and `pkg-core` are built before `app`: `pkg-utils:build` runs first, then `pkg-core:build`. Note that `pkg-utils` and `pkg-core` must be declared as dependencies (or devDependencies) of `app` in its `package.json`.
+
+The order of the list has to be one that the listed tasks can follow. If `pkg-utils:build` itself depended on `pkg-core:build`, it couldn't run before it, and Yarn would [report the conflict](#conflicting-orders) rather than run anything: list `pkg-core:build` first in that case.
+
+A reference that names a workspace must lead to a task. Yarn reports an error when the workspace isn't a dependency of the current one, when no workspace has this name, or when the workspace doesn't have the task:
+
+```
+Error: Cannot depend on tasks of 'pkg-other' from 'app': not listed as a dependency
+```
 
 You can also use glob patterns to match multiple dependency workspaces:
 
@@ -118,6 +183,10 @@ build: @my-scope/*:build
 The glob pattern only matches workspaces that are both:
 1. Listed as dependencies of the current workspace
 2. Match the glob pattern
+
+Among those, the workspaces that don't have the task are skipped, and a pattern that ends up matching nothing isn't an error: the task just has no dependency for it.
+
+The tasks matched by one pattern run in parallel with each other (each one after its own dependencies), whether the pattern is followed by `&` or not.
 
 This ensures that task dependencies follow the same dependency graph as your packages, preventing accidental coupling between unrelated workspaces.
 
@@ -132,6 +201,8 @@ build: pkg-utils:build& pkg-core:build&
 ```
 
 Now `pkg-utils:build` and `pkg-core:build` run in parallel before `app:build`.
+
+On a glob pattern, `&` tells how the tasks it matches are ordered with the other dependencies of the list, not with each other: `build: setup *:build` runs `setup` before the matched builds, and `build: setup& *:build&` runs it along with them.
 
 You can mix local and cross-workspace dependencies with any combination of sequential and parallel:
 
@@ -263,6 +334,36 @@ build: lint typecheck test
 
 Tasks from earlier includes take precedence over later ones if there are naming conflicts.
 
+## Long-lived tasks
+
+Annotate a task with `@long-lived` when it's meant to keep running, like a development server or a watcher:
+
+```
+@long-lived
+dev:
+  yarn vite
+
+e2e: dev
+  yarn playwright test
+```
+
+A long-lived task runs in the background, as a single instance shared by the whole project. `yarn tasks run dev` starts it, or attaches to it when it's already running; `yarn tasks` lists the ones that are running, and `yarn tasks stop dev` stops them.
+
+Tasks depending on a long-lived task don't wait for it to exit: they start once it has been running for a warm-up period (the `daemonDefaultWarmupPeriod` setting, one second by default). In this example, `yarn tasks run e2e` starts `dev` if it isn't running yet, after the dependencies listed before it and along with its own dependencies. If `dev` is already running, whatever started it, the run uses it as is and doesn't run its dependencies again.
+
+Either way, `dev` isn't tied to the run that needed it: it keeps running once `e2e` completes, fails or is interrupted, until it's stopped with `yarn tasks stop dev`.
+
+Runs that don't go through the background daemon (`--standalone`, the default on CI) can't leave anything behind: their long-lived tasks are stopped when the command exits.
+
+## Watching tasks
+
+The background daemon comes with two interfaces listing the tasks of the project and streaming the output of their runs as they happen, whatever started them: `yarn tasks run`, the other interface, or the interface itself. Both can run, stop, and restart tasks, and browse their previous runs.
+
+- `yarn daemon` opens the web panel in your browser. It also shows the `README.md` of the project, and the history of the runs.
+- `yarn tasks ui` opens the same panel in the terminal. Press `?` in it for the list of keys.
+
+Closing either interface doesn't stop the tasks it started: they keep running in the daemon.
+
 ## Cycle detection
 
 Yarn detects circular dependencies and reports an error:
@@ -280,3 +381,29 @@ c: a
 ```
 
 Running any of these tasks will result in an error indicating the cycle: `a -> b -> c -> a`.
+
+### Conflicting orders
+
+A sequential list also makes each of its tasks wait for the ones listed before it, so its order mustn't go against the dependencies of these tasks:
+
+```
+# This will fail!
+a:
+  echo "A"
+
+b: a
+  echo "B"
+
+build: b a
+  echo "Building"
+```
+
+Here `build` asks for `b` to complete before `a` starts, whereas `b` needs `a` to complete first. Yarn reports it instead of starting tasks that would wait for each other:
+
+```
+Error: Task 'my-app:build' lists 'my-app:b' before 'my-app:a', but 'my-app:b' depends on 'my-app:a'
+```
+
+List the tasks in an order their dependencies allow (`build: a b`), or mark them with `&` when the order between them doesn't matter (`build: a& b&`): `b` still waits for `a`, since it depends on it.
+
+The same applies to two lists that are part of the same run and order the same tasks in opposite ways (`x: a b` and `y: b a`).

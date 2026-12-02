@@ -2,7 +2,7 @@ const {npath, ppath, xfs} = require(`@yarnpkg/fslib`);
 
 const {
   exec: {execFile},
-  fs: {writeJson, writeFile},
+  fs: {writeJson, writeFile, PRINT_CWD},
   tests: {testIf, setPackageWhitelist, FEATURE_CHECKS},
 } = require(`pkg-tests-core`);
 
@@ -151,6 +151,30 @@ describe(`Commands`, () => {
     );
 
     test(
+      `should stop quietly when its output is closed early`,
+      makeTemporaryEnv(
+        {
+          private: true,
+          workspaces: [`packages/*`, `packages/*/packages/*`],
+        },
+        async ({path, run, yarnBinary}) => {
+          await setupWorkspaces(path);
+          await run(`install`);
+
+          // `head` exits after the first line, so the remaining workspaces
+          // write into a closed pipe
+          const {stdout, stderr} = await execFile(process.platform === `win32` ? `sh` : `/bin/sh`, [`-c`, `"$YARN" workspaces foreach --all exec ${PRINT_CWD} | head -n1`], {
+            cwd: npath.fromPortablePath(path),
+            env: {...process.env, YARN: yarnBinary, YARN_ENABLE_TELEMETRY: `0`, RUST_BACKTRACE: `0`},
+          });
+
+          expect(stdout).toEqual(`${npath.fromPortablePath(path)}\n`);
+          expect(stderr).not.toMatch(/panicked/);
+        },
+      ),
+    );
+
+    test(
       `should execute 'node' command`,
       makeTemporaryEnv(
         {
@@ -234,10 +258,14 @@ describe(`Commands`, () => {
 
           const order = extractWorkspaces(stdout);
 
-          // A and G have the same precedence
-          expect([order[0], order[1]]).toEqual(expect.arrayContaining([`A`, `G`]));
+          expect([...order].sort()).toEqual([`A`, `B`, `C`, `D`, `E`, `F`, `G`]);
 
-          expect(order.slice(2)).toEqual([
+          // G doesn't depend on anything and nothing depends on it: it starts
+          // along with A, but C may start (and finish) before G is done. The
+          // other workspaces form a chain (C depends on A, B on A and C, D on
+          // B, E on D, F on E).
+          expect(order.filter(name => name !== `G`)).toEqual([
+            `A`,
             `C`,
             `B`,
             `D`,
@@ -250,6 +278,149 @@ describe(`Commands`, () => {
       ),
     );
 
+
+    test(
+      `should support combined short flags (-Apt)`,
+      makeTemporaryEnv(
+        {
+          private: true,
+          workspaces: [`packages/*`],
+        },
+        async ({path, run}) => {
+          await setupWorkspaces(path);
+          await run(`install`);
+
+          const {code, stdout, stderr} = await run(`workspaces`, `foreach`, `-Apt`, `run`, `print`);
+
+          const order = stdout.split(`\n`).filter(line => line.includes(`Test Workspace`)).map(line => line.match(/Workspace (?<name>\w+)/).groups.name);
+
+          expect([...order].sort()).toEqual([`A`, `B`, `C`, `D`, `E`, `F`, `G`]);
+
+          // Each workspace runs after its dependencies (B depends on A and C, C on A, D on B, E on D, F on E)
+          for (const [dependency, dependent] of [[`A`, `C`], [`C`, `B`], [`B`, `D`], [`D`, `E`], [`E`, `F`]])
+            expect(order.indexOf(dependency)).toBeLessThan(order.indexOf(dependent));
+
+          expect({code, stderr}).toEqual({code: 0, stderr: ``});
+        },
+      ),
+    );
+
+    test(
+      `should support the short flags of the selection options (-R, -W)`,
+      makeTemporaryEnv(
+        {
+          private: true,
+          workspaces: [`packages/*`],
+        },
+        async ({path, run}) => {
+          await setupWorkspaces(path);
+          await run(`install`);
+
+          await expect(run(`workspaces`, `foreach`, `-Rt`, `run`, `print`, {cwd: `${path}/packages/workspace-b`})).resolves.toEqual({
+            code: 0,
+            stderr: ``,
+            stdout: [
+              `Test Workspace A\n`,
+              `Test Workspace C\n`,
+              `Test Workspace B\n`,
+              ...forEachVerboseDone,
+            ].join(``),
+          });
+
+          await expect(run(`workspaces`, `foreach`, `-Wv`, `run`, `print`, {cwd: `${path}/packages/workspace-c/packages/workspace-d`})).resolves.toEqual({
+            code: 0,
+            stderr: ``,
+            stdout: [
+              `[workspace-d]: Test Workspace D\n`,
+              `[workspace-e]: Test Workspace E\n`,
+              ...forEachVerboseDone,
+            ].join(``),
+          });
+        },
+      ),
+    );
+
+    test(
+      `should order workspaces by dev dependencies too when run with --topological-dev`,
+      makeTemporaryEnv(
+        {
+          private: true,
+          workspaces: [`packages/*`],
+        },
+        async ({path, run}) => {
+          await writeJson(`${path}/packages/workspace-a/package.json`, {
+            name: `workspace-a`,
+            version: `1.0.0`,
+            scripts: {
+              print: `echo Test Workspace A`,
+            },
+            devDependencies: {
+              [`workspace-b`]: `workspace:*`,
+            },
+          });
+
+          await writeJson(`${path}/packages/workspace-b/package.json`, {
+            name: `workspace-b`,
+            version: `1.0.0`,
+            scripts: {
+              print: `echo Test Workspace B`,
+            },
+          });
+
+          await run(`install`);
+
+          const expected = {
+            code: 0,
+            stderr: ``,
+            stdout: [
+              `Test Workspace B\n`,
+              `Test Workspace A\n`,
+              ...forEachVerboseDone,
+            ].join(``),
+          };
+
+          await expect(run(`workspaces`, `foreach`, `--all`, `--topological-dev`, `run`, `print`)).resolves.toEqual(expected);
+
+          // Unlike --topological, --topological-dev always follows dev dependencies
+          await expect(run(`workspaces`, `foreach`, `--all`, `--topological-dev`, `--followed-dependencies`, `prod`, `run`, `print`)).resolves.toEqual(expected);
+        },
+      ),
+    );
+
+    test(
+      `should list the selected workspaces without running the command when run with --dry-run`,
+      makeTemporaryEnv(
+        {
+          private: true,
+          workspaces: [`packages/*`],
+        },
+        async ({path, run}) => {
+          await setupWorkspaces(path);
+          await run(`install`);
+
+          await expect(run(`workspaces`, `foreach`, `--recursive`, `--topological`, `--dry-run`, `run`, `print`, {cwd: `${path}/packages/workspace-b`})).resolves.toEqual({
+            code: 0,
+            stderr: ``,
+            stdout: [
+              `- packages/workspace-a\n`,
+              `  workspace-a@workspace:packages/workspace-a\n`,
+              `- packages/workspace-c\n`,
+              `  workspace-c@workspace:packages/workspace-c\n`,
+              `- packages/workspace-b\n`,
+              `  workspace-b@workspace:packages/workspace-b\n`,
+            ].join(``),
+          });
+
+          await expect(run(`workspaces`, `foreach`, `-An`, `exec`, `touch`, `marker`)).resolves.toMatchObject({
+            code: 0,
+            stderr: ``,
+          });
+
+          await expect(xfs.existsPromise(ppath.join(path, `marker`))).resolves.toEqual(false);
+          await expect(xfs.existsPromise(ppath.join(path, `packages/workspace-a/marker`))).resolves.toEqual(false);
+        },
+      ),
+    );
 
     test(
       `should prefix the output when run with one --verbose`,
@@ -967,6 +1138,73 @@ describe(`Commands`, () => {
         },
       ),
     );
+
+    for (const [mode, flags] of [[`buffered`, []], [`interlaced`, [`--parallel`, `--interlaced`]]]) {
+      test(
+        `should forward what the commands write to stderr (${mode})`,
+        makeTemporaryEnv(
+          {
+            private: true,
+            workspaces: [`packages/*`],
+          },
+          async ({path, run}) => {
+            await writeFile(`${path}/packages/workspace-a/fail.js`, getOutputContent());
+            await writeJson(`${path}/packages/workspace-a/package.json`, {
+              name: `workspace-a`,
+              version: `1.0.0`,
+              scripts: {
+                fail: `node fail.js`,
+              },
+            });
+
+            await run(`install`);
+
+            await expect(run(`workspaces`, `foreach`, `--all`, `-vv`, ...flags, `run`, `fail`)).rejects.toMatchObject({
+              code: 1,
+              stdout: [
+                `[workspace-a]: Process started\n`,
+                `[workspace-a]: stdout 1\n`,
+                `[workspace-a]: stderr 1\n`,
+                `[workspace-a]: stderr 2\n`,
+                `[workspace-a]: stdout 2\n`,
+                `[workspace-a]: stderr 3\n`,
+                `[workspace-a]: Process exited (exit code 3)\n`,
+                ...forEachVerboseDone,
+              ].join(``),
+            });
+          },
+        ),
+      );
+    }
+
+    test(
+      `should forward what the commands write to stderr without prefix by default`,
+      makeTemporaryEnv(
+        {
+          private: true,
+          workspaces: [`packages/*`],
+        },
+        async ({path, run}) => {
+          await writeJson(`${path}/packages/workspace-a/package.json`, {
+            name: `workspace-a`,
+            version: `1.0.0`,
+            scripts: {
+              fail: `node -e "console.error('the reason'); process.exitCode = 3"`,
+            },
+          });
+
+          await run(`install`);
+
+          await expect(run(`workspaces`, `foreach`, `--all`, `run`, `fail`)).rejects.toMatchObject({
+            code: 1,
+            stdout: [
+              `the reason\n`,
+              ...forEachVerboseDone,
+            ].join(``),
+          });
+        },
+      ),
+    );
   });
 });
 
@@ -999,6 +1237,30 @@ function getClientContent(mutex, name) {
         process.stdout.write(${JSON.stringify(name)} + '\\n');
         await sleep();
       }
+    }
+
+    main();
+  `;
+}
+
+// Writes to both streams, leaving enough time between a write to one and
+// the next write to the other for the order to be observable from outside.
+function getOutputContent() {
+  return `
+    const sleep = () => new Promise(resolve => {
+      setTimeout(resolve, 250);
+    });
+
+    async function main() {
+      process.stdout.write('stdout 1\\n');
+      await sleep();
+      process.stderr.write('stderr 1\\nstderr 2\\n');
+      await sleep();
+      process.stdout.write('stdout 2\\n');
+      await sleep();
+      process.stderr.write('stderr 3\\n');
+
+      process.exitCode = 3;
     }
 
     main();

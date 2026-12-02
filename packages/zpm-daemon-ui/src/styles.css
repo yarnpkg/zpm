@@ -1,9 +1,501 @@
-@import "tailwindcss/theme";
-@import "tailwindcss/utilities";
+/*
+  The panel follows the theme of the website (website/src/styles/theme.css):
+  a night sky in the dark theme and a morning one in the light theme, glass
+  cards with hairline borders, Space Grotesk for text and JetBrains Mono for
+  everything that's an identifier. The tokens below are the only place the
+  rules and components get their colors from; Tailwind exposes them as
+  utilities (`text-fg`, `bg-card`, `border-line`, …) through `@theme`.
+*/
 
-@import "github-markdown-css/github-markdown-light.css";
+@import "tailwindcss";
 
-@plugin "tailwindcss-scoped-preflight" {
-  isolationStrategy: outside;
-  selector: .markdown-body;
+@custom-variant light (&:where([data-theme="light"], [data-theme="light"] *));
+
+/*
+  Only the latin subsets of the fonts get bundled: the panel is served by the
+  daemon from a zip embedded in the binary, so it can't fetch them from a CDN,
+  and the other subsets would only make the binary larger.
+*/
+@font-face {
+  font-family: "Space Grotesk";
+  font-style: normal;
+  font-display: swap;
+  font-weight: 300 700;
+  src: url("@fontsource-variable/space-grotesk/files/space-grotesk-latin-wght-normal.woff2") format("woff2-variations");
+  unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD;
+}
+
+@font-face {
+  font-family: "Space Grotesk";
+  font-style: normal;
+  font-display: swap;
+  font-weight: 300 700;
+  src: url("@fontsource-variable/space-grotesk/files/space-grotesk-latin-ext-wght-normal.woff2") format("woff2-variations");
+  unicode-range: U+0100-02BA, U+02BD-02C5, U+02C7-02CC, U+02CE-02D7, U+02DD-02FF, U+0304, U+0308, U+0329, U+1D00-1DBF, U+1E00-1E9F, U+1EF2-1EFF, U+2020, U+20A0-20AB, U+20AD-20C0, U+2113, U+2C60-2C7F, U+A720-A7FF;
+}
+
+@font-face {
+  font-family: "JetBrains Mono";
+  font-style: normal;
+  font-display: swap;
+  font-weight: 100 800;
+  src: url("@fontsource-variable/jetbrains-mono/files/jetbrains-mono-latin-wght-normal.woff2") format("woff2-variations");
+  unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD;
+}
+
+@font-face {
+  font-family: "JetBrains Mono";
+  font-style: normal;
+  font-display: swap;
+  font-weight: 100 800;
+  src: url("@fontsource-variable/jetbrains-mono/files/jetbrains-mono-latin-ext-wght-normal.woff2") format("woff2-variations");
+  unicode-range: U+0100-02BA, U+02BD-02C5, U+02C7-02CC, U+02CE-02D7, U+02DD-02FF, U+0304, U+0308, U+0329, U+1D00-1DBF, U+1E00-1E9F, U+1EF2-1EFF, U+2020, U+20A0-20AB, U+20AD-20C0, U+2113, U+2C60-2C7F, U+A720-A7FF;
+}
+
+:root {
+  color-scheme: dark;
+
+  --accent-h: 280;
+  --accent: oklch(0.78 0.16 var(--accent-h));
+  --accent-strong: oklch(0.84 0.14 var(--accent-h));
+  --accent-soft: oklch(0.78 0.16 var(--accent-h) / 0.14);
+  --accent-line: oklch(0.78 0.16 var(--accent-h) / 0.35);
+  --accent-ink: #0a0b1f;
+
+  --bg-0: #05060f;
+  --bg-1: #0a0e28;
+  --fg: #e8ecff;
+  --fg-dim: #a8b0d4;
+  --fg-mute: #6872a0;
+  --line: rgba(168, 176, 212, 0.14);
+  --line-strong: rgba(168, 176, 212, 0.28);
+  --card: rgba(12, 16, 44, 0.55);
+  --card-solid: #0c0f20;
+  --card-border: rgba(120, 130, 180, 0.18);
+  --hover: rgba(168, 176, 212, 0.08);
+  --selected: oklch(0.78 0.16 var(--accent-h) / 0.16);
+  --field: rgba(168, 176, 212, 0.06);
+  --overlay: color-mix(in oklab, var(--bg-0) 35%, transparent);
+  --backdrop: rgba(5, 6, 15, 0.7);
+  --shadow: rgba(0, 0, 0, 0.5);
+
+  --success: oklch(0.80 0.15 150);
+  --success-soft: oklch(0.80 0.15 150 / 0.14);
+  --warning: oklch(0.82 0.12 80);
+  --warning-soft: oklch(0.82 0.12 80 / 0.14);
+  --danger: oklch(0.72 0.17 25);
+  --danger-soft: oklch(0.72 0.17 25 / 0.14);
+  --info: oklch(0.82 0.10 230);
+  --info-soft: oklch(0.82 0.10 230 / 0.14);
+
+  --adm-note-bg: oklch(0.30 0.09 240 / 0.28);
+  --adm-note-border: oklch(0.65 0.12 240 / 0.45);
+  --adm-note-fg: oklch(0.82 0.10 230);
+  --adm-tip-bg: oklch(0.30 0.10 150 / 0.25);
+  --adm-tip-border: oklch(0.65 0.12 150 / 0.45);
+  --adm-tip-fg: oklch(0.82 0.12 150);
+  --adm-warn-bg: oklch(0.35 0.12 70 / 0.28);
+  --adm-warn-border: oklch(0.70 0.14 70 / 0.5);
+  --adm-warn-fg: oklch(0.85 0.13 75);
+  --adm-danger-bg: oklch(0.30 0.14 22 / 0.28);
+  --adm-danger-border: oklch(0.65 0.18 22 / 0.5);
+  --adm-danger-fg: oklch(0.78 0.15 25);
+
+  --syn-bg: rgba(8, 10, 28, 0.72);
+  --syn-border: rgba(120, 130, 180, 0.18);
+  --syn-fg: #d6daf5;
+
+  --term-bg: rgba(6, 8, 22, 0.75);
+  --term-border: rgba(120, 130, 180, 0.22);
+
+  /* The status bar is the same in both themes, like the playground's. */
+  --status: oklch(0.42 0.16 var(--accent-h));
+  --status-fg: #fff;
+}
+
+:root[data-theme="light"] {
+  color-scheme: light;
+
+  --accent: oklch(0.45 0.18 var(--accent-h));
+  --accent-strong: oklch(0.38 0.17 var(--accent-h));
+  --accent-soft: oklch(0.45 0.18 var(--accent-h) / 0.10);
+  --accent-line: oklch(0.45 0.18 var(--accent-h) / 0.30);
+  --accent-ink: #ffffff;
+
+  --bg-0: #eef3ff;
+  --bg-1: #dce7fb;
+  --fg: #0c1030;
+  --fg-dim: #252d50;
+  --fg-mute: #515a7a;
+  --line: rgba(12, 16, 48, 0.12);
+  --line-strong: rgba(12, 16, 48, 0.28);
+  --card: rgba(255, 255, 255, 0.72);
+  --card-solid: #f2f5fc;
+  --card-border: rgba(12, 16, 48, 0.14);
+  --hover: rgba(12, 16, 48, 0.06);
+  --selected: oklch(0.45 0.18 var(--accent-h) / 0.12);
+  --field: rgba(255, 255, 255, 0.6);
+  --overlay: color-mix(in oklab, var(--bg-0) 20%, transparent);
+  --backdrop: rgba(12, 16, 48, 0.35);
+  --shadow: rgba(12, 16, 48, 0.25);
+
+  --success: oklch(0.46 0.13 150);
+  --success-soft: oklch(0.46 0.13 150 / 0.12);
+  --warning: oklch(0.50 0.12 70);
+  --warning-soft: oklch(0.50 0.12 70 / 0.12);
+  --danger: oklch(0.50 0.19 25);
+  --danger-soft: oklch(0.50 0.19 25 / 0.10);
+  --info: oklch(0.40 0.14 240);
+  --info-soft: oklch(0.40 0.14 240 / 0.10);
+
+  --adm-note-bg: oklch(0.96 0.04 240 / 0.7);
+  --adm-note-border: oklch(0.60 0.14 240 / 0.6);
+  --adm-note-fg: oklch(0.40 0.14 240);
+  --adm-tip-bg: oklch(0.94 0.06 150 / 0.7);
+  --adm-tip-border: oklch(0.55 0.15 150 / 0.55);
+  --adm-tip-fg: oklch(0.35 0.13 150);
+  --adm-warn-bg: oklch(0.96 0.07 80 / 0.85);
+  --adm-warn-border: oklch(0.65 0.15 70 / 0.6);
+  --adm-warn-fg: oklch(0.42 0.14 60);
+  --adm-danger-bg: oklch(0.95 0.05 25 / 0.8);
+  --adm-danger-border: oklch(0.60 0.18 25 / 0.6);
+  --adm-danger-fg: oklch(0.45 0.18 25);
+
+  --syn-bg: rgba(255, 255, 255, 0.72);
+  --syn-border: rgba(12, 16, 48, 0.10);
+  --syn-fg: #0c1030;
+
+  --term-bg: rgba(252, 252, 255, 0.78);
+  --term-border: rgba(12, 16, 48, 0.12);
+}
+
+@theme inline {
+  --font-sans: "Space Grotesk", system-ui, -apple-system, sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
+
+  --color-accent: var(--accent);
+  --color-accent-strong: var(--accent-strong);
+  --color-accent-soft: var(--accent-soft);
+  --color-accent-line: var(--accent-line);
+  --color-accent-ink: var(--accent-ink);
+  --color-bg-0: var(--bg-0);
+  --color-bg-1: var(--bg-1);
+  --color-fg: var(--fg);
+  --color-fg-dim: var(--fg-dim);
+  --color-fg-mute: var(--fg-mute);
+  --color-line: var(--line);
+  --color-line-strong: var(--line-strong);
+  --color-card: var(--card);
+  --color-card-solid: var(--card-solid);
+  --color-card-border: var(--card-border);
+  --color-hover: var(--hover);
+  --color-selected: var(--selected);
+  --color-field: var(--field);
+  --color-success: var(--success);
+  --color-success-soft: var(--success-soft);
+  --color-warning: var(--warning);
+  --color-warning-soft: var(--warning-soft);
+  --color-danger: var(--danger);
+  --color-danger-soft: var(--danger-soft);
+  --color-info: var(--info);
+  --color-info-soft: var(--info-soft);
+  --color-term-bg: var(--term-bg);
+  --color-term-border: var(--term-border);
+  --color-status: var(--status);
+  --color-status-fg: var(--status-fg);
+
+  --animate-pulse-dot: pulse-dot 1.6s ease-in-out infinite;
+  --animate-fade-in: fade-in 0.2s ease-out both;
+  --animate-pop-in: pop-in 0.16s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+@keyframes pulse-dot {
+  0%, 100% { box-shadow: 0 0 0 0 color-mix(in oklab, currentColor 55%, transparent); }
+  50% { box-shadow: 0 0 0 4px color-mix(in oklab, currentColor 0%, transparent); }
+}
+
+@keyframes fade-in {
+  from { opacity: 0; transform: translateY(4px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+
+@keyframes pop-in {
+  from { opacity: 0; transform: translateY(-6px) scale(0.98); }
+  to { opacity: 1; transform: translateY(0) scale(1); }
+}
+
+html, body, #root {
+  height: 100%;
+}
+
+body {
+  margin: 0;
+  font-family: var(--font-sans);
+  background: var(--bg-0);
+  color: var(--fg);
+  -webkit-font-smoothing: antialiased;
+  transition: background 0.6s ease, color 0.6s ease;
+}
+
+::selection {
+  background: var(--accent-line);
+}
+
+* {
+  scrollbar-width: thin;
+  scrollbar-color: var(--line-strong) transparent;
+}
+
+/* The sky of the website, dimmed for an app that's read for a long time. */
+.sky {
+  background:
+    radial-gradient(ellipse 60% 35% at 78% 18%, oklch(0.42 0.18 290 / 0.45) 0%, transparent 60%),
+    radial-gradient(ellipse 80% 40% at 20% 92%, oklch(0.38 0.14 220 / 0.35) 0%, transparent 55%),
+    radial-gradient(ellipse 55% 45% at 8% 55%, oklch(0.40 0.14 235 / 0.30) 0%, transparent 60%),
+    radial-gradient(ellipse 100% 70% at 50% 30%, oklch(0.28 0.12 270) 0%, transparent 65%),
+    radial-gradient(ellipse 120% 100% at 50% 50%, transparent 40%, oklch(0.10 0.04 265 / 0.55) 100%),
+    linear-gradient(180deg in oklch,
+      oklch(0.12 0.05 265) 0%,
+      oklch(0.18 0.09 270) 22%,
+      oklch(0.22 0.11 275) 48%,
+      oklch(0.16 0.08 272) 78%,
+      oklch(0.09 0.04 265) 100%);
+  transition: background 0.6s ease;
+}
+
+:root[data-theme="light"] .sky {
+  background:
+    radial-gradient(ellipse 50% 35% at 82% 12%, oklch(0.97 0.06 85 / 0.85) 0%, transparent 55%),
+    radial-gradient(ellipse 110% 35% at 50% 98%, oklch(0.92 0.08 65) 0%, transparent 60%),
+    radial-gradient(ellipse 80% 50% at 20% 40%, oklch(0.95 0.04 240 / 0.6) 0%, transparent 60%),
+    radial-gradient(ellipse 140% 100% at 50% 50%, transparent 55%, oklch(0.75 0.06 240 / 0.25) 100%),
+    linear-gradient(180deg in oklch,
+      oklch(0.96 0.03 240) 0%,
+      oklch(0.92 0.05 240) 35%,
+      oklch(0.88 0.06 230) 65%,
+      oklch(0.92 0.06 70) 100%);
+}
+
+.glass {
+  background: var(--card);
+  border: 1px solid var(--card-border);
+  backdrop-filter: blur(16px) saturate(140%);
+  -webkit-backdrop-filter: blur(16px) saturate(140%);
+}
+
+.eyebrow {
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  color: var(--fg-mute);
+  font-weight: 500;
+}
+
+/*
+ * The terminal of the output, with the palettes of the terminal of the
+ * playground (website/src/styles/playground.css). Tasks mostly print with
+ * these sixteen colors, so what they printed follows the theme when it
+ * changes. Its background is transparent so the glass of its panel shows;
+ * `--term-bg` here is the one of wterm, which answers the color queries of
+ * the programs, not the token of the panel.
+ */
+.task-terminal.wterm {
+  --term-font-family: var(--font-mono);
+  --term-font-size: 12.5px;
+  --term-line-height: 1.35;
+
+  --term-bg: #080a1a;
+  --term-fg: #e8ecff;
+  --term-cursor: transparent;
+  --term-color-0: #0f172a;
+  --term-color-1: #fca5a5;
+  --term-color-2: #86efac;
+  --term-color-3: #fde047;
+  --term-color-4: #7dd3fc;
+  --term-color-5: #d8b4fe;
+  --term-color-6: #67e8f9;
+  --term-color-7: #e2e8f0;
+  --term-color-8: #64748b;
+  --term-color-9: #fecaca;
+  --term-color-10: #bbf7d0;
+  --term-color-11: #fef08a;
+  --term-color-12: #bae6fd;
+  --term-color-13: #e9d5ff;
+  --term-color-14: #a5f3fc;
+  --term-color-15: #f8fafc;
+
+  --term-selection-bg: #a4aaff44;
+  --term-search-match: #a4aaff40;
+  --term-search-active: #a4aaffa0;
+  --term-search-border: #ffffff;
+
+  background: transparent;
+  padding: 0;
+  border-radius: 0;
+  box-shadow: none;
+  scrollbar-width: thin;
+  scrollbar-color: var(--line-strong) transparent;
+}
+
+[data-theme="light"] .task-terminal.wterm {
+  --term-bg: #fcfcff;
+  --term-fg: #0c1030;
+  --term-color-0: #0c1030;
+  --term-color-1: #b71824;
+  --term-color-2: #006b2d;
+  --term-color-3: #845b00;
+  --term-color-4: #0859ac;
+  --term-color-5: #86269b;
+  --term-color-6: #006b79;
+  --term-color-7: #515a7a;
+  --term-color-8: #5c6588;
+  --term-color-9: #d40924;
+  --term-color-10: #008433;
+  --term-color-11: #966800;
+  --term-color-12: #2763d7;
+  --term-color-13: #a32ebb;
+  --term-color-14: #007e8f;
+  --term-color-15: #0c1030;
+
+  --term-selection-bg: #483eb533;
+  --term-search-match: #483eb526;
+  --term-search-active: #483eb566;
+  --term-search-border: #0c1030;
+}
+
+.task-terminal.wterm ::selection {
+  background: var(--term-selection-bg);
+}
+
+/* Nothing can be typed in the output. */
+.task-terminal .term-cursor {
+  display: none;
+}
+
+/* README content — aligned with the package pages of the website. */
+.prose-yarn {
+  color: var(--fg);
+  line-height: 1.7;
+  font-size: 15.5px;
+}
+.prose-yarn > * { margin: 0; }
+.prose-yarn > * + * { margin-top: 20px; }
+.prose-yarn > * + h2 { margin-top: 44px; }
+.prose-yarn > * + h3 { margin-top: 32px; }
+.prose-yarn > h2 + *,
+.prose-yarn > h3 + * { margin-top: 16px; }
+.prose-yarn h1 {
+  font-size: 28px;
+  letter-spacing: -0.015em;
+  font-weight: 500;
+  line-height: 1.2;
+}
+.prose-yarn h2 {
+  font-size: 22px;
+  font-weight: 500;
+  letter-spacing: -0.015em;
+  padding-bottom: 8px;
+  border-bottom: 1px solid var(--line);
+}
+.prose-yarn h3 { font-size: 18px; font-weight: 500; letter-spacing: -0.01em; }
+.prose-yarn h4, .prose-yarn h5, .prose-yarn h6 { font-size: 15.5px; font-weight: 600; }
+.prose-yarn p { color: var(--fg-dim); text-wrap: pretty; }
+.prose-yarn strong { color: var(--fg); font-weight: 600; }
+.prose-yarn code {
+  font-family: var(--font-mono);
+  font-size: 0.87em;
+  padding: 1px 6px;
+  border-radius: 5px;
+  background: color-mix(in oklab, var(--fg) 7%, transparent);
+  border: 1px solid var(--line);
+  color: var(--fg);
+}
+.prose-yarn pre {
+  padding: 18px 20px;
+  border: 1px solid var(--syn-border);
+  border-radius: 12px;
+  background: var(--syn-bg);
+  overflow-x: auto;
+  font-size: 13.5px;
+  line-height: 1.65;
+  color: var(--syn-fg);
+}
+.prose-yarn pre code { background: none; border: 0; padding: 0; font-size: 1em; color: inherit; }
+.prose-yarn ul, .prose-yarn ol { padding-left: 1.4em; color: var(--fg-dim); }
+.prose-yarn ul { list-style: disc; }
+.prose-yarn ol { list-style: decimal; }
+.prose-yarn li { margin: 6px 0; }
+.prose-yarn li::marker { color: var(--fg-mute); }
+.prose-yarn .contains-task-list { list-style: none; padding-left: 0.2em; }
+.prose-yarn li > input[type="checkbox"] { margin-right: 6px; accent-color: var(--accent); }
+.prose-yarn a {
+  color: var(--accent);
+  text-decoration: none;
+  border-bottom: 1px solid color-mix(in oklab, var(--accent) 35%, transparent);
+  transition: border-color 0.15s;
+}
+.prose-yarn a:hover { border-bottom-color: var(--accent); }
+.prose-yarn blockquote {
+  border-left: 2px solid var(--accent-line);
+  padding: 4px 0 4px 20px;
+  color: var(--fg-dim);
+  font-style: italic;
+}
+.prose-yarn hr { border: 0; border-top: 1px solid var(--line); margin: 40px 0; }
+.prose-yarn img { max-width: 100%; height: auto; border-radius: 8px; display: inline-block; }
+.prose-yarn table { width: 100%; border-collapse: collapse; font-size: 14.5px; line-height: 1.6; }
+.prose-yarn thead th {
+  text-align: left;
+  font-weight: 600;
+  font-size: 12px;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--fg-mute);
+  padding: 8px 14px;
+  border-bottom: 1px solid var(--line-strong);
+}
+.prose-yarn tbody td {
+  padding: 10px 14px;
+  color: var(--fg-dim);
+  border-bottom: 1px solid var(--line);
+  vertical-align: top;
+}
+.prose-yarn tbody tr:last-child td { border-bottom: none; }
+
+/* GitHub alerts (`> [!NOTE]`), rendered as the admonitions of the docs. */
+.prose-yarn .markdown-alert {
+  border: 1px solid var(--line);
+  border-left-width: 3px;
+  border-radius: 10px;
+  padding: 10px 16px 14px;
+  font-style: normal;
+}
+.prose-yarn .markdown-alert > * + * { margin-top: 8px; }
+.prose-yarn .markdown-alert-title {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 12px;
+  font-weight: 600;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+}
+.prose-yarn .markdown-alert-title svg { width: 14px; height: 14px; fill: currentColor; }
+.prose-yarn .markdown-alert-note,
+.prose-yarn .markdown-alert-important { background: var(--adm-note-bg); border-left-color: var(--adm-note-border); }
+.prose-yarn .markdown-alert-note .markdown-alert-title,
+.prose-yarn .markdown-alert-important .markdown-alert-title { color: var(--adm-note-fg); }
+.prose-yarn .markdown-alert-tip { background: var(--adm-tip-bg); border-left-color: var(--adm-tip-border); }
+.prose-yarn .markdown-alert-tip .markdown-alert-title { color: var(--adm-tip-fg); }
+.prose-yarn .markdown-alert-warning { background: var(--adm-warn-bg); border-left-color: var(--adm-warn-border); }
+.prose-yarn .markdown-alert-warning .markdown-alert-title { color: var(--adm-warn-fg); }
+.prose-yarn .markdown-alert-caution { background: var(--adm-danger-bg); border-left-color: var(--adm-danger-border); }
+.prose-yarn .markdown-alert-caution .markdown-alert-title { color: var(--adm-danger-fg); }
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: 0.01ms !important;
+    transition-duration: 0.01ms !important;
+  }
 }

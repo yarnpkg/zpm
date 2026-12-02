@@ -5,6 +5,30 @@ import {tests}         from 'pkg-tests-core';
 describe(`Protocols`, () => {
   describe(`jsr:`, () => {
     test(
+      `it should keep explicit ranges as-is when adding a package with "yarn add"`,
+      makeTemporaryEnv(
+        {},
+        async ({path, run, source}) => {
+          await xfs.writeFilePromise(ppath.join(path, `.yarnrc.yml`), JSON.stringify({
+            [`npmScopes`]: {
+              [`jsr`]: {
+                [`npmRegistryServer`]: `${await tests.startPackageServer()}/registry/jsr`,
+              },
+            },
+          }));
+
+          await run(`add`, `jsr:no-deps-jsr@^1`);
+
+          await expect(xfs.readJsonPromise(ppath.join(path, `package.json`))).resolves.toMatchObject({
+            dependencies: {
+              [`no-deps-jsr`]: `jsr:^1`,
+            },
+          });
+        },
+      ),
+    );
+
+    test(
       `is should allow adding a package with "yarn add"`,
       makeTemporaryEnv(
         {},
@@ -116,6 +140,42 @@ describe(`Protocols`, () => {
           });
         },
       ),
+    );
+
+    test.each([
+      [`the package name only`, `no-deps-jsr`],
+      [`a bare semver range`, `no-deps-jsr@^1.0.0`],
+    ])(
+      `it should keep using the jsr registry when upgrading a package with "yarn up" (%s)`,
+      (_description, request) => makeTemporaryEnv(
+        {
+          dependencies: {
+            [`no-deps-jsr`]: `jsr:1.0.0`,
+          },
+        },
+        async ({path, run, source}) => {
+          await xfs.writeFilePromise(ppath.join(path, `.yarnrc.yml`), JSON.stringify({
+            [`npmScopes`]: {
+              [`jsr`]: {
+                [`npmRegistryServer`]: `${await tests.startPackageServer()}/registry/jsr`,
+              },
+            },
+          }));
+
+          await run(`install`);
+          await run(`up`, request);
+
+          await expect(xfs.readJsonPromise(ppath.join(path, `package.json`))).resolves.toMatchObject({
+            dependencies: {
+              [`no-deps-jsr`]: `jsr:^1.0.0`,
+            },
+          });
+
+          await expect(source(`require('no-deps-jsr')`)).resolves.toMatchObject({
+            name: `@jsr/no-deps-jsr`,
+          });
+        },
+      )(),
     );
   });
 });

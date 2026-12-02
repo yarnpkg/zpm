@@ -23,6 +23,7 @@ mod dedupe;
 mod dlx;
 mod exec;
 mod explain;
+mod import_uv;
 mod info;
 mod init;
 mod install;
@@ -71,6 +72,7 @@ pub enum YarnCli {
     PrintChangedWorkspaces(debug::print_changed_workspaces::PrintChangedWorkspaces),
     PrintHoisting(debug::print_hoisting::PrintHoisting),
     PrintPlatform(debug::print_platform::PrintPlatform),
+    RunLazyBinary(debug::run_lazy_binary::RunLazyBinary),
     ResolveTask(debug::resolve_task::ResolveTask),
     SyncFs(debug::sync_fs::SyncFs),
 
@@ -83,12 +85,14 @@ pub enum YarnCli {
     NpmStageList(npm::stage::list::List),
     NpmStageApprove(npm::stage::approve::Approve),
     NpmStageReject(npm::stage::reject::Reject),
+    NpmTagAdd(npm::tag::add::Add),
+    NpmTagList(npm::tag::list::List),
+    NpmTagRemove(npm::tag::remove::Remove),
     Whoami(npm::whoami::Whoami),
 
     VersionApply(version::apply::VersionApply),
     VersionCheck(version::check::VersionCheck),
     Version(version::immediate::Version),
-    VersionDeferred(version::deferred::VersionDeferred),
 
     Add(add::Add),
     BinList(bin::BinList),
@@ -108,6 +112,7 @@ pub enum YarnCli {
     Dlx(dlx::Dlx),
     Exec(exec::Exec),
     ExplainPeerRequirements(explain::peer_requirements::ExplainPeerRequirements),
+    ImportUv(import_uv::ImportUv),
     Info(info::Info),
     InitWithTemplate(init::InitWithTemplate),
     Init(init::Init),
@@ -128,11 +133,10 @@ pub enum YarnCli {
     TaskHistory(tasks::history::TaskHistory),
     TaskList(tasks::list::TaskList),
     TaskPush(tasks::push::TaskPush),
-    TaskRunInterlaced(tasks::run_interlaced::TaskRunInterlaced),
-    TaskRunBuffered(tasks::run_buffered::TaskRunBuffered),
-    TaskRunSilentDependencies(tasks::run_silent_dependencies::TaskRunSilentDependencies),
+    TaskRun(tasks::run::TaskRun),
     TaskStats(tasks::stats::TaskStats),
     TaskStop(tasks::stop::TaskStop),
+    TaskUi(tasks::ui::TaskUi),
     Unlink(unlink::Unlink),
     Unplug(unplug::Unplug),
     Up(up::Up),

@@ -3,9 +3,9 @@ use std::{collections::BTreeMap, str::FromStr, sync::LazyLock};
 use chrono::{DateTime, Utc};
 use regex::Regex;
 use serde::Deserialize;
-use serde_with::{serde_as, MapSkipError};
+use serde_with::{serde_as, DefaultOnError, MapSkipError};
 use zpm_parsers::{JsonDocument, RawJsonValue};
-use zpm_primitives::{AnonymousSemverRange, Descriptor, Ident, Locator, Reference, RegistryReference, RegistrySemverRange, RegistryTagRange};
+use zpm_primitives::{AnonymousSemverRange, Descriptor, Ident, Locator, Range, Reference, RegistryReference, RegistrySemverRange, RegistryTagRange};
 use zpm_utils::UrlEncoded;
 
 use crate::{
@@ -20,13 +20,20 @@ use crate::{
 static NODE_GYP_IDENT: LazyLock<Ident> = LazyLock::new(|| Ident::from_str("node-gyp").unwrap());
 static NODE_GYP_MATCH: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\b(node-gyp|prebuild-install)\b").unwrap());
 
+static INSTALL_SCRIPTS: &[&str] = &["preinstall", "install", "postinstall"];
+
 /**
  * We need to read the scripts to figure out whether the package has an implicit node-gyp dependency.
  */
+#[serde_as]
 #[derive(Clone, Deserialize, Debug)]
 struct RemoteManifestWithScripts {
     #[serde(flatten)]
     remote: RemoteManifest,
+
+    #[serde(default)]
+    #[serde_as(deserialize_as = "DefaultOnError")]
+    gypfile: Option<bool>,
 
     #[serde(default)]
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
@@ -39,8 +46,19 @@ fn fix_manifest(manifest: &mut RemoteManifestWithScripts) {
     // in the metadata if there is not already an install script and a binding.gyp file exists.
     // Also, node-gyp is not always set as a dependency in packages, so it will also be added if used in scripts.
     //
+    // Packages setting `gypfile` to `false` explicitly opt out of being built with node-gyp (they
+    // typically ship prebuilt binaries); for them only the install scripts we'd actually run can
+    // need node-gyp, not the development scripts (`build-release`, ...) that happen to mention it.
+    //
     if !manifest.remote.dependencies.contains_key(&NODE_GYP_IDENT) && !manifest.remote.peer_dependencies.contains_key(&NODE_GYP_IDENT) {
-        for script in manifest.scripts.values() {
+        let opts_out_of_gyp
+            = manifest.gypfile == Some(false);
+
+        for (name, script) in &manifest.scripts {
+            if opts_out_of_gyp && !INSTALL_SCRIPTS.contains(&name.as_str()) {
+                continue;
+            }
+
             if NODE_GYP_MATCH.is_match(script.as_str()) {
                 manifest.remote.dependencies.insert(NODE_GYP_IDENT.clone(), Descriptor::new_semver(NODE_GYP_IDENT.clone(), "*").unwrap());
                 break;
@@ -111,10 +129,9 @@ async fn load_manifest_from_full_metadata(
             background_writes: context.background_writes.as_deref(),
         }).await?;
 
-    #[serde_as]
     #[derive(Deserialize)]
     struct RegistryMetadata<'a> {
-        #[serde(borrow)]
+        #[serde(borrow, deserialize_with = "npm::deserialize_packument_versions")]
         versions: BTreeMap<zpm_semver::Version, RawJsonValue<'a>>,
     }
 
@@ -143,20 +160,68 @@ pub async fn resolve_semver_or_workspace_descriptor(context: &InstallContext<'_>
     resolve_semver_descriptor(context, descriptor, params).await
 }
 
-fn is_package_approved(context: &InstallContext<'_>, ident: &Ident, version: &zpm_semver::Version, release_time: Option<&DateTime<Utc>>, minimal_age_gate: std::time::Duration) -> bool {
-    let project = context.project
-        .expect("The project is required for resolving a workspace package");
+/// Applies `npmMinimalAgeGate` to the versions of a package, and remembers
+/// the newest one it rejected: when the gate is what leaves a resolution
+/// without candidate, that's the version the user has to be told about.
+struct AgeGate<'a> {
+    context: &'a InstallContext<'a>,
+    ident: &'a Ident,
+    minimal_age: std::time::Duration,
+    release_times: Option<&'a BTreeMap<zpm_semver::Version, DateTime<Utc>>>,
+    newest_rejected: Option<(zpm_semver::Version, DateTime<Utc>)>,
+}
 
-    let check_config
-        = || project.config.settings.npm_preapproved_packages.iter().any(|setting| setting.value.check(ident, version));
-
-    if !minimal_age_gate.is_zero() {
-        if release_time.map_or(false, |time| context.install_time < *time + minimal_age_gate) {
-            return check_config();
+impl<'a> AgeGate<'a> {
+    fn new(context: &'a InstallContext<'a>, ident: &'a Ident, minimal_age: std::time::Duration, release_times: Option<&'a BTreeMap<zpm_semver::Version, DateTime<Utc>>>) -> Self {
+        AgeGate {
+            context,
+            ident,
+            minimal_age,
+            release_times,
+            newest_rejected: None,
         }
     }
 
-    true
+    fn approves(&mut self, version: &zpm_semver::Version) -> bool {
+        if self.minimal_age.is_zero() {
+            return true;
+        }
+
+        // Registries that don't tell when a version was released (GitHub
+        // Packages) can't be gated
+        let Some(released) = self.release_times.and_then(|map| map.get(version)) else {
+            return true;
+        };
+
+        if self.context.install_time >= *released + self.minimal_age {
+            return true;
+        }
+
+        let project = self.context.project
+            .expect("The project is required for resolving a workspace package");
+
+        if project.config.settings.npm_preapproved_packages.iter().any(|setting| setting.value.check(self.ident, version)) {
+            return true;
+        }
+
+        if self.newest_rejected.as_ref().is_none_or(|(newest, _)| newest < version) {
+            self.newest_rejected = Some((version.clone(), *released));
+        }
+
+        false
+    }
+
+    /// The error to report when no candidate was found for the range, if
+    /// the gate rejected some.
+    fn into_error(self, range: &Range) -> Option<Error> {
+        self.newest_rejected.map(|(version, released)| Error::NoCandidatesOldEnough {
+            range: range.clone(),
+            ident: self.ident.clone(),
+            version,
+            released,
+            minimal_age: self.minimal_age,
+        })
+    }
 }
 
 pub fn resolve_aliased(descriptor: &Descriptor, dependencies: Vec<InstallOpResult>) -> Result<ResolutionResult, Error> {
@@ -235,25 +300,17 @@ pub async fn resolve_semver_descriptor(context: &InstallContext<'_>, descriptor:
     #[serde_as]
     #[derive(Deserialize)]
     struct RegistryMetadata<'a> {
-        #[serde_as(as = "Option<MapSkipError<_, _>>")]
+        #[serde_as(as = "Option<MapSkipError<npm::PackumentVersion, _>>")]
         time: Option<BTreeMap<zpm_semver::Version, DateTime<Utc>>>,
-        #[serde(borrow)]
+        #[serde(borrow, deserialize_with = "npm::deserialize_packument_versions")]
         versions: BTreeMap<zpm_semver::Version, RawJsonValue<'a>>,
     }
 
     let registry_data: RegistryMetadata
         = JsonDocument::hydrate_from_slice(&bytes[..])?;
 
-    let is_approved = |version: &zpm_semver::Version| {
-        // Skip if the version is more recent than the minimum age gate
-        let time = if !minimal_age_gate.is_zero() {
-            registry_data.time.as_ref().and_then(|map| map.get(version))
-        } else {
-            None
-        };
-
-        is_package_approved(context, package_ident, version, time, minimal_age_gate)
-    };
+    let mut age_gate
+        = AgeGate::new(context, package_ident, minimal_age_gate, registry_data.time.as_ref());
 
     // Iterate in reverse order as we assume that users will most likely use newer versions.
     let mut in_range = registry_data.versions.iter().rev()
@@ -261,7 +318,7 @@ pub async fn resolve_semver_descriptor(context: &InstallContext<'_>, descriptor:
         .peekable();
 
     let candidate = match in_range.peek() {
-        Some(_) => in_range.find(|(version, _)| is_approved(version)),
+        Some(_) => in_range.find(|(version, _)| age_gate.approves(version)),
 
         // The `*` range never matches a prerelease, so a package whose only
         // published versions are prereleases wouldn't be installable at all;
@@ -269,7 +326,7 @@ pub async fn resolve_semver_descriptor(context: &InstallContext<'_>, descriptor:
         // this scoped to `*` so that the semantics of other ranges are left
         // untouched.
         None if params.range.is_wildcard() => registry_data.versions.iter().rev()
-            .find(|(version, _)| params.range.check_ignore_rc(*version) && is_approved(version)),
+            .find(|(version, _)| params.range.check_ignore_rc(*version) && age_gate.approves(version)),
 
         None => None,
     };
@@ -279,6 +336,14 @@ pub async fn resolve_semver_descriptor(context: &InstallContext<'_>, descriptor:
             = JsonDocument::hydrate_from_value(manifest)?;
 
         return build_resolution_result(context, descriptor, package_ident, version.clone(), manifest);
+    }
+
+    if let Some(error) = npm::find_ignored_version_error(package_ident, &bytes[..], params.range.source.as_str()) {
+        return Err(error);
+    }
+
+    if let Some(error) = age_gate.into_error(&descriptor.range) {
+        return Err(error);
     }
 
     Err(Error::NoCandidatesFound(descriptor.range.clone()))
@@ -321,10 +386,10 @@ pub async fn resolve_tag_descriptor(context: &InstallContext<'_>, descriptor: &D
     #[derive(Deserialize)]
     struct RegistryMetadata<'a> {
         #[serde(rename(deserialize = "dist-tags"))]
-        dist_tags: BTreeMap<String, zpm_semver::Version>,
-        #[serde_as(as = "Option<MapSkipError<_, _>>")]
+        dist_tags: BTreeMap<String, String>,
+        #[serde_as(as = "Option<MapSkipError<npm::PackumentVersion, _>>")]
         time: Option<BTreeMap<zpm_semver::Version, DateTime<Utc>>>,
-        #[serde(borrow)]
+        #[serde(borrow, deserialize_with = "npm::deserialize_packument_versions")]
         versions: BTreeMap<zpm_semver::Version, RawJsonValue<'a>>,
     }
 
@@ -332,13 +397,19 @@ pub async fn resolve_tag_descriptor(context: &InstallContext<'_>, descriptor: &D
     let registry_data: RegistryMetadata<'_>
         = JsonDocument::hydrate_from_slice(&bytes[..])?;
 
-    let latest_version
-        = registry_data.dist_tags
-        .get(params.tag.as_str())
-        .ok_or_else(|| Error::TagNotFound(params.tag.to_string()))?;
+    let latest_version = match npm::get_dist_tag_version(package_ident, &registry_data.dist_tags, params.tag.as_str()) {
+        Err(Error::TagNotFound(tag)) => {
+            return Err(npm::find_ignored_version_error(package_ident, &bytes[..], &tag).unwrap_or(Error::TagNotFound(tag)));
+        },
+
+        result => result?,
+    };
 
     let time
         = registry_data.time;
+
+    let mut age_gate
+        = AgeGate::new(context, package_ident, minimal_age_gate, time.as_ref());
 
     let metadata_url
         = url::Url::parse(&format!("{}{}", registry_base, npm::registry_url_for_all_versions(package_ident)))?;
@@ -346,7 +417,7 @@ pub async fn resolve_tag_descriptor(context: &InstallContext<'_>, descriptor: &D
         = !project.http_client.config.is_network_enabled(&metadata_url);
 
     for (version, manifest) in registry_data.versions.into_iter().rev() {
-        if &version > latest_version {
+        if version > latest_version {
             continue;
         }
 
@@ -354,7 +425,7 @@ pub async fn resolve_tag_descriptor(context: &InstallContext<'_>, descriptor: &D
             continue;
         }
 
-        if !is_package_approved(context, package_ident, &version, time.as_ref().and_then(|map| map.get(&version)), minimal_age_gate) {
+        if !age_gate.approves(&version) {
             continue;
         }
 
@@ -377,6 +448,13 @@ pub async fn resolve_tag_descriptor(context: &InstallContext<'_>, descriptor: &D
         }
 
         return build_resolution_result(context, descriptor, package_ident, version, manifest);
+    }
+
+    // Offline, the versions missing from the cache were skipped as well
+    if !is_offline {
+        if let Some(error) = age_gate.into_error(&descriptor.range) {
+            return Err(error);
+        }
     }
 
     Err(Error::NoCandidatesFound(AnonymousSemverRange {range: zpm_semver::Range::lte(latest_version.clone())}.into()))
@@ -421,8 +499,88 @@ pub async fn resolve_locator(context: &InstallContext<'_>, locator: &Locator, pa
 
     fix_manifest(&mut manifest);
 
+    // Locators imported from other lockfiles don't say whether the package
+    // is stored at a non-conventional url; we use the one from the registry,
+    // as a regular resolution would.
+    let locator = match (&params.url, &manifest.remote.dist) {
+        (None, Some(dist)) if !npm::is_conventional_tarball_url(&registry_base, &params.ident, &params.version, dist.tarball.clone()) => {
+            Locator::new(locator.ident.clone(), RegistryReference {
+                ident: params.ident.clone(),
+                version: params.version.clone(),
+                url: Some(UrlEncoded::new(dist.tarball.clone())),
+            }.into())
+        },
+
+        _ => locator.clone(),
+    };
+
     let resolution
-        = Resolution::from_remote_manifest(locator.clone(), manifest.remote.clone());
+        = Resolution::from_remote_manifest(locator, manifest.remote.clone());
 
     resolution.into_resolution_result(context)
+}
+
+#[cfg(test)]
+mod tests {
+    use zpm_parsers::JsonDocument;
+    use zpm_utils::ToFileString;
+
+    use super::{
+        NODE_GYP_IDENT,
+        RemoteManifestWithScripts,
+        fix_manifest,
+    };
+
+    fn injects_node_gyp(json: &str) -> bool {
+        let mut manifest: RemoteManifestWithScripts
+            = JsonDocument::hydrate_from_slice(json.as_bytes()).unwrap();
+
+        fix_manifest(&mut manifest);
+
+        manifest.remote.dependencies.contains_key(&NODE_GYP_IDENT)
+    }
+
+    #[test]
+    fn it_injects_node_gyp_when_a_script_uses_it() {
+        assert!(injects_node_gyp(r#"{"scripts": {"install": "node-gyp rebuild"}}"#));
+        assert!(injects_node_gyp(r#"{"scripts": {"install": "prebuild-install || node-gyp rebuild"}}"#));
+        assert!(injects_node_gyp(r#"{"scripts": {"build": "node-gyp rebuild"}}"#));
+        assert!(injects_node_gyp(r#"{"gypfile": true, "scripts": {"build": "node-gyp rebuild"}}"#));
+    }
+
+    #[test]
+    fn it_doesnt_inject_node_gyp_when_no_script_uses_it() {
+        assert!(!injects_node_gyp(r#"{}"#));
+        assert!(!injects_node_gyp(r#"{"scripts": {"install": "node install.js"}}"#));
+        assert!(!injects_node_gyp(r#"{"gypfile": false, "scripts": {"install": "node install.js"}}"#));
+    }
+
+    #[test]
+    fn it_doesnt_inject_node_gyp_for_development_scripts_when_gypfile_is_false() {
+        assert!(!injects_node_gyp(r#"{"gypfile": false, "scripts": {"build-release": "node-gyp rebuild --release"}}"#));
+    }
+
+    #[test]
+    fn it_injects_node_gyp_for_install_scripts_when_gypfile_is_false() {
+        assert!(injects_node_gyp(r#"{"gypfile": false, "scripts": {"preinstall": "node-gyp configure"}}"#));
+        assert!(injects_node_gyp(r#"{"gypfile": false, "scripts": {"install": "prebuild-install || node-gyp rebuild"}}"#));
+        assert!(injects_node_gyp(r#"{"gypfile": false, "scripts": {"postinstall": "node-gyp rebuild"}}"#));
+    }
+
+    #[test]
+    fn it_only_lets_the_false_boolean_restrict_the_node_gyp_injection() {
+        assert!(injects_node_gyp(r#"{"gypfile": "false", "scripts": {"build": "node-gyp rebuild"}}"#));
+        assert!(injects_node_gyp(r#"{"gypfile": 0, "scripts": {"build": "node-gyp rebuild"}}"#));
+        assert!(injects_node_gyp(r#"{"gypfile": null, "scripts": {"build": "node-gyp rebuild"}}"#));
+    }
+
+    #[test]
+    fn it_doesnt_inject_node_gyp_when_already_declared() {
+        let mut manifest: RemoteManifestWithScripts
+            = JsonDocument::hydrate_from_slice(br#"{"dependencies": {"node-gyp": "^10.0.0"}, "scripts": {"install": "node-gyp rebuild"}}"#).unwrap();
+
+        fix_manifest(&mut manifest);
+
+        assert_eq!(manifest.remote.dependencies.get(&NODE_GYP_IDENT).unwrap().range.to_file_string(), "^10.0.0");
+    }
 }

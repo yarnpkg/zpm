@@ -1,0 +1,10 @@
+{
+  "name": "acme",
+  "private": true,
+  "workspaces": [
+    "packages/*"
+  ],
+  "devDependencies": {
+    "@yarnpkg/node": "builtin:^24"
+  }
+}

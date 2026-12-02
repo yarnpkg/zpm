@@ -1,0 +1,7 @@
+{
+  "title": "Managing dependencies",
+  "description": "Add, upgrade and remove packages.",
+  "open": [
+    "package.json"
+  ]
+}

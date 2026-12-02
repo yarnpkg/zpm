@@ -1,0 +1,22 @@
+{
+  "title": "Pinning Node.js",
+  "description": "Let Yarn install the Node.js release a project needs, for all its workspaces.",
+  "open": [
+    "package.json",
+    "packages/web/package.json"
+  ],
+  "checks": [
+    {
+      "id": "web-node",
+      "label": "Pin Node.js 22 for @acme/web",
+      "set": {
+        "path": "packages/web/package.json",
+        "key": [
+          "devDependencies",
+          "@yarnpkg/node"
+        ],
+        "value": "builtin:^22"
+      }
+    }
+  ]
+}

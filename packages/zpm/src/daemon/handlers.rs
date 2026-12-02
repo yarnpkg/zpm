@@ -53,8 +53,10 @@ pub async fn dispatch_request(
             output_subscription: _,
             status_subscription: _,
             context_id,
+            only,
+            caller_task_id,
         } => {
-            handle_push_tasks(tasks, parent_task_id, workspace, context_id, subscription_id, command_tx).await
+            handle_push_tasks(tasks, parent_task_id, workspace, context_id, only.unwrap_or(false), caller_task_id, subscription_id, command_tx).await
         }
 
         DaemonRequest::GetTaskOutput { task_id } => {
@@ -100,6 +102,14 @@ pub async fn dispatch_request(
         DaemonRequest::WatchFile { path } => {
             handle_watch_file(path, command_tx).await
         }
+
+        // The connection sets up the subscription before dispatching
+        DaemonRequest::WatchTasks { .. } => match subscription_id {
+            Some(_) => DaemonResponse::TasksWatched,
+            None => DaemonResponse::Error {
+                message: "Failed to watch the tasks".to_string(),
+            },
+        },
     }
 }
 
@@ -108,6 +118,8 @@ async fn handle_push_tasks(
     parent_task_id: Option<String>,
     workspace: Option<String>,
     context_id: Option<String>,
+    only: bool,
+    caller_task_id: Option<String>,
     subscription_id: Option<SubscriptionId>,
     command_tx: &CommandSender,
 ) -> DaemonResponse {
@@ -119,6 +131,8 @@ async fn handle_push_tasks(
             parent_task_id,
             workspace,
             context_id,
+            only,
+            caller_task_id,
             subscription_id,
             response_tx,
         })

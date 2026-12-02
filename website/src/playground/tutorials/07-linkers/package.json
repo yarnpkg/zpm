@@ -1,0 +1,8 @@
+{
+  "name": "linkers-demo",
+  "private": true,
+  "dependencies": {
+    "debug": "^4.4.0",
+    "picocolors": "^1.1.1"
+  }
+}

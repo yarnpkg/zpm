@@ -13,6 +13,7 @@ chrono = { workspace = true, features = ["serde"] }
 dashmap = { workspace = true }
 clipanion = { workspace = true, features = ["serde", "tokens"] }
 colored = { workspace = true }
+cursive = { workspace = true }
 dialoguer = { workspace = true }
 futures = { workspace = true }
 git-url-parse = { workspace = true }
@@ -32,7 +33,9 @@ version-ranges = { workspace = true }
 rayon = { workspace = true }
 rkyv = { workspace = true, features = ["bytecheck"] }
 pep-508 = { workspace = true }
-reqwest = { workspace = true, default-features = false, features = ["gzip", "http2", "hickory-dns"] }
+pep440_rs = { workspace = true }
+toml_edit = "0.25"
+reqwest = { workspace = true, default-features = false, features = ["gzip", "http2", "hickory-dns", "rustls"] }
 regex = { workspace = true }
 rust-ini = { workspace = true }
 serde_with = { workspace = true }
@@ -80,11 +83,9 @@ async-trait = "0.1.89"
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
 
-[target.'cfg(all(target_arch = "wasm64", target_vendor = "browserpod"))'.dependencies]
-reqwest = { workspace = true, default-features = false, features = ["default-tls"] }
+[target.'cfg(windows)'.dependencies]
+same-file = { workspace = true }
 
-[target.'cfg(not(all(target_arch = "wasm64", target_vendor = "browserpod")))'.dependencies]
-reqwest = { workspace = true, default-features = false, features = ["rustls-tls"] }
 
 [build-dependencies]
 flate2 = { workspace = true }

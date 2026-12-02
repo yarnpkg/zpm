@@ -1,8 +1,8 @@
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 use clipanion::cli;
 use zpm_parsers::{Document, JsonDocument, Value};
-use zpm_primitives::{AnonymousSemverRange, Descriptor};
+use zpm_primitives::{AnonymousSemverRange, Descriptor, Ident, Range};
 use zpm_semver::RangeKind;
 use zpm_utils::{FromFileString, ToFileString, ToHumanString};
 
@@ -11,6 +11,7 @@ use crate::{
     descriptor_loose::{self, DescriptorLooseDescriptor, LooseDescriptor},
     error::Error,
     install::InstallContext,
+    manifest_update::ManifestUpdate,
     project::{self, InstallMode}
 };
 
@@ -135,13 +136,17 @@ async fn expand_with_types<'a>(install_context: &InstallContext<'a>, _resolve_op
 
 /// Add new dependencies to the project
 ///
-/// This command adds packages to the nearest workspace manifest and then runs an install.
+/// This command adds packages to the nearest workspace manifest and then runs an install. If the install fails before the lockfile is updated (for
+/// example because a package can't be resolved), the manifest is restored to what it was before the command.
 ///
 /// - If a package wasn't listed before, it is added to `dependencies` by default. Use `-D,--dev` to add it to `devDependencies`, or `-P,--peer` to
 ///   add it to `peerDependencies`.
 ///
 /// - If a package is already listed in `dependencies` or `devDependencies`, it is upgraded in place. Peer dependencies are only changed when
 ///   `-P,--peer` is used.
+///
+/// - If a package is already listed through the `patch:` protocol, it keeps its patch: only the range of the patched package is replaced, unless the
+///   added range is itself a `patch:` range.
 ///
 /// - `--prefer-dev` behaves like a flexible `-D,--dev`: it adds new packages to `devDependencies`, but upgrades an existing `dependencies` entry in
 ///   place instead of failing.
@@ -151,14 +156,13 @@ async fn expand_with_types<'a>(install_context: &InstallContext<'a>, _resolve_op
 ///
 /// - If the added package doesn't specify a range, Yarn resolves the `latest` tag and uses the returned version to generate a semver range. The
 ///   range uses the `^` modifier by default, unless `defaultSemverRangePrefix`, `-T,--tilde`, or `-E,--exact` selects a different modifier. There
-///   are two exceptions: workspace packages use their local version, and `-P,--peer` defaults to `*` without resolving the range.
+///   are two exceptions: workspace packages use their local version, and `-P,--peer` defaults to `*` without resolving the range (unless the
+///   range references a catalog, such as `catalog:` or `catalog:<name>`, in which case it's kept as-is).
+///
+/// - Packages that Yarn provides itself, such as `@yarnpkg/node`, aren't published on the registry: asked for by name or with a bare range
+///   (`@yarnpkg/node@^24`), they're added through the `builtin:` protocol.
 ///
 /// - If the added package specifies a range (such as `^1.0.0`, `latest`, or `rc`), Yarn will add this range as-is in the resulting package.json entry (in particular, tags such as `rc` will be encoded as-is rather than being converted into a semver range).
-///
-/// If the `--cached` option is used, Yarn will preferably reuse the highest version already used somewhere within the project, even if through a transitive dependency.
-///
-/// If the `-i,--interactive` option is used, or if the `preferInteractive` setting is enabled, Yarn first checks whether other workspaces in the
-/// project already use the specified package and offers to reuse those ranges.
 ///
 /// If the `--mode=<mode>` option is set, Yarn will change which artifacts are generated. The modes currently supported are:
 ///
@@ -167,6 +171,25 @@ async fn expand_with_types<'a>(install_context: &InstallContext<'a>, _resolve_op
 /// - `update-lockfile` will skip the link step altogether, and only fetch packages that are missing from the lockfile (or that have no associated checksums). This mode is typically used by tools like Renovate or Dependabot to keep a lockfile up-to-date without incurring the full install cost.
 ///
 /// For a compilation of all the supported protocols, please consult the dedicated page from our website: https://yarnpkg.com/protocols.
+///
+/// ## Examples
+///
+/// Add a regular package to the current workspace
+///
+/// `yarn add lodash`
+///
+/// Add a specific version for a package to the current workspace
+///
+/// `yarn add lodash@4.17.21`
+///
+/// Add a package to the `devDependencies` of the current workspace
+///
+/// `yarn add -D typescript`
+///
+/// Add a local package (gzipped tarball format) to the current workspace
+///
+/// `yarn add local-package-name@file:../path/to/local-package-name-v0.1.2.tgz`
+///
 #[cli::command]
 #[cli::path("add")]
 #[cli::category("Dependency management")]
@@ -325,37 +348,59 @@ impl Add {
                 return Err(Error::ConflictingOptions(format!("{} is already listed as a peer dependency of this workspace", descriptor.ident.to_print_string())));
             }
 
+            // A dependency that's already listed is upgraded in place; the
+            // patch it may be declared with must keep being applied
+            let range_replacing = |existing_dependencies: &BTreeMap<Ident, Descriptor>| {
+                let range
+                    = descriptor.range.to_anonymous_range();
+
+                match existing_dependencies.get(&descriptor.ident) {
+                    Some(existing_descriptor) => range.replacing(&existing_descriptor.range),
+                    None => range,
+                }
+            };
+
             if request.dev {
                 document.set_path(
                     &zpm_parsers::Path::from_segments(vec!["devDependencies".to_string(), descriptor.ident.to_file_string()]),
-                    Value::String(descriptor.range.to_anonymous_range().to_file_string()),
+                    Value::String(range_replacing(&active_workspace.manifest.dev_dependencies).to_file_string()),
                 )?;
             }
 
             if request.optional {
                 document.set_path(
                     &zpm_parsers::Path::from_segments(vec!["optionalDependencies".to_string(), descriptor.ident.to_file_string()]),
-                    Value::String(descriptor.range.to_anonymous_range().to_file_string()),
+                    Value::String(range_replacing(&active_workspace.manifest.remote.optional_dependencies).to_file_string()),
                 )?;
             }
 
             if request.peer {
+                // Catalog references are kept as-is, as they're resolved
+                // into the catalog's range at install time
+                let peer_range = match &descriptor.range {
+                    Range::Catalog(_) => descriptor.range.to_file_string(),
+                    _ => "*".to_string(),
+                };
+
                 document.set_path(
                     &zpm_parsers::Path::from_segments(vec!["peerDependencies".to_string(), descriptor.ident.to_file_string()]),
-                    Value::String("*".to_string()),
+                    Value::String(peer_range),
                 )?;
             }
 
             if request.prod {
                 document.set_path(
                     &zpm_parsers::Path::from_segments(vec!["dependencies".to_string(), descriptor.ident.to_file_string()]),
-                    Value::String(descriptor.range.to_anonymous_range().to_file_string()),
+                    Value::String(range_replacing(&active_workspace.manifest.remote.dependencies).to_file_string()),
                 )?;
             }
         }
 
-        manifest_path
-            .fs_change(&document.input, false)?;
+        let mut manifest_update
+            = ManifestUpdate::new();
+
+        manifest_update
+            .write(&manifest_path, &document.input)?;
 
         let mut project
             = project::Project::new(None).await?;
@@ -369,7 +414,7 @@ impl Add {
                 .filter_map(|resolution| resolution.locator.map(|locator| (resolution.descriptor, Some(locator))))
                 .collect();
 
-        project.run_install(project::RunInstallOptions {
+        manifest_update.install(&mut project, project::RunInstallOptions {
             mode: self.mode,
             enforced_resolutions,
             silent_or_error: self.silent,

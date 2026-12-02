@@ -21,6 +21,16 @@ use crate::{
 /// This command starts the selected Yarn daemon when needed and prints its WebSocket URL. `--open` is intended for machine callers that only need
 /// the endpoint, while `--start` also allows human-readable status output.
 ///
+/// ## Examples
+///
+/// Start the daemon of the current project if needed
+///
+/// `yarn switch daemon --start`
+///
+/// Print the WebSocket URL of the daemon of the current project
+///
+/// `yarn switch daemon --open`
+///
 #[cli::command]
 #[cli::path("switch", "daemon")]
 #[cli::category("Daemon management")]
@@ -51,6 +61,8 @@ impl DaemonOpenCommand {
 
         let find_result
             = find_closest_package_manager(&project_cwd)?;
+
+        find_result.check_dev_engines()?;
 
         let detected_root
             = find_result
@@ -135,8 +147,23 @@ impl DaemonOpenCommand {
             binary.env("USERPROFILE", userprofile);
         }
 
-        use std::os::unix::process::CommandExt;
-        binary.process_group(0);
+        #[cfg(unix)]
+        {
+            use std::os::unix::process::CommandExt;
+            binary.process_group(0);
+        }
+
+        // Detach the daemon from the console's Ctrl-C handling, and give it a
+        // hidden console so that the tasks it spawns don't open new windows.
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+
+            const CREATE_NEW_PROCESS_GROUP: u32 = 0x00000200;
+            const CREATE_NO_WINDOW: u32 = 0x08000000;
+
+            binary.creation_flags(CREATE_NEW_PROCESS_GROUP | CREATE_NO_WINDOW);
+        }
 
         let mut child
             = binary
@@ -246,6 +273,12 @@ impl DaemonOpenCommand {
 }
 
 /// Send a raw JSON request to the current project daemon
+///
+/// ## Examples
+///
+/// Ping the daemon of the current project
+///
+/// `yarn switch daemon --send '{"type": "ping"}'`
 ///
 #[cli::command]
 #[cli::path("switch", "daemon")]

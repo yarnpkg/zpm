@@ -1,5 +1,7 @@
 import {PortablePath, npath, ppath, xfs} from '@yarnpkg/fslib';
 import {parseSyml}                       from '@yarnpkg/parsers';
+import {execFileSync}                    from 'child_process';
+import {realpathSync}                    from 'fs';
 import stream                            from 'stream';
 import tarFs                             from 'tar-fs';
 import zlib, {Gzip}                      from 'zlib';
@@ -75,6 +77,73 @@ export const readSyml = async (source: PortablePath): Promise<any> => {
   } catch {
     throw new Error(`Invalid syml file (${source})`);
   }
+};
+
+/**
+ * How Yarn prints the given path: in its native form, but with forward
+ * slashes on every platform (`C:/foo/bar` on Windows).
+ */
+export const toYarnPath = (path: string): string => {
+  return npath.fromPortablePath(path).replace(/\\/g, `/`);
+};
+
+const nativeRealpaths = new Map<string, string>();
+
+/**
+ * Only the native realpath resolves the Windows short names, but the PnP
+ * runtime the tests run under replaces it by the JS implementation. We thus
+ * have to ask a Node process running without it.
+ */
+const realpathNative = (nativePath: string): string => {
+  if (!IS_WIN32)
+    return realpathSync(nativePath);
+
+  let realpath = nativeRealpaths.get(nativePath);
+
+  if (typeof realpath === `undefined`) {
+    realpath = execFileSync(process.execPath, [`-p`, `fs.realpathSync.native(process.argv[1])`, nativePath], {
+      encoding: `utf8`,
+      env: {...process.env, NODE_OPTIONS: ``},
+    }).trim();
+
+    nativeRealpaths.set(nativePath, realpath);
+  }
+
+  return realpath;
+};
+
+/**
+ * The canonical location of an existing path, with symlinks and Windows 8.3
+ * short names (`RUNNER~1`) resolved, in the portable form Yarn stores in
+ * manifests (`/C:/foo/bar` on Windows).
+ */
+export const toCanonicalPortablePath = (path: string): PortablePath => {
+  return npath.toPortablePath(realpathNative(npath.fromPortablePath(path)));
+};
+
+/**
+ * A shell command printing the native path of the folder it runs in, without
+ * resolving the symlinks it was reached through.
+ *
+ * That's what `pwd` does on POSIX systems. On Windows the scripts run
+ * through the MSYS bash, whose `pwd` prints paths from its own namespace
+ * (`/tmp/xfs-1234/test` or `C:/Users/foo/...` depending on its mount table
+ * and on whether it trusts the `PWD` it inherited), so we ask a native
+ * program for the folder it was started in instead; Windows keeps working
+ * directories as they were given, links and short names included.
+ */
+export const PRINT_CWD = IS_WIN32
+  ? `node -p "process.cwd()"`
+  : `pwd`;
+
+/**
+ * Bins are symlinks on POSIX systems, but shell shims on Windows. Either way,
+ * the returned string contains the path of the script the bin runs.
+ */
+export const readBinTarget = async (binPath: PortablePath): Promise<string> => {
+  return IS_WIN32
+    ? await xfs.readFilePromise(binPath, `utf8`)
+    : await xfs.readlinkPromise(binPath);
 };
 
 export const makeFakeBinary = async (

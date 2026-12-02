@@ -1,0 +1,209 @@
+{
+  "image": "alpine-3.24.4-d5a7cf6d646d4093",
+  "sha256": "1022849d2f88b159c362b6a4d183ac3bc2acd90c9310fb9935204399c6468fee",
+  "size": 13959168,
+  "sources": "eb92d30bc271d821ce41d908745d6509b2b1e547db969ebcc576e4f84ffc3aa0",
+  "unkernel": "0.2.0-261126-fd204d3",
+  "packages": [
+    {
+      "license": "GPL-2.0-only",
+      "name": "alpine-baselayout",
+      "version": "3.7.2-r1"
+    },
+    {
+      "license": "GPL-2.0-only",
+      "name": "alpine-baselayout-data",
+      "version": "3.7.2-r1"
+    },
+    {
+      "license": "MIT",
+      "name": "alpine-keys",
+      "version": "2.6-r0"
+    },
+    {
+      "license": "MIT",
+      "name": "alpine-release",
+      "version": "3.24.4-r0"
+    },
+    {
+      "license": "GPL-2.0-only",
+      "name": "apk-tools",
+      "version": "3.0.9-r0"
+    },
+    {
+      "license": "GPL-3.0-or-later",
+      "name": "bash",
+      "version": "5.3.9-r1"
+    },
+    {
+      "license": "Apache-2.0",
+      "name": "bat",
+      "version": "0.26.1-r0"
+    },
+    {
+      "license": "MIT",
+      "name": "brotli-libs",
+      "version": "1.2.1-r0"
+    },
+    {
+      "license": "GPL-2.0-only",
+      "name": "busybox",
+      "version": "1.37.0-r31"
+    },
+    {
+      "license": "GPL-2.0-only",
+      "name": "busybox-binsh",
+      "version": "1.37.0-r31"
+    },
+    {
+      "license": "MIT",
+      "name": "c-ares",
+      "version": "1.34.9-r0"
+    },
+    {
+      "license": "MPL-2.0 AND MIT",
+      "name": "ca-certificates-bundle",
+      "version": "20261020-r0"
+    },
+    {
+      "license": "ISC",
+      "name": "doas",
+      "version": "6.8.2-r8"
+    },
+    {
+      "license": "ISC",
+      "name": "doas-sudo-shim",
+      "version": "0.2.0-r0"
+    },
+    {
+      "license": "GPL-2.0-only",
+      "name": "git",
+      "version": "2.54.1-r0"
+    },
+    {
+      "license": "GPL-3.0-or-later OR BSD-2-Clause",
+      "name": "less",
+      "version": "702-r0"
+    },
+    {
+      "license": "GPL-2.0-only",
+      "name": "libapk",
+      "version": "3.0.9-r0"
+    },
+    {
+      "license": "Apache-2.0",
+      "name": "libcrypto3",
+      "version": "3.5.9-r0"
+    },
+    {
+      "license": "curl",
+      "name": "libcurl",
+      "version": "8.23.0-r0"
+    },
+    {
+      "license": "MIT",
+      "name": "libexpat",
+      "version": "2.11.0-r0"
+    },
+    {
+      "license": "GPL-2.0-or-later AND LGPL-2.1-or-later",
+      "name": "libgcc",
+      "version": "15.2.0-r5"
+    },
+    {
+      "license": "GPL-2.0-only WITH GCC-exception-2.0",
+      "name": "libgit2",
+      "version": "1.9.7-r0"
+    },
+    {
+      "license": "GPL-2.0-or-later OR LGPL-3.0-or-later",
+      "name": "libidn2",
+      "version": "2.3.8-r0"
+    },
+    {
+      "license": "X11",
+      "name": "libncursesw",
+      "version": "6.6_p20260516-r0"
+    },
+    {
+      "license": "MIT",
+      "name": "libpsl",
+      "version": "0.21.5-r3"
+    },
+    {
+      "license": "BSD-3-Clause",
+      "name": "libssh2",
+      "version": "1.11.1-r4"
+    },
+    {
+      "license": "Apache-2.0",
+      "name": "libssl3",
+      "version": "3.5.9-r0"
+    },
+    {
+      "license": "GPL-2.0-or-later OR LGPL-3.0-or-later",
+      "name": "libunistring",
+      "version": "1.4.2-r0"
+    },
+    {
+      "license": "MIT",
+      "name": "llhttp",
+      "version": "9.4.4-r0"
+    },
+    {
+      "license": "MIT",
+      "name": "musl",
+      "version": "1.2.6-r3"
+    },
+    {
+      "license": "MIT AND BSD-2-Clause AND GPL-2.0-or-later",
+      "name": "musl-utils",
+      "version": "1.2.6-r3"
+    },
+    {
+      "license": "X11",
+      "name": "ncurses-terminfo-base",
+      "version": "6.6_p20260516-r0"
+    },
+    {
+      "license": "MIT",
+      "name": "nghttp2-libs",
+      "version": "1.70.0-r0"
+    },
+    {
+      "license": "BSD-2-Clause",
+      "name": "oniguruma",
+      "version": "6.9.10-r0"
+    },
+    {
+      "license": "BSD-3-Clause",
+      "name": "pcre2",
+      "version": "10.49-r0"
+    },
+    {
+      "license": "GPL-3.0-or-later",
+      "name": "readline",
+      "version": "8.3.3-r1"
+    },
+    {
+      "license": "GPL-2.0-only",
+      "name": "scanelf",
+      "version": "1.3.9-r1"
+    },
+    {
+      "license": "GPL-2.0-only",
+      "name": "ssl_client",
+      "version": "1.37.0-r31"
+    },
+    {
+      "license": "Zlib",
+      "name": "zlib",
+      "version": "1.3.2-r1"
+    },
+    {
+      "license": "BSD-3-Clause OR GPL-2.0-or-later",
+      "name": "zstd-libs",
+      "version": "1.6.0-r1"
+    }
+  ]
+}

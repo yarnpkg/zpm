@@ -137,6 +137,13 @@ impl JsonDocument {
     }
 
     fn replace_range(&mut self, range: Range<usize>, data: &[u8]) -> Result<(), Error> {
+        // Files checked out on Windows often use CRLF line endings; we
+        // preserve them in the content we inject (which only uses LF).
+        let data = match self.input.windows(2).any(|w| w == b"\r\n") {
+            true => to_crlf(data),
+            false => std::borrow::Cow::Borrowed(data),
+        };
+
         let (before, after)
             = self.input.split_at(range.start);
         let (_, after)
@@ -144,7 +151,7 @@ impl JsonDocument {
 
         self.changed = true;
 
-        self.input = [before, data, after].concat();
+        self.input = [before, &data, after].concat();
         self.rescan()?;
 
         Ok(())
@@ -302,7 +309,7 @@ impl JsonDocument {
 
         push_string(&mut injected_content, &new_key);
         injected_content.extend_from_slice(b": ");
-        injected_content.extend_from_slice(&value.to_indented_json_string(indent).as_bytes());
+        injected_content.extend_from_slice(&value.to_indented_json_string(indent.increment()).as_bytes());
         injected_content.extend_from_slice(b",");
         injected_content.extend_from_slice(&prior_whitespaces);
 
@@ -340,7 +347,7 @@ impl JsonDocument {
 
         push_string(&mut injected_content, &new_key);
         injected_content.extend_from_slice(b": ");
-        injected_content.extend_from_slice(&value.to_indented_json_string(indent).as_bytes());
+        injected_content.extend_from_slice(&value.to_indented_json_string(indent.increment()).as_bytes());
 
         self.replace_range(scanner.offset..scanner.offset, &injected_content)
     }
@@ -378,7 +385,7 @@ impl JsonDocument {
 
         push_string(&mut new_content, &new_key);
         new_content.extend_from_slice(b": ");
-        new_content.extend_from_slice(&value.to_indented_json_string(indent.clone()).as_bytes());
+        new_content.extend_from_slice(&value.to_indented_json_string(indent.increment()).as_bytes());
 
         if indent.child_indent.is_some() {
             new_content.push(b'\n');
@@ -392,21 +399,47 @@ impl JsonDocument {
         self.replace_range(pre_whitespace_offset..post_whitespace_offset, &new_content)
     }
 
+    /**
+     * Insert a new key into an object. Where it goes depends on what the
+     * object looks like:
+     *
+     * - Nested objects whose keys are sorted are assumed to be maps kept in
+     *   alphabetical order (dependencies, for instance); the new key is
+     *   inserted at the position that keeps them sorted.
+     *
+     * - Objects whose keys aren't sorted don't have such a position, so the
+     *   new key is added after the existing ones.
+     *
+     * - The root object is a record whose fields follow an order of their
+     *   own (`name`, `version`, ...) that can't be told apart from a sorted
+     *   map when it happens to be alphabetical; its new keys are always
+     *   added after the existing ones.
+     */
     fn insert_at(&mut self, offset: usize, parent_path: &Path, new_key: &str, indent: Indent, value: Value) -> Result<(), Error> {
-        let (before, after): (Vec<_>, Vec<_>)
-            = self.paths.keys()
-                .filter(|p| p.is_direct_child_of(parent_path))
-                .partition(|p| p.last() < Some(new_key));
+        let mut siblings
+            = self.paths.iter()
+                .filter(|(path, _)| path.is_direct_child_of(parent_path))
+                .map(|(path, &offset)| (path.last().unwrap(), offset))
+                .collect_vec();
 
-        if let Some(insert_offset) = after.first() {
-            return self.insert_before_property(self.paths[insert_offset], new_key, indent, value);
+        siblings.sort_by_key(|(_, offset)| *offset);
+
+        let Some(&(_, last_sibling_offset)) = siblings.last() else {
+            return self.insert_into_empty(offset, new_key, indent, value);
+        };
+
+        let is_sorted_map
+            = !parent_path.is_empty() && siblings.windows(2).all(|w| w[0].0 <= w[1].0);
+
+        let next_sibling_offset = siblings.iter()
+            .find(|(key, _)| is_sorted_map && *key > new_key)
+            .map(|(_, offset)| *offset);
+
+        if let Some(next_sibling_offset) = next_sibling_offset {
+            return self.insert_before_property(next_sibling_offset, new_key, indent, value);
         }
 
-        if let Some(insert_offset) = before.last() {
-            return self.insert_after_property(self.paths[insert_offset], new_key, indent, value);
-        }
-
-        self.insert_into_empty(offset, new_key, indent, value)
+        self.insert_after_property(last_sibling_offset, new_key, indent, value)
     }
 
     pub fn sort_object_keys(&mut self, parent_path: &Path) -> Result<bool, Error> {
@@ -524,7 +557,9 @@ impl JsonDocument {
                 }
             },
 
-            _ => Ok(None),
+            // Scalars have no children to infer the indent from; if they get
+            // replaced by an object or array, use the suggested indent
+            _ => Ok(default_if_empty),
         }
     }
 
@@ -583,6 +618,30 @@ fn push_string(content: &mut Vec<u8>, string: &str) {
     content.push(b'"');
 }
 
+fn is_json_whitespace(c: u8) -> bool {
+    c == b' ' || c == b'\t' || c == b'\n' || c == b'\r'
+}
+
+/// Converts the bare LF line endings of the given content into CRLF.
+fn to_crlf(data: &[u8]) -> std::borrow::Cow<'_, [u8]> {
+    if !data.contains(&b'\n') {
+        return std::borrow::Cow::Borrowed(data);
+    }
+
+    let mut converted
+        = Vec::with_capacity(data.len() + 16);
+
+    for (index, &c) in data.iter().enumerate() {
+        if c == b'\n' && (index == 0 || data[index - 1] != b'\r') {
+            converted.push(b'\r');
+        }
+
+        converted.push(c);
+    }
+
+    std::borrow::Cow::Owned(converted)
+}
+
 #[derive(Clone)]
 struct Scanner<'a> {
     input: &'a [u8],
@@ -619,13 +678,13 @@ impl<'a> Scanner<'a> {
     }
 
     fn skip_whitespace(&mut self) {
-        while self.offset < self.input.len() && (self.input[self.offset] == b' ' || self.input[self.offset] == b'\t' || self.input[self.offset] == b'\n') {
+        while self.offset < self.input.len() && is_json_whitespace(self.input[self.offset]) {
             self.offset += 1;
         }
     }
 
     fn rskip_whitespace(&mut self) {
-        while self.offset > 0 && (self.input[self.offset - 1] == b' ' || self.input[self.offset - 1] == b'\t' || self.input[self.offset - 1] == b'\n') {
+        while self.offset > 0 && is_json_whitespace(self.input[self.offset - 1]) {
             self.offset -= 1;
         }
     }
@@ -929,7 +988,7 @@ mod tests {
 
     // Multiple keys with different indentation
     #[case(b"{\n\"key1\": \"value1\"\n}", vec!["key2"], Value::String("value2".to_string()), b"{\n\"key1\": \"value1\",\n\"key2\": \"value2\"\n}")]
-    #[case(b"{\n    \"deep_indent\": \"value\"\n}", vec!["another"], Value::String("test".to_string()), b"{\n    \"another\": \"test\",\n    \"deep_indent\": \"value\"\n}")]
+    #[case(b"{\n    \"deep_indent\": \"value\"\n}", vec!["another"], Value::String("test".to_string()), b"{\n    \"deep_indent\": \"value\",\n    \"another\": \"test\"\n}")]
     #[case(b"{\n    \"test\": {}\n}", vec!["test", "nested"], Value::String("foo".to_string()), b"{\n    \"test\": {\n        \"nested\": \"foo\"\n    }\n}")]
 
     // Edge cases with whitespace
@@ -992,6 +1051,42 @@ mod tests {
 
     // Deeply nested with tab indentation
     #[case(b"{\n\t\"a\": {\n\t\t\"b\": {}\n\t}\n}", vec!["a", "b", "c"], Value::String("deep".to_string()), b"{\n\t\"a\": {\n\t\t\"b\": {\n\t\t\t\"c\": \"deep\"\n\t\t}\n\t}\n}")]
+
+    // Nested values of inserted keys are indented relative to their key
+    #[case(b"{\n  \"name\": \"pkg\"\n}", vec!["exports"], Value::Object(vec![(".".to_string(), Value::Object(vec![("import".to_string(), Value::String("./a.mjs".to_string()))]))]), b"{\n  \"name\": \"pkg\",\n  \"exports\": {\n    \".\": {\n      \"import\": \"./a.mjs\"\n    }\n  }\n}")]
+    #[case(b"{\n    \"name\": \"pkg\"\n}", vec!["zzz"], Value::Object(vec![(".".to_string(), Value::Object(vec![("import".to_string(), Value::String("./a.mjs".to_string()))]))]), b"{\n    \"name\": \"pkg\",\n    \"zzz\": {\n        \".\": {\n            \"import\": \"./a.mjs\"\n        }\n    }\n}")]
+    #[case(b"{\n\t\"name\": \"pkg\"\n}", vec!["exports"], Value::Object(vec![(".".to_string(), Value::Object(vec![("import".to_string(), Value::String("./a.mjs".to_string()))]))]), b"{\n\t\"name\": \"pkg\",\n\t\"exports\": {\n\t\t\".\": {\n\t\t\t\"import\": \"./a.mjs\"\n\t\t}\n\t}\n}")]
+    #[case(b"{\n  \"parent\": {\n    \"existing\": \"value\"\n  }\n}", vec!["parent", "new_child"], Value::Object(vec![(".".to_string(), Value::Object(vec![("import".to_string(), Value::String("./a.mjs".to_string()))]))]), b"{\n  \"parent\": {\n    \"existing\": \"value\",\n    \"new_child\": {\n      \".\": {\n        \"import\": \"./a.mjs\"\n      }\n    }\n  }\n}")]
+    #[case(b"{\n    \"parent\": {}\n}", vec!["parent", "new_child"], Value::Object(vec![(".".to_string(), Value::Object(vec![("import".to_string(), Value::String("./a.mjs".to_string()))]))]), b"{\n    \"parent\": {\n        \"new_child\": {\n            \".\": {\n                \"import\": \"./a.mjs\"\n            }\n        }\n    }\n}")]
+    #[case(b"{\"name\": \"pkg\"}", vec!["exports"], Value::Object(vec![(".".to_string(), Value::Object(vec![("import".to_string(), Value::String("./a.mjs".to_string()))]))]), b"{\"name\": \"pkg\", \"exports\": {\".\": {\"import\": \"./a.mjs\"}}}")]
+
+    // Deeply nested values keep the same step between levels
+    #[case(b"{\n    \"exports\": \"./a.js\"\n}", vec!["exports"], Value::Object(vec![(".".to_string(), Value::Object(vec![("import".to_string(), Value::Object(vec![("default".to_string(), Value::String("./a.mjs".to_string()))]))]))]), b"{\n    \"exports\": {\n        \".\": {\n            \"import\": {\n                \"default\": \"./a.mjs\"\n            }\n        }\n    }\n}")]
+    #[case(b"{\n\t\"exports\": \"./a.js\"\n}", vec!["exports"], Value::Object(vec![(".".to_string(), Value::Object(vec![("import".to_string(), Value::Object(vec![("default".to_string(), Value::String("./a.mjs".to_string()))]))]))]), b"{\n\t\"exports\": {\n\t\t\".\": {\n\t\t\t\"import\": {\n\t\t\t\t\"default\": \"./a.mjs\"\n\t\t\t}\n\t\t}\n\t}\n}")]
+
+    // New root keys are added after the existing ones, whether those happen to be sorted or not
+    #[case(b"{\n  \"name\": \"pkg\",\n  \"version\": \"1.0.0\"\n}", vec!["dependencies", "lodash"], Value::String("^4.0.0".to_string()), b"{\n  \"name\": \"pkg\",\n  \"version\": \"1.0.0\",\n  \"dependencies\": {\n    \"lodash\": \"^4.0.0\"\n  }\n}")]
+    #[case(b"{\n  \"version\": \"1.0.0\",\n  \"name\": \"pkg\"\n}", vec!["license"], Value::String("MIT".to_string()), b"{\n  \"version\": \"1.0.0\",\n  \"name\": \"pkg\",\n  \"license\": \"MIT\"\n}")]
+    #[case(b"{\"name\": \"pkg\", \"version\": \"1.0.0\"}", vec!["license"], Value::String("MIT".to_string()), b"{\"name\": \"pkg\", \"version\": \"1.0.0\", \"license\": \"MIT\"}")]
+
+    // New keys of a nested object are inserted at their alphabetical position when its keys are sorted
+    #[case(b"{\n  \"deps\": {\n    \"b\": \"1\",\n    \"d\": \"1\"\n  }\n}", vec!["deps", "a"], Value::String("2".to_string()), b"{\n  \"deps\": {\n    \"a\": \"2\",\n    \"b\": \"1\",\n    \"d\": \"1\"\n  }\n}")]
+    #[case(b"{\n  \"deps\": {\n    \"b\": \"1\",\n    \"d\": \"1\"\n  }\n}", vec!["deps", "c"], Value::String("2".to_string()), b"{\n  \"deps\": {\n    \"b\": \"1\",\n    \"c\": \"2\",\n    \"d\": \"1\"\n  }\n}")]
+    #[case(b"{\n  \"deps\": {\n    \"b\": \"1\",\n    \"d\": \"1\"\n  }\n}", vec!["deps", "e"], Value::String("2".to_string()), b"{\n  \"deps\": {\n    \"b\": \"1\",\n    \"d\": \"1\",\n    \"e\": \"2\"\n  }\n}")]
+    #[case(b"{\n  \"deps\": {\n    \"b\": \"1\"\n  }\n}", vec!["deps", "a"], Value::String("2".to_string()), b"{\n  \"deps\": {\n    \"a\": \"2\",\n    \"b\": \"1\"\n  }\n}")]
+    #[case(b"{\"deps\": {\"b\": \"1\", \"d\": \"1\"}}", vec!["deps", "c"], Value::String("2".to_string()), b"{\"deps\": {\"b\": \"1\", \"c\": \"2\", \"d\": \"1\"}}")]
+    #[case(b"{\n  \"z\": true,\n  \"deps\": {\n    \"@types/node\": \"1\",\n    \"lodash\": \"1\"\n  },\n  \"a\": true\n}", vec!["deps", "@types/react"], Value::String("2".to_string()), b"{\n  \"z\": true,\n  \"deps\": {\n    \"@types/node\": \"1\",\n    \"@types/react\": \"2\",\n    \"lodash\": \"1\"\n  },\n  \"a\": true\n}")]
+
+    // An object whose keys aren't sorted doesn't have an alphabetical position to offer
+    #[case(b"{\n  \"deps\": {\n    \"d\": \"1\",\n    \"b\": \"1\"\n  }\n}", vec!["deps", "a"], Value::String("2".to_string()), b"{\n  \"deps\": {\n    \"d\": \"1\",\n    \"b\": \"1\",\n    \"a\": \"2\"\n  }\n}")]
+    #[case(b"{\n  \"deps\": {\n    \"d\": \"1\",\n    \"b\": \"1\"\n  }\n}", vec!["deps", "c"], Value::String("2".to_string()), b"{\n  \"deps\": {\n    \"d\": \"1\",\n    \"b\": \"1\",\n    \"c\": \"2\"\n  }\n}")]
+    #[case(b"{\"deps\": {\"d\": \"1\", \"b\": \"1\"}}", vec!["deps", "c"], Value::String("2".to_string()), b"{\"deps\": {\"d\": \"1\", \"b\": \"1\", \"c\": \"2\"}}")]
+
+    // CRLF line endings (as checked out by Git on Windows) are preserved
+    #[case(b"{\r\n  \"existing\": \"value\"\r\n}\r\n", vec!["new_key"], Value::String("another".to_string()), b"{\r\n  \"existing\": \"value\",\r\n  \"new_key\": \"another\"\r\n}\r\n")]
+    #[case(b"{\r\n  \"test\": {}\r\n}", vec!["test", "nested"], Value::String("foo".to_string()), b"{\r\n  \"test\": {\r\n    \"nested\": \"foo\"\r\n  }\r\n}")]
+    #[case(b"{\r\n  \"test\": \"value\"\r\n}", vec!["test"], Value::String("foo".to_string()), b"{\r\n  \"test\": \"foo\"\r\n}")]
+    #[case(b"{\r\n  \"keep\": \"this\",\r\n  \"delete\": \"me\"\r\n}", vec!["delete"], Value::Undefined, b"{\r\n  \"keep\": \"this\"\r\n}")]
 
     fn test_update_document(#[case] document: &[u8], #[case] path: Vec<&str>, #[case] value: Value, #[case] expected: &[u8]) {
         let mut document

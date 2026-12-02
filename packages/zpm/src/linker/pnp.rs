@@ -3,7 +3,7 @@ use std::{collections::{BTreeMap, BTreeSet}, str::FromStr};
 use zpm_config::PnpFallbackMode;
 use zpm_parsers::JsonDocument;
 use zpm_primitives::{Ident, Locator, Reference};
-use zpm_utils::{IoResultExt, Path, SyncEntryKind, ToHumanString};
+use zpm_utils::{CrossVolumeError, IoResultExt, Path, SyncEntryKind, ToHumanString};
 use sha2::{Sha512, Digest};
 use hex;
 use itertools::Itertools;
@@ -29,8 +29,11 @@ fn make_virtual_path(base: &Path, component: &str, to: &Path) -> Path {
         panic!("Assertion failed: Virtual folders must be named '__virtual__'");
     }
 
+    // Virtual paths are resolved by the PnP runtime within the portable
+    // namespace, where a relative path may lead to another volume
     let rel_to = to
-       .relative_to(base);
+       .relative_to(base)
+       .unwrap_or_else(CrossVolumeError::into_portable_relative);
 
     let components = rel_to
         .components()
@@ -43,11 +46,14 @@ fn make_virtual_path(base: &Path, component: &str, to: &Path) -> Path {
         .peeking_take_while(|&c| *c == "..")
         .count();
 
+    // On Windows, the first component is a drive when the target lives on
+    // another one than the virtual folder (`../../../D:/foo`); it must be
+    // kept as a regular segment for the path to remain a virtual one.
     let final_components = &components[depth..];
     let full_virtual_path = base
         .with_join_str(format!("hash-{component}"))
         .with_join_str(&(depth - 1).to_string())
-        .with_join_str(final_components.join("/"));
+        .with_join_segments(final_components.iter().copied());
 
     full_virtual_path
 }
@@ -219,14 +225,16 @@ fn generate_split_setup(project: &Project, state: &PnpState) -> Result<(), Error
 
     project.pnp_data_path()
         .fs_create_parent()?
-        .fs_change(JsonDocument::to_string(&state)?, false)?;
+        .fs_change(format!("{}\n", JsonDocument::to_string(&state)?), false)?;
 
     Ok(())
 }
 
 pub async fn link_project_pnp<'a>(project: &'a Project, install: &'a Install) -> Result<LinkResult, Error> {
     let tree
-        = &install.install_state.resolution_tree;
+        = linker::helpers::main_linker_tree(install);
+    let tree
+        = tree.as_ref();
 
     let nm_path = project.project_cwd
         .with_join_str("node_modules");
@@ -234,9 +242,7 @@ pub async fn link_project_pnp<'a>(project: &'a Project, install: &'a Install) ->
     let virtual_folder = project.project_cwd
         .with_join(&project.config.settings.virtual_folder.value);
 
-    if project.config.settings.enable_local_cache_cleanup.value {
-        linker::helpers::fs_remove_nm(nm_path)?;
-    }
+    linker::helpers::fs_remove_nm(nm_path)?;
 
     let dependencies_meta
         = linker::helpers::TopLevelConfiguration::from_project(project);
@@ -257,9 +263,12 @@ pub async fn link_project_pnp<'a>(project: &'a Project, install: &'a Install) ->
     let unplugged_path
         = project.unplugged_path();
 
+    // Not going through `fs_read_dir`, as the folder is often missing and
+    // that shouldn't build a `PathError`
     let mut extraneous_unplugged_packages
-        = unplugged_path.fs_read_dir()
-            .ok_missing()?
+        = std::fs::read_dir(unplugged_path.to_path_buf())
+            .ok_missing()
+            .map_err(zpm_utils::PathError::from)?
             .into_iter()
             .flatten()
             .filter_map(|entry| entry.ok())
@@ -300,8 +309,8 @@ pub async fn link_project_pnp<'a>(project: &'a Project, install: &'a Install) ->
 
         package_peers.sort();
 
-        let rel_path = physical_package_data.package_directory()
-            .relative_to(physical_package_data.data_root());
+        let rel_path
+            = physical_package_data.package_subpath();
 
         let mut package_location_abs = physical_package_data.data_root()
             .with_join(&rel_path);
@@ -328,17 +337,27 @@ pub async fn link_project_pnp<'a>(project: &'a Project, install: &'a Install) ->
             &physical_package_data,
         );
 
+        let is_lazy
+            = install.install_state.lazy_locators.contains(&locator.physical_locator());
+
         let mut is_physically_on_disk = false;
         let mut is_freshly_unplugged = false;
 
         if locator.reference.is_disk_reference() {
             is_physically_on_disk = true;
-        } else if package_build_info.must_extract {
+        } else if package_build_info.must_extract || is_lazy {
+            // Lazy packages get extracted to their unplugged folder once
+            // they're needed (cf the `lazy` module)
             let package_unplugged_wrapper_path = unplugged_path
                 .with_join_str(format!("{}-{}-{}", locator.ident.slug(), locator.reference.slug(), yarn_berry_hash(locator)?));
 
             package_location_abs = package_unplugged_wrapper_path
                 .with_join(&physical_package_data.package_subpath());
+
+            // What may have been extracted for a lazy package is kept
+            if is_lazy {
+                extraneous_unplugged_packages.remove(&package_unplugged_wrapper_path);
+            }
 
             if !matches!(physical_package_data, PackageData::MissingZip {..}) {
                 extraneous_unplugged_packages.remove(&package_unplugged_wrapper_path);
@@ -360,15 +379,25 @@ pub async fn link_project_pnp<'a>(project: &'a Project, install: &'a Install) ->
         let package_location_rel = package_location_abs
             .relative_to(&project.project_cwd);
 
-        if !matches!(physical_package_data, PackageData::MissingZip {..}) {
+        // The PnP runtime joins the locations onto the folder of its
+        // manifest and can't be given absolute ones; since it does so
+        // within the portable namespace, a relative path can lead to
+        // another volume there (`../../D:/foo/`).
+        let mut package_location = package_location_rel.clone()
+            .unwrap_or_else(CrossVolumeError::into_portable_relative)
+            .to_file_string();
+
+        let package_location_rel = package_location_rel
+            .unwrap_or_else(CrossVolumeError::into_absolute);
+
+        // The location of the lazy packages we skipped is where they'll be
+        // extracted once needed
+        if !matches!(physical_package_data, PackageData::MissingZip {..}) || is_lazy {
             packages_by_location.insert(
                 package_location_rel.clone(),
                 locator.clone(),
             );
         }
-
-        let mut package_location = package_location_rel
-            .to_file_string();
 
         if package_location.is_empty() {
             package_location = "./".to_string();
@@ -412,6 +441,7 @@ pub async fn link_project_pnp<'a>(project: &'a Project, install: &'a Install) ->
                         .fs_create_dir_all()?;
 
                     build_dir.relative_to(&project.project_cwd)
+                        .unwrap_or_else(CrossVolumeError::into_absolute)
                 },
 
                 _ => {
@@ -477,7 +507,7 @@ pub async fn link_project_pnp<'a>(project: &'a Project, install: &'a Install) ->
         package_location_abs
             .with_join_str("node_modules")
             .fs_create_dir_all()?
-            .fs_sync_dir(symlinks_to_create)
+            .fs_sync_dir(symlinks_to_create, project.config.settings.win_link_type.value.into())
             .map_err(Error::from)?;
     }
 

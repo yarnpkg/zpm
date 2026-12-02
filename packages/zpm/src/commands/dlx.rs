@@ -1,5 +1,6 @@
 use std::process::ExitStatus;
 
+use zpm_config::Source;
 use zpm_parsers::{Document, JsonDocument, Value};
 use zpm_utils::{Path, ToFileString};
 use clipanion::cli;
@@ -23,6 +24,16 @@ use crate::{
 ///
 /// `yarn dlx` is intended for one-off commands. It doesn't record the installed packages in your project, so it shouldn't replace `yarn add` for
 /// dependencies you rely on.
+///
+/// ## Examples
+///
+/// Use create-vite to scaffold a new Vite project
+///
+/// `yarn dlx create-vite`
+///
+/// Install multiple packages for a single command
+///
+/// `yarn dlx -p @babel/core -p @babel/cli babel --version`
 ///
 #[cli::command(proxy)]
 #[cli::path("dlx")]
@@ -150,6 +161,10 @@ pub async fn install_dependencies(workspace_path: &Path, loose_resolutions: Vec<
     let mut project
         = Project::new(Some(workspace_path.clone())).await?;
 
+    // Ephemeral dlx installs always create a fresh lockfile in a temporary
+    // folder, so CI or inherited immutable-install settings must not block them.
+    project.config.settings.enable_immutable_installs.force(false, Source::Cli);
+
     let enforced_resolutions
         = loose_resolutions.into_iter()
             .filter_map(|resolution| resolution.locator.map(|locator| (resolution.descriptor, Some(locator))))
@@ -158,6 +173,8 @@ pub async fn install_dependencies(workspace_path: &Path, loose_resolutions: Vec<
     project
         .run_install(RunInstallOptions {
             silent_or_error: quiet,
+            skip_constraints_check: true,
+            skip_auto_dedupe: true,
             enforced_resolutions,
             ..Default::default()
         }).await?;

@@ -9,12 +9,14 @@ use zpm_utils::ToFileString;
 
 use crate::{
     error::Error,
+    manifest_update::ManifestUpdate,
     project::{InstallMode, Project, RunInstallOptions, Workspace},
 };
 
 /// Remove dependencies from the project
 ///
-/// This command removes the packages matching the specified names or glob patterns from the current workspace, then runs an install.
+/// This command removes the packages matching the specified names or glob patterns from the current workspace, then runs an install. If the install
+/// fails before the lockfile is updated, the manifests are restored to what they were before the command.
 ///
 /// If the `--mode=<mode>` option is set, Yarn will change which artifacts are generated. The modes currently supported are:
 ///
@@ -27,6 +29,24 @@ use crate::{
 ///   cost.
 ///
 /// This command accepts glob patterns as arguments. Make sure to escape the patterns, to prevent your own shell from trying to expand them.
+///
+/// ## Examples
+///
+/// Remove a dependency from the current project
+///
+/// `yarn remove lodash`
+///
+/// Remove a dependency from all workspaces at once
+///
+/// `yarn remove lodash --all`
+///
+/// Remove all dependencies starting with `eslint-`
+///
+/// `yarn remove 'eslint-*'`
+///
+/// Remove all dependencies with the `@babel` scope
+///
+/// `yarn remove '@babel/*'`
 ///
 #[cli::command]
 #[cli::path("remove")]
@@ -55,9 +75,12 @@ impl Remove {
             .map(|ident| Glob::new(ident.as_str()).unwrap())
             .collect::<Vec<_>>();
 
+        let mut manifest_update
+            = ManifestUpdate::new();
+
         if self.all {
             for workspace in &project.workspaces {
-                self.remove_dependencies_from_manifest(&project.config, workspace, &ident_globs)?;
+                self.remove_dependencies_from_manifest(&mut manifest_update, &project.config, workspace, &ident_globs)?;
             }
         } else {
             let active_workspace_idx
@@ -66,13 +89,13 @@ impl Remove {
             let active_workspace
                 = &project.workspaces[active_workspace_idx];
 
-            self.remove_dependencies_from_manifest(&project.config, active_workspace, &ident_globs)?;
+            self.remove_dependencies_from_manifest(&mut manifest_update, &project.config, active_workspace, &ident_globs)?;
         }
 
         let mut project
             = Project::new(None).await?;
 
-        project.run_install(RunInstallOptions {
+        manifest_update.install(&mut project, RunInstallOptions {
             mode: self.mode,
             ..Default::default()
         }).await?;
@@ -80,7 +103,7 @@ impl Remove {
         Ok(())
     }
 
-    fn remove_dependencies_from_manifest(&self, config: &Configuration, workspace: &Workspace, ident_globs: &[Glob]) -> Result<(), Error> {
+    fn remove_dependencies_from_manifest(&self, manifest_update: &mut ManifestUpdate, config: &Configuration, workspace: &Workspace, ident_globs: &[Glob]) -> Result<(), Error> {
         let all_dependencies = workspace.manifest.remote.dependencies.keys()
             .chain(workspace.manifest.remote.optional_dependencies.keys())
             .chain(workspace.manifest.remote.peer_dependencies.keys())
@@ -129,8 +152,8 @@ impl Remove {
             )?;
         }
 
-        manifest_path
-            .fs_change(&document.input, false)?;
+        manifest_update
+            .write(&manifest_path, &document.input)?;
 
         Ok(())
     }

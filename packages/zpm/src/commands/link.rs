@@ -1,7 +1,7 @@
 use clipanion::cli;
 use zpm_parsers::{Document, JsonDocument, Value};
 use zpm_primitives::Ident;
-use zpm_utils::{Path, ToFileString};
+use zpm_utils::{CrossVolumeError, Path, ToFileString};
 
 use crate::{
     error::Error,
@@ -22,6 +22,17 @@ use crate::{
 ///
 /// If the `--relative` flag is set, the paths will be stored as relative paths rather
 /// than absolute paths.
+///
+/// ## Examples
+///
+/// Register one or more remote workspaces for use in the current project
+///
+/// `yarn link ~/ts-loader ~/jest`
+///
+/// Register all workspaces from a remote project for use in the current project
+///
+/// `yarn link ~/jest --all`
+///
 #[cli::command]
 #[cli::path("link")]
 #[cli::category("Dependency management")]
@@ -57,6 +68,14 @@ impl Link {
             = manifest_path.fs_read_prealloc()?;
         let mut document
             = JsonDocument::new(manifest_content)?;
+
+        // Destinations are canonicalized, so the root must be as well for the
+        // two to be comparable: the cwd may go through symlinks or, on Windows,
+        // use 8.3 short names (`C:\Users\RUNNER~1`).
+        let canonical_root_path
+            = root_path.fs_canonicalize()?;
+        let root_path
+            = &canonical_root_path;
 
         for destination in &self.destinations {
             let canonical_destination
@@ -106,13 +125,19 @@ impl Link {
     }
 
     fn add_resolution(&self, document: &mut JsonDocument, name: &Ident, workspace_path: &Path, root_path: &Path) -> Result<(), Error> {
+        // Portals are resolved within the portable namespace, where a
+        // relative path can lead to another volume (`../../D:/foo`)
         let portal_path = if self.relative {
             workspace_path.relative_to(root_path)
+                .unwrap_or_else(CrossVolumeError::into_portable_relative)
         } else {
             workspace_path.clone()
         };
 
-        let portal_url = format!("portal:{}", portal_path.to_file_string());
+        // Manifests are shared with the other Yarn versions, which only
+        // understand the portable form of Windows paths (`/C:/foo`, not
+        // `C:/foo` which they'd take for a relative path)
+        let portal_url = format!("portal:{}", portal_path.as_str());
 
         document.set_path(
             &zpm_parsers::Path::from_segments(vec!["resolutions".to_string(), name.to_file_string()]),

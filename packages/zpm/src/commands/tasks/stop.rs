@@ -13,7 +13,16 @@ use crate::project::Project;
 /// background. The task will be terminated and its status will be set to
 /// "stopped".
 ///
-/// Use `yarn tasks list` to see the names of running tasks that can be stopped.
+/// Use `yarn tasks` to see the names of running tasks that can be stopped.
+/// This includes the tasks removed from their taskfile since they started:
+/// editing a taskfile never stops a running task.
+///
+/// ## Examples
+///
+/// Stop the `server` long-lived task
+///
+/// `yarn tasks stop server`
+///
 #[cli::command]
 #[cli::path("tasks", "stop")]
 #[cli::category("Task management commands")]

@@ -1,15 +1,13 @@
-use std::{collections::{BTreeMap, BTreeSet}, io::{StdoutLock, Write}, process::{ExitCode, ExitStatus, Stdio}, sync::{Arc, atomic::{AtomicBool, Ordering}}, time::Instant};
+use std::{collections::{BTreeMap, BTreeSet}, io::{StdoutLock, Write}, ops::ControlFlow, process::{ExitCode, ExitStatus, Stdio}, sync::{Arc, atomic::{AtomicBool, Ordering}}, time::Instant};
 
 use clipanion::{cli, prelude::*};
 use futures::{StreamExt, stream::FuturesUnordered};
-use itertools::Itertools;
-use tokio::io::{AsyncBufReadExt, BufReader};
 use zpm_macro_enum::zpm_enum;
 use zpm_primitives::Ident;
 use zpm_utils::{DataType, Path, ToFileString, ToHumanString, Unit};
 
 use crate::{
-    algos::scc_tarjan_pearce, commands::{PartialYarnCli, YarnCli}, error::Error, git_utils, project::{Project, Workspace}, workspace_glob::WorkspaceGlob
+    algos::scc_tarjan_pearce, commands::{PartialYarnCli, YarnCli}, error::Error, project::Project, script::read_output_lines, workspace_glob::WorkspaceGlob, workspace_selection::{FollowedDependencies, WorkspaceSelection}
 };
 
 /// An SCC island containing workspaces that can be run together,
@@ -26,19 +24,6 @@ pub struct TopologicalIsland {
 pub enum Selection {
     List(Vec<Ident>),
     Topological(Vec<TopologicalIsland>),
-}
-
-#[zpm_enum]
-#[derive(Debug)]
-pub enum FollowedDependencies {
-    #[literal("all")]
-    All,
-
-    #[literal("dev")]
-    Dev,
-
-    #[literal("prod")]
-    Prod,
 }
 
 #[zpm_enum]
@@ -60,9 +45,58 @@ pub enum Limit {
 /// Run a command in multiple workspaces
 ///
 /// This command selects workspaces from the project and runs the given command in each of them. Workspaces can be selected explicitly, by dependency
-/// relationship, by change detection, or by include/exclude patterns.
+/// relationship, by change detection, or by include/exclude patterns:
 ///
-/// By default commands run sequentially. Use `-p,--parallel` to run them concurrently, and `--topological` to respect workspace dependency order.
+/// - `-A,--all` selects every workspace of the project.
+///
+/// - `-R,--recursive` selects the current workspace and its transitive workspace dependencies (or, combined with `--since`, the changed
+///   workspaces and their transitive dependents).
+///
+/// - `-W,--worktree` selects the current workspace and the workspaces nested in it through its `workspaces` field, recursively.
+///
+/// - `--from` selects the workspaces matching the given glob patterns (idents or paths) instead of the current workspace, as starting point for
+///   `-R,--recursive` and `-W,--worktree`.
+///
+/// - `--since` selects the workspaces changed since the given ref, or since the refs listed in `changesetBaseRefs` when no ref is given.
+///
+/// - `--include` and `--exclude` keep or drop the workspaces matching the given glob patterns, and `--no-private` drops private workspaces.
+///
+/// By default commands run sequentially. Use `-p,--parallel` to run them concurrently (up to `-j,--jobs` at a time, or `-j unlimited`), and
+/// `-i,--interlaced` to print their output as it is produced rather than once each command exits. With `-t,--topological`, a command only starts
+/// once it has finished in the workspaces the current one depends on (through the dependency kinds set by `--followed-dependencies`);
+/// `--topological-dev` always takes both `dependencies` and `devDependencies` into account.
+///
+/// The lines the commands write to their standard output and to their standard error are both printed on the standard output of
+/// `yarn workspaces foreach`, with the same prefix.
+///
+/// The `-v,--verbose` flag can be passed up to twice: once to prefix output lines with the originating workspace's name, and again to include
+/// start/finish/timing log lines. Maximum verbosity is enabled by default in terminal environments.
+///
+/// Use `-n,--dry-run` to print the workspaces the command would run in, in order, without running it.
+///
+/// When both `--follow-dependents` and `--follow-dependencies` are set, the dependents are added first and the dependencies are then
+/// followed from the whole resulting set, so the selection contains everything needed to build each dependent (equivalent to pnpm's
+/// `--filter '...{pkg}...'`).
+///
+/// If the command is `run` and the script doesn't exist in a workspace, that workspace is skipped.
+///
+/// ## Examples
+///
+/// Run the `build` script in every workspace
+///
+/// `yarn workspaces foreach -A run build`
+///
+/// Run the `build` script in every workspace, in parallel, building workspace dependencies first
+///
+/// `yarn workspaces foreach -Apt run build`
+///
+/// Run the `build` script in two workspaces and all their dependencies, building dependencies first
+///
+/// `yarn workspaces foreach -Rpt --from '{workspace-a,workspace-b}' run build`
+///
+/// Publish all public workspaces
+///
+/// `yarn workspaces foreach -A --no-private npm publish --tolerate-republish`
 ///
 #[cli::command(proxy)]
 #[cli::path("workspaces", "foreach")]
@@ -80,9 +114,17 @@ pub struct WorkspacesForeach {
     #[cli::option("--since")]
     since: Option<Option<String>>,
 
+    /// Compare against this ref rather than the working tree when used with `--since`
+    #[cli::option("--head")]
+    head: Option<String>,
+
     /// Include workspace dependencies of the selected workspaces
-    #[cli::option("--recursive", default = false)]
+    #[cli::option("-R,--recursive", default = false)]
     recursive: bool,
+
+    /// Include the workspaces nested in the selected workspaces
+    #[cli::option("-W,--worktree", default = false)]
+    worktree: bool,
 
     /// Follow dependencies when expanding the workspace selection
     #[cli::option("--follow-dependencies", default = false)]
@@ -117,8 +159,12 @@ pub struct WorkspacesForeach {
     jobs: Limit,
 
     /// Run workspaces in topological order
-    #[cli::option("--topological", default = false)]
+    #[cli::option("-t,--topological", default = false)]
     is_topological: bool,
+
+    /// Run workspaces in topological order, taking both regular and dev dependencies into account
+    #[cli::option("--topological-dev", default = false)]
+    is_topological_dev: bool,
 
     /// Increase output verbosity; can be repeated
     #[cli::option("-v,--verbose", default = if zpm_utils::is_terminal() {2} else {0}, counter)]
@@ -127,6 +173,10 @@ pub struct WorkspacesForeach {
     /// Include private workspaces
     #[cli::option("--private", default = true)]
     private: bool,
+
+    /// Print the workspaces the command would run in, without running it
+    #[cli::option("-n,--dry-run", default = false)]
+    dry_run: bool,
 
     /// Command to run in each selected workspace
     command: String,
@@ -159,6 +209,10 @@ impl WorkspacesForeach {
 
         let selection
             = self.selection(&project, args.clone()).await?;
+
+        if self.dry_run {
+            return self.execute_dry_run(&project, selection);
+        }
 
         match selection {
             Selection::List(idents) => {
@@ -202,12 +256,21 @@ impl WorkspacesForeach {
         self.is_parallel && (self.is_interlaced || self.jobs() == 1)
     }
 
-    fn follow_dependencies(&self) -> bool {
-        self.follow_dependencies || (self.recursive && self.since.is_none())
-    }
-
-    fn follow_dependents(&self) -> bool {
-        self.follow_dependents || (self.recursive && self.since.is_some())
+    fn workspace_selection(&self) -> WorkspaceSelection<'_> {
+        WorkspaceSelection {
+            all: self.all,
+            from: &self.from,
+            since: &self.since,
+            head: &self.head,
+            recursive: self.recursive,
+            worktree: self.worktree,
+            follow_dependencies: self.follow_dependencies,
+            follow_dependents: self.follow_dependents,
+            followed_dependencies: &self.followed_dependencies,
+            include: &self.include,
+            exclude: &self.exclude,
+            private: self.private,
+        }
     }
 
     fn print_epilogue(&self, project: &Project, start: Instant, task_count: usize) {
@@ -218,6 +281,28 @@ impl WorkspacesForeach {
             println!();
             println!("Completed {} tasks in {}", DataType::Number.colorize(&format!("{}", task_count)), Unit::duration(duration.as_secs_f64()).to_print_string());
         }
+    }
+
+    fn execute_dry_run(&self, project: &Project, selection: Selection) -> Result<ExitCode, Error> {
+        let idents = match selection {
+            Selection::List(idents) => idents,
+            Selection::Topological(islands) => islands.into_iter().flat_map(|island| island.idents).collect(),
+        };
+
+        for ident in idents {
+            let workspace
+                = project.workspace_by_ident(&ident)?;
+
+            let rel_path = match workspace.rel_path.is_empty() {
+                true => ".".to_string(),
+                false => workspace.rel_path.to_file_string(),
+            };
+
+            println!("- {}", rel_path);
+            println!("  {}", workspace.locator_path().to_print_string());
+        }
+
+        Ok(ExitCode::SUCCESS)
     }
 
     async fn execute_list(&self, project: &Project, idents: Vec<Ident>, args: Vec<String>) -> Result<ExitCode, Error> {
@@ -397,41 +482,9 @@ impl WorkspacesForeach {
         });
     }
 
-    async fn select_changed_workspaces(&self, project: &Project, since: Option<&str>) -> Result<BTreeSet<Ident>, Error> {
-        let changed_workspaces
-            = git_utils::fetch_changed_workspaces(&project, since).await?;
-
-        Ok(changed_workspaces.keys().cloned().collect())
-    }
-
     async fn selection(&self, project: &Project, args: Vec<String>) -> Result<Selection, Error> {
-        let mut selection: BTreeSet<Ident> = if self.all {
-            project.workspaces_by_ident.keys().cloned().collect()
-        } else if self.from.len() > 0 {
-            project.workspaces.iter().filter(|w| self.from.iter().any(|f| f.check(w))).map(|w| w.name.clone()).collect()
-        } else if let Some(since) = &self.since {
-            self.select_changed_workspaces(project, since.as_deref()).await?
-        } else if self.follow_dependencies() || self.follow_dependents() {
-            BTreeSet::from_iter([project.active_workspace()?.name.clone()])
-        } else {
-            return Err(Error::ReplaceMe);
-        };
-
-        let dependencies
-            = self.select_dependencies(project, &selection)?;
-        let dependents
-            = self.select_dependents(project, &selection)?;
-
-        selection.extend(dependencies);
-        selection.extend(dependents);
-
-        selection.retain(|ident| {
-            let workspace
-                = project.workspace_by_ident(ident)
-                    .expect("We should only be selecting workspaces, so this should never fail");
-
-            !self.should_exclude(workspace)
-        });
+        let mut selection
+            = self.workspace_selection().select(project).await?;
 
         if let Some((script_name, binaries_only)) = self.script_name(args) {
             selection.retain(|ident| {
@@ -458,7 +511,7 @@ impl WorkspacesForeach {
             });
         }
 
-        if self.is_topological {
+        if self.is_topological || self.is_topological_dev {
             Ok(Selection::Topological(self.topological_sort(project, &selection)))
         } else {
             Ok(Selection::List(selection.into_iter().collect()))
@@ -476,7 +529,12 @@ impl WorkspacesForeach {
                     .expect("We should only be selecting workspaces");
 
             // Get dependencies that are also in the selection
-            let deps: BTreeSet<Ident> = self.followed_dependencies(workspace)
+            let followed_dependencies = match self.is_topological_dev {
+                true => &FollowedDependencies::All,
+                false => &self.followed_dependencies,
+            };
+
+            let deps: BTreeSet<Ident> = followed_dependencies.of(workspace)
                 .into_iter()
                 .filter(|dep| selection.contains(dep))
                 .collect();
@@ -541,112 +599,6 @@ impl WorkspacesForeach {
 
         None
     }
-
-    fn should_exclude(&self, workspace: &Workspace) -> bool {
-        if !self.private && workspace.manifest.private == Some(true) {
-            return true;
-        }
-
-        if self.include.len() > 0 {
-            if !self.include.iter().any(|include| include.check(workspace)) {
-                return true;
-            }
-        }
-
-        self.exclude.iter().any(|exclude| {
-            exclude.check(workspace)
-        })
-    }
-
-    fn followed_dependencies(&self, workspace: &Workspace) -> BTreeSet<Ident> {
-        let mut dependencies
-            = BTreeSet::new();
-
-        if matches!(self.followed_dependencies, FollowedDependencies::All | FollowedDependencies::Prod) {
-            for (ident, descriptor) in workspace.manifest.remote.dependencies.iter() {
-                if descriptor.range.is_workspace() {
-                    dependencies.insert(ident.clone());
-                }
-            }
-        }
-
-        if matches!(self.followed_dependencies, FollowedDependencies::All | FollowedDependencies::Dev) {
-            for (ident, descriptor) in workspace.manifest.dev_dependencies.iter() {
-                if descriptor.range.is_workspace() {
-                    dependencies.insert(ident.clone());
-                }
-            }
-        }
-
-        dependencies
-    }
-
-    fn select_dependencies(&self, project: &Project, selection: &BTreeSet<Ident>) -> Result<BTreeSet<Ident>, Error> {
-        if !self.follow_dependencies() {
-            return Ok(BTreeSet::new());
-        }
-
-        let mut seen
-            = selection.clone();
-
-        let mut queue
-            = selection.iter().cloned().collect_vec();
-
-        while let Some(last) = queue.pop() {
-            let workspace
-                = project.workspace_by_ident(&last)?;
-
-            for dependency in self.followed_dependencies(workspace) {
-                if seen.insert(dependency.clone()) {
-                    queue.push(dependency);
-                }
-            }
-        }
-
-        Ok(seen)
-    }
-
-    fn build_dependent_map(&self, project: &Project) -> Result<BTreeMap<Ident, BTreeSet<Ident>>, Error> {
-        if !self.follow_dependents() {
-            return Ok(BTreeMap::new());
-        }
-
-        let mut dependent_map
-            = BTreeMap::new();
-
-        for workspace in project.workspaces.iter() {
-            for dependency in self.followed_dependencies(workspace) {
-                dependent_map.entry(dependency)
-                    .or_insert_with(BTreeSet::new)
-                    .insert(workspace.name.clone());
-            }
-        }
-
-        Ok(dependent_map)
-    }
-
-    fn select_dependents(&self, project: &Project, selection: &BTreeSet<Ident>) -> Result<BTreeSet<Ident>, Error> {
-        let dependent_map
-            = self.build_dependent_map(project)?;
-
-        let mut seen
-            = selection.clone();
-
-        let mut queue
-            = selection.iter().collect_vec();
-
-        while let Some(last) = queue.pop() {
-            if let Some(dependents) = dependent_map.get(&last) {
-                for dependent in dependents {
-                    if seen.insert(dependent.clone()) {
-                        queue.push(dependent);
-                    }
-                }
-            }
-        }
-
-        Ok(seen)
-    }
 }
 
 struct Task {
@@ -664,10 +616,25 @@ struct Task {
 
 impl Task {
     fn write_ln(&mut self, writer: &mut StdoutLock<'_>, str: &str) {
-        if self.verbose_level >= 1 {
-            writeln!(writer, "{}{}", self.prefix, str).unwrap();
+        let result = if self.verbose_level >= 1 {
+            writeln!(writer, "{}{}", self.prefix, str)
         } else {
-            writeln!(writer, "{}", str).unwrap();
+            writeln!(writer, "{}", str)
+        };
+
+        match result {
+            Ok(()) => {},
+
+            // The reader went away (`yarn workspaces foreach ... | head`);
+            // nobody can see the remaining output, so stop like a process
+            // killed by SIGPIPE would, minus the panic.
+            Err(err) if err.kind() == std::io::ErrorKind::BrokenPipe => {
+                std::process::exit(0);
+            },
+
+            Err(err) => {
+                panic!("Failed to write to stdout: {}", err);
+            },
         }
     }
 
@@ -697,6 +664,38 @@ impl Task {
         Ok(status)
     }
 
+    /// Hands each line the child writes to `on_line`. Both of its output
+    /// streams are read: what a command prints on stderr is usually what
+    /// explains why it failed.
+    async fn read_lines(child: &mut tokio::process::Child, mut on_line: impl FnMut(String)) -> Result<(), Error> {
+        let child_stdout
+            = child.stdout.take()
+                .expect("Child did not have a handle to stdout");
+        let child_stderr
+            = child.stderr.take()
+                .expect("Child did not have a handle to stderr");
+
+        let mut read_error
+            = None;
+
+        read_output_lines(child_stdout, child_stderr, |_, line| match line {
+            Ok(line) => {
+                on_line(line);
+                ControlFlow::Continue(())
+            },
+
+            Err(err) => {
+                read_error = Some(err);
+                ControlFlow::Break(())
+            },
+        }).await;
+
+        match read_error {
+            Some(err) => Err(err.into()),
+            None => Ok(()),
+        }
+    }
+
     pub async fn run(mut self) -> Result<ExitStatus, Error> {
         let start
             = Instant::now();
@@ -706,22 +705,15 @@ impl Task {
                 .args(self.args.clone())
                 .current_dir(self.cwd.to_path_buf())
                 .stdout(Stdio::piped())
-                .stderr(Stdio::null())
+                .stderr(Stdio::piped())
                 .spawn()?;
-
-        let child_stdout
-            = child.stdout.take()
-                .expect("Child did not have a handle to stdout");
-
-        let mut child_reader
-            = BufReader::new(child_stdout).lines();
 
         if self.is_interlaced {
             self.write_prologue(&mut std::io::stdout().lock());
 
-            while let Some(line) = child_reader.next_line().await? {
+            Self::read_lines(&mut child, |line| {
                 self.write_ln(&mut std::io::stdout().lock(), &line);
-            }
+            }).await?;
 
             let status
                 = child.wait().await?;
@@ -731,9 +723,9 @@ impl Task {
             let mut lines
                 = Vec::new();
 
-            while let Some(line) = child_reader.next_line().await? {
+            Self::read_lines(&mut child, |line| {
                 lines.push(line);
-            }
+            }).await?;
 
             let status
                 = child.wait().await?;

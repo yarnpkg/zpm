@@ -57,20 +57,6 @@ pub struct PeerData {
     pub warnings: Vec<PeerWarning>,
 }
 
-fn untype_ident(ident: &Ident) -> Option<Ident> {
-    if ident.scope() != Some("@types") {
-        return None;
-    }
-
-    let name = ident.name();
-
-    if let Some((scope, name)) = name.split_once("__") {
-        Some(Ident::new(format!("@{scope}/{name}")))
-    } else {
-        Some(Ident::new(name))
-    }
-}
-
 pub fn compute(project: &Project, install_state: &InstallState) -> PeerData {
     let tree = &install_state.resolution_tree;
 
@@ -138,13 +124,10 @@ pub fn compute(project: &Project, install_state: &InstallState) -> PeerData {
         };
 
         for (peer_ident, peer_range) in &phys_resolution.peer_dependencies {
-            // Optional peers are silent in berry. Auto-injected
-            // `@types/*` peers are an implementation detail, but
-            // explicitly configured type peers should still be reported.
+            // Optional peers are silent in berry. That covers the `@types/*`
+            // peers Yarn adds by itself, which are recorded as optional;
+            // those a package declares are reported like any other.
             if phys_resolution.optional_peer_dependencies.contains(peer_ident) {
-                continue;
-            }
-            if let Some(untyped_ident) = untype_ident(peer_ident) && phys_resolution.peer_dependencies.contains_key(&untyped_ident) {
                 continue;
             }
 
@@ -308,7 +291,7 @@ pub fn compute(project: &Project, install_state: &InstallState) -> PeerData {
                     .into_iter()
                     .any(|req| !req.range.check(version));
                 if any_unsatisfied {
-                    let range = simplify_ranges_for_display(&direct_requests, version);
+                    let range = combine_requested_ranges(&direct_requests);
                     Some(PeerWarningKind::NodeNotCompatible { range })
                 } else {
                     None
@@ -370,44 +353,14 @@ fn collect_all_requests<'a>(direct: &'a BTreeMap<Locator, PeerRequestNode>) -> V
     iter_requests_with_root(direct).into_iter().map(|(req, _)| req).collect()
 }
 
-/// Best-effort stand-in for berry's `semverUtils.simplifyRanges`.
-/// If one requested range subsumes the others, use it as the canonical
-/// description; otherwise join with ` && `, or return `None` when the
-/// ranges are disjoint (nothing meaningful to print).
-fn simplify_ranges_for_display(
-    direct: &BTreeMap<Locator, PeerRequestNode>,
-    _resolved_version: &zpm_semver::Version,
-) -> Option<String> {
-    let mut ranges: Vec<&zpm_semver::Range> = collect_all_requests(direct).into_iter().map(|r| &r.range).collect();
-    ranges.sort_by_key(|r| r.to_file_string());
-    ranges.dedup_by(|a, b| a.to_file_string() == b.to_file_string());
+/// The range that satisfies every request, as berry's
+/// `semverUtils.simplifyRanges` computes it, or `None` when the requests
+/// can't be satisfied by a same version.
+fn combine_requested_ranges(direct: &BTreeMap<Locator, PeerRequestNode>) -> Option<String> {
+    let requests = collect_all_requests(direct);
 
-    // Any range accepted by all others *is* the intersection.
-    let subsuming_exact = ranges.iter().find(|candidate| {
-        let Some(version) = candidate.exact_version() else {
-            return false;
-        };
-        ranges.iter().all(|other| other.check(&version))
-    });
-
-    if let Some(r) = subsuming_exact {
-        return Some(r.to_file_string());
-    }
-
-    // Disjointness probe: if no candidate is accepted by every range,
-    // there's no overlap.
-    let representative_versions: Vec<zpm_semver::Version> = ranges.iter()
-        .filter_map(|r| r.exact_version())
-        .collect();
-
-    if !representative_versions.is_empty() {
-        let any_overlap = representative_versions.iter().any(|v| ranges.iter().all(|r| r.check(v)));
-        if !any_overlap {
-            return None;
-        }
-    }
-
-    Some(ranges.iter().map(|r| r.to_file_string()).collect::<Vec<_>>().join(" && "))
+    zpm_semver::Range::intersection(requests.iter().map(|request| &request.range))
+        .map(|range| range.to_file_string())
 }
 
 /// Renders the per-requester label for a request, annotating with

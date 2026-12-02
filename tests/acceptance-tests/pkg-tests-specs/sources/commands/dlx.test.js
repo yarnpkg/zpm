@@ -97,6 +97,28 @@ describe(`Commands`, () => {
     );
 
     test(
+      `it should skip the caller's constraints for temporary installs with auto-dedupe enabled while checking normal installs`,
+      makeTemporaryEnv({}, async ({path, run}) => {
+        await yarn.writeConfiguration(path, {
+          enableConstraintsChecks: true,
+          enableAutoDedupe: true,
+        });
+
+        await writeFile(`${path}/yarn.config.cjs`, [
+          `exports.constraints = ({ Yarn }) => {`,
+          `  for (const workspace of Yarn.workspaces()) {`,
+          `    workspace.set('foo', 'bar');`,
+          `  }`,
+          `};`,
+        ].join(`\n`));
+
+        await expect(run(`dlx`, `has-bin-entries`)).resolves.toBeDefined();
+
+        await expect(run(`install`)).rejects.toThrow(/Constraint check failed; run yarn constraints for more details/);
+      }),
+    );
+
+    test(
       `it shouldn't warn on unused package extensions in projects created by dlx (dependencies)`,
       makeTemporaryEnv(
         {
@@ -175,6 +197,19 @@ describe(`Commands`, () => {
           });
         },
       ),
+    );
+
+    test(
+      `it should work on CI even though immutable installs are enabled by default`,
+      makeTemporaryEnv({}, async ({run}) => {
+        await expect(run(`dlx`, `-q`, `has-bin-entries`, `--foo`, {
+          env: {
+            CI: `true`,
+          },
+        })).resolves.toMatchObject({
+          stdout: `--foo\n`,
+        });
+      }),
     );
   });
 });

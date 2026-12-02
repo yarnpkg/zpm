@@ -1,0 +1,10 @@
+{
+  "name": "lazy-installs",
+  "private": true,
+  "scripts": {
+    "start": "sh app.sh"
+  },
+  "dependencies": {
+    "ms": "^2.1.3"
+  }
+}

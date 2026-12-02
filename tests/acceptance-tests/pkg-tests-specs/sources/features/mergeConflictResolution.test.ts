@@ -4,6 +4,9 @@ import {exec, tests}          from 'pkg-tests-core';
 function cleanLockfile(lockfile: string) {
   lockfile = lockfile.replace(/(^ {2}version: )[0-9]+$/m, `$1X`);
   lockfile = lockfile.replace(/(checksum: ).*/g, `$1<checksum stripped>`);
+  // The fixture tarballs are packed on the fly, and their content (thus
+  // their checksum) depends on the system they're packed on
+  lockfile = lockfile.replace(/("checksum": )"[0-9a-f]+"/g, `$1"<checksum stripped>"`);
   lockfile = lockfile.replace(/(>>>>>>>).*(\(commit-[0-9].0.0\))/g, `$1 0000000 $2`);
 
   return lockfile;
@@ -15,6 +18,9 @@ function cleanRunResult<T extends {stdout: string}>(result: T): T {
     stdout: result.stdout.replace(/^➤ · Yarn .*\n/m, `➤ · Yarn <version>\n`),
   };
 }
+
+// Git checks files out with CRLF line endings on Windows (core.autocrlf)
+const normalizeLineEndings = (text: string) => text.replace(/\r\n/g, `\n`);
 
 describe(`Features`, () => {
   describe(`Merge Conflict Resolution`, () => {
@@ -70,7 +76,7 @@ describe(`Features`, () => {
               : expectedV1Lockfile;
 
             const postFixLockfile = await xfs.readFilePromise(ppath.join(path, Filename.lockfile), `utf8`);
-            expect(postFixLockfile).toEqual(expectedLockfile);
+            expect(normalizeLineEndings(postFixLockfile)).toEqual(normalizeLineEndings(expectedLockfile));
 
             await exec.execFile(`git`, [`merge`, `--abort`], {cwd: path});
           }
@@ -91,7 +97,7 @@ describe(`Features`, () => {
               : expectedV2Lockfile;
 
             const postFixLockfile = await xfs.readFilePromise(ppath.join(path, Filename.lockfile), `utf8`);
-            expect(postFixLockfile).toEqual(expectedLockfile);
+            expect(normalizeLineEndings(postFixLockfile)).toEqual(normalizeLineEndings(expectedLockfile));
           }
         },
       ),
@@ -138,7 +144,7 @@ describe(`Features`, () => {
           await run(`install`);
 
           const postFixLockfile = await xfs.readFilePromise(ppath.join(path, Filename.lockfile), `utf8`);
-          expect(postFixLockfile).toEqual(expectedV2Lockfile);
+          expect(normalizeLineEndings(postFixLockfile)).toEqual(normalizeLineEndings(expectedV2Lockfile));
         },
       ),
     );
@@ -189,7 +195,7 @@ describe(`Features`, () => {
             : expectedV1Lockfile;
 
           const postFixLockfile = await xfs.readFilePromise(ppath.join(path, Filename.lockfile), `utf8`);
-          expect(postFixLockfile).toEqual(expectedLockfile);
+          expect(normalizeLineEndings(postFixLockfile)).toEqual(normalizeLineEndings(expectedLockfile));
         },
       ),
     );

@@ -23,14 +23,101 @@ import {promisify}                                 from 'util';
 import {v5 as uuidv5}                              from 'uuid';
 import zlib, {Gzip}                                from 'zlib';
 
-import {ExecResult}                                from './exec';
+import {ExecResult, compileWindowsProgram}         from './exec';
 import * as fsUtils                                from './fs';
 
 const deepResolve = require(`super-resolve`);
 const staticServer = serveStatic(npath.fromPortablePath(require(`pkg-tests-fixtures`)));
 const pypiRepositoryDir = npath.toPortablePath(`${require(`pkg-tests-fixtures`)}/repositories/pypi`);
 
+const fakeYarnBinaries = new Map<string, Promise<Buffer>>();
+
+/**
+ * The program shipped by the fake Yarn 6.x releases the test registry serves
+ * to Yarn Switch: it prints its version and exits.
+ *
+ * A shell script does the job on POSIX systems. Yarn Switch installs the
+ * releases as `yarn-bin.exe` on Windows, which only runs real executables,
+ * so we build one there.
+ */
+const getFakeYarnBinary = (version: string): Promise<Buffer> => {
+  return miscUtils.getFactoryWithDefault(fakeYarnBinaries, version, async () => {
+    const output = `Fake Yarn ${version}`;
+
+    if (process.platform !== `win32`)
+      return Buffer.from(`#!/usr/bin/env bash\necho "${output}"\nexit 0\n`);
+
+    // JSON strings are valid C# string literals
+    const binaryPath = compileWindowsProgram(`fake-yarn-${version}`, `class FakeYarn { static int Main() { System.Console.Out.Write(${JSON.stringify(`${output}\n`)}); return 0; } }\n`);
+
+    return await xfs.readFilePromise(binaryPath);
+  });
+};
+
 const ZIP_FIXED_DATE = new Date(`2000-01-01T00:00:00.000Z`);
+
+// The python-build-standalone releases served by the test registry; the
+// last one is the latest. Like the real releases, they contain a
+// prerelease that isn't valid semver.
+const PYTHON_RELEASES: Record<string, Array<string>> = {
+  [`20240101`]: [`3.11.8`, `3.12.1`],
+  // Not in the latest release, so only reachable by pinning the build
+  [`20240201`]: [`3.13.1`],
+  [`20240301`]: [`3.11.9`, `3.12.2`, `3.13.0a4`],
+};
+
+const PYTHON_LATEST_TAG = `20240301`;
+
+const PYTHON_TRIPLES = [
+  `x86_64-unknown-linux-gnu`,
+  `aarch64-unknown-linux-gnu`,
+  `x86_64-unknown-linux-musl`,
+  `aarch64-unknown-linux-musl`,
+  `x86_64-apple-darwin`,
+  `aarch64-apple-darwin`,
+  `x86_64-pc-windows-msvc`,
+  `aarch64-pc-windows-msvc`,
+];
+
+const fakePythonTarballs = new Map<string, Promise<Buffer>>();
+
+// The fake builds only print their name; they must be generated the same
+// way each time, since their checksums are listed in the SHA256SUMS files.
+const getFakePythonTarball = (version: string, triple: string) => {
+  return miscUtils.getFactoryWithDefault(fakePythonTarballs, `${version}-${triple}`, async () => {
+    const [major, minor] = version.split(`.`);
+    const name = `cpython-${version}-${triple}`;
+
+    const tar = tarStream.pack();
+
+    if (triple.includes(`windows`)) {
+      tar.entry({name: `python/python.exe`, mode: 0o755, mtime: ZIP_FIXED_DATE}, name);
+    } else {
+      tar.entry({name: `python/bin/python${major}.${minor}`, mode: 0o755, mtime: ZIP_FIXED_DATE}, `#!/usr/bin/env bash\necho "${name}"\n`);
+      tar.entry({name: `python/bin/python3`, type: `symlink`, linkname: `python${major}.${minor}`, mtime: ZIP_FIXED_DATE});
+    }
+
+    tar.entry({name: `python/lib/python${major}.${minor}/os.py`, mode: 0o644, mtime: ZIP_FIXED_DATE}, `# ${name}\n`);
+    tar.finalize();
+
+    const data = await new Promise<Buffer>((resolve, reject) => {
+      const chunks: Array<Buffer> = [];
+
+      tar.on(`data`, (chunk: Buffer) => chunks.push(Buffer.from(chunk)));
+      tar.on(`end`, () => resolve(Buffer.concat(chunks)));
+      tar.on(`error`, reject);
+    });
+
+    return zlib.gzipSync(data);
+  });
+};
+
+const nodeDistDownloadCounts = new Map<string, number>();
+
+/** How many times the given Node.js build (`node-v22.0.0-linux-x64`) got downloaded from the test registry. */
+export const getNodeDistDownloadCount = (name: string) => {
+  return nodeDistDownloadCounts.get(name) ?? 0;
+};
 
 type ZipEntry = {
   data: Buffer;
@@ -94,38 +181,168 @@ function buildZipFromEntries(entries: Array<ZipEntry>) {
   }
 }
 
-async function serveDynamicPypiWheel(request: IncomingMessage, response: ServerResponse) {
+function findPypiFixtureFile(filename: string) {
+  for (const [name, releases] of Object.entries(PYPI_FIXTURES)) {
+    for (const [version, release] of Object.entries(releases)) {
+      for (const file of release.files) {
+        if (file.filename === filename) {
+          return {name, version, release, file};
+        }
+      }
+    }
+  }
+
+  return null;
+}
+
+function generatePypiMetadata(name: string, version: string, release: PypiFixtureRelease) {
+  const lines = [`Metadata-Version: 2.1`, `Name: ${name}`, `Version: ${version}`];
+
+  if (release.requiresPython)
+    lines.push(`Requires-Python: ${release.requiresPython}`);
+
+  for (const requirement of release.requiresDist ?? [])
+    lines.push(`Requires-Dist: ${requirement}`);
+
+  return `${lines.join(`\n`)}\n`;
+}
+
+// Wheels are generated on the fly: the files from the fixture folder of the
+// same name when it exists (or a minimal module exposing VALUE otherwise),
+// with a METADATA file generated from PYPI_FIXTURES.
+async function buildPypiWheel(filename: string): Promise<Buffer | null> {
+  const fixture = findPypiFixtureFile(filename);
+  if (fixture === null)
+    return null;
+
+  const {name, version, release, file} = fixture;
+  const moduleName = name.replace(/-/g, `_`);
+  const distInfo = `${moduleName}-${version}.dist-info`;
+
+  const wheelDir = ppath.join(pypiRepositoryDir, filename as Filename);
+
+  let entries: Array<ZipEntry> = [];
+  if (await xfs.existsPromise(wheelDir))
+    entries = await collectWheelEntries(wheelDir);
+
+  if (!entries.some(entry => entry.name.endsWith(`.py`))) {
+    const tag = filename.replace(/\.whl$/, ``).split(`-`).slice(2).join(`-`);
+    entries.push({name: `${moduleName}/__init__.py` as PortablePath, data: Buffer.from(`VALUE = '${version}'\nTAG = '${tag}'\n`), mode: 0o644});
+  }
+
+  entries = entries.filter(entry => !entry.name.endsWith(`.dist-info/METADATA`));
+  entries.push({name: `${distInfo}/METADATA` as PortablePath, data: Buffer.from(generatePypiMetadata(name, version, release)), mode: 0o644});
+
+  if (!entries.some(entry => entry.name.endsWith(`.dist-info/WHEEL`)))
+    entries.push({name: `${distInfo}/WHEEL` as PortablePath, data: Buffer.from(`Wheel-Version: 1.0\nGenerator: fixture\nRoot-Is-Purelib: true\nTag: ${file.filename.replace(/\.whl$/, ``).split(`-`).slice(2).join(`-`)}\n`), mode: 0o644});
+
+  entries.sort((a, b) => a.name.localeCompare(b.name));
+
+  return buildZipFromEntries(entries);
+}
+
+// Source distributions are generated on the fly too: the source tree from
+// the fixture folder of the same name, under the `<name>-<version>/` folder
+// sdists use, with a PKG-INFO file generated from PYPI_FIXTURES.
+async function buildPypiSdist(filename: string): Promise<Buffer | null> {
+  const fixture = findPypiFixtureFile(filename);
+  if (fixture === null)
+    return null;
+
+  const sourceDir = ppath.join(pypiRepositoryDir, filename as Filename);
+  if (!await xfs.existsPromise(sourceDir))
+    return null;
+
+  const {name, version, release} = fixture;
+  const root = filename.replace(/\.tar\.gz$/, ``);
+
+  const entries = await collectWheelEntries(sourceDir);
+  entries.push({name: `PKG-INFO` as PortablePath, data: Buffer.from(generatePypiMetadata(name, version, release)), mode: 0o644});
+  entries.sort((a, b) => a.name.localeCompare(b.name));
+
+  const tar = tarStream.pack();
+  for (const entry of entries)
+    tar.entry({name: `${root}/${entry.name}`, mode: entry.mode & 0o777, mtime: ZIP_FIXED_DATE}, entry.data);
+  tar.finalize();
+
+  const chunks: Array<Buffer> = [];
+  await new Promise<void>((resolve, reject) => {
+    tar.on(`data`, (chunk: Buffer) => chunks.push(chunk));
+    tar.on(`end`, resolve);
+    tar.on(`error`, reject);
+  });
+
+  return zlib.gzipSync(Buffer.concat(chunks));
+}
+
+async function buildPypiArtifact(filename: string): Promise<Buffer | null> {
+  return filename.endsWith(`.tar.gz`)
+    ? buildPypiSdist(filename)
+    : buildPypiWheel(filename);
+}
+
+// The hash of a fixture file, as the index advertises it; null for files
+// the fixture server doesn't know how to produce
+async function getPypiFileSha256(file: PypiFixtureDistribution): Promise<string | null> {
+  let data = await buildPypiArtifact(file.filename);
+
+  if (data === null) {
+    const staticPath = ppath.join(npath.toPortablePath(require(`pkg-tests-fixtures`)), file.path.replace(/^\//, ``) as PortablePath);
+    if (await xfs.existsPromise(staticPath) && (await xfs.statPromise(staticPath)).isFile()) {
+      data = await xfs.readFilePromise(staticPath);
+    }
+  }
+
+  return data !== null ? crypto.createHash(`sha256`).update(data).digest(`hex`) : null;
+}
+
+async function serveDynamicPypiArtifact(request: IncomingMessage, response: ServerResponse) {
   const pathname = new URL(request.url ?? `/`, `http://localhost`).pathname;
-  const match = pathname.match(/^\/repositories\/pypi\/([^/]+\.whl)$/);
+  const match = pathname.match(/^(\/auth)?\/repositories\/pypi\/([^/]+\.(?:whl|tar\.gz))(\.metadata)?$/);
 
   if (match === null)
     return false;
 
-  const wheelFileName = decodeURIComponent(match[1]!);
+  if (match[1] && request.headers.authorization !== `Bearer ${PYPI_AUTH_TOKEN}`) {
+    response.writeHead(401, {[`Content-Type`]: `text/plain`});
+    response.end(`Unauthorized`);
+    return true;
+  }
+
+  const wheelFileName = decodeURIComponent(match[2]!);
   if (wheelFileName.includes(`/`) || wheelFileName.includes(`\\`))
     return false;
 
-  const wheelDir = ppath.join(pypiRepositoryDir, wheelFileName as Filename);
+  if (match[3]) {
+    const fixture = findPypiFixtureFile(wheelFileName);
+    if (fixture === null)
+      return false;
 
-  if (!await xfs.existsPromise(wheelDir))
+    pypiMetadataRequests.push(wheelFileName);
+
+    response.writeHead(200, {[`Content-Type`]: `text/plain`});
+    response.end(generatePypiMetadata(fixture.name, fixture.version, fixture.release));
+    return true;
+  }
+
+  const artifact = await buildPypiArtifact(wheelFileName);
+  if (artifact === null)
     return false;
 
-  const stat = await xfs.lstatPromise(wheelDir);
-  if (!stat.isDirectory())
-    return false;
-
-  const entries = await collectWheelEntries(wheelDir);
-  const wheel = buildZipFromEntries(entries);
+  pypiWheelRequests.push(wheelFileName);
 
   response.writeHead(200, {
     [`Content-Type`]: `application/octet-stream`,
-    [`Content-Length`]: wheel.length.toString(),
+    [`Content-Length`]: artifact.length.toString(),
   });
 
-  response.end(wheel);
+  response.end(artifact);
 
   return true;
 }
+
+export const pypiWheelRequests: Array<string> = [];
+export const pypiMetadataRequests: Array<string> = [];
 
 const TEST_MAJOR = process.env.TEST_MAJOR
   ? parseInt(process.env.TEST_MAJOR, 10)
@@ -136,11 +353,23 @@ function majorCheck(test: (major: number) => boolean) {
 }
 
 export const FEATURE_CHECKS = {
-  forEachWorktree: majorCheck(major => major <= 4),
+  // Berry gates `yarn workspaces foreach --worktree` to 4.x and older; zpm
+  // supports it again, so it's available whatever the major under test
+  forEachWorktree: true,
   forEachVerboseDone: majorCheck(major => major >= 5),
   jsonLockfile: majorCheck(major => major >= 5),
   prologConstraints: majorCheck(major => major <= 4),
   mergeConflictTheirs: majorCheck(major => major >= 5),
+  // The venv linker only creates Unix virtualenvs for now (`bin/`,
+  // `lib/pythonX.Y/site-packages`, symlinked interpreter); see the
+  // "Limitations" section of the pypi protocol documentation
+  venvLinker: process.platform !== `win32`,
+  // Windows has nothing like SIGTERM: Ctrl-C events (see `exec.interrupt`)
+  // are the only way to ask a console program to stop, and Node's `kill`
+  // terminates the target right away without letting it react
+  sigterm: process.platform !== `win32`,
+  // Shell scripts can't be spawned as programs on Windows (os error 193)
+  executableShellScripts: process.platform !== `win32`,
 } as const;
 
 // Testing things inside a big-endian container takes forever
@@ -172,6 +401,7 @@ export enum RequestType {
   PackageVersion = `packageVersion`,
   PypiProjectInfo = `pypiProjectInfo`,
   PypiVersionInfo = `pypiVersionInfo`,
+  PypiSimpleProject = `pypiSimpleProject`,
   Whoami = `whoami`,
   Repository = `repository`,
   Publish = `publish`,
@@ -180,8 +410,14 @@ export enum RequestType {
   StageApprove = `stageApprove`,
   StageReject = `stageReject`,
   StagePublish = `stagePublish`,
+  DistTagList = `distTagList`,
+  DistTagAdd = `distTagAdd`,
+  DistTagRemove = `distTagRemove`,
   NodeDistIndex = `nodeDistIndex`,
   NodeDistTarball = `nodeDistTarball`,
+  PythonLatestRelease = `pythonLatestRelease`,
+  PythonSums = `pythonSums`,
+  PythonTarball = `pythonTarball`,
   OtelTraces = `otelTraces`,
   YarnSwitchInfo = `yarnSwitchInfo`,
   YarnSwitchTarball = `yarnSwitchTarball`,
@@ -216,6 +452,10 @@ export type Request = {
   packageName: string;
   version: string;
 } | {
+  type: RequestType.PypiSimpleProject;
+  flavor: string;
+  packageName: string;
+} | {
   registry?: string;
   type: RequestType.Whoami;
   login: Login;
@@ -249,10 +489,40 @@ export type Request = {
   scope?: string;
   localName: string;
 } | {
+  registry?: string;
+  type: RequestType.DistTagList;
+  scope?: string;
+  localName: string;
+} | {
+  registry?: string;
+  type: RequestType.DistTagAdd;
+  scope?: string;
+  localName: string;
+  tag: string;
+} | {
+  registry?: string;
+  type: RequestType.DistTagRemove;
+  scope?: string;
+  localName: string;
+  tag: string;
+} | {
   type: RequestType.NodeDistIndex;
+  unofficial: boolean;
 } | {
   type: RequestType.NodeDistTarball;
   name: string;
+  version: string;
+  unofficial: boolean;
+  zip: boolean;
+} | {
+  type: RequestType.PythonLatestRelease;
+} | {
+  type: RequestType.PythonSums;
+  tag: string;
+} | {
+  type: RequestType.PythonTarball;
+  tag: string;
+  filename: string;
 } | {
   type: RequestType.OtelTraces;
   body?: unknown;
@@ -349,6 +619,12 @@ const RELEASE_DATE_PACKAGES: Record<string, Record<string, number | string>> = {
     "1.1.1": new Date().toISOString(),
     "1.1.2": new Date(new Date().getTime() - /* 5 days */ 1000 * 60 * 60 * 24 * 5).toISOString(),
   },
+  // Its newest version is old enough for a gate counted in seconds and too
+  // new for one counted in minutes or more, which lets tests tell the units apart
+  "release-date-hours": {
+    "1.0.0": new Date(new Date().getTime() - /* 2 days */ 1000 * 60 * 60 * 24 * 2).toISOString(),
+    "1.1.0": new Date(new Date().getTime() - /* 2 hours */ 1000 * 60 * 60 * 2).toISOString(),
+  },
 };
 
 const DEFAULT_PACKAGE_TIME = `1984-01-01T00:00:00.000Z`;
@@ -358,10 +634,17 @@ type PypiFixtureDistribution = {
   packagetype: `bdist_wheel` | `sdist`;
   path: string;
   uploadTime: string;
+  requiresPython?: string;
+  yanked?: boolean;
+  // Overrides the sha256 advertised by the index (defaults to the real one)
+  sha256?: string;
 };
+
+export const PYPI_AUTH_TOKEN = `pypi-secret-token`;
 
 type PypiFixtureRelease = {
   requiresDist?: Array<string>;
+  requiresPython?: string;
   files: Array<PypiFixtureDistribution>;
 };
 
@@ -394,7 +677,7 @@ const PYPI_FIXTURES: Record<string, Record<string, PypiFixtureRelease>> = {
     [`1.0.0`]: {
       requiresDist: [
         `pypi-no-deps (>=1.0.0)`,
-        `marker-only-dep (>=1.0.0); python_version < "3.12"`,
+        `marker-only-dep (>=1.0.0); python_version < "3.0"`,
       ],
       files: [{
         filename: `pypi_one_dep-1.0.0-py3-none-any.whl`,
@@ -513,6 +796,110 @@ const PYPI_FIXTURES: Record<string, Record<string, PypiFixtureRelease>> = {
       }],
     },
   },
+  [`pypi-platform-specific`]: {
+    [`1.0.0`]: {
+      files: [`cp312-cp312-macosx_11_0_arm64`, `cp312-cp312-macosx_10_12_x86_64`, `cp312-cp312-manylinux_2_17_x86_64.manylinux2014_x86_64`, `cp312-cp312-manylinux_2_17_aarch64.manylinux2014_aarch64`, `cp311-cp311-macosx_11_0_arm64`, `cp311-cp311-manylinux_2_17_x86_64`, `cp313-cp313-macosx_11_0_arm64`, `cp313-cp313-manylinux_2_17_x86_64`].map(tag => ({
+        filename: `pypi_platform_specific-1.0.0-${tag}.whl`,
+        packagetype: `bdist_wheel` as const,
+        path: `/repositories/pypi/pypi_platform_specific-1.0.0-${tag}.whl`,
+        uploadTime: `2024-01-01T00:00:00Z`,
+      })),
+    },
+  },
+  // Like charset-normalizer: one macOS wheel serving both arm64 and x64
+  [`pypi-universal2`]: {
+    [`1.0.0`]: {
+      files: [`cp38-abi3-macosx_10_9_universal2`, `cp38-abi3-manylinux_2_17_x86_64.manylinux2014_x86_64`, `cp38-abi3-manylinux_2_17_aarch64.manylinux2014_aarch64`, `cp38-abi3-win_amd64`].map(tag => ({
+        filename: `pypi_universal2-1.0.0-${tag}.whl`,
+        packagetype: `bdist_wheel` as const,
+        path: `/repositories/pypi/pypi_universal2-1.0.0-${tag}.whl`,
+        uploadTime: `2024-01-01T00:00:00Z`,
+      })),
+    },
+  },
+  // Like pywin32: only Windows wheels, required behind a win32 marker
+  [`pypi-windows-only`]: {
+    [`1.0.0`]: {
+      files: [`cp38-abi3-win_amd64`].map(tag => ({
+        filename: `pypi_windows_only-1.0.0-${tag}.whl`,
+        packagetype: `bdist_wheel` as const,
+        path: `/repositories/pypi/pypi_windows_only-1.0.0-${tag}.whl`,
+        uploadTime: `2024-01-01T00:00:00Z`,
+      })),
+    },
+  },
+  [`pypi-windows-dep`]: {
+    [`1.0.0`]: {
+      requiresDist: [
+        `pypi-windows-only (>=1.0.0); sys_platform == "win32"`,
+        `pypi-no-deps (>=1.0.0)`,
+      ],
+      files: [{
+        filename: `pypi_windows_dep-1.0.0-py3-none-any.whl`,
+        packagetype: `bdist_wheel`,
+        path: `/repositories/pypi/pypi_windows_dep-1.0.0-py3-none-any.whl`,
+        uploadTime: `2024-01-01T00:00:00Z`,
+      }],
+    },
+  },
+  [`pypi-python-dep`]: {
+    [`1.0.0`]: {
+      requiresDist: [
+        `pypi-no-deps (==1.0.0); python_version >= "3.13"`,
+      ],
+      files: [{
+        filename: `pypi_python_dep-1.0.0-py3-none-any.whl`,
+        packagetype: `bdist_wheel`,
+        path: `/repositories/pypi/pypi_python_dep-1.0.0-py3-none-any.whl`,
+        uploadTime: `2024-01-01T00:00:00Z`,
+      }],
+    },
+  },
+  [`pypi-marker-deps`]: {
+    [`1.0.0`]: {
+      requiresDist: [
+        `pypi-no-deps (==1.0.0); sys_platform == "darwin"`,
+        `pypi-entry-points; sys_platform == "linux"`,
+        `pypi-never (>=1.0.0); sys_platform == "win32"`,
+        `pypi-old-python; python_version < "3.0"`,
+      ],
+      files: [{
+        filename: `pypi_marker_deps-1.0.0-py3-none-any.whl`,
+        packagetype: `bdist_wheel`,
+        path: `/repositories/pypi/pypi_marker_deps-1.0.0-py3-none-any.whl`,
+        uploadTime: `2024-01-01T00:00:00Z`,
+      }],
+    },
+  },
+  [`pypi-age-gated`]: Object.fromEntries([[`1.0.0`, 30], [`1.1.0`, 10], [`1.2.0`, 0]].map(([version, days]) => [version, {
+    files: [{
+      filename: `pypi_age_gated-${version}-py3-none-any.whl`,
+      packagetype: `bdist_wheel` as const,
+      path: `/repositories/pypi/pypi_age_gated-${version}-py3-none-any.whl`,
+      uploadTime: new Date(Date.now() - (days as number) * 24 * 3600 * 1000).toISOString(),
+    }],
+  }])),
+  [`pypi-yanked`]: {
+    [`1.0.0`]: {
+      files: [{filename: `pypi_yanked-1.0.0-py3-none-any.whl`, packagetype: `bdist_wheel`, path: `/repositories/pypi/pypi_yanked-1.0.0-py3-none-any.whl`, uploadTime: `2024-01-01T00:00:00Z`}],
+    },
+    [`1.1.0`]: {
+      files: [{filename: `pypi_yanked-1.1.0-py3-none-any.whl`, packagetype: `bdist_wheel`, path: `/repositories/pypi/pypi_yanked-1.1.0-py3-none-any.whl`, uploadTime: `2024-01-01T00:00:00Z`, yanked: true}],
+    },
+    [`2.0.0`]: {
+      files: [{filename: `pypi_yanked-2.0.0-py3-none-any.whl`, packagetype: `bdist_wheel`, path: `/repositories/pypi/pypi_yanked-2.0.0-py3-none-any.whl`, uploadTime: `2024-01-01T00:00:00Z`, requiresPython: `<3.0`}],
+    },
+  },
+  [`pypi-conflict-a`]: {
+    [`1.0.0`]: {
+      requiresDist: [`pypi-no-deps (==1.0.0)`],
+      files: [{filename: `pypi_conflict_a-1.0.0-py3-none-any.whl`, packagetype: `bdist_wheel`, path: `/repositories/pypi/pypi_conflict_a-1.0.0-py3-none-any.whl`, uploadTime: `2024-01-01T00:00:00Z`}],
+    },
+    [`2.0.0`]: {
+      requiresDist: [`pypi-no-deps (==1.1.0)`],
+      files: [{filename: `pypi_conflict_a-2.0.0-py3-none-any.whl`, packagetype: `bdist_wheel`, path: `/repositories/pypi/pypi_conflict_a-2.0.0-py3-none-any.whl`, uploadTime: `2024-01-01T00:00:00Z`}],
+    },
+  },
   [`pypi-entry-points`]: {
     [`1.0.0`]: {
       files: [{
@@ -520,6 +907,28 @@ const PYPI_FIXTURES: Record<string, Record<string, PypiFixtureRelease>> = {
         packagetype: `bdist_wheel`,
         path: `/repositories/pypi/pypi_entry_points-1.0.0-py3-none-any.whl`,
         uploadTime: `2024-07-01T00:00:00Z`,
+      }],
+    },
+  },
+  [`pypi-sdist-only`]: {
+    [`1.0.0`]: {
+      requiresDist: [`pypi-no-deps (>=1.0.0)`],
+      files: [{
+        filename: `pypi_sdist_only-1.0.0.tar.gz`,
+        packagetype: `sdist`,
+        path: `/repositories/pypi/pypi_sdist_only-1.0.0.tar.gz`,
+        uploadTime: `2024-01-01T00:00:00Z`,
+      }],
+    },
+  },
+  [`pypi-bad-hash`]: {
+    [`1.0.0`]: {
+      files: [{
+        filename: `pypi_bad_hash-1.0.0-py3-none-any.whl`,
+        packagetype: `bdist_wheel`,
+        path: `/repositories/pypi/pypi_bad_hash-1.0.0-py3-none-any.whl`,
+        uploadTime: `2024-01-01T00:00:00Z`,
+        sha256: `0000000000000000000000000000000000000000000000000000000000000000`,
       }],
     },
   },
@@ -705,6 +1114,33 @@ interface StagedPackageEntry {
 
 const stagedPackages = new Map<string, StagedPackageEntry>();
 
+// Dist-tags changed through the `/-/package/:name/dist-tags` endpoints, keyed
+// by registry and package name. They only affect these endpoints (not the
+// package metadata), so that tests changing them don't affect other tests.
+const distTagOverrides = new Map<string, Record<string, string>>();
+
+const getDistTagsKey = (registry: string | undefined, name: string) => {
+  return `${registry ?? ``}:${name}`;
+};
+
+const getDistTags = async (registry: string | undefined, name: string): Promise<Record<string, string> | null> => {
+  const override = distTagOverrides.get(getDistTagsKey(registry, name));
+  if (typeof override !== `undefined`)
+    return override;
+
+  const packageEntry = await getPackageEntry(name);
+  if (!packageEntry)
+    return null;
+
+  const versions = Array.from(packageEntry.keys());
+  const firstVersionEntry = packageEntry.get(versions[0]!);
+
+  return {
+    latest: semver.maxSatisfying(versions, `*`)!,
+    ...firstVersionEntry?.packageJson[`dist-tags`],
+  };
+};
+
 const packageServerUrls: {
   http: Promise<string> | null;
   https: Promise<string> | null;
@@ -855,6 +1291,74 @@ export const startPackageServer = ({type}: {type: keyof typeof packageServerUrls
       response.end(data);
     },
 
+    async [RequestType.PypiSimpleProject](parsedRequest, request, response) {
+      if (parsedRequest.type !== RequestType.PypiSimpleProject)
+        throw new Error(`Assertion failed: Invalid request type`);
+
+      if (parsedRequest.flavor === `simple-auth` && request.headers.authorization !== `Bearer ${PYPI_AUTH_TOKEN}`) {
+        processError(response, 401, `Unauthorized`);
+        return;
+      }
+
+      const name = parsedRequest.packageName.toLowerCase().replace(/[-_.]+/g, `-`);
+      const project = PYPI_FIXTURES[name];
+      if (!project) {
+        processError(response, 404, `PyPI package not found: ${name}`);
+        return;
+      }
+
+      const serverUrl = await startPackageServer();
+      const authPrefix = parsedRequest.flavor === `simple-auth` ? `/auth` : ``;
+      const withMetadata = parsedRequest.flavor !== `simple-nometa`;
+
+      const files = await Promise.all(Object.values(project).flatMap(release => release.files.map(async file => ({
+        filename: file.filename,
+        url: `${serverUrl}${authPrefix}${file.path}`,
+        requiresPython: file.requiresPython ?? null,
+        uploadTime: file.uploadTime,
+        yanked: file.yanked ?? false,
+        metadata: withMetadata && file.packagetype === `bdist_wheel`,
+        sha256: file.sha256 ?? await getPypiFileSha256(file),
+      }))));
+
+      const accept = request.headers.accept ?? ``;
+
+      if (parsedRequest.flavor !== `simple-html` && accept.includes(`application/vnd.pypi.simple.v1+json`)) {
+        response.writeHead(200, {[`Content-Type`]: `application/vnd.pypi.simple.v1+json`});
+        response.end(JSON.stringify({
+          meta: {[`api-version`]: `1.1`},
+          name,
+          files: files.map(file => ({
+            filename: file.filename,
+            url: file.url,
+            hashes: file.sha256 ? {sha256: file.sha256} : {},
+            [`requires-python`]: file.requiresPython,
+            [`upload-time`]: file.uploadTime,
+            yanked: file.yanked,
+            [`core-metadata`]: file.metadata ? {} : false,
+          })),
+        }));
+        return;
+      }
+
+      const escape = (value: string) => value.replace(/&/g, `&amp;`).replace(/</g, `&lt;`).replace(/>/g, `&gt;`).replace(/"/g, `&quot;`);
+
+      const anchors = files.map(file => {
+        const href = file.sha256 ? `${file.url}#sha256=${file.sha256}` : file.url;
+        const attributes = [`href="${escape(href)}"`];
+        if (file.requiresPython)
+          attributes.push(`data-requires-python="${escape(file.requiresPython)}"`);
+        if (file.yanked)
+          attributes.push(`data-yanked=""`);
+        if (file.metadata)
+          attributes.push(`data-core-metadata="true"`);
+        return `<a ${attributes.join(` `)}>${escape(file.filename)}</a><br/>`;
+      });
+
+      response.writeHead(200, {[`Content-Type`]: `text/html`});
+      response.end(`<!DOCTYPE html><html><body><h1>Links for ${name}</h1>${anchors.join(`\n`)}</body></html>`);
+    },
+
     async [RequestType.PypiProjectInfo](parsedRequest, request, response) {
       if (parsedRequest.type !== RequestType.PypiProjectInfo)
         throw new Error(`Assertion failed: Invalid request type`);
@@ -996,7 +1500,7 @@ export const startPackageServer = ({type}: {type: keyof typeof packageServerUrls
     },
 
     async [RequestType.Repository](parsedRequest, request, response) {
-      if (await serveDynamicPypiWheel(request, response))
+      if (await serveDynamicPypiArtifact(request, response))
         return;
 
       staticServer(request as any, response as any, finalhandler(request, response));
@@ -1142,6 +1646,86 @@ export const startPackageServer = ({type}: {type: keyof typeof packageServerUrls
       });
     },
 
+    async [RequestType.DistTagList](parsedRequest, _, response) {
+      if (parsedRequest.type !== RequestType.DistTagList)
+        throw new Error(`Assertion failed: Invalid request type`);
+
+      const {registry, scope, localName} = parsedRequest;
+      const name = scope ? `${scope}/${localName}` : localName;
+
+      const distTags = await getDistTags(registry, name);
+      if (distTags === null) {
+        processError(response, 404, `Package not found: ${name}`);
+        return;
+      }
+
+      response.writeHead(200, {[`Content-Type`]: `application/json`});
+      response.end(JSON.stringify(distTags));
+    },
+
+    async [RequestType.DistTagAdd](parsedRequest, request, response) {
+      if (parsedRequest.type !== RequestType.DistTagAdd)
+        throw new Error(`Assertion failed: Invalid request type`);
+
+      const {registry, scope, localName, tag} = parsedRequest;
+      const name = scope ? `${scope}/${localName}` : localName;
+
+      let rawData = ``;
+
+      request.on(`data`, chunk => rawData += chunk);
+      request.on(`end`, () => void (async () => {
+        let version;
+        try {
+          version = JSON.parse(rawData);
+        } catch {
+          return processError(response, 400, `Invalid`);
+        }
+
+        const sendJsonError = (statusCode: number, error: string) => {
+          response.writeHead(statusCode, {[`Content-Type`]: `application/json`});
+          response.end(JSON.stringify({error}));
+        };
+
+        const distTags = await getDistTags(registry, name);
+        if (distTags === null)
+          return sendJsonError(404, `Package not found: ${name}`);
+
+        const packageEntry = await getPackageEntry(name);
+        if (typeof version !== `string` || !packageEntry?.has(version))
+          return sendJsonError(404, `Version not found: ${name}@${version}`);
+
+        distTagOverrides.set(getDistTagsKey(registry, name), {...distTags, [tag]: version});
+
+        response.writeHead(200, {[`Content-Type`]: `application/json`});
+        return response.end(JSON.stringify({ok: `dist-tags updated`}));
+      })());
+    },
+
+    async [RequestType.DistTagRemove](parsedRequest, _, response) {
+      if (parsedRequest.type !== RequestType.DistTagRemove)
+        throw new Error(`Assertion failed: Invalid request type`);
+
+      const {registry, scope, localName, tag} = parsedRequest;
+      const name = scope ? `${scope}/${localName}` : localName;
+
+      const distTags = await getDistTags(registry, name);
+      if (distTags === null) {
+        processError(response, 404, `Package not found: ${name}`);
+        return;
+      }
+
+      if (!Object.hasOwn(distTags, tag)) {
+        processError(response, 404, `Tag not found: ${tag}`);
+        return;
+      }
+
+      const {[tag]: _removed, ...remainingDistTags} = distTags;
+      distTagOverrides.set(getDistTagsKey(registry, name), remainingDistTags);
+
+      response.writeHead(200, {[`Content-Type`]: `application/json`});
+      response.end(JSON.stringify({ok: `dist-tags updated`}));
+    },
+
     async [RequestType.BulkAdvisories](parsedRequest, request, response) {
       if (parsedRequest.type !== RequestType.BulkAdvisories)
         throw new Error(`Assertion failed: Invalid request type`);
@@ -1181,7 +1765,13 @@ export const startPackageServer = ({type}: {type: keyof typeof packageServerUrls
       if (parsedRequest.type !== RequestType.NodeDistIndex)
         throw new Error(`Assertion failed: Invalid request type`);
 
-      const data = [
+      // The unofficial builds lag behind the releases: the latest one hasn't
+      // been built for musl systems yet.
+      const data = parsedRequest.unofficial ? [
+        {version: `22.0.0`, files: [`linux-x64-glibc-217`]},
+        {version: `21.0.0`, files: [`linux-arm64-musl`, `linux-x64-musl`]},
+        {version: `20.0.0`, files: [`linux-arm64-musl`, `linux-x64-musl`]},
+      ] : [
         {version: `22.0.0`},
         {version: `21.0.0`},
         {version: `20.0.0`},
@@ -1195,7 +1785,26 @@ export const startPackageServer = ({type}: {type: keyof typeof packageServerUrls
       if (parsedRequest.type !== RequestType.NodeDistTarball)
         throw new Error(`Assertion failed: Invalid request type`);
 
+      if (parsedRequest.unofficial && parsedRequest.version === `22.0.0`) {
+        response.writeHead(404);
+        response.end();
+        return;
+      }
+
+      nodeDistDownloadCounts.set(parsedRequest.name, getNodeDistDownloadCount(parsedRequest.name) + 1);
+
       response.writeHead(200, {[`Content-Type`]: `application/octet-stream`});
+
+      // The Windows builds are only distributed as zip archives; they're
+      // only installed, never run, so their binary is just a placeholder
+      if (parsedRequest.zip) {
+        response.end(buildZipFromEntries([{
+          name: `${parsedRequest.name}/node.exe` as PortablePath,
+          data: Buffer.from(parsedRequest.name),
+          mode: 0o755,
+        }]));
+        return;
+      }
 
       const tar = tarStream.pack();
       tar.entry({name: `${parsedRequest.name}/bin/node`, mode: 0o755}, `#!/usr/bin/env bash\necho "${parsedRequest.name}"\n`);
@@ -1204,6 +1813,58 @@ export const startPackageServer = ({type}: {type: keyof typeof packageServerUrls
       const gzip = zlib.createGzip();
 
       stream.pipeline(tar, gzip, response, () => {});
+    },
+
+    async [RequestType.PythonLatestRelease](parsedRequest, request, response) {
+      if (parsedRequest.type !== RequestType.PythonLatestRelease)
+        throw new Error(`Assertion failed: Invalid request type`);
+
+      response.writeHead(200, {[`Content-Type`]: `application/json`});
+      response.end(JSON.stringify({
+        version: 1,
+        tag: PYTHON_LATEST_TAG,
+        release_url: `https://example.org/releases/tag/${PYTHON_LATEST_TAG}`,
+        asset_url_prefix: `https://example.org/releases/download/${PYTHON_LATEST_TAG}`,
+      }));
+    },
+
+    async [RequestType.PythonSums](parsedRequest, request, response) {
+      if (parsedRequest.type !== RequestType.PythonSums)
+        throw new Error(`Assertion failed: Invalid request type`);
+
+      const versions = PYTHON_RELEASES[parsedRequest.tag];
+      if (typeof versions === `undefined`) {
+        processError(response, 404, `Python release not found: ${parsedRequest.tag}`);
+        return;
+      }
+
+      const lines: Array<string> = [];
+
+      for (const version of versions) {
+        for (const triple of PYTHON_TRIPLES) {
+          const filename = `cpython-${version}+${parsedRequest.tag}-${triple}-install_only_stripped.tar.gz`;
+          const checksum = crypto.createHash(`sha256`).update(await getFakePythonTarball(version, triple)).digest(`hex`);
+
+          lines.push(`${checksum}  ${filename}\n`);
+        }
+      }
+
+      response.writeHead(200, {[`Content-Type`]: `text/plain`});
+      response.end(lines.join(``));
+    },
+
+    async [RequestType.PythonTarball](parsedRequest, request, response) {
+      if (parsedRequest.type !== RequestType.PythonTarball)
+        throw new Error(`Assertion failed: Invalid request type`);
+
+      const match = parsedRequest.filename.match(/^cpython-([^+]+)\+([0-9]+)-(.+)-install_only_stripped\.tar\.gz$/);
+      if (!match || match[2] !== parsedRequest.tag || !PYTHON_RELEASES[parsedRequest.tag]?.includes(match[1]!) || !PYTHON_TRIPLES.includes(match[3]!)) {
+        processError(response, 404, `Python build not found: ${parsedRequest.filename}`);
+        return;
+      }
+
+      response.writeHead(200, {[`Content-Type`]: `application/octet-stream`});
+      response.end(await getFakePythonTarball(match[1]!, match[3]!));
     },
 
     async [RequestType.OtelTraces](parsedRequest, request, response) {
@@ -1267,6 +1928,8 @@ export const startPackageServer = ({type}: {type: keyof typeof packageServerUrls
 
       const {platform, version} = parsedRequest;
 
+      const fakeYarnBin = await getFakeYarnBinary(version);
+
       response.writeHead(200, {
         [`Content-Type`]: `application/octet-stream`,
         [`Transfer-Encoding`]: `chunked`,
@@ -1285,11 +1948,6 @@ export const startPackageServer = ({type}: {type: keyof typeof packageServerUrls
       });
       tar.entry({name: `package/package.json`}, packageJson);
 
-      // Add fake yarn-bin executable
-      const fakeYarnBin = `#!/usr/bin/env bash
-echo "Fake Yarn ${version}"
-exit 0
-`;
       tar.entry({name: `package/yarn-bin`, mode: 0o755}, fakeYarnBin);
 
       tar.finalize();
@@ -1316,18 +1974,37 @@ exit 0
 
     url = url.replace(/%2f/gi, `/`);
 
-    if ((match = url.match(/^\/repositories\//))) {
+    if ((match = url.match(/^(\/auth)?\/repositories\//))) {
       return {
         type: RequestType.Repository,
       };
-    } else if ((match = url.match(/^\/node\/dist\/index.json$/))) {
+    } else if ((match = url.match(/^\/node\/(dist|unofficial)\/index.json$/))) {
       return {
         type: RequestType.NodeDistIndex,
+        unofficial: match[1] === `unofficial`,
       };
-    } else if ((match = url.match(/^\/node\/dist\/v([0-9]+\.[0-9]+\.[0-9]+)\/(node-v(\1)-[a-z0-9-]+)\.tar\.gz$/))) {
+    } else if ((match = url.match(/^\/node\/(dist|unofficial)\/v([0-9]+\.[0-9]+\.[0-9]+)\/(node-v(\2)-[a-z0-9-]+)\.(tar\.gz|zip)$/))) {
       return {
         type: RequestType.NodeDistTarball,
-        name: match[2]!,
+        name: match[3]!,
+        version: match[2]!,
+        unofficial: match[1] === `unofficial`,
+        zip: match[5] === `zip`,
+      };
+    } else if (url === `/python/latest-release.json`) {
+      return {
+        type: RequestType.PythonLatestRelease,
+      };
+    } else if ((match = url.match(/^\/python\/download\/([0-9]+)\/SHA256SUMS$/))) {
+      return {
+        type: RequestType.PythonSums,
+        tag: match[1]!,
+      };
+    } else if ((match = url.match(/^\/python\/download\/([0-9]+)\/(cpython-[^/]+\.tar\.gz)$/))) {
+      return {
+        type: RequestType.PythonTarball,
+        tag: match[1]!,
+        filename: match[2]!,
       };
     } else if (url === `/v1/traces`) {
       return {
@@ -1345,6 +2022,12 @@ exit 0
       return {
         type: RequestType.YarnSwitchInfo,
         platform: match[1]!,
+      };
+    } else if ((match = url.match(/^\/(simple|simple-html|simple-auth|simple-nometa)\/([^/]+)\/?$/))) {
+      return {
+        type: RequestType.PypiSimpleProject,
+        flavor: match[1]!,
+        packageName: decodeURIComponent(match[2]!),
       };
     } else if ((match = url.match(/^\/pypi\/([^/]+)\/([^/]+)\/json$/))) {
       return {
@@ -1413,6 +2096,31 @@ exit 0
           scope,
           localName: localName!,
         };
+      } else if ((match = url.match(/^\/-\/package\/(?:(@[^/]+)\/)?([^@/][^/]*)\/dist-tags(?:\/([^/]+))?$/))) {
+        const [, scope, localName, tag] = match;
+
+        if (typeof tag === `undefined`) {
+          if (method !== `GET`)
+            return null;
+
+          return {
+            ...registry,
+            type: RequestType.DistTagList,
+            scope,
+            localName: localName!,
+          };
+        }
+
+        if (method !== `PUT` && method !== `DELETE`)
+          return null;
+
+        return {
+          ...registry,
+          type: method === `PUT` ? RequestType.DistTagAdd : RequestType.DistTagRemove,
+          scope,
+          localName: localName!,
+          tag: decodeURIComponent(tag),
+        };
       } else if ((match = url.match(/^\/(?:(@[^/]+)\/)?([^@/][^/]*)$/)) && method == `PUT`) {
         const [, scope, localName] = match;
 
@@ -1468,10 +2176,13 @@ exit 0
       case RequestType.StagePublish:
       case RequestType.Publish:
       case RequestType.Whoami:
+      case RequestType.DistTagAdd:
+      case RequestType.DistTagRemove:
         return true;
 
       case RequestType.PackageInfo:
-      case RequestType.PackageTarball: {
+      case RequestType.PackageTarball:
+      case RequestType.DistTagList: {
         if (parsedRequest.scope && parsedRequest.scope.startsWith(`@private`)) {
           return true;
         } else {
@@ -1506,7 +2217,10 @@ exit 0
             recording.push(parsedRequest);
 
           const {authorization} = req.headers;
-          if (authorization != null) {
+          const isPypiRequest = parsedRequest.type === RequestType.PypiSimpleProject
+            || (parsedRequest.type === RequestType.Repository && req.url!.startsWith(`/auth/`));
+
+          if (authorization != null && !isPypiRequest) {
             const user = validAuthorizations.get(authorization);
             if (!user) {
               sendError(res, 401, `Invalid token`);
@@ -1514,7 +2228,8 @@ exit 0
             }
 
             const skipOtp = parsedRequest.type === RequestType.StageList
-              || parsedRequest.type === RequestType.StagePublish;
+              || parsedRequest.type === RequestType.StagePublish
+              || parsedRequest.type === RequestType.DistTagList;
 
             if (!skipOtp && !applyOtpValidation(req, res, user))
               return;

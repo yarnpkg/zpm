@@ -4,12 +4,12 @@ use rkyv::Archive;
 use serde::{Deserialize, Serialize};
 use serde::de::IgnoredAny;
 use zpm_primitives::{Descriptor, Ident, Locator, PeerRange, PypiRegistryReference, Range, Reference, Registry, RegistryReference, SemverPeerRange, WorkspaceIdentRange, WorkspaceIdentReference, descriptor_map_serializer, descriptor_map_deserializer};
-use zpm_utils::Requirements;
+use zpm_utils::{Path, Requirements};
 
 use zpm_parsers::JsonDocument;
 
 use crate::{
-    error::Error, http_npm, install::{normalize_resolutions, InstallContext, InstallOpResult, IntoResolutionResult, ResolutionResult}, manifest::RemoteManifest,
+    error::Error, http_npm, install::{normalize_resolutions, InstallContext, InstallOpResult, IntoResolutionResult, ResolutionResult}, manifest::{RemoteManifest, bin::BinField},
 };
 
 pub mod builtin;
@@ -71,6 +71,14 @@ pub struct Resolution {
     #[serde(default)]
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub variants: Vec<Descriptor>,
+
+    /// The binaries of the package (name, and path relative to the package
+    /// folder), when they're known without fetching it. Lazy packages
+    /// (`dependenciesMeta.<name>.lazy`) rely on them to expose their
+    /// binaries before being downloaded.
+    #[serde(default)]
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub bin: BTreeMap<String, Path>,
 }
 
 impl Resolution {
@@ -85,6 +93,7 @@ impl Resolution {
             optional_peer_dependencies: BTreeSet::new(),
             missing_peer_dependencies: BTreeSet::new(),
             variants: Vec::new(),
+            bin: BTreeMap::new(),
         }
     }
 
@@ -115,7 +124,21 @@ impl Resolution {
             }
         }
 
+        // The string form of the `bin` field is named after the package
+        // itself, which isn't the name of aliased dependencies
+        let package_name = match &locator.reference {
+            Reference::Registry(params) => params.ident.name().to_string(),
+            _ => locator.ident.name().to_string(),
+        };
+
+        let bin = match manifest.bin {
+            Some(BinField::String(path)) => BTreeMap::from([(package_name, path.path)]),
+            Some(BinField::Map(map)) => map.into_iter().map(|(name, path)| (name.name().to_string(), path.path)).collect(),
+            None => BTreeMap::new(),
+        };
+
         Resolution {
+            bin,
             locator,
             version: manifest.version.unwrap_or_default(),
             dependencies,
@@ -133,11 +156,12 @@ impl IntoResolutionResult for Resolution {
     fn into_resolution_result(mut self, context: &InstallContext<'_>) -> Result<ResolutionResult, Error> {
         let original_resolution = self.clone();
 
-        let (dependencies, peer_dependencies)
+        let (dependencies, peer_dependencies, optional_peer_dependencies)
             = normalize_resolutions(context, &self)?;
 
         self.dependencies = dependencies;
         self.peer_dependencies = peer_dependencies;
+        self.optional_peer_dependencies = optional_peer_dependencies;
 
         Ok(ResolutionResult {
             resolution: self,
@@ -377,6 +401,7 @@ pub async fn resolve_versions(context: &InstallContext<'_>, registry: &Registry)
 
             #[derive(Deserialize)]
             struct RegistryMetadata {
+                #[serde(deserialize_with = "crate::npm::deserialize_packument_versions")]
                 versions: BTreeMap<zpm_semver::Version, IgnoredAny>,
             }
 

@@ -4,7 +4,7 @@ use serde::{Deserialize, Serialize};
 use zpm_config::NodePackageMapType;
 use zpm_parsers::JsonDocument;
 use zpm_primitives::{Ident, Locator};
-use zpm_utils::{Hash64, Path, ToFileString, ToHumanString};
+use zpm_utils::{CrossVolumeError, Hash64, Path, ToFileString, ToHumanString};
 
 use crate::{error::Error, install::Install, project::Project, tree_resolver::ResolutionTree};
 
@@ -48,9 +48,14 @@ impl PackageMap {
         // A package that previously hosted nested packages can't be
         // skipped wholesale: the nested folders may have to disappear,
         // and only a template expansion prunes them.
+        !self.hosts_nested_packages(id)
+    }
+
+    /// True when packages were nested inside the folder of `id`.
+    pub(crate) fn hosts_nested_packages(&self, id: &str) -> bool {
         let nested_prefix = format!("{id}/");
 
-        !self.packages
+        self.packages
             .range(nested_prefix.clone()..)
             .next()
             .is_some_and(|(key, _)| key.starts_with(&nested_prefix))
@@ -60,7 +65,9 @@ impl PackageMap {
 /// Reads a package map left by a previous install; `None` when absent
 /// or unreadable (in which case the linker just syncs everything).
 pub fn load_package_map(package_map_path: &Path) -> Option<PackageMap> {
-    let src = package_map_path.fs_read_text().ok()?;
+    // Not going through `fs_read_text`, as the errors are discarded (and
+    // the file is missing on first install)
+    let src = std::fs::read_to_string(package_map_path.to_path_buf()).ok()?;
 
     JsonDocument::hydrate_from_str(&src).ok()
 }
@@ -81,7 +88,8 @@ pub struct NodeModulesPackageMapBuilder<'a> {
     package_locations_by_node_modules_path: BTreeMap<Path, BTreeMap<String, Path>>,
 }
 
-pub struct PnpmPackageMapBuilder {
+pub struct PnpmPackageMapBuilder<'a> {
+    install: &'a Install,
     base_path: Path,
     top_level_locator: Locator,
     package_map_type: NodePackageMapType,
@@ -217,9 +225,10 @@ impl<'a> NodeModulesPackageMapBuilder<'a> {
     }
 }
 
-impl PnpmPackageMapBuilder {
-    pub fn new(project: &Project) -> Self {
+impl<'a> PnpmPackageMapBuilder<'a> {
+    pub fn new(project: &Project, install: &'a Install) -> Self {
         Self {
+            install,
             base_path: project.nm_path(),
             top_level_locator: project.root_workspace().locator(),
             package_map_type: project.config.settings.node_package_map_type.value,
@@ -252,10 +261,15 @@ impl PnpmPackageMapBuilder {
     }
 
     pub fn build(&self) -> Result<PackageMap, Error> {
-        let top_level_package_map_node
+        // A focused install that doesn't include the root workspace has no
+        // top-level dependencies to share with the loose map
+        let empty_dependencies
+            = BTreeMap::new();
+
+        let top_level_dependencies
             = self.package_map_nodes_by_locator
                 .get(&self.top_level_locator)
-                .ok_or_else(|| package_map_error("expected the top-level package to have been registered"))?;
+                .map_or(&empty_dependencies, |node| &node.dependencies);
 
         let package_ids_by_locator: BTreeMap<Locator, String>
             = self.package_map_nodes_by_locator
@@ -269,18 +283,28 @@ impl PnpmPackageMapBuilder {
             = BTreeMap::new();
 
         let mut package_map_nodes
-            = self.package_map_nodes_by_locator.values().collect::<Vec<_>>();
+            = self.package_map_nodes_by_locator.iter().collect::<Vec<_>>();
 
-        package_map_nodes.sort_by_key(|package_map_node| {
+        package_map_nodes.sort_by_key(|(_, package_map_node)| {
             get_package_id(&self.base_path, &package_map_node.package_location)
         });
 
-        for package_map_node in package_map_nodes {
+        for (locator, package_map_node) in package_map_nodes {
+            // Same bookkeeping as the nm builder: lets the next install keep
+            // store folders materialized from the exact same archive.
+            let physical_locator
+                = locator.physical_locator();
+
+            let checksum = self.install.lockfile.entries
+                .get(&physical_locator)
+                .and_then(|entry| entry.checksum.clone())
+                .or_else(|| self.install.install_state.cache_checksums.get(&physical_locator).cloned());
+
             let dependencies = match self.package_map_type {
                 NodePackageMapType::Standard => package_map_node.dependencies.clone(),
                 NodePackageMapType::Loose => {
                     let mut dependencies
-                        = top_level_package_map_node.dependencies.clone();
+                        = top_level_dependencies.clone();
 
                     dependencies.extend(package_map_node.dependencies.clone());
                     dependencies
@@ -290,8 +314,8 @@ impl PnpmPackageMapBuilder {
             packages.insert(get_package_id(&self.base_path, &package_map_node.package_location), PackageMapPackage {
                 url: get_relative_url(&self.base_path, &package_map_node.package_location),
                 dependencies: serialize_pnpm_dependencies(&dependencies, &package_ids_by_locator)?,
-                locator: None,
-                checksum: None,
+                locator: Some(locator.clone()),
+                checksum,
             });
         }
 
@@ -390,9 +414,26 @@ fn get_package_name(location: &Path) -> Option<(Path, String)> {
     Some((node_modules_path, format!("{scope_or_name}/{name}")))
 }
 
+/// The URL of a package, relative to the folder of the package map. Since
+/// relative URLs can't lead to another Windows drive (`..` doesn't go past
+/// the drive of the base URL), packages living on another volume are
+/// referenced through absolute `file:` URLs.
 fn get_relative_url(from: &Path, to: &Path) -> String {
-    let relative_path
-        = to.relative_to(from);
+    let relative_path = match to.relative_to(from) {
+        Ok(relative_path) => {
+            relative_path
+        },
+
+        Err(error) => {
+            let absolute_path
+                = error.into_absolute().to_file_string();
+
+            return match absolute_path.starts_with('/') {
+                true => format!("file:{absolute_path}"),
+                false => format!("file:///{absolute_path}"),
+            };
+        },
+    };
 
     let relative_path
         = if relative_path.is_empty() {
@@ -410,7 +451,8 @@ fn get_relative_url(from: &Path, to: &Path) -> String {
 
 pub(crate) fn get_package_id(base_path: &Path, location: &Path) -> String {
     let relative_path
-        = location.relative_to(base_path);
+        = location.relative_to(base_path)
+            .unwrap_or_else(CrossVolumeError::into_absolute);
 
     let relative_path
         = if relative_path.is_empty() {
@@ -423,5 +465,35 @@ pub(crate) fn get_package_id(base_path: &Path, location: &Path) -> String {
         ".".to_string()
     } else {
         relative_path
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::str::FromStr;
+
+    use zpm_utils::Path;
+
+    use super::{get_package_id, get_relative_url};
+
+    #[test]
+    fn computes_relative_urls() {
+        let base = Path::from_str("/project/node_modules").unwrap();
+
+        assert_eq!(get_relative_url(&base, &Path::from_str("/project/node_modules/foo").unwrap()), "./foo");
+        assert_eq!(get_relative_url(&base, &Path::from_str("/project/packages/foo").unwrap()), "../packages/foo");
+        assert_eq!(get_relative_url(&base, &base), ".");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn references_other_volumes_through_absolute_urls() {
+        let base = Path::from_str("C:/project/node_modules").unwrap();
+
+        assert_eq!(get_relative_url(&base, &Path::from_str("C:/packages/foo").unwrap()), "../../packages/foo");
+        assert_eq!(get_relative_url(&base, &Path::from_str("D:/packages/foo").unwrap()), "file:///D:/packages/foo");
+        assert_eq!(get_relative_url(&base, &Path::from_str("//server/share/foo").unwrap()), "file://server/share/foo");
+
+        assert_eq!(get_package_id(&base, &Path::from_str("D:/packages/foo").unwrap()), "D:/packages/foo");
     }
 }

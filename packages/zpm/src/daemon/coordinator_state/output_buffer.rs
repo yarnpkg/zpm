@@ -3,11 +3,19 @@ use std::collections::{HashMap, VecDeque};
 use super::super::ipc::BufferedOutputLine;
 use super::super::scheduler::ContextualTaskId;
 
+/// Output lines of a task, along with how many it printed in total so that
+/// each line gets an index that stays the same once older lines are dropped.
+#[derive(Default)]
+struct TaskOutput {
+    lines: Vec<BufferedOutputLine>,
+    next_index: u64,
+}
+
 /// Owns output storage and closed-task eviction.
 /// Only modified by the coordinator event loop — no locks needed.
 pub struct OutputBuffer {
     /// Output lines per task
-    buffer: HashMap<ContextualTaskId, Vec<BufferedOutputLine>>,
+    buffer: HashMap<ContextualTaskId, TaskOutput>,
     /// Closed tasks in order (for LRU cleanup)
     closed_tasks: VecDeque<ContextualTaskId>,
     /// Max lines per task
@@ -26,18 +34,30 @@ impl OutputBuffer {
         }
     }
 
-    pub fn append(&mut self, task_id: ContextualTaskId, line: BufferedOutputLine) {
-        let lines = self.buffer.entry(task_id).or_default();
-        lines.push(line);
+    /// Store a line printed by a task, and return the index it got
+    pub fn append(&mut self, task_id: ContextualTaskId, line: String, stream: String) -> u64 {
+        let output
+            = self.buffer.entry(task_id).or_default();
 
-        if lines.len() > self.max_lines {
-            let excess = lines.len() - self.max_lines;
-            lines.drain(0..excess);
+        let index
+            = output.next_index;
+
+        output.next_index += 1;
+        output.lines.push(BufferedOutputLine {line, stream, index});
+
+        if output.lines.len() > self.max_lines {
+            let excess = output.lines.len() - self.max_lines;
+            output.lines.drain(0..excess);
         }
+
+        index
     }
 
     pub fn get(&self, task_id: &ContextualTaskId) -> Vec<BufferedOutputLine> {
-        self.buffer.get(task_id).cloned().unwrap_or_default()
+        self.buffer
+            .get(task_id)
+            .map(|output| output.lines.clone())
+            .unwrap_or_default()
     }
 
     /// Mark a task as closed. Returns task IDs that were evicted

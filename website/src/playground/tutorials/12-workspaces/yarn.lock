@@ -1,0 +1,48 @@
+{
+  "__metadata": {
+    "version": 10
+  },
+  "entries": {
+    "@acme/app@workspace:^": {
+      "checksum": null,
+      "resolution": {
+        "resolution": "@acme/app@workspace:@acme/app",
+        "version": "1.0.0",
+        "dependencies": {
+          "@acme/utils": "workspace:^"
+        }
+      }
+    },
+    "@acme/cli@workspace:^": {
+      "checksum": null,
+      "resolution": {
+        "resolution": "@acme/cli@workspace:@acme/cli",
+        "version": "1.0.0",
+        "dependencies": {
+          "picocolors": "^1.1.1"
+        }
+      }
+    },
+    "@acme/utils@workspace:^": {
+      "checksum": null,
+      "resolution": {
+        "resolution": "@acme/utils@workspace:@acme/utils",
+        "version": "1.0.0"
+      }
+    },
+    "acme@workspace:^": {
+      "checksum": null,
+      "resolution": {
+        "resolution": "acme@workspace:acme",
+        "version": "0.0.0"
+      }
+    },
+    "picocolors@npm:^1.1.1": {
+      "checksum": "a79e5e6df130fbb4aaeabe5b0f297f6a763f04b4bf95ab4298ef2ef9b776f793e87f0475778d6c567497126fc392f14941bcafe56c6ea18141425ce272dc7639",
+      "resolution": {
+        "resolution": "picocolors@npm:1.1.1",
+        "version": "1.1.1"
+      }
+    }
+  }
+}

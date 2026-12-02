@@ -1,24 +1,36 @@
-import {createRootRoute, createRoute, createRouter} from '@tanstack/react-router';
+import {createRootRoute, createRoute, createRouter, createHashHistory} from '@tanstack/react-router';
 
-import {JobsLayout}                                 from './components/jobs-layout';
-import {Layout}                                     from './components/layout';
-import {DashboardRoute}                             from './routes/dashboard-route';
-import {HistoryRoute}                               from './routes/history-route';
+import {AppShell}                                                      from './components/app-shell';
+import {consumeConnectionParams}                                       from './lib/daemon';
+import {HistoryRoute}                                                  from './routes/history';
+import {OverviewRoute}                                                 from './routes/overview';
+import {TasksRoute}                                                    from './routes/tasks';
+
+export interface TasksSearch {
+  /** The selected task, as `workspace:task`. */
+  task?: string;
+  /** The selected run; the latest one (and the next ones) when unset. */
+  run?: string;
+}
 
 const rootRoute = createRootRoute({
-  component: Layout,
+  component: AppShell,
 });
 
-const dashboardRoute = createRoute({
+const overviewRoute = createRoute({
   getParentRoute: () => rootRoute,
   path: `/`,
-  component: DashboardRoute,
+  component: OverviewRoute,
 });
 
-const jobsRoute = createRoute({
+const tasksRoute = createRoute({
   getParentRoute: () => rootRoute,
-  path: `/jobs`,
-  component: JobsLayout,
+  path: `/tasks`,
+  component: TasksRoute,
+  validateSearch: (search: Record<string, unknown>): TasksSearch => ({
+    task: typeof search.task === `string` && search.task !== `` ? search.task : undefined,
+    run: typeof search.run === `string` && search.run !== `` ? search.run : undefined,
+  }),
 });
 
 const historyRoute = createRoute({
@@ -28,12 +40,21 @@ const historyRoute = createRoute({
 });
 
 const routeTree = rootRoute.addChildren([
-  dashboardRoute,
-  jobsRoute,
+  overviewRoute,
+  tasksRoute,
   historyRoute,
 ]);
 
-export const router = createRouter({routeTree});
+// The daemon serves the panel at its root, with the auth token in the query
+// string; the routes live in the hash so that the daemon doesn't have to know
+// about them, and the token leaves the address before the router reads it.
+consumeConnectionParams();
+
+export const router = createRouter({
+  routeTree,
+  history: createHashHistory(),
+  defaultPreload: false,
+});
 
 declare module "@tanstack/react-router" {
   interface Register {

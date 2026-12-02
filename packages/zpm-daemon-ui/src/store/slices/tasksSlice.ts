@@ -7,12 +7,14 @@ export interface TasksSliceState {
   declaredTasks: Array<DeclaredTaskInfo>;
   taskfileErrors: Array<TaskfileError>;
   loading: boolean;
+  loaded: boolean;
 }
 
 const initialState: TasksSliceState = {
   declaredTasks: [],
   taskfileErrors: [],
   loading: false,
+  loaded: false,
 };
 
 export const tasksSlice = createSlice({
@@ -26,6 +28,7 @@ export const tasksSlice = createSlice({
       state.declaredTasks = action.payload.tasks;
       state.taskfileErrors = action.payload.errors;
       state.loading = false;
+      state.loaded = true;
     },
     fetchTasksFailed(state) {
       state.loading = false;
@@ -41,3 +44,4 @@ export const {fetchTasksStarted, fetchTasksSucceeded, fetchTasksFailed, clearTas
 export const selectDeclaredTasks = (state: RootState) => state.tasks.declaredTasks;
 export const selectTaskfileErrors = (state: RootState) => state.tasks.taskfileErrors;
 export const selectTasksLoading = (state: RootState) => state.tasks.loading;
+export const selectTasksLoaded = (state: RootState) => state.tasks.loaded;

@@ -2,7 +2,7 @@ use std::collections::BTreeMap;
 
 use zpm_config::{IslandLinker, NodeLinker};
 use zpm_primitives::Locator;
-use zpm_utils::{IoResultExt, Path};
+use zpm_utils::Path;
 
 use crate::{
     build::BuildRequests,
@@ -48,7 +48,7 @@ pub async fn link_project<'a>(project: &'a Project, install: &'a Install) -> Res
             },
 
             IslandLinker::Venv => {
-                let island_result = venv::link_island_venv(project, install, island).await?;
+                let island_result = venv::link_island_venv(project, install, island, &result.packages_by_location).await?;
                 result.packages_by_location.extend(island_result.packages_by_location);
                 result.build_requests.entries.extend(island_result.build_requests.entries);
             },
@@ -75,9 +75,12 @@ fn cleanup_inactive_linker_artifacts(project: &Project) -> Result<(), Error> {
     }
 
     if active == NodeLinker::Pnp {
-        project.package_map_path(None)
-            .fs_rm()
-            .ok_missing()?;
+        let package_map_path
+            = project.package_map_path(None);
+
+        if package_map_path.fs_exists() {
+            package_map_path.fs_rm()?;
+        }
     }
 
     Ok(())

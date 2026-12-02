@@ -28,11 +28,11 @@ These gains are especially impactful in massive monorepos, where install times w
 
 ## Lazy Installs
 
-Previous Yarn versions offered two modes: regular installs (run `yarn install` after every pull) and [Zero Installs](/features/caching#zero-installs) (check install artifacts into the repository). Zero Installs removed the need for explicit installs but came at the cost of repository size, which became prohibitive in large monorepos.
+Previous Yarn versions offered two modes: regular installs (run `yarn install` after every pull) and [Zero Installs](/concepts/zero-installs) (check install artifacts into the repository). Zero Installs removed the need for explicit installs but came at the cost of repository size, which became prohibitive in large monorepos.
 
 Yarn 6.x introduces a third option as the new default: **Lazy Installs**.
 
-Under this model, Yarn silently performs an install whenever it detects that the on-disk artifacts are out of sync with `package.json`. This check happens automatically before most commands - including `yarn run` - and has negligible overhead in the happy path thanks to the native Rust implementation.
+Under this model, Yarn silently performs an install whenever it detects that the on-disk artifacts are out of sync with the project: its `package.json` files, its lockfile, or its configuration. This check happens automatically before most commands - including `yarn run` - and has negligible overhead in the happy path thanks to the native Rust implementation.
 
 In practice, this means you no longer need to remember to run `yarn install` after switching branches or pulling changes. Yarn handles it for you, without bloating your repository with cached packages.
 
