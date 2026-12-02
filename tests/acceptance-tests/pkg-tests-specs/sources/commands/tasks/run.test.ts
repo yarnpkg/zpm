@@ -3094,19 +3094,11 @@ describe(`Commands`, () => {
           // Read the server PID that was written before client started
           const serverPid = parseInt(await xfs.readFilePromise(pidFile, `utf8`), 10);
 
-          // Wait a moment for cleanup
-          await new Promise(resolve => setTimeout(resolve, 1000));
+          // The server process should have been killed when the handle was
+          // dropped; give it the time to exit, which a loaded machine needs
+          await waitUntil(async () => !isProcessAlive(serverPid), 5000);
 
-          // The server process should have been killed when the handle was dropped
-          let processStillRunning = false;
-          try {
-            process.kill(serverPid, 0);
-            processStillRunning = true;
-          } catch {
-            processStillRunning = false;
-          }
-
-          expect(processStillRunning).toBe(false);
+          expect(isProcessAlive(serverPid)).toBe(false);
         }),
         15000,
       );
