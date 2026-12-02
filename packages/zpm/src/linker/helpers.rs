@@ -723,31 +723,56 @@ fn link_into_cas(target_path: &Path, data: &[u8], mode: u32, index_root: &Path) 
         .lock()
         .unwrap();
 
-    let mut needs_rewrite = !index_path.fs_exists();
+    // A single stat tells whether the entry exists, and whether it got
+    // written to since the last install (mtime != SAFE_TIME).
+    let existing_metadata
+        = index_path.fs_metadata_if_exists()?;
 
-    if !needs_rewrite {
-        // mtime != SAFE_TIME ⇒ external write since the last install.
-        if let Ok(metadata) = index_path.fs_metadata() {
-            let mtime_secs = metadata.modified().ok()
-                .and_then(|modified| modified.duration_since(std::time::UNIX_EPOCH).ok())
-                .map(|duration| duration.as_secs() as i64);
+    let needs_rewrite = existing_metadata.as_ref().is_none_or(|metadata| {
+        let mtime_secs = metadata.modified().ok()
+            .and_then(|modified| modified.duration_since(std::time::UNIX_EPOCH).ok())
+            .map(|duration| duration.as_secs() as i64);
 
-            if mtime_secs != Some(CAS_SAFE_TIME_SECS) {
-                needs_rewrite = true;
-            }
-        }
-    }
+        mtime_secs != Some(CAS_SAFE_TIME_SECS)
+    });
 
     if needs_rewrite {
         // Write through the existing path: cross-project hardlinks
-        // inherit the repair without losing inode identity.
-        index_path.fs_set_mode(mode_bits | 0o200).ok_missing()?;
+        // inherit the repair without losing inode identity. Read-only
+        // entries (0o555 files, or an install that failed halfway) need
+        // their write access back first.
+        if existing_metadata.as_ref().is_some_and(|metadata| !metadata_is_owner_writable(metadata)) {
+            index_path.fs_set_mode(mode_bits | 0o200)?;
+        }
+
         index_path.fs_write(data)?;
+
+        // Opens the file for writing, so it must run before the read-only
+        // permissions are applied
         set_safe_mtime(&index_path)?;
+
         index_path.fs_set_mode(mode_bits)?;
     }
 
     ensure_hardlink(target_path, &index_path, data)
+}
+
+/// Whether the owner write bit is set, which rewriting the file in place
+/// requires. Windows doesn't track it in the file permissions (and
+/// `fs_set_mode` can't change it there), so files are always reported as
+/// writable.
+fn metadata_is_owner_writable(metadata: &std::fs::Metadata) -> bool {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        metadata.permissions().mode() & 0o200 != 0
+    }
+
+    #[cfg(not(unix))]
+    {
+        let _ = metadata;
+        true
+    }
 }
 
 fn set_safe_mtime(path: &Path) -> Result<(), Error> {
