@@ -52,14 +52,11 @@ const ECHO_PID = process.platform === `win32`
 
 /**
  * The shell creates the file of a redirection before the command writing into
- * it runs; on Windows, `cat` takes a while to start, and the file stays empty
- * meanwhile.
+ * it runs, and `cat` takes a while to start on Windows; the pid is written
+ * under another name and moved in place, so that the file is complete as soon
+ * as it exists.
  */
-async function readPid(pidFile: PortablePath) {
-  await waitUntil(async () => (await xfs.existsPromise(pidFile)) && (await xfs.readFilePromise(pidFile, `utf8`)).trim() !== ``);
-
-  return parseInt(await xfs.readFilePromise(pidFile, `utf8`), 10);
-}
+const writePid = (file: string) => `${ECHO_PID} > ${file}.tmp && mv ${file}.tmp ${file}`;
 
 /**
  * Run tasks through the background daemon, which outlives the command. A run
@@ -249,15 +246,16 @@ describe(`Commands`, () => {
         await writeTaskfile(path, `taskfile`, [
           `@long-lived`,
           `dev:`,
-          `  ${ECHO_PID} > dev.pid`,
+          `  ${writePid(`dev.pid`)}`,
           `  sleep 60`,
         ]);
 
         await run(`install`);
 
         runSwitch(`tasks`, `run`, `--no-standalone`, `dev`, {env}).catch(() => {});
+        await waitUntil(() => xfs.existsPromise(ppath.join(path, `dev.pid` as PortablePath)));
 
-        const pid = await readPid(ppath.join(path, `dev.pid` as PortablePath));
+        const pid = parseInt(await xfs.readFilePromise(ppath.join(path, `dev.pid` as PortablePath), `utf8`), 10);
 
         await writeTaskfile(path, `taskfile`, [
           `other:`,
