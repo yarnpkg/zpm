@@ -1,6 +1,6 @@
-// Jest Snapshot v1, https://goo.gl/fbAQLP
+// Vitest Snapshot v1, https://vitest.dev/guide/snapshot.html
 
-exports[`Commands workspace <workspace-name> <sub-command> runs a given command in the specified workspace 1`] = `
+exports[`Commands > workspace <workspace-name> <sub-command> > runs a given command in the specified workspace 1`] = `
 {
   "code": 0,
   "stderr": "",
@@ -9,7 +9,7 @@ exports[`Commands workspace <workspace-name> <sub-command> runs a given command 
 }
 `;
 
-exports[`Commands workspace <workspace-name> <sub-command> when the given workspace doesnt exist lists all possible workspaces 1`] = `
+exports[`Commands > workspace <workspace-name> <sub-command> > when the given workspace doesnt exist lists all possible workspaces 1`] = `
 {
   "code": 0,
   "stderr": "",

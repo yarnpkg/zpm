@@ -3067,7 +3067,6 @@ describe(`Commands`, () => {
           // Process should be killed even though it ignored SIGTERM
           expect(processStillRunning).toBe(false);
         }),
-        15000, // Increase timeout for this test (5s wait + overhead)
       );
 
       test(

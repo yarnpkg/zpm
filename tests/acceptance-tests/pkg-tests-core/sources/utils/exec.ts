@@ -8,6 +8,7 @@ export const execPromise = promisify(exec);
 interface Options {
   cwd: PortablePath;
   env?: Record<string, string | undefined>;
+  shell?: boolean;
   stdin?: string;
 }
 

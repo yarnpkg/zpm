@@ -1,8 +1,8 @@
-const {xfs} = require(`@yarnpkg/fslib`);
-const {
-  fs: {writeJson},
-  yarn: {readManifest},
-} = require(`pkg-tests-core`);
+import {xfs}      from '@yarnpkg/fslib';
+import {fs, yarn} from 'pkg-tests-core';
+
+const {writeJson} = fs;
+const {readManifest} = yarn;
 
 describe(`Commands`, () => {
   describe(`remove`, () => {

@@ -1,10 +1,9 @@
-const {npath, ppath, xfs, Filename} = require(`@yarnpkg/fslib`);
-const cp = require(`child_process`);
+import {npath, ppath, xfs, Filename} from '@yarnpkg/fslib';
+import * as cp                       from 'child_process';
+import {fs, tests}                   from 'pkg-tests-core';
 
-const {
-  fs: {writeFile, writeJson},
-  tests: {getPackageDirectoryPath, testIf},
-} = require(`pkg-tests-core`);
+const {writeFile, writeJson} = fs;
+const {getPackageDirectoryPath, testIf} = tests;
 
 describe(`Plug'n'Play`, () => {
   test(

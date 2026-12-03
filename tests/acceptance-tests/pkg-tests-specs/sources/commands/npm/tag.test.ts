@@ -1,9 +1,7 @@
-import {ppath, xfs} from '@yarnpkg/fslib';
+import {ppath, xfs}  from '@yarnpkg/fslib';
+import {misc, tests} from 'pkg-tests-core';
 
-const {
-  misc,
-  tests: {RequestType, startPackageServer, startRegistryRecording, validLogins},
-} = require(`pkg-tests-core`);
+const {RequestType, startPackageServer, startRegistryRecording, validLogins} = tests;
 
 // Changes made through the dist-tags endpoints of the mock registry are
 // tracked separately for each registry path, so tests that modify tags use

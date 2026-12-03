@@ -1,7 +1,7 @@
 ### Running CLI integration tests
 
 ```
-cargo build -r && yarn test:integration <jest options>
+cargo build -r && yarn test:integration <vitest options>
 ```
 
 ### Running ecosystem e2e tests

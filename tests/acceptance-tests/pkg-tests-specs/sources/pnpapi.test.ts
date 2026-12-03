@@ -1,8 +1,7 @@
 import {ppath, npath, xfs, PortablePath} from '@yarnpkg/fslib';
+import {fs}                              from 'pkg-tests-core';
 
-const {
-  fs: {writeFile, writeJson},
-} = require(`pkg-tests-core`);
+const {writeFile, writeJson} = fs;
 
 describe(`Plug'n'Play API`, () => {
   test(
@@ -265,11 +264,11 @@ describe(`Plug'n'Play API`, () => {
             dependencies: {[`fs`]: `link:./fs`},
           },
           async ({path, run, source}) => {
-            await writeFile(`${path}/fs/index.js`, `
+            await writeFile(`${path}/fs/index.js` as PortablePath, `
               module.exports = 'Hello world';
             `);
 
-            await writeJson(`${path}/fs/package.json`, {
+            await writeJson(`${path}/fs/package.json` as PortablePath, {
               name: `fs`,
               version: `1.0.0`,
             });
@@ -288,7 +287,7 @@ describe(`Plug'n'Play API`, () => {
       test(
         `it should support the 'extensions' option`,
         makeTemporaryEnv({}, async ({path, run, source}) => {
-          await writeFile(`${path}/foo.bar`, `
+          await writeFile(`${path}/foo.bar` as PortablePath, `
             hello world
           `);
 

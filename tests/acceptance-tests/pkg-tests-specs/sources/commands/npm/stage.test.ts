@@ -1,9 +1,7 @@
-import {ppath, xfs} from '@yarnpkg/fslib';
+import {ppath, xfs}  from '@yarnpkg/fslib';
+import {misc, tests} from 'pkg-tests-core';
 
-const {
-  misc,
-  tests: {RequestType, startPackageServer, startRegistryRecording, validLogins},
-} = require(`pkg-tests-core`);
+const {RequestType, startPackageServer, startRegistryRecording, validLogins} = tests;
 
 function extractStageId(jsonStdout: string): string {
   const jsonObjects = misc.parseJsonStream(jsonStdout);
@@ -365,7 +363,7 @@ describe(`Commands`, () => {
               stageIds.push(extractStageId(stdout));
             }
 
-            const otpArgs = withOtp ? [`--otp`, login.npmOtpToken] : [];
+            const otpArgs = withOtp ? [`--otp`, login.npmOtpToken!] : [];
             const {stdout} = await run(`npm`, `stage`, `approve`, ...stageIds, ...otpArgs, {env});
             for (const id of stageIds)
               expect(stdout).toContain(`Staged package ${id} approved and published successfully.`);

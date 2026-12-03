@@ -1,9 +1,7 @@
 import {PortablePath, npath, xfs} from '@yarnpkg/fslib';
-import {yarn}                     from 'pkg-tests-core';
+import {yarn, tests}              from 'pkg-tests-core';
 
-const {
-  tests: {getPackageArchivePath, getPackageHttpArchivePath, getPackageDirectoryPath, testIf},
-} = require(`pkg-tests-core`);
+const {getPackageArchivePath, getPackageHttpArchivePath, getPackageDirectoryPath, testIf} = tests;
 
 async function configureVenvIsland(path: PortablePath, workspaces: Array<string>) {
   await yarn.writeConfiguration(path, {

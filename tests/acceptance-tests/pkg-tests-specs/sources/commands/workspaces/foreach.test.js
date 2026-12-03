@@ -1,10 +1,9 @@
-const {npath, ppath, xfs} = require(`@yarnpkg/fslib`);
+import {npath, ppath, xfs} from '@yarnpkg/fslib';
+import {exec, fs, tests}   from 'pkg-tests-core';
 
-const {
-  exec: {execFile},
-  fs: {writeJson, writeFile, PRINT_CWD},
-  tests: {testIf, setPackageWhitelist, FEATURE_CHECKS},
-} = require(`pkg-tests-core`);
+const {execFile} = exec;
+const {writeJson, writeFile, PRINT_CWD} = fs;
+const {testIf, setPackageWhitelist, FEATURE_CHECKS} = tests;
 
 const forEachVerboseDone = FEATURE_CHECKS.forEachVerboseDone
   ? []

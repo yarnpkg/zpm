@@ -1,9 +1,7 @@
 import {Filename, PortablePath, npath, ppath, xfs} from '@yarnpkg/fslib';
-import {yarn}                                      from 'pkg-tests-core';
+import {yarn, fs}                                  from 'pkg-tests-core';
 
-const {
-  fs: {writeFile, writeJson},
-} = require(`pkg-tests-core`);
+const {writeFile, writeJson} = fs;
 
 const PACKAGE_MAP = `.package-map.json` as Filename;
 

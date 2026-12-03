@@ -1,9 +1,8 @@
-import {xfs} from '@yarnpkg/fslib';
+import {xfs}      from '@yarnpkg/fslib';
+import {fs, misc} from 'pkg-tests-core';
 
-const {
-  fs: {writeFile, toYarnPath},
-  misc: {parseJsonStream},
-} = require(`pkg-tests-core`);
+const {writeFile, toYarnPath} = fs;
+const {parseJsonStream} = misc;
 
 describe(`Features`, () => {
   describe(`Project detection`, () => {

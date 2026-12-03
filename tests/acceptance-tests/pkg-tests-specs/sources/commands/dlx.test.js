@@ -1,9 +1,8 @@
-const {xfs} = require(`@yarnpkg/fslib`);
-const {
-  fs: {writeFile},
-  tests: {setPackageWhitelist, startPackageServer, validLogins},
-  yarn,
-} = require(`pkg-tests-core`);
+import {xfs}             from '@yarnpkg/fslib';
+import {fs, tests, yarn} from 'pkg-tests-core';
+
+const {writeFile} = fs;
+const {setPackageWhitelist, startPackageServer, validLogins} = tests;
 
 describe(`Commands`, () => {
   describe(`dlx`, () => {

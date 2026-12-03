@@ -1,9 +1,8 @@
-import {ppath, xfs} from '@yarnpkg/fslib';
+import {ppath, xfs}  from '@yarnpkg/fslib';
+import {exec, tests} from 'pkg-tests-core';
 
-const {
-  exec: {execFile},
-  tests: {setPackageWhitelist, startPackageServer},
-} = require(`pkg-tests-core`);
+const {execFile} = exec;
+const {setPackageWhitelist, startPackageServer} = tests;
 
 describe(`Features`, () => {
   describe(`Pnpm Migration`, () => {

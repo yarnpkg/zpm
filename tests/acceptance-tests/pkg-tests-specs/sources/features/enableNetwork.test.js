@@ -1,4 +1,4 @@
-const {xfs} = require(`@yarnpkg/fslib`);
+import {xfs} from '@yarnpkg/fslib';
 
 describe(`Features`, () => {
   describe(`enableNetwork`, () => {

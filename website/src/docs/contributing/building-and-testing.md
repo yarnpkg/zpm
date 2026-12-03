@@ -54,7 +54,7 @@ cargo test
 The CLI integration tests run against the compiled release binary. From the repository root:
 
 ```bash
-cargo build -r && yarn test:integration <jest options>
+cargo build -r && yarn test:integration <vitest options>
 ```
 
 For example, to run only the install command tests:

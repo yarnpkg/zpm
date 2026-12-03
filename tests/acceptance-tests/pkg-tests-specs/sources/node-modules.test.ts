@@ -1,11 +1,10 @@
 import {WindowsLinkType}                           from '@yarnpkg/core';
 import {xfs, npath, PortablePath, ppath, Filename} from '@yarnpkg/fslib';
+import {exec, fs, tests}                           from 'pkg-tests-core';
 
-const {
-  exec: {execFile},
-  fs: {writeFile, writeJson, readBinTarget, FsLinkType, determineLinkType},
-  tests: {testIf},
-} = require(`pkg-tests-core`);
+const {execFile} = exec;
+const {writeFile, writeJson, readBinTarget, FsLinkType, determineLinkType} = fs;
+const {testIf} = tests;
 
 describe(`Node Modules`, () => {
   it(`should install one dependency`,
@@ -318,7 +317,7 @@ describe(`Node Modules`, () => {
         nodeLinker: `node-modules`,
       },
       async ({path, run}) => {
-        await writeFile(`${path}/bin.js`, `#!/usr/bin/env -S node --enable-source-maps\nconsole.log(process.execArgv.join(\` \`));\n`);
+        await writeFile(`${path}/bin.js` as PortablePath, `#!/usr/bin/env -S node --enable-source-maps\nconsole.log(process.execArgv.join(\` \`));\n`);
         await run(`install`);
 
         await expect(execFile(`cmd.exe`, [`/d`, `/s`, `/c`, `node_modules\\.bin\\pkg`], {
@@ -341,7 +340,7 @@ describe(`Node Modules`, () => {
         nodeLinker: `node-modules`,
       },
       async ({path, run}) => {
-        await writeFile(`${path}/bin.sh`, `#!/bin/sh\necho "shell: $1"\n`);
+        await writeFile(`${path}/bin.sh` as PortablePath, `#!/bin/sh\necho "shell: $1"\n`);
         await run(`install`);
 
         await expect(execFile(`sh`, [`-c`, `node_modules/.bin/pkg foo`], {
@@ -557,7 +556,7 @@ describe(`Node Modules`, () => {
             [`no-deps2`]: `npm:no-deps@2.0.0`,     // Should be hoisted to the top
           },
         });
-        await writeFile(`${path}/packages/workspace/index.js`,
+        await writeFile(`${path}/packages/workspace/index.js` as PortablePath,
           `module.exports = require('./package.json');\n` +
           `for (const key of ['dependencies', 'devDependencies', 'peerDependencies']) {\n` +
           `    for (const dep of Object.keys(module.exports[key] || {})) {\n` +
@@ -647,7 +646,7 @@ describe(`Node Modules`, () => {
             conflict: `2.0.0`,
           },
         });
-        await writeFile(`${path}/packages/unhoistable/index.js`,
+        await writeFile(`${path}/packages/unhoistable/index.js` as PortablePath,
           `module.exports = require('conflict/package.json').version`);
 
         await run(`install`);
@@ -675,13 +674,13 @@ describe(`Node Modules`, () => {
           version: `1.0.0`,
           bin: `bin1.js`,
         });
-        await writeFile(`${path}/dep1/bin1.js`, ``);
+        await writeFile(`${path}/dep1/bin1.js` as PortablePath, ``);
         await writeJson(npath.toPortablePath(`${path}/dep2/package.json`), {
           name: `dep2`,
           version: `1.0.0`,
           bin: `bin2.js`,
         });
-        await writeFile(`${path}/dep2/bin2.js`, ``);
+        await writeFile(`${path}/dep2/bin2.js` as PortablePath, ``);
 
         await run(`install`);
 
@@ -1470,7 +1469,7 @@ describe(`Node Modules`, () => {
         nodeLinker: `node-modules`,
       },
       async ({path, run}) => {
-        await writeJson(`${path}/dep/package.json`, {
+        await writeJson(`${path}/dep/package.json` as PortablePath, {
           name: `dep`,
           scripts: {
             postinstall: `echo 'dep'`,
@@ -1546,14 +1545,14 @@ describe(`Node Modules`, () => {
         nmHoistingLimits: `workspaces`,
       },
       async ({path, run}) => {
-        await writeJson(`${path}/workspace-a/package.json`, {
+        await writeJson(`${path}/workspace-a/package.json` as PortablePath, {
           workspaces: [`workspace-b`],
           dependencies: {
             [`no-deps`]: `*`,
           },
         });
 
-        await writeJson(`${path}/workspace-a/workspace-b/package.json`, {
+        await writeJson(`${path}/workspace-a/workspace-b/package.json` as PortablePath, {
           dependencies: {
             [`no-deps`]: `*`,
           },
@@ -1587,14 +1586,14 @@ describe(`Node Modules`, () => {
         nmHoistingLimits: `workspaces`,
       },
       async ({path, run}) => {
-        await writeJson(`${path}/workspace-a/package.json`, {
+        await writeJson(`${path}/workspace-a/package.json` as PortablePath, {
           name: `workspace-a`,
           dependencies: {
             [`node-modules-path`]: `2.0.0`,
           },
         });
 
-        await writeJson(`${path}/workspace-b/package.json`, {
+        await writeJson(`${path}/workspace-b/package.json` as PortablePath, {
           name: `workspace-b`,
           dependencies: {
             [`node-modules-path`]: `2.0.0`,
@@ -1625,35 +1624,35 @@ describe(`Node Modules`, () => {
         },
       },
       async ({path, run}) => {
-        await writeJson(`${path}/ws1/package.json`, {
+        await writeJson(`${path}/ws1/package.json` as PortablePath, {
           dependencies: {
             [`no-deps`]: `1.0.0`,
           },
         });
 
-        await writeJson(`${path}/ws2/package.json`, {
+        await writeJson(`${path}/ws2/package.json` as PortablePath, {
           dependencies: {
             [`no-deps`]: `2.0.0`,
           },
         });
 
-        await writeJson(`${path}/ws3/package.json`, {
+        await writeJson(`${path}/ws3/package.json` as PortablePath, {
           dependencies: {
             [`no-deps`]: `2.0.0`,
           },
         });
 
-        await writeFile(`${path}/.yarnrc.yml`, `nodeLinker: node-modules\nnmMode: hardlinks-local\n`);
+        await writeFile(`${path}/.yarnrc.yml` as PortablePath, `nodeLinker: node-modules\nnmMode: hardlinks-local\n`);
         await run(`install`);
 
         expect(await xfs.statPromise(`${path}/ws3/node_modules/no-deps/package.json` as PortablePath)).toMatchObject({nlink: 2});
 
-        await writeFile(`${path}/.yarnrc.yml`, `nodeLinker: node-modules\nnmMode: classic\n`);
+        await writeFile(`${path}/.yarnrc.yml` as PortablePath, `nodeLinker: node-modules\nnmMode: classic\n`);
         await run(`install`);
 
         expect(await xfs.statPromise(`${path}/ws3/node_modules/no-deps/package.json` as PortablePath)).toMatchObject({nlink: 1});
 
-        await writeFile(`${path}/.yarnrc.yml`, `nodeLinker: node-modules\nnmMode: hardlinks-local\n`);
+        await writeFile(`${path}/.yarnrc.yml` as PortablePath, `nodeLinker: node-modules\nnmMode: hardlinks-local\n`);
         await run(`install`);
 
         expect(await xfs.statPromise(`${path}/ws3/node_modules/no-deps/package.json` as PortablePath)).toMatchObject({nlink: 2});
@@ -1834,7 +1833,7 @@ describe(`Node Modules`, () => {
           nmMode,
         },
         async ({path, run, source}) => {
-          await writeJson(`${path}/has-bundled/package.json`, {
+          await writeJson(`${path}/has-bundled/package.json` as PortablePath, {
             name: `has-bundled`,
             version: `1.0.0`,
             dependencies: {
@@ -1843,9 +1842,9 @@ describe(`Node Modules`, () => {
             },
             bundledDependencies: [`no-deps`],
           });
-          await writeFile(`${path}/has-bundled/index.js`,
+          await writeFile(`${path}/has-bundled/index.js` as PortablePath,
             `module.exports = [require('no-deps/package.json').version, require('@scoped/no-deps/package.json').version];`);
-          await writeJson(`${path}/has-bundled/node_modules/no-deps/package.json`, {
+          await writeJson(`${path}/has-bundled/node_modules/no-deps/package.json` as PortablePath, {
             name: `no-deps`,
             version: `1.0.0-bundled`,
           });
@@ -1888,12 +1887,12 @@ describe(`Node Modules`, () => {
         nodeLinker: `node-modules`,
       },
       async ({path, run, source}) => {
-        await writeJson(`${path}/ws1/package.json`, {
+        await writeJson(`${path}/ws1/package.json` as PortablePath, {
           dependencies: {
             [`no-deps`]: `2.0.0`,
           },
         });
-        await writeJson(`${path}/ws2/package.json`, {
+        await writeJson(`${path}/ws2/package.json` as PortablePath, {
           dependencies: {
             [`has-bin-entries`]: `1.0.0`,
           },

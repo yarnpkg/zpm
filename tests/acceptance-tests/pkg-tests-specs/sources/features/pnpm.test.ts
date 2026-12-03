@@ -1,10 +1,9 @@
 import {WindowsLinkType}                 from '@yarnpkg/core';
 import {PortablePath, ppath, npath, xfs} from '@yarnpkg/fslib';
+import {fs, tests}                       from 'pkg-tests-core';
 
-const {
-  fs: {FsLinkType, determineLinkType},
-  tests: {testIf},
-} = require(`pkg-tests-core`);
+const {FsLinkType, determineLinkType} = fs;
+const {testIf} = tests;
 
 describe(`Features`, () => {
   describe(`Pnpm Mode `, () => {

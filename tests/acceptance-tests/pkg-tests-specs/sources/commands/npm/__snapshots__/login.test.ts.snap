@@ -1,6 +1,6 @@
-// Jest Snapshot v1, https://goo.gl/fbAQLP
+// Vitest Snapshot v1, https://vitest.dev/guide/snapshot.html
 
-exports[`Commands npm login it should login a user with OTP setup 1`] = `
+exports[`Commands > npm login > it should login a user with OTP setup 1`] = `
 "{
   "npmRegistries": {
     "http://yarn.test.registry": {
@@ -10,7 +10,7 @@ exports[`Commands npm login it should login a user with OTP setup 1`] = `
 }"
 `;
 
-exports[`Commands npm login it should login a user with OTP setup 2`] = `
+exports[`Commands > npm login > it should login a user with OTP setup 2`] = `
 {
   "code": 0,
   "stderr": "",
@@ -20,7 +20,7 @@ exports[`Commands npm login it should login a user with OTP setup 2`] = `
 }
 `;
 
-exports[`Commands npm login it should login a user with OTP to a specific scope 1`] = `
+exports[`Commands > npm login > it should login a user with OTP to a specific scope 1`] = `
 "{
   "npmScopes": {
     "testScope": {
@@ -31,7 +31,7 @@ exports[`Commands npm login it should login a user with OTP to a specific scope 
 }"
 `;
 
-exports[`Commands npm login it should login a user with OTP to a specific scope 2`] = `
+exports[`Commands > npm login > it should login a user with OTP to a specific scope 2`] = `
 {
   "code": 0,
   "stderr": "",
@@ -41,7 +41,7 @@ exports[`Commands npm login it should login a user with OTP to a specific scope 
 }
 `;
 
-exports[`Commands npm login it should login a user with no OTP setup 1`] = `
+exports[`Commands > npm login > it should login a user with no OTP setup 1`] = `
 "{
   "npmRegistries": {
     "http://yarn.test.registry": {
@@ -51,7 +51,7 @@ exports[`Commands npm login it should login a user with no OTP setup 1`] = `
 }"
 `;
 
-exports[`Commands npm login it should login a user with no OTP setup 2`] = `
+exports[`Commands > npm login > it should login a user with no OTP setup 2`] = `
 {
   "code": 0,
   "stderr": "",
@@ -61,7 +61,7 @@ exports[`Commands npm login it should login a user with no OTP setup 2`] = `
 }
 `;
 
-exports[`Commands npm login it should login a user with no OTP setup to a specific scope 1`] = `
+exports[`Commands > npm login > it should login a user with no OTP setup to a specific scope 1`] = `
 "{
   "npmScopes": {
     "testScope": {
@@ -72,7 +72,7 @@ exports[`Commands npm login it should login a user with no OTP setup to a specif
 }"
 `;
 
-exports[`Commands npm login it should login a user with no OTP setup to a specific scope 2`] = `
+exports[`Commands > npm login > it should login a user with no OTP setup to a specific scope 2`] = `
 {
   "code": 0,
   "stderr": "",
@@ -82,7 +82,7 @@ exports[`Commands npm login it should login a user with no OTP setup to a specif
 }
 `;
 
-exports[`Commands npm login it should print the npm-notice when an OTP is requested 1`] = `
+exports[`Commands > npm login > it should print the npm-notice when an OTP is requested 1`] = `
 "{
   "npmRegistries": {
     "http://yarn.test.registry": {
@@ -92,7 +92,7 @@ exports[`Commands npm login it should print the npm-notice when an OTP is reques
 }"
 `;
 
-exports[`Commands npm login it should print the npm-notice when an OTP is requested 2`] = `
+exports[`Commands > npm login > it should print the npm-notice when an OTP is requested 2`] = `
 {
   "code": 0,
   "stderr": "",
@@ -102,7 +102,7 @@ exports[`Commands npm login it should print the npm-notice when an OTP is reques
 }
 `;
 
-exports[`Commands npm login it should store npmAlwaysAuth when passed as option 1`] = `
+exports[`Commands > npm login > it should store npmAlwaysAuth when passed as option 1`] = `
 {
   "code": 0,
   "stderr": "",

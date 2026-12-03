@@ -1,8 +1,7 @@
 import {Filename, PortablePath, ppath, xfs} from '@yarnpkg/fslib';
+import {tests}                              from 'pkg-tests-core';
 
-const {
-  tests: {setPackageWhitelist},
-} = require(`pkg-tests-core`);
+const {setPackageWhitelist} = tests;
 
 const MIGRATION_LOCKFILE = `.yarn/ignore/migration/yarn.lock` as PortablePath;
 

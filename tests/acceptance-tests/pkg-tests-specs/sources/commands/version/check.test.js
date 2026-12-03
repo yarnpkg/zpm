@@ -1,8 +1,8 @@
-const {
-  fs: {writeFile, writeJson},
-  exec: {execFile},
-  tests: {setPackageWhitelist, testIf},
-} = require(`pkg-tests-core`);
+import {fs, exec, tests} from 'pkg-tests-core';
+
+const {writeFile, writeJson} = fs;
+const {execFile} = exec;
+const {setPackageWhitelist, testIf} = tests;
 
 // Git quotes and escapes these names in its default output (`core.quotepath`)
 const SPECIAL_WORKSPACE_FOLDERS = [

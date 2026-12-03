@@ -1,11 +1,9 @@
 import {npath, ppath} from '@yarnpkg/fslib';
+import {fs}           from 'pkg-tests-core';
 
 import {environments} from './constraints/environments';
 
-
-const {
-  fs: {writeFile},
-} = require(`pkg-tests-core`);
+const {writeFile} = fs;
 
 const constraints: Record<string, string> = {
   [`empty constraints`]: ``,

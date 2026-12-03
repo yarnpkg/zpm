@@ -1,8 +1,7 @@
 import {xfs} from '@yarnpkg/fslib';
+import {fs}  from 'pkg-tests-core';
 
-const {
-  fs: {writeJson, toCanonicalPortablePath},
-} = require(`pkg-tests-core`);
+const {writeJson, toCanonicalPortablePath} = fs;
 
 describe(`Commands`, () => {
   describe(`unlink`, () => {

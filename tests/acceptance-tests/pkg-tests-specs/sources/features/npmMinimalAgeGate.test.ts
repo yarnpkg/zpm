@@ -1,7 +1,8 @@
-const {
-  fs: {writeFile, writeJson},
-  tests: {startPackageServer},
-} = require(`pkg-tests-core`);
+import {PortablePath} from '@yarnpkg/fslib';
+import {fs, tests}    from 'pkg-tests-core';
+
+const {writeFile, writeJson} = fs;
+const {startPackageServer} = tests;
 
 // The error reported when the age gate is what left a request without candidate
 const ageGateError = (range: string, newestVersion: string, gate: string) => {
@@ -209,7 +210,7 @@ describe(`Features`, () => {
         makeTemporaryEnv({
           dependencies: {[`release-date`]: `^1.0.0`},
         }, async ({path, run, source}) => {
-          await writeFile(`${path}/.yarnrc.yml`, `npmMinimalAgeGate: 0\n`);
+          await writeFile(`${path}/.yarnrc.yml` as PortablePath, `npmMinimalAgeGate: 0\n`);
 
           await run(`install`);
 
@@ -586,7 +587,7 @@ describe(`Features`, () => {
           npmMinimalAgeGate: `1m`,
         }, async ({path, run}) => {
           const registryUrl = await startPackageServer();
-          await writeJson(`${path}/.yarnrc.yml`, {
+          await writeJson(`${path}/.yarnrc.yml` as PortablePath, {
             npmScopes: {
               scoped: {
                 npmRegistryServer: registryUrl,
@@ -605,7 +606,7 @@ describe(`Features`, () => {
           npmMinimalAgeGate: `1d`,
         }, async ({path, run, source}) => {
           const registryUrl = await startPackageServer();
-          await writeJson(`${path}/.yarnrc.yml`, {
+          await writeJson(`${path}/.yarnrc.yml` as PortablePath, {
             npmScopes: {
               scoped: {
                 npmRegistryServer: registryUrl,
@@ -628,7 +629,7 @@ describe(`Features`, () => {
         makeTemporaryEnv({}, {
           npmMinimalAgeGate: `1d`,
         }, async ({path, run, source}) => {
-          await writeJson(`${path}/.yarnrc.yml`, {
+          await writeJson(`${path}/.yarnrc.yml` as PortablePath, {
             npmScopes: {
               scoped: {
                 npmMinimalAgeGate: 0,
@@ -650,7 +651,7 @@ describe(`Features`, () => {
         makeTemporaryEnv({}, {
           npmMinimalAgeGate: `1d`,
         }, async ({path, run}) => {
-          await writeJson(`${path}/.yarnrc.yml`, {
+          await writeJson(`${path}/.yarnrc.yml` as PortablePath, {
             npmScopes: {
               other: {
                 npmMinimalAgeGate: 0,
@@ -668,7 +669,7 @@ describe(`Features`, () => {
           npmMinimalAgeGate: 0,
         }, async ({path, run}) => {
           const registryUrl = await startPackageServer();
-          await writeJson(`${path}/.yarnrc.yml`, {
+          await writeJson(`${path}/.yarnrc.yml` as PortablePath, {
             npmScopes: {
               scoped: {
                 npmRegistryServer: registryUrl,
@@ -687,7 +688,7 @@ describe(`Features`, () => {
           npmMinimalAgeGate: `1d`,
         }, async ({path, run, source}) => {
           const registryUrl = await startPackageServer();
-          await writeJson(`${path}/.yarnrc.yml`, {
+          await writeJson(`${path}/.yarnrc.yml` as PortablePath, {
             npmScopes: {
               scoped: {
                 npmRegistryServer: registryUrl,
@@ -708,7 +709,7 @@ describe(`Features`, () => {
       test(
         `it should expose the scope override through yarn config get`,
         makeTemporaryEnv({}, async ({path, run}) => {
-          await writeFile(`${path}/.yarnrc.yml`, [
+          await writeFile(`${path}/.yarnrc.yml` as PortablePath, [
             `npmScopes:`,
             `  scoped:`,
             `    npmMinimalAgeGate: 7d`,
@@ -725,7 +726,7 @@ describe(`Features`, () => {
         makeTemporaryEnv({}, {
           npmMinimalAgeGate: `1d`,
         }, async ({path, run, source}) => {
-          await writeJson(`${path}/.yarnrc.yml`, {
+          await writeJson(`${path}/.yarnrc.yml` as PortablePath, {
             npmScopes: {
               scoped: {
                 npmMinimalAgeGate: `7d`,
@@ -751,7 +752,7 @@ describe(`Features`, () => {
         makeTemporaryEnv({}, {
           npmMinimalAgeGate: `1d`,
         }, async ({path, run}) => {
-          await writeJson(`${path}/.yarnrc.yml`, {
+          await writeJson(`${path}/.yarnrc.yml` as PortablePath, {
             npmScopes: {
               scoped: {
                 npmMinimalAgeGate: 0,
@@ -774,7 +775,7 @@ describe(`Features`, () => {
         makeTemporaryEnv({}, {
           npmMinimalAgeGate: `1m`,
         }, async ({path, run}) => {
-          await writeJson(`${path}/.yarnrc.yml`, {
+          await writeJson(`${path}/.yarnrc.yml` as PortablePath, {
             packageRules: [{
               packageFilter: `@scoped/*`,
               npmMinimalAgeGate: `1d`,
@@ -790,7 +791,7 @@ describe(`Features`, () => {
         makeTemporaryEnv({}, {
           npmMinimalAgeGate: `1d`,
         }, async ({path, run, source}) => {
-          await writeJson(`${path}/.yarnrc.yml`, {
+          await writeJson(`${path}/.yarnrc.yml` as PortablePath, {
             packageRules: [{
               packageFilter: `@scoped/*`,
               npmMinimalAgeGate: 0,
@@ -811,7 +812,7 @@ describe(`Features`, () => {
         makeTemporaryEnv({}, {
           npmMinimalAgeGate: `1d`,
         }, async ({path, run, source}) => {
-          await writeJson(`${path}/.yarnrc.yml`, {
+          await writeJson(`${path}/.yarnrc.yml` as PortablePath, {
             packageRules: [{
               packageFilter: `@scoped/*`,
               npmMinimalAgeGate: 0,
@@ -832,7 +833,7 @@ describe(`Features`, () => {
         makeTemporaryEnv({}, {
           npmMinimalAgeGate: `1d`,
         }, async ({path, run}) => {
-          await writeJson(`${path}/.yarnrc.yml`, {
+          await writeJson(`${path}/.yarnrc.yml` as PortablePath, {
             packageRules: [{
               packageFilter: `@other/*`,
               npmMinimalAgeGate: 0,
@@ -848,7 +849,7 @@ describe(`Features`, () => {
         makeTemporaryEnv({}, {
           npmMinimalAgeGate: 0,
         }, async ({path, run}) => {
-          await writeJson(`${path}/.yarnrc.yml`, {
+          await writeJson(`${path}/.yarnrc.yml` as PortablePath, {
             packageRules: [{
               packageFilter: `@scoped/*`,
               npmMinimalAgeGate: `1d`,
@@ -864,7 +865,7 @@ describe(`Features`, () => {
         makeTemporaryEnv({}, {
           npmMinimalAgeGate: `1d`,
         }, async ({path, run, source}) => {
-          await writeJson(`${path}/.yarnrc.yml`, {
+          await writeJson(`${path}/.yarnrc.yml` as PortablePath, {
             packageRules: [{
               packageFilter: `@scoped/*`,
               npmMinimalAgeGate: `7d`,
@@ -892,7 +893,7 @@ describe(`Features`, () => {
         }, {
           npmMinimalAgeGate: undefined,
         }, async ({path, run, source}) => {
-          await writeFile(`${path}/.yarnrc.yml`, `npmMinimalAgeGate: 1440\n`);
+          await writeFile(`${path}/.yarnrc.yml` as PortablePath, `npmMinimalAgeGate: 1440\n`);
 
           await run(`install`);
 
@@ -910,7 +911,7 @@ describe(`Features`, () => {
         }, {
           npmMinimalAgeGate: undefined,
         }, async ({path, run, source}) => {
-          await writeFile(`${path}/.yarnrc.yml`, `npmMinimalAgeGate: "1440"\n`);
+          await writeFile(`${path}/.yarnrc.yml` as PortablePath, `npmMinimalAgeGate: "1440"\n`);
 
           await run(`install`);
 
@@ -958,7 +959,7 @@ describe(`Features`, () => {
         makeTemporaryEnv({
           dependencies: {[`release-date-hours`]: `^1.0.0`},
         }, async ({path, run, source}) => {
-          await writeFile(`${path}/.yarnrc.yml`, [
+          await writeFile(`${path}/.yarnrc.yml` as PortablePath, [
             `packageRules:`,
             `  - packageFilter: release-date-hours`,
             `    npmMinimalAgeGate: 1440`,
@@ -979,7 +980,7 @@ describe(`Features`, () => {
         makeTemporaryEnv({
           dependencies: {[`release-date-hours`]: `^1.0.0`},
         }, async ({path, run, source}) => {
-          await writeFile(`${path}/.yarnrc.yml`, [
+          await writeFile(`${path}/.yarnrc.yml` as PortablePath, [
             `sourceRules:`,
             `  - ecosystemFilter: npm`,
             `    npmMinimalAgeGate: 1440`,

@@ -1,9 +1,8 @@
 import {Filename, PortablePath, ppath, xfs} from '@yarnpkg/fslib';
 import {parseSyml}                          from '@yarnpkg/parsers';
+import {tests}                              from 'pkg-tests-core';
 
-const {
-  tests: {startPackageServer, validLogins},
-} = require(`pkg-tests-core`);
+const {startPackageServer, validLogins} = tests;
 
 const SPEC_RC_FILENAME = `.spec-yarnrc` as Filename;
 const FAKE_REGISTRY_URL = `http://yarn.test.registry`;

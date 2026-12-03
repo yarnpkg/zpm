@@ -1,13 +1,12 @@
 import {ppath, xfs} from '@yarnpkg/fslib';
+import {fs, tests}  from 'pkg-tests-core';
 
-const {
-  fs: {writeFile, writeJson},
-  tests: {getPackageArchivePath, getPackageDirectoryPath},
-} = require(`pkg-tests-core`);
+const {writeFile, writeJson} = fs;
+const {getPackageArchivePath, getPackageDirectoryPath} = tests;
 
 describe(`Features`, () => {
   describe(`Resolutions`, () => {
-    describe.each([`-`, null])(`Removal resolutions (%p)`, removal => {
+    describe.each([`-`, null])(`Removal resolutions (%j)`, removal => {
       test(
         `it should remove only matching dependencies and refresh when restored`,
         makeTemporaryEnv(

@@ -1,6 +1,6 @@
-// Jest Snapshot v1, https://goo.gl/fbAQLP
+// Vitest Snapshot v1, https://vitest.dev/guide/snapshot.html
 
-exports[`Features Merge Conflict Resolution it shouldn't re-fetch the lockfile metadata when performing simple merge conflict resolutions 1`] = `
+exports[`Features > Merge Conflict Resolution > it shouldn't re-fetch the lockfile metadata when performing simple merge conflict resolutions 1`] = `
 "{
   "__metadata": {
     "version": 11
@@ -25,7 +25,7 @@ exports[`Features Merge Conflict Resolution it shouldn't re-fetch the lockfile m
 "
 `;
 
-exports[`Features Merge Conflict Resolution it shouldn't re-fetch the lockfile metadata when performing simple merge conflict resolutions 2`] = `
+exports[`Features > Merge Conflict Resolution > it shouldn't re-fetch the lockfile metadata when performing simple merge conflict resolutions 2`] = `
 {
   "code": 0,
   "stderr": "",

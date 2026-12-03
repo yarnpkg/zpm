@@ -1,8 +1,7 @@
-const {npath, xfs} = require(`@yarnpkg/fslib`);
+import {npath, xfs} from '@yarnpkg/fslib';
+import {fs}         from 'pkg-tests-core';
 
-const {
-  fs: {writeFile, writeJson},
-} = require(`pkg-tests-core`);
+const {writeFile, writeJson} = fs;
 
 describe(`Require tests`, () => {
   test(

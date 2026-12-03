@@ -1,6 +1,6 @@
-// Jest Snapshot v1, https://goo.gl/fbAQLP
+// Vitest Snapshot v1, https://vitest.dev/guide/snapshot.html
 
-exports[`Commands patch-commit it should generate a patch from a package folder 1`] = `
+exports[`Commands > patch-commit > it should generate a patch from a package folder 1`] = `
 {
   "code": 0,
   "stderr": "",

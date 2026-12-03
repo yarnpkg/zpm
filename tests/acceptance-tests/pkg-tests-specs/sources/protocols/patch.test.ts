@@ -1,9 +1,8 @@
 import {xfs, npath, ppath, Filename} from '@yarnpkg/fslib';
+import {fs, tests}                   from 'pkg-tests-core';
 
-const {
-  fs: {toYarnPath},
-  tests: {getPackageDirectoryPath},
-} = require(`pkg-tests-core`);
+const {toYarnPath} = fs;
+const {getPackageDirectoryPath} = tests;
 
 const NO_DEPS_PATCH = `diff --git a/index.js b/index.js
 index bb9c6f687..5b141d3df 100644

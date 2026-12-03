@@ -1,14 +1,8 @@
-import {npath, xfs} from '@yarnpkg/fslib';
+import {npath, xfs}        from '@yarnpkg/fslib';
+import {tests, misc, exec} from 'pkg-tests-core';
 
-const {
-  tests: {startPackageServer, testIf},
-  misc,
-} = require(`pkg-tests-core`);
-
-const {
-  exec: {execFile},
-  tests: {validLogins},
-} = require(`pkg-tests-core`);
+const {startPackageServer, testIf, validLogins} = tests;
+const {execFile} = exec;
 
 describe(`publish`, () =>   {
   test(`it should detect the gitHead for this repo`, makeTemporaryEnv({

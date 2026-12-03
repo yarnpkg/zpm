@@ -25,20 +25,22 @@ describe(`Commands`, () => {
       }, async ({path, run, source}) => {
         await run(`install`);
 
-        const test1 = expect(run(`npm`, `audit`, `--json`));
+        // Each assertion needs its own `expect` call, as `.rejects` replaces
+        // the value under test by the rejection reason once it settles
+        const test1 = run(`npm`, `audit`, `--json`);
 
-        await test1.rejects.toThrow(/"https:\/\/example\.com\/advisories\/3"/);
-        await test1.rejects.toThrow(/"https:\/\/example\.com\/advisories\/4"/);
-        await test1.rejects.toThrow(/"https:\/\/example\.com\/advisories\/5"/);
+        await expect(test1).rejects.toThrow(/"https:\/\/example\.com\/advisories\/3"/);
+        await expect(test1).rejects.toThrow(/"https:\/\/example\.com\/advisories\/4"/);
+        await expect(test1).rejects.toThrow(/"https:\/\/example\.com\/advisories\/5"/);
 
         // We got an issue where the treeUtils were overriding advisories rather
         // than report each of them, so this test is intended to check that the
         // "pretty" output works as well.
-        const test2 = expect(run(`npm`, `audit`));
+        const test2 = run(`npm`, `audit`);
 
-        await test2.rejects.toThrow(/https:\/\/example\.com\/advisories\/3/);
-        await test2.rejects.toThrow(/https:\/\/example\.com\/advisories\/4/);
-        await test2.rejects.toThrow(/https:\/\/example\.com\/advisories\/5/);
+        await expect(test2).rejects.toThrow(/https:\/\/example\.com\/advisories\/3/);
+        await expect(test2).rejects.toThrow(/https:\/\/example\.com\/advisories\/4/);
+        await expect(test2).rejects.toThrow(/https:\/\/example\.com\/advisories\/5/);
       }),
     );
 

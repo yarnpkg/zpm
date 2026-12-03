@@ -1,9 +1,9 @@
-const {xfs} = require(`@yarnpkg/fslib`);
-const {
-  fs: {writeJson},
-} = require(`pkg-tests-core`);
+import {xfs} from '@yarnpkg/fslib';
+import {fs}  from 'pkg-tests-core';
 
-exports.environments = {
+const {writeJson} = fs;
+
+export const environments = {
   [`empty project`]: async path => {
     await writeJson(`${path}/package.json`, {});
   },

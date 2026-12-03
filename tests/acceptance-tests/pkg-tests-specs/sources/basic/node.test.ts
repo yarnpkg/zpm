@@ -1,7 +1,7 @@
-const {xfs} = require(`@yarnpkg/fslib`);
-const {
-  tests: {getPackageArchivePath, getPackageHttpArchivePath, getPackageDirectoryPath},
-} = require(`pkg-tests-core`);
+import {PortablePath, xfs} from '@yarnpkg/fslib';
+import {tests}             from 'pkg-tests-core';
+
+const {getPackageArchivePath, getPackageHttpArchivePath, getPackageDirectoryPath} = tests;
 
 const configs = [{
   nodeLinker: `pnp`,
@@ -480,13 +480,13 @@ describe(`Basic tests`, () => {
           {},
           config,
           async ({path, run, source}) => {
-            await xfs.mkdirPromise(`${path}/lib`);
+            await xfs.mkdirPromise(`${path}/lib` as PortablePath);
 
-            await xfs.writeFilePromise(`${path}/lib/index.js`, `
+            await xfs.writeFilePromise(`${path}/lib/index.js` as PortablePath, `
               module.exports = require('fallback-peer-deps');
             `);
 
-            await xfs.writeJsonPromise(`${path}/lib/package.json`, {
+            await xfs.writeJsonPromise(`${path}/lib/package.json` as PortablePath, {
               dependencies: {
                 [`fallback-peer-deps`]: `1.0.0`,
               },
@@ -495,7 +495,7 @@ describe(`Basic tests`, () => {
               },
             });
 
-            await xfs.writeJsonPromise(`${path}/package.json`, {
+            await xfs.writeJsonPromise(`${path}/package.json` as PortablePath, {
               dependencies: {
                 [`lib`]: `file:${path}/lib`,
               },
@@ -613,12 +613,12 @@ describe(`Basic tests`, () => {
           },
           config,
           async ({path, run, source}) => {
-            await xfs.mkdirPromise(`${path}/soft-link`);
-            await xfs.writeJsonPromise(`${path}/soft-link/package.json`, {
+            await xfs.mkdirPromise(`${path}/soft-link` as PortablePath);
+            await xfs.writeJsonPromise(`${path}/soft-link/package.json` as PortablePath, {
               name: `soft-link`,
               version: `1.0.0`,
             });
-            await xfs.writeFilePromise(`${path}/soft-link/index.js`, `module.exports = require('./package.json');\n`);
+            await xfs.writeFilePromise(`${path}/soft-link/index.js` as PortablePath, `module.exports = require('./package.json');\n`);
 
             await run(`install`);
 

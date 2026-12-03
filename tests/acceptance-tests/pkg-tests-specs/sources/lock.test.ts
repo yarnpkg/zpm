@@ -1,9 +1,8 @@
 import {LOCKFILE_VERSION}     from '@yarnpkg/core';
 import {Filename, ppath, xfs} from '@yarnpkg/fslib';
+import {tests}                from 'pkg-tests-core';
 
-const {
-  tests: {setPackageWhitelist},
-} = require(`pkg-tests-core`);
+const {setPackageWhitelist} = tests;
 
 describe(`Lock tests`, () => {
   test(

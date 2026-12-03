@@ -1,6 +1,6 @@
-// Jest Snapshot v1, https://goo.gl/fbAQLP
+// Vitest Snapshot v1, https://vitest.dev/guide/snapshot.html
 
-exports[`Commands run misc it should print the list of available scripts if no parameters passed to command 1`] = `
+exports[`Commands > run misc > it should print the list of available scripts if no parameters passed to command 1`] = `
 {
   "code": 0,
   "stderr": "",

@@ -1,8 +1,8 @@
-const {xfs, npath} = require(`@yarnpkg/fslib`);
-const {
-  fs: {writeFile},
-  misc: {parseJsonStream},
-} = require(`pkg-tests-core`);
+import {xfs, npath} from '@yarnpkg/fslib';
+import {fs, misc}   from 'pkg-tests-core';
+
+const {writeFile} = fs;
+const {parseJsonStream} = misc;
 
 describe(`Features`, () => {
   describe(`Rc files`, () => {

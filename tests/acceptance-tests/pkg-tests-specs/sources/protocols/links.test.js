@@ -1,8 +1,7 @@
-import {xfs} from '@yarnpkg/fslib';
+import {xfs}   from '@yarnpkg/fslib';
+import {tests} from 'pkg-tests-core';
 
-const {
-  tests: {getPackageDirectoryPath},
-} = require(`pkg-tests-core`);
+const {getPackageDirectoryPath} = tests;
 
 describe(`Protocols`, () => {
   describe(`link:`, () => {

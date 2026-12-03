@@ -6,7 +6,7 @@ describe(`Commands`, () => {
       `it should return information about the latest version of a package if no range is specified`,
       makeTemporaryEnv({}, async ({path, run, source}) => {
         const {stdout} = await run(`npm`, `info`, `no-deps`, `--json`);
-        expect(stdout).toMatchJSON(expect.objectContaining({
+        expect(JSON.parse(stdout)).toEqual(expect.objectContaining({
           version: `2.0.0`,
         }));
       }),
@@ -16,7 +16,7 @@ describe(`Commands`, () => {
       `it should return information about a specific version if requested`,
       makeTemporaryEnv({}, async ({path, run, source}) => {
         const {stdout} = await run(`npm`, `info`, `no-deps@1.0.0`, `--json`);
-        expect(stdout).toMatchJSON(expect.objectContaining({
+        expect(JSON.parse(stdout)).toEqual(expect.objectContaining({
           version: `1.0.0`,
         }));
       }),
@@ -26,7 +26,7 @@ describe(`Commands`, () => {
       `it should return information about the highest version that satisfies a range`,
       makeTemporaryEnv({}, async ({path, run, source}) => {
         const {stdout} = await run(`npm`, `info`, `no-deps@^1.0.0`, `--json`);
-        expect(stdout).toMatchJSON(expect.objectContaining({
+        expect(JSON.parse(stdout)).toEqual(expect.objectContaining({
           version: `1.1.0`,
         }));
       }),
@@ -36,7 +36,7 @@ describe(`Commands`, () => {
       `it should return information about a tagged version if requested`,
       makeTemporaryEnv({}, async ({path, run, source}) => {
         const {stdout} = await run(`npm`, `info`, `no-deps-tags@rc`, `--json`);
-        expect(stdout).toMatchJSON(expect.objectContaining({
+        expect(JSON.parse(stdout)).toEqual(expect.objectContaining({
           version: `1.0.0-rc.1`,
         }));
       }),
@@ -45,15 +45,15 @@ describe(`Commands`, () => {
     test(
       `it should ignore the invalid versions listed by the registry`,
       makeTemporaryEnv({}, async ({run}) => {
-        expect((await run(`npm`, `info`, `invalid-versions`, `--json`)).stdout).toMatchJSON(expect.objectContaining({
+        expect(JSON.parse((await run(`npm`, `info`, `invalid-versions`, `--json`)).stdout)).toEqual(expect.objectContaining({
           version: `2.0.0`,
         }));
 
-        expect((await run(`npm`, `info`, `invalid-versions@*`, `--json`)).stdout).toMatchJSON(expect.objectContaining({
+        expect(JSON.parse((await run(`npm`, `info`, `invalid-versions@*`, `--json`)).stdout)).toEqual(expect.objectContaining({
           version: `2.0.0`,
         }));
 
-        expect((await run(`npm`, `info`, `invalid-versions@^1.0.0`, `--json`)).stdout).toMatchJSON(expect.objectContaining({
+        expect(JSON.parse((await run(`npm`, `info`, `invalid-versions@^1.0.0`, `--json`)).stdout)).toEqual(expect.objectContaining({
           version: `1.0.0`,
         }));
 

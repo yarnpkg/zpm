@@ -1,8 +1,8 @@
-const {npath, xfs} = require(`@yarnpkg/fslib`);
-const {
-  fs: {toYarnPath},
-  tests: {getPackageDirectoryPath},
-} = require(`pkg-tests-core`);
+import {npath, xfs} from '@yarnpkg/fslib';
+import {fs, tests}  from 'pkg-tests-core';
+
+const {toYarnPath} = fs;
+const {getPackageDirectoryPath} = tests;
 
 describe(`Protocols`, () => {
   describe(`portal:`, () => {

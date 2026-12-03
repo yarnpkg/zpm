@@ -1,7 +1,7 @@
-const {
-  fs: {writeFile},
-  tests: {startPackageServer, getHttpsCertificates, validLogins},
-} = require(`pkg-tests-core`);
+import {fs, tests} from 'pkg-tests-core';
+
+const {writeFile} = fs;
+const {startPackageServer, getHttpsCertificates, validLogins} = tests;
 
 describe(`Https tests`, () => {
   test(

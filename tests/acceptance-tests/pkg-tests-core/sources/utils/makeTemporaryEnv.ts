@@ -113,7 +113,7 @@ const mte = generatePkgDriver({
       },
     });
 
-    if (process.env.JEST_LOG_SPAWNS) {
+    if (process.env.TEST_LOG_SPAWNS) {
       console.log(`===== stdout:`);
       console.log(res.stdout);
       console.log(`===== stderr:`);
@@ -159,7 +159,7 @@ const mte = generatePkgDriver({
       },
     });
 
-    if (process.env.JEST_LOG_SPAWNS) {
+    if (process.env.TEST_LOG_SPAWNS) {
       console.log(`===== stdout:`);
       console.log(res.stdout);
       console.log(`===== stderr:`);

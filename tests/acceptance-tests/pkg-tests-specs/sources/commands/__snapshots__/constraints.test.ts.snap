@@ -1,6 +1,6 @@
-// Jest Snapshot v1, https://goo.gl/fbAQLP
+// Vitest Snapshot v1, https://vitest.dev/guide/snapshot.html
 
-exports[`Commands constraints test (empty project / empty constraints / js) 1`] = `
+exports[`Commands > constraints > test (empty project / empty constraints / js) 1`] = `
 {
   "code": 0,
   "stderr": "",
@@ -8,7 +8,7 @@ exports[`Commands constraints test (empty project / empty constraints / js) 1`] 
 }
 `;
 
-exports[`Commands constraints test (empty project / gen_enforced_dependency (ambiguous) / js) 1`] = `
+exports[`Commands > constraints > test (empty project / gen_enforced_dependency (ambiguous) / js) 1`] = `
 {
   "code": 1,
   "stderr": "",
@@ -20,7 +20,7 @@ exports[`Commands constraints test (empty project / gen_enforced_dependency (amb
 }
 `;
 
-exports[`Commands constraints test (empty project / gen_enforced_dependency (extraneous) / js) 1`] = `
+exports[`Commands > constraints > test (empty project / gen_enforced_dependency (extraneous) / js) 1`] = `
 {
   "code": 0,
   "stderr": "",
@@ -28,7 +28,7 @@ exports[`Commands constraints test (empty project / gen_enforced_dependency (ext
 }
 `;
 
-exports[`Commands constraints test (empty project / gen_enforced_dependency (extraneous2) / js) 1`] = `
+exports[`Commands > constraints > test (empty project / gen_enforced_dependency (extraneous2) / js) 1`] = `
 {
   "code": 0,
   "stderr": "",
@@ -36,7 +36,7 @@ exports[`Commands constraints test (empty project / gen_enforced_dependency (ext
 }
 `;
 
-exports[`Commands constraints test (empty project / gen_enforced_dependency (incompatible) / js) 1`] = `
+exports[`Commands > constraints > test (empty project / gen_enforced_dependency (incompatible) / js) 1`] = `
 {
   "code": 1,
   "stderr": "",
@@ -48,7 +48,7 @@ exports[`Commands constraints test (empty project / gen_enforced_dependency (inc
 }
 `;
 
-exports[`Commands constraints test (empty project / gen_enforced_dependency (missing) / js) 1`] = `
+exports[`Commands > constraints > test (empty project / gen_enforced_dependency (missing) / js) 1`] = `
 {
   "code": 1,
   "stderr": "",
@@ -60,7 +60,7 @@ exports[`Commands constraints test (empty project / gen_enforced_dependency (mis
 }
 `;
 
-exports[`Commands constraints test (empty project / gen_enforced_field (ambiguous) / js) 1`] = `
+exports[`Commands > constraints > test (empty project / gen_enforced_field (ambiguous) / js) 1`] = `
 {
   "code": 1,
   "stderr": "",
@@ -72,7 +72,7 @@ exports[`Commands constraints test (empty project / gen_enforced_field (ambiguou
 }
 `;
 
-exports[`Commands constraints test (empty project / gen_enforced_field (extraneous) / js) 1`] = `
+exports[`Commands > constraints > test (empty project / gen_enforced_field (extraneous) / js) 1`] = `
 {
   "code": 0,
   "stderr": "",
@@ -80,7 +80,7 @@ exports[`Commands constraints test (empty project / gen_enforced_field (extraneo
 }
 `;
 
-exports[`Commands constraints test (empty project / gen_enforced_field (incompatible) / js) 1`] = `
+exports[`Commands > constraints > test (empty project / gen_enforced_field (incompatible) / js) 1`] = `
 {
   "code": 1,
   "stderr": "",
@@ -92,7 +92,7 @@ exports[`Commands constraints test (empty project / gen_enforced_field (incompat
 }
 `;
 
-exports[`Commands constraints test (empty project / gen_enforced_field (missing) / js) 1`] = `
+exports[`Commands > constraints > test (empty project / gen_enforced_field (missing) / js) 1`] = `
 {
   "code": 1,
   "stderr": "",
@@ -104,7 +104,7 @@ exports[`Commands constraints test (empty project / gen_enforced_field (missing)
 }
 `;
 
-exports[`Commands constraints test (empty project / workspace_field w/ array FieldValue / js) 1`] = `
+exports[`Commands > constraints > test (empty project / workspace_field w/ array FieldValue / js) 1`] = `
 {
   "code": 0,
   "stderr": "",
@@ -112,7 +112,7 @@ exports[`Commands constraints test (empty project / workspace_field w/ array Fie
 }
 `;
 
-exports[`Commands constraints test (empty project / workspace_field w/ object FieldValue / js) 1`] = `
+exports[`Commands > constraints > test (empty project / workspace_field w/ object FieldValue / js) 1`] = `
 {
   "code": 0,
   "stderr": "",
@@ -120,7 +120,7 @@ exports[`Commands constraints test (empty project / workspace_field w/ object Fi
 }
 `;
 
-exports[`Commands constraints test (empty project / workspace_field w/ string FieldValue / js) 1`] = `
+exports[`Commands > constraints > test (empty project / workspace_field w/ string FieldValue / js) 1`] = `
 {
   "code": 0,
   "stderr": "",
@@ -128,7 +128,7 @@ exports[`Commands constraints test (empty project / workspace_field w/ string Fi
 }
 `;
 
-exports[`Commands constraints test (multiple workspaces / empty constraints / js) 1`] = `
+exports[`Commands > constraints > test (multiple workspaces / empty constraints / js) 1`] = `
 {
   "code": 0,
   "stderr": "",
@@ -136,7 +136,7 @@ exports[`Commands constraints test (multiple workspaces / empty constraints / js
 }
 `;
 
-exports[`Commands constraints test (multiple workspaces / gen_enforced_dependency (ambiguous) / js) 1`] = `
+exports[`Commands > constraints > test (multiple workspaces / gen_enforced_dependency (ambiguous) / js) 1`] = `
 {
   "code": 1,
   "stderr": "",
@@ -158,7 +158,7 @@ exports[`Commands constraints test (multiple workspaces / gen_enforced_dependenc
 }
 `;
 
-exports[`Commands constraints test (multiple workspaces / gen_enforced_dependency (extraneous) / js) 1`] = `
+exports[`Commands > constraints > test (multiple workspaces / gen_enforced_dependency (extraneous) / js) 1`] = `
 {
   "code": 1,
   "stderr": "",
@@ -173,7 +173,7 @@ exports[`Commands constraints test (multiple workspaces / gen_enforced_dependenc
 }
 `;
 
-exports[`Commands constraints test (multiple workspaces / gen_enforced_dependency (extraneous2) / js) 1`] = `
+exports[`Commands > constraints > test (multiple workspaces / gen_enforced_dependency (extraneous2) / js) 1`] = `
 {
   "code": 1,
   "stderr": "",
@@ -198,7 +198,7 @@ exports[`Commands constraints test (multiple workspaces / gen_enforced_dependenc
 }
 `;
 
-exports[`Commands constraints test (multiple workspaces / gen_enforced_dependency (incompatible) / js) 1`] = `
+exports[`Commands > constraints > test (multiple workspaces / gen_enforced_dependency (incompatible) / js) 1`] = `
 {
   "code": 1,
   "stderr": "",
@@ -216,7 +216,7 @@ exports[`Commands constraints test (multiple workspaces / gen_enforced_dependenc
 }
 `;
 
-exports[`Commands constraints test (multiple workspaces / gen_enforced_dependency (missing) / js) 1`] = `
+exports[`Commands > constraints > test (multiple workspaces / gen_enforced_dependency (missing) / js) 1`] = `
 {
   "code": 1,
   "stderr": "",
@@ -234,7 +234,7 @@ exports[`Commands constraints test (multiple workspaces / gen_enforced_dependenc
 }
 `;
 
-exports[`Commands constraints test (multiple workspaces / gen_enforced_field (ambiguous) / js) 1`] = `
+exports[`Commands > constraints > test (multiple workspaces / gen_enforced_field (ambiguous) / js) 1`] = `
 {
   "code": 1,
   "stderr": "",
@@ -256,7 +256,7 @@ exports[`Commands constraints test (multiple workspaces / gen_enforced_field (am
 }
 `;
 
-exports[`Commands constraints test (multiple workspaces / gen_enforced_field (extraneous) / js) 1`] = `
+exports[`Commands > constraints > test (multiple workspaces / gen_enforced_field (extraneous) / js) 1`] = `
 {
   "code": 1,
   "stderr": "",
@@ -271,7 +271,7 @@ exports[`Commands constraints test (multiple workspaces / gen_enforced_field (ex
 }
 `;
 
-exports[`Commands constraints test (multiple workspaces / gen_enforced_field (incompatible) / js) 1`] = `
+exports[`Commands > constraints > test (multiple workspaces / gen_enforced_field (incompatible) / js) 1`] = `
 {
   "code": 1,
   "stderr": "",
@@ -289,7 +289,7 @@ exports[`Commands constraints test (multiple workspaces / gen_enforced_field (in
 }
 `;
 
-exports[`Commands constraints test (multiple workspaces / gen_enforced_field (missing) / js) 1`] = `
+exports[`Commands > constraints > test (multiple workspaces / gen_enforced_field (missing) / js) 1`] = `
 {
   "code": 1,
   "stderr": "",
@@ -307,7 +307,7 @@ exports[`Commands constraints test (multiple workspaces / gen_enforced_field (mi
 }
 `;
 
-exports[`Commands constraints test (multiple workspaces / workspace_field w/ array FieldValue / js) 1`] = `
+exports[`Commands > constraints > test (multiple workspaces / workspace_field w/ array FieldValue / js) 1`] = `
 {
   "code": 0,
   "stderr": "",
@@ -315,7 +315,7 @@ exports[`Commands constraints test (multiple workspaces / workspace_field w/ arr
 }
 `;
 
-exports[`Commands constraints test (multiple workspaces / workspace_field w/ object FieldValue / js) 1`] = `
+exports[`Commands > constraints > test (multiple workspaces / workspace_field w/ object FieldValue / js) 1`] = `
 {
   "code": 0,
   "stderr": "",
@@ -323,7 +323,7 @@ exports[`Commands constraints test (multiple workspaces / workspace_field w/ obj
 }
 `;
 
-exports[`Commands constraints test (multiple workspaces / workspace_field w/ string FieldValue / js) 1`] = `
+exports[`Commands > constraints > test (multiple workspaces / workspace_field w/ string FieldValue / js) 1`] = `
 {
   "code": 1,
   "stderr": "",
@@ -338,7 +338,7 @@ exports[`Commands constraints test (multiple workspaces / workspace_field w/ str
 }
 `;
 
-exports[`Commands constraints test (one regular dependency / empty constraints / js) 1`] = `
+exports[`Commands > constraints > test (one regular dependency / empty constraints / js) 1`] = `
 {
   "code": 0,
   "stderr": "",
@@ -346,7 +346,7 @@ exports[`Commands constraints test (one regular dependency / empty constraints /
 }
 `;
 
-exports[`Commands constraints test (one regular dependency / gen_enforced_dependency (ambiguous) / js) 1`] = `
+exports[`Commands > constraints > test (one regular dependency / gen_enforced_dependency (ambiguous) / js) 1`] = `
 {
   "code": 1,
   "stderr": "",
@@ -358,7 +358,7 @@ exports[`Commands constraints test (one regular dependency / gen_enforced_depend
 }
 `;
 
-exports[`Commands constraints test (one regular dependency / gen_enforced_dependency (extraneous) / js) 1`] = `
+exports[`Commands > constraints > test (one regular dependency / gen_enforced_dependency (extraneous) / js) 1`] = `
 {
   "code": 1,
   "stderr": "",
@@ -370,7 +370,7 @@ exports[`Commands constraints test (one regular dependency / gen_enforced_depend
 }
 `;
 
-exports[`Commands constraints test (one regular dependency / gen_enforced_dependency (extraneous2) / js) 1`] = `
+exports[`Commands > constraints > test (one regular dependency / gen_enforced_dependency (extraneous2) / js) 1`] = `
 {
   "code": 1,
   "stderr": "",
@@ -382,7 +382,7 @@ exports[`Commands constraints test (one regular dependency / gen_enforced_depend
 }
 `;
 
-exports[`Commands constraints test (one regular dependency / gen_enforced_dependency (incompatible) / js) 1`] = `
+exports[`Commands > constraints > test (one regular dependency / gen_enforced_dependency (incompatible) / js) 1`] = `
 {
   "code": 1,
   "stderr": "",
@@ -394,7 +394,7 @@ exports[`Commands constraints test (one regular dependency / gen_enforced_depend
 }
 `;
 
-exports[`Commands constraints test (one regular dependency / gen_enforced_dependency (missing) / js) 1`] = `
+exports[`Commands > constraints > test (one regular dependency / gen_enforced_dependency (missing) / js) 1`] = `
 {
   "code": 1,
   "stderr": "",
@@ -406,7 +406,7 @@ exports[`Commands constraints test (one regular dependency / gen_enforced_depend
 }
 `;
 
-exports[`Commands constraints test (one regular dependency / gen_enforced_field (ambiguous) / js) 1`] = `
+exports[`Commands > constraints > test (one regular dependency / gen_enforced_field (ambiguous) / js) 1`] = `
 {
   "code": 1,
   "stderr": "",
@@ -418,7 +418,7 @@ exports[`Commands constraints test (one regular dependency / gen_enforced_field 
 }
 `;
 
-exports[`Commands constraints test (one regular dependency / gen_enforced_field (extraneous) / js) 1`] = `
+exports[`Commands > constraints > test (one regular dependency / gen_enforced_field (extraneous) / js) 1`] = `
 {
   "code": 1,
   "stderr": "",
@@ -430,7 +430,7 @@ exports[`Commands constraints test (one regular dependency / gen_enforced_field 
 }
 `;
 
-exports[`Commands constraints test (one regular dependency / gen_enforced_field (incompatible) / js) 1`] = `
+exports[`Commands > constraints > test (one regular dependency / gen_enforced_field (incompatible) / js) 1`] = `
 {
   "code": 1,
   "stderr": "",
@@ -442,7 +442,7 @@ exports[`Commands constraints test (one regular dependency / gen_enforced_field 
 }
 `;
 
-exports[`Commands constraints test (one regular dependency / gen_enforced_field (missing) / js) 1`] = `
+exports[`Commands > constraints > test (one regular dependency / gen_enforced_field (missing) / js) 1`] = `
 {
   "code": 1,
   "stderr": "",
@@ -454,7 +454,7 @@ exports[`Commands constraints test (one regular dependency / gen_enforced_field 
 }
 `;
 
-exports[`Commands constraints test (one regular dependency / workspace_field w/ array FieldValue / js) 1`] = `
+exports[`Commands > constraints > test (one regular dependency / workspace_field w/ array FieldValue / js) 1`] = `
 {
   "code": 0,
   "stderr": "",
@@ -462,7 +462,7 @@ exports[`Commands constraints test (one regular dependency / workspace_field w/ 
 }
 `;
 
-exports[`Commands constraints test (one regular dependency / workspace_field w/ object FieldValue / js) 1`] = `
+exports[`Commands > constraints > test (one regular dependency / workspace_field w/ object FieldValue / js) 1`] = `
 {
   "code": 0,
   "stderr": "",
@@ -470,7 +470,7 @@ exports[`Commands constraints test (one regular dependency / workspace_field w/ 
 }
 `;
 
-exports[`Commands constraints test (one regular dependency / workspace_field w/ string FieldValue / js) 1`] = `
+exports[`Commands > constraints > test (one regular dependency / workspace_field w/ string FieldValue / js) 1`] = `
 {
   "code": 0,
   "stderr": "",
@@ -478,7 +478,7 @@ exports[`Commands constraints test (one regular dependency / workspace_field w/ 
 }
 `;
 
-exports[`Commands constraints test (two development dependencies / empty constraints / js) 1`] = `
+exports[`Commands > constraints > test (two development dependencies / empty constraints / js) 1`] = `
 {
   "code": 0,
   "stderr": "",
@@ -486,7 +486,7 @@ exports[`Commands constraints test (two development dependencies / empty constra
 }
 `;
 
-exports[`Commands constraints test (two development dependencies / gen_enforced_dependency (ambiguous) / js) 1`] = `
+exports[`Commands > constraints > test (two development dependencies / gen_enforced_dependency (ambiguous) / js) 1`] = `
 {
   "code": 1,
   "stderr": "",
@@ -498,7 +498,7 @@ exports[`Commands constraints test (two development dependencies / gen_enforced_
 }
 `;
 
-exports[`Commands constraints test (two development dependencies / gen_enforced_dependency (extraneous) / js) 1`] = `
+exports[`Commands > constraints > test (two development dependencies / gen_enforced_dependency (extraneous) / js) 1`] = `
 {
   "code": 0,
   "stderr": "",
@@ -506,7 +506,7 @@ exports[`Commands constraints test (two development dependencies / gen_enforced_
 }
 `;
 
-exports[`Commands constraints test (two development dependencies / gen_enforced_dependency (extraneous2) / js) 1`] = `
+exports[`Commands > constraints > test (two development dependencies / gen_enforced_dependency (extraneous2) / js) 1`] = `
 {
   "code": 1,
   "stderr": "",
@@ -518,7 +518,7 @@ exports[`Commands constraints test (two development dependencies / gen_enforced_
 }
 `;
 
-exports[`Commands constraints test (two development dependencies / gen_enforced_dependency (incompatible) / js) 1`] = `
+exports[`Commands > constraints > test (two development dependencies / gen_enforced_dependency (incompatible) / js) 1`] = `
 {
   "code": 1,
   "stderr": "",
@@ -530,7 +530,7 @@ exports[`Commands constraints test (two development dependencies / gen_enforced_
 }
 `;
 
-exports[`Commands constraints test (two development dependencies / gen_enforced_dependency (missing) / js) 1`] = `
+exports[`Commands > constraints > test (two development dependencies / gen_enforced_dependency (missing) / js) 1`] = `
 {
   "code": 1,
   "stderr": "",
@@ -542,7 +542,7 @@ exports[`Commands constraints test (two development dependencies / gen_enforced_
 }
 `;
 
-exports[`Commands constraints test (two development dependencies / gen_enforced_field (ambiguous) / js) 1`] = `
+exports[`Commands > constraints > test (two development dependencies / gen_enforced_field (ambiguous) / js) 1`] = `
 {
   "code": 1,
   "stderr": "",
@@ -554,7 +554,7 @@ exports[`Commands constraints test (two development dependencies / gen_enforced_
 }
 `;
 
-exports[`Commands constraints test (two development dependencies / gen_enforced_field (extraneous) / js) 1`] = `
+exports[`Commands > constraints > test (two development dependencies / gen_enforced_field (extraneous) / js) 1`] = `
 {
   "code": 0,
   "stderr": "",
@@ -562,7 +562,7 @@ exports[`Commands constraints test (two development dependencies / gen_enforced_
 }
 `;
 
-exports[`Commands constraints test (two development dependencies / gen_enforced_field (incompatible) / js) 1`] = `
+exports[`Commands > constraints > test (two development dependencies / gen_enforced_field (incompatible) / js) 1`] = `
 {
   "code": 1,
   "stderr": "",
@@ -574,7 +574,7 @@ exports[`Commands constraints test (two development dependencies / gen_enforced_
 }
 `;
 
-exports[`Commands constraints test (two development dependencies / gen_enforced_field (missing) / js) 1`] = `
+exports[`Commands > constraints > test (two development dependencies / gen_enforced_field (missing) / js) 1`] = `
 {
   "code": 1,
   "stderr": "",
@@ -586,7 +586,7 @@ exports[`Commands constraints test (two development dependencies / gen_enforced_
 }
 `;
 
-exports[`Commands constraints test (two development dependencies / workspace_field w/ array FieldValue / js) 1`] = `
+exports[`Commands > constraints > test (two development dependencies / workspace_field w/ array FieldValue / js) 1`] = `
 {
   "code": 0,
   "stderr": "",
@@ -594,7 +594,7 @@ exports[`Commands constraints test (two development dependencies / workspace_fie
 }
 `;
 
-exports[`Commands constraints test (two development dependencies / workspace_field w/ object FieldValue / js) 1`] = `
+exports[`Commands > constraints > test (two development dependencies / workspace_field w/ object FieldValue / js) 1`] = `
 {
   "code": 0,
   "stderr": "",
@@ -602,7 +602,7 @@ exports[`Commands constraints test (two development dependencies / workspace_fie
 }
 `;
 
-exports[`Commands constraints test (two development dependencies / workspace_field w/ string FieldValue / js) 1`] = `
+exports[`Commands > constraints > test (two development dependencies / workspace_field w/ string FieldValue / js) 1`] = `
 {
   "code": 0,
   "stderr": "",
@@ -610,7 +610,7 @@ exports[`Commands constraints test (two development dependencies / workspace_fie
 }
 `;
 
-exports[`Commands constraints test (two regular dependencies / empty constraints / js) 1`] = `
+exports[`Commands > constraints > test (two regular dependencies / empty constraints / js) 1`] = `
 {
   "code": 0,
   "stderr": "",
@@ -618,7 +618,7 @@ exports[`Commands constraints test (two regular dependencies / empty constraints
 }
 `;
 
-exports[`Commands constraints test (two regular dependencies / gen_enforced_dependency (ambiguous) / js) 1`] = `
+exports[`Commands > constraints > test (two regular dependencies / gen_enforced_dependency (ambiguous) / js) 1`] = `
 {
   "code": 1,
   "stderr": "",
@@ -630,7 +630,7 @@ exports[`Commands constraints test (two regular dependencies / gen_enforced_depe
 }
 `;
 
-exports[`Commands constraints test (two regular dependencies / gen_enforced_dependency (extraneous) / js) 1`] = `
+exports[`Commands > constraints > test (two regular dependencies / gen_enforced_dependency (extraneous) / js) 1`] = `
 {
   "code": 1,
   "stderr": "",
@@ -642,7 +642,7 @@ exports[`Commands constraints test (two regular dependencies / gen_enforced_depe
 }
 `;
 
-exports[`Commands constraints test (two regular dependencies / gen_enforced_dependency (extraneous2) / js) 1`] = `
+exports[`Commands > constraints > test (two regular dependencies / gen_enforced_dependency (extraneous2) / js) 1`] = `
 {
   "code": 1,
   "stderr": "",
@@ -654,7 +654,7 @@ exports[`Commands constraints test (two regular dependencies / gen_enforced_depe
 }
 `;
 
-exports[`Commands constraints test (two regular dependencies / gen_enforced_dependency (incompatible) / js) 1`] = `
+exports[`Commands > constraints > test (two regular dependencies / gen_enforced_dependency (incompatible) / js) 1`] = `
 {
   "code": 1,
   "stderr": "",
@@ -666,7 +666,7 @@ exports[`Commands constraints test (two regular dependencies / gen_enforced_depe
 }
 `;
 
-exports[`Commands constraints test (two regular dependencies / gen_enforced_dependency (missing) / js) 1`] = `
+exports[`Commands > constraints > test (two regular dependencies / gen_enforced_dependency (missing) / js) 1`] = `
 {
   "code": 1,
   "stderr": "",
@@ -678,7 +678,7 @@ exports[`Commands constraints test (two regular dependencies / gen_enforced_depe
 }
 `;
 
-exports[`Commands constraints test (two regular dependencies / gen_enforced_field (ambiguous) / js) 1`] = `
+exports[`Commands > constraints > test (two regular dependencies / gen_enforced_field (ambiguous) / js) 1`] = `
 {
   "code": 1,
   "stderr": "",
@@ -690,7 +690,7 @@ exports[`Commands constraints test (two regular dependencies / gen_enforced_fiel
 }
 `;
 
-exports[`Commands constraints test (two regular dependencies / gen_enforced_field (extraneous) / js) 1`] = `
+exports[`Commands > constraints > test (two regular dependencies / gen_enforced_field (extraneous) / js) 1`] = `
 {
   "code": 1,
   "stderr": "",
@@ -702,7 +702,7 @@ exports[`Commands constraints test (two regular dependencies / gen_enforced_fiel
 }
 `;
 
-exports[`Commands constraints test (two regular dependencies / gen_enforced_field (incompatible) / js) 1`] = `
+exports[`Commands > constraints > test (two regular dependencies / gen_enforced_field (incompatible) / js) 1`] = `
 {
   "code": 1,
   "stderr": "",
@@ -714,7 +714,7 @@ exports[`Commands constraints test (two regular dependencies / gen_enforced_fiel
 }
 `;
 
-exports[`Commands constraints test (two regular dependencies / gen_enforced_field (missing) / js) 1`] = `
+exports[`Commands > constraints > test (two regular dependencies / gen_enforced_field (missing) / js) 1`] = `
 {
   "code": 1,
   "stderr": "",
@@ -726,7 +726,7 @@ exports[`Commands constraints test (two regular dependencies / gen_enforced_fiel
 }
 `;
 
-exports[`Commands constraints test (two regular dependencies / workspace_field w/ array FieldValue / js) 1`] = `
+exports[`Commands > constraints > test (two regular dependencies / workspace_field w/ array FieldValue / js) 1`] = `
 {
   "code": 0,
   "stderr": "",
@@ -734,7 +734,7 @@ exports[`Commands constraints test (two regular dependencies / workspace_field w
 }
 `;
 
-exports[`Commands constraints test (two regular dependencies / workspace_field w/ object FieldValue / js) 1`] = `
+exports[`Commands > constraints > test (two regular dependencies / workspace_field w/ object FieldValue / js) 1`] = `
 {
   "code": 0,
   "stderr": "",
@@ -742,7 +742,7 @@ exports[`Commands constraints test (two regular dependencies / workspace_field w
 }
 `;
 
-exports[`Commands constraints test (two regular dependencies / workspace_field w/ string FieldValue / js) 1`] = `
+exports[`Commands > constraints > test (two regular dependencies / workspace_field w/ string FieldValue / js) 1`] = `
 {
   "code": 0,
   "stderr": "",
@@ -750,7 +750,7 @@ exports[`Commands constraints test (two regular dependencies / workspace_field w
 }
 `;
 
-exports[`Commands constraints test (two regular dependencies, two development dependencies / empty constraints / js) 1`] = `
+exports[`Commands > constraints > test (two regular dependencies, two development dependencies / empty constraints / js) 1`] = `
 {
   "code": 0,
   "stderr": "",
@@ -758,7 +758,7 @@ exports[`Commands constraints test (two regular dependencies, two development de
 }
 `;
 
-exports[`Commands constraints test (two regular dependencies, two development dependencies / gen_enforced_dependency (ambiguous) / js) 1`] = `
+exports[`Commands > constraints > test (two regular dependencies, two development dependencies / gen_enforced_dependency (ambiguous) / js) 1`] = `
 {
   "code": 1,
   "stderr": "",
@@ -770,7 +770,7 @@ exports[`Commands constraints test (two regular dependencies, two development de
 }
 `;
 
-exports[`Commands constraints test (two regular dependencies, two development dependencies / gen_enforced_dependency (extraneous) / js) 1`] = `
+exports[`Commands > constraints > test (two regular dependencies, two development dependencies / gen_enforced_dependency (extraneous) / js) 1`] = `
 {
   "code": 1,
   "stderr": "",
@@ -782,7 +782,7 @@ exports[`Commands constraints test (two regular dependencies, two development de
 }
 `;
 
-exports[`Commands constraints test (two regular dependencies, two development dependencies / gen_enforced_dependency (extraneous2) / js) 1`] = `
+exports[`Commands > constraints > test (two regular dependencies, two development dependencies / gen_enforced_dependency (extraneous2) / js) 1`] = `
 {
   "code": 1,
   "stderr": "",
@@ -798,7 +798,7 @@ exports[`Commands constraints test (two regular dependencies, two development de
 }
 `;
 
-exports[`Commands constraints test (two regular dependencies, two development dependencies / gen_enforced_dependency (incompatible) / js) 1`] = `
+exports[`Commands > constraints > test (two regular dependencies, two development dependencies / gen_enforced_dependency (incompatible) / js) 1`] = `
 {
   "code": 1,
   "stderr": "",
@@ -810,7 +810,7 @@ exports[`Commands constraints test (two regular dependencies, two development de
 }
 `;
 
-exports[`Commands constraints test (two regular dependencies, two development dependencies / gen_enforced_dependency (missing) / js) 1`] = `
+exports[`Commands > constraints > test (two regular dependencies, two development dependencies / gen_enforced_dependency (missing) / js) 1`] = `
 {
   "code": 1,
   "stderr": "",
@@ -822,7 +822,7 @@ exports[`Commands constraints test (two regular dependencies, two development de
 }
 `;
 
-exports[`Commands constraints test (two regular dependencies, two development dependencies / gen_enforced_field (ambiguous) / js) 1`] = `
+exports[`Commands > constraints > test (two regular dependencies, two development dependencies / gen_enforced_field (ambiguous) / js) 1`] = `
 {
   "code": 1,
   "stderr": "",
@@ -834,7 +834,7 @@ exports[`Commands constraints test (two regular dependencies, two development de
 }
 `;
 
-exports[`Commands constraints test (two regular dependencies, two development dependencies / gen_enforced_field (extraneous) / js) 1`] = `
+exports[`Commands > constraints > test (two regular dependencies, two development dependencies / gen_enforced_field (extraneous) / js) 1`] = `
 {
   "code": 1,
   "stderr": "",
@@ -846,7 +846,7 @@ exports[`Commands constraints test (two regular dependencies, two development de
 }
 `;
 
-exports[`Commands constraints test (two regular dependencies, two development dependencies / gen_enforced_field (incompatible) / js) 1`] = `
+exports[`Commands > constraints > test (two regular dependencies, two development dependencies / gen_enforced_field (incompatible) / js) 1`] = `
 {
   "code": 1,
   "stderr": "",
@@ -858,7 +858,7 @@ exports[`Commands constraints test (two regular dependencies, two development de
 }
 `;
 
-exports[`Commands constraints test (two regular dependencies, two development dependencies / gen_enforced_field (missing) / js) 1`] = `
+exports[`Commands > constraints > test (two regular dependencies, two development dependencies / gen_enforced_field (missing) / js) 1`] = `
 {
   "code": 1,
   "stderr": "",
@@ -870,7 +870,7 @@ exports[`Commands constraints test (two regular dependencies, two development de
 }
 `;
 
-exports[`Commands constraints test (two regular dependencies, two development dependencies / workspace_field w/ array FieldValue / js) 1`] = `
+exports[`Commands > constraints > test (two regular dependencies, two development dependencies / workspace_field w/ array FieldValue / js) 1`] = `
 {
   "code": 0,
   "stderr": "",
@@ -878,7 +878,7 @@ exports[`Commands constraints test (two regular dependencies, two development de
 }
 `;
 
-exports[`Commands constraints test (two regular dependencies, two development dependencies / workspace_field w/ object FieldValue / js) 1`] = `
+exports[`Commands > constraints > test (two regular dependencies, two development dependencies / workspace_field w/ object FieldValue / js) 1`] = `
 {
   "code": 0,
   "stderr": "",
@@ -886,7 +886,7 @@ exports[`Commands constraints test (two regular dependencies, two development de
 }
 `;
 
-exports[`Commands constraints test (two regular dependencies, two development dependencies / workspace_field w/ string FieldValue / js) 1`] = `
+exports[`Commands > constraints > test (two regular dependencies, two development dependencies / workspace_field w/ string FieldValue / js) 1`] = `
 {
   "code": 0,
   "stderr": "",
@@ -894,7 +894,7 @@ exports[`Commands constraints test (two regular dependencies, two development de
 }
 `;
 
-exports[`Commands constraints test (various field types / empty constraints / js) 1`] = `
+exports[`Commands > constraints > test (various field types / empty constraints / js) 1`] = `
 {
   "code": 0,
   "stderr": "",
@@ -902,7 +902,7 @@ exports[`Commands constraints test (various field types / empty constraints / js
 }
 `;
 
-exports[`Commands constraints test (various field types / gen_enforced_dependency (ambiguous) / js) 1`] = `
+exports[`Commands > constraints > test (various field types / gen_enforced_dependency (ambiguous) / js) 1`] = `
 {
   "code": 1,
   "stderr": "",
@@ -914,7 +914,7 @@ exports[`Commands constraints test (various field types / gen_enforced_dependenc
 }
 `;
 
-exports[`Commands constraints test (various field types / gen_enforced_dependency (extraneous) / js) 1`] = `
+exports[`Commands > constraints > test (various field types / gen_enforced_dependency (extraneous) / js) 1`] = `
 {
   "code": 0,
   "stderr": "",
@@ -922,7 +922,7 @@ exports[`Commands constraints test (various field types / gen_enforced_dependenc
 }
 `;
 
-exports[`Commands constraints test (various field types / gen_enforced_dependency (extraneous2) / js) 1`] = `
+exports[`Commands > constraints > test (various field types / gen_enforced_dependency (extraneous2) / js) 1`] = `
 {
   "code": 0,
   "stderr": "",
@@ -930,7 +930,7 @@ exports[`Commands constraints test (various field types / gen_enforced_dependenc
 }
 `;
 
-exports[`Commands constraints test (various field types / gen_enforced_dependency (incompatible) / js) 1`] = `
+exports[`Commands > constraints > test (various field types / gen_enforced_dependency (incompatible) / js) 1`] = `
 {
   "code": 1,
   "stderr": "",
@@ -942,7 +942,7 @@ exports[`Commands constraints test (various field types / gen_enforced_dependenc
 }
 `;
 
-exports[`Commands constraints test (various field types / gen_enforced_dependency (missing) / js) 1`] = `
+exports[`Commands > constraints > test (various field types / gen_enforced_dependency (missing) / js) 1`] = `
 {
   "code": 1,
   "stderr": "",
@@ -954,7 +954,7 @@ exports[`Commands constraints test (various field types / gen_enforced_dependenc
 }
 `;
 
-exports[`Commands constraints test (various field types / gen_enforced_field (ambiguous) / js) 1`] = `
+exports[`Commands > constraints > test (various field types / gen_enforced_field (ambiguous) / js) 1`] = `
 {
   "code": 1,
   "stderr": "",
@@ -966,7 +966,7 @@ exports[`Commands constraints test (various field types / gen_enforced_field (am
 }
 `;
 
-exports[`Commands constraints test (various field types / gen_enforced_field (extraneous) / js) 1`] = `
+exports[`Commands > constraints > test (various field types / gen_enforced_field (extraneous) / js) 1`] = `
 {
   "code": 0,
   "stderr": "",
@@ -974,7 +974,7 @@ exports[`Commands constraints test (various field types / gen_enforced_field (ex
 }
 `;
 
-exports[`Commands constraints test (various field types / gen_enforced_field (incompatible) / js) 1`] = `
+exports[`Commands > constraints > test (various field types / gen_enforced_field (incompatible) / js) 1`] = `
 {
   "code": 1,
   "stderr": "",
@@ -986,7 +986,7 @@ exports[`Commands constraints test (various field types / gen_enforced_field (in
 }
 `;
 
-exports[`Commands constraints test (various field types / gen_enforced_field (missing) / js) 1`] = `
+exports[`Commands > constraints > test (various field types / gen_enforced_field (missing) / js) 1`] = `
 {
   "code": 1,
   "stderr": "",
@@ -998,7 +998,7 @@ exports[`Commands constraints test (various field types / gen_enforced_field (mi
 }
 `;
 
-exports[`Commands constraints test (various field types / workspace_field w/ array FieldValue / js) 1`] = `
+exports[`Commands > constraints > test (various field types / workspace_field w/ array FieldValue / js) 1`] = `
 {
   "code": 1,
   "stderr": "",
@@ -1010,7 +1010,7 @@ exports[`Commands constraints test (various field types / workspace_field w/ arr
 }
 `;
 
-exports[`Commands constraints test (various field types / workspace_field w/ object FieldValue / js) 1`] = `
+exports[`Commands > constraints > test (various field types / workspace_field w/ object FieldValue / js) 1`] = `
 {
   "code": 1,
   "stderr": "",
@@ -1022,7 +1022,7 @@ exports[`Commands constraints test (various field types / workspace_field w/ obj
 }
 `;
 
-exports[`Commands constraints test (various field types / workspace_field w/ string FieldValue / js) 1`] = `
+exports[`Commands > constraints > test (various field types / workspace_field w/ string FieldValue / js) 1`] = `
 {
   "code": 1,
   "stderr": "",

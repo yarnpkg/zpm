@@ -1,8 +1,7 @@
 import {xfs, ppath} from '@yarnpkg/fslib';
+import {fs}         from 'pkg-tests-core';
 
-const {
-  fs: {FsLinkType, determineLinkType},
-} = require(`pkg-tests-core`);
+const {FsLinkType, determineLinkType} = fs;
 
 const customStoreFolderName = `.customStore`;
 

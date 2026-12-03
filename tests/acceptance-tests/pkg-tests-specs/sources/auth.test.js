@@ -1,7 +1,7 @@
-const {
-  fs: {writeFile},
-  tests: {startPackageServer, validLogins},
-} = require(`pkg-tests-core`);
+import {fs, tests} from 'pkg-tests-core';
+
+const {writeFile} = fs;
+const {startPackageServer, validLogins} = tests;
 
 const INVALID_AUTH_TOKEN = `a24cb960-e6a5-45fc-b9ab-0f9fe0aaae57`;
 const INVALID_AUTH_IDENT = `dXNlcm5hbWU6bm90IHRoZSByaWdodCBwYXNzd29yZA==`; // username:not the right password

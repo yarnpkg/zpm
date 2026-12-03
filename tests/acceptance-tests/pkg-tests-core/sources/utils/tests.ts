@@ -535,24 +535,24 @@ export type Request = {
   version: string;
 };
 
-export class Login {
+export class Login<Otp extends boolean = boolean> {
   username: string;
   password: string;
 
-  npmOtpToken: string | null;
+  npmOtpToken: Otp extends true ? string : null;
   npmOtpNotice: string | null;
-  npmAuthToken: string | null;
+  npmAuthToken: string;
 
   npmAuthIdent: {
     decoded: string;
     encoded: string;
   };
 
-  constructor(username: string, {otp, notice}: {otp?: boolean, notice?: boolean} = {}) {
+  constructor(username: string, {otp, notice}: {otp?: Otp, notice?: boolean} = {}) {
     this.username = username;
     this.password = crypto.createHash(`sha1`).update(username).digest(`hex`);
 
-    this.npmOtpToken = otp ? Buffer.from(this.password, `hex`).slice(0, 4).join(``) : null;
+    this.npmOtpToken = (otp ? Buffer.from(this.password, `hex`).slice(0, 4).join(``) : null) as Otp extends true ? string : null;
     this.npmAuthToken = uuidv5(this.password, `06030d6c-8c43-412a-ad0a-787f1fb9e31e`);
     this.npmOtpNotice = otp && notice ? `You're looking handsome today` : null;
 
@@ -2554,7 +2554,7 @@ export const generatePkgDriver = ({
   return withConfig({});
 };
 
-export const testIf = (condition: (() => boolean) | keyof typeof FEATURE_CHECKS | boolean, name: string, execute?: jest.ProvidesCallback | undefined, timeout?: number | undefined) => {
+export const testIf = (condition: (() => boolean) | keyof typeof FEATURE_CHECKS | boolean, name: string, execute?: (() => Promise<void> | void) | undefined, timeout?: number | undefined) => {
   const isConditionMet = typeof condition === `function`
     ? condition()
     : typeof condition === `boolean`

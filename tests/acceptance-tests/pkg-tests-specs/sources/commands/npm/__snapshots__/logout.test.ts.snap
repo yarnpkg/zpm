@@ -1,6 +1,6 @@
-// Jest Snapshot v1, https://goo.gl/fbAQLP
+// Vitest Snapshot v1, https://vitest.dev/guide/snapshot.html
 
-exports[`Commands npm logout should logout a user from all registries and all scopes when the -A,--all flag is used 1`] = `
+exports[`Commands > npm logout > should logout a user from all registries and all scopes when the -A,--all flag is used 1`] = `
 {
   "code": 0,
   "stderr": "",
@@ -9,7 +9,7 @@ exports[`Commands npm logout should logout a user from all registries and all sc
 }
 `;
 
-exports[`Commands npm logout should logout a user from the default registry when no arguments are passed 1`] = `
+exports[`Commands > npm logout > should logout a user from the default registry when no arguments are passed 1`] = `
 {
   "code": 0,
   "stderr": "",
@@ -18,7 +18,7 @@ exports[`Commands npm logout should logout a user from the default registry when
 }
 `;
 
-exports[`Commands npm logout should logout a user from the publish registry when the --publish flag is used 1`] = `
+exports[`Commands > npm logout > should logout a user from the publish registry when the --publish flag is used 1`] = `
 {
   "code": 0,
   "stderr": "",
@@ -27,7 +27,7 @@ exports[`Commands npm logout should logout a user from the publish registry when
 }
 `;
 
-exports[`Commands npm logout should logout a user from the scope registry when the -s,--scope flag is used 1`] = `
+exports[`Commands > npm logout > should logout a user from the scope registry when the -s,--scope flag is used 1`] = `
 {
   "code": 0,
   "stderr": "",

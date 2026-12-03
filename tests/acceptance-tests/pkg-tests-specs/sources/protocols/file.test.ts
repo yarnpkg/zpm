@@ -1,8 +1,7 @@
 import {xfs, PortablePath, ppath} from '@yarnpkg/fslib';
+import {tests}                    from 'pkg-tests-core';
 
-const {
-  tests: {getPackageArchivePath},
-} = require(`pkg-tests-core`);
+const {getPackageArchivePath} = tests;
 
 describe(`Protocols`, () => {
   describe(`file:`, () => {
