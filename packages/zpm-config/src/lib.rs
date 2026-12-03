@@ -2377,6 +2377,7 @@ merge_settings!(crate::types::NmMode, |s: &str| FromFileString::from_file_string
 merge_settings!(crate::types::WinLinkType, |s: &str| FromFileString::from_file_string(s).unwrap());
 merge_settings!(crate::types::LogLevel, |s: &str| FromFileString::from_file_string(s).unwrap());
 merge_settings!(crate::types::NpmPublishAccess, |s: &str| FromFileString::from_file_string(s).unwrap());
+merge_settings!(crate::types::NpmTrustPolicy, |s: &str| FromFileString::from_file_string(s).unwrap());
 merge_settings!(crate::types::EcosystemFilter, |s: &str| FromFileString::from_file_string(s).unwrap());
 merge_optional_settings!(crate::types::NodeLinker);
 merge_optional_settings!(crate::types::NodePackageMapType);
@@ -2388,5 +2389,6 @@ merge_optional_settings!(crate::types::NmMode);
 merge_optional_settings!(crate::types::WinLinkType);
 merge_optional_settings!(crate::types::LogLevel);
 merge_optional_settings!(crate::types::NpmPublishAccess);
+merge_optional_settings!(crate::types::NpmTrustPolicy);
 merge_optional_settings!(crate::types::EcosystemFilter);
 merge_optional_settings!(Path);

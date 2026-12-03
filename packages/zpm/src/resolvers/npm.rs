@@ -4,6 +4,7 @@ use chrono::{DateTime, Utc};
 use regex::Regex;
 use serde::Deserialize;
 use serde_with::{serde_as, DefaultOnError, MapSkipError};
+use zpm_config::NpmTrustPolicy;
 use zpm_parsers::{JsonDocument, RawJsonValue};
 use zpm_primitives::{AnonymousSemverRange, Descriptor, Ident, Locator, Range, Reference, RegistryReference, RegistrySemverRange, RegistryTagRange};
 use zpm_utils::UrlEncoded;
@@ -13,7 +14,7 @@ use crate::{
     http_npm,
     install::{InstallContext, InstallOpResult, IntoResolutionResult, ResolutionResult},
     manifest::RemoteManifest,
-    npm,
+    npm::{self, TrustEvidence, TrustHistory},
     resolvers::{Resolution, workspace},
 };
 
@@ -126,6 +127,7 @@ async fn load_manifest_from_full_metadata(
             authorization,
             global_folder: &project.config.settings.global_folder.value,
             refresh_lockfile: context.refresh_lockfile,
+            trust_evidence: http_npm::needs_trust_evidence(&project.config, registry_base, &params.ident),
             background_writes: context.background_writes.as_deref(),
         }).await?;
 
@@ -197,10 +199,7 @@ impl<'a> AgeGate<'a> {
             return true;
         }
 
-        let project = self.context.project
-            .expect("The project is required for resolving a workspace package");
-
-        if project.config.settings.npm_preapproved_packages.iter().any(|setting| setting.value.check(self.ident, version)) {
+        if is_preapproved(self.context, self.ident, version) {
             return true;
         }
 
@@ -221,6 +220,147 @@ impl<'a> AgeGate<'a> {
             released,
             minimal_age: self.minimal_age,
         })
+    }
+}
+
+/// Applies `npmTrustPolicy` to the versions of a package: with `no-downgrade`,
+/// a version is rejected if a version published before it had stronger trust
+/// evidence (see `TrustEvidence`). Like `AgeGate`, it remembers the newest
+/// version it rejected, to tell the user about it.
+struct TrustGate<'a> {
+    context: &'a InstallContext<'a>,
+    ident: &'a Ident,
+    policy: NpmTrustPolicy,
+    release_times: Option<&'a BTreeMap<zpm_semver::Version, DateTime<Utc>>>,
+    versions: &'a BTreeMap<zpm_semver::Version, RawJsonValue<'a>>,
+    history: Option<TrustHistory>,
+    newest_rejected: Option<TrustDowngrade>,
+}
+
+struct TrustDowngrade {
+    version: zpm_semver::Version,
+    evidence: TrustEvidence,
+    earlier_version: zpm_semver::Version,
+    earlier_evidence: TrustEvidence,
+}
+
+impl<'a> TrustGate<'a> {
+    fn new(context: &'a InstallContext<'a>, ident: &'a Ident, policy: NpmTrustPolicy, release_times: Option<&'a BTreeMap<zpm_semver::Version, DateTime<Utc>>>, versions: &'a BTreeMap<zpm_semver::Version, RawJsonValue<'a>>) -> Self {
+        TrustGate {
+            context,
+            ident,
+            policy,
+            release_times,
+            versions,
+            history: None,
+            newest_rejected: None,
+        }
+    }
+
+    fn approves(&mut self, version: &zpm_semver::Version) -> bool {
+        if self.policy == NpmTrustPolicy::Off {
+            return true;
+        }
+
+        // Registries that don't tell when versions were released (GitHub
+        // Packages) don't tell which ones came first either; as with the age
+        // gate, their packages can't be checked
+        let Some(release_times) = self.release_times else {
+            return true;
+        };
+
+        let Some(released) = release_times.get(version) else {
+            return true;
+        };
+
+        let Some(manifest) = self.versions.get(version) else {
+            return true;
+        };
+
+        let project = self.context.project
+            .expect("The project is required for resolving a workspace package");
+
+        if let Some(ignore_after) = project.config.settings.npm_trust_policy_ignore_after.value {
+            if self.context.install_time > *released + ignore_after {
+                return true;
+            }
+        }
+
+        // Only computed once a version needs to be checked, since it
+        // requires reading the evidence of all the versions
+        let versions
+            = self.versions;
+        let history = self.history.get_or_insert_with(|| {
+            TrustHistory::new(versions.iter().filter_map(|(version, manifest)| {
+                release_times.get(version).map(|released| (version.clone(), *released, TrustEvidence::from_packument_version(manifest)))
+            }))
+        });
+
+        let Some((earlier_evidence, earlier_version)) = history.strongest_before(released, version.rc.is_some()) else {
+            return true;
+        };
+
+        let evidence
+            = TrustEvidence::from_packument_version(manifest);
+
+        if evidence >= earlier_evidence {
+            return true;
+        }
+
+        if is_preapproved(self.context, self.ident, version) {
+            return true;
+        }
+
+        if self.newest_rejected.as_ref().is_none_or(|newest| newest.version < *version) {
+            self.newest_rejected = Some(TrustDowngrade {
+                version: version.clone(),
+                evidence,
+                earlier_version: earlier_version.clone(),
+                earlier_evidence,
+            });
+        }
+
+        false
+    }
+
+    /// The error to report when no candidate was found for the range, if
+    /// the gate rejected some.
+    fn into_error(self, range: &Range) -> Option<Error> {
+        self.newest_rejected.map(|downgrade| Error::NoCandidatesTrustedEnough {
+            range: range.clone(),
+            ident: self.ident.clone(),
+            version: downgrade.version,
+            evidence: downgrade.evidence,
+            earlier_version: downgrade.earlier_version,
+            earlier_evidence: downgrade.earlier_evidence,
+        })
+    }
+}
+
+/// Whether the version matches `npmPreapprovedPackages`, which lets it
+/// bypass both `npmMinimalAgeGate` and `npmTrustPolicy`.
+fn is_preapproved(context: &InstallContext<'_>, ident: &Ident, version: &zpm_semver::Version) -> bool {
+    let project = context.project
+        .expect("The project is required for resolving a workspace package");
+
+    project.config.settings.npm_preapproved_packages.iter()
+        .any(|setting| setting.value.check(ident, version))
+}
+
+/// The error to report when no candidate was found for the range, if the
+/// gates rejected some: the one about the newest version they rejected (the
+/// age gate is checked first, so it's the one reporting the versions both
+/// would reject).
+fn rejected_candidates_error(age_gate: AgeGate<'_>, trust_gate: TrustGate<'_>, range: &Range) -> Option<Error> {
+    let newest_age_rejection
+        = age_gate.newest_rejected.as_ref().map(|(version, _)| version);
+    let newest_trust_rejection
+        = trust_gate.newest_rejected.as_ref().map(|downgrade| &downgrade.version);
+
+    if newest_trust_rejection > newest_age_rejection {
+        trust_gate.into_error(range)
+    } else {
+        age_gate.into_error(range)
     }
 }
 
@@ -275,6 +415,8 @@ pub async fn resolve_semver_descriptor(context: &InstallContext<'_>, descriptor:
         = http_npm::get_registry_for_ident(&project.config, Some(package_ident), false)?;
     let minimal_age_gate
         = http_npm::get_minimal_age_gate(&project.config, registry_base, package_ident);
+    let trust_policy
+        = http_npm::get_trust_policy(&project.config, registry_base, package_ident);
 
     let authorization
         = http_npm::get_authorization(&http_npm::GetAuthorizationOptions {
@@ -294,6 +436,7 @@ pub async fn resolve_semver_descriptor(context: &InstallContext<'_>, descriptor:
             authorization: authorization.as_deref(),
             global_folder: &project.config.settings.global_folder.value,
             refresh_lockfile: context.refresh_lockfile,
+            trust_evidence: trust_policy != NpmTrustPolicy::Off,
             background_writes: context.background_writes.as_deref(),
         }).await?;
 
@@ -311,6 +454,8 @@ pub async fn resolve_semver_descriptor(context: &InstallContext<'_>, descriptor:
 
     let mut age_gate
         = AgeGate::new(context, package_ident, minimal_age_gate, registry_data.time.as_ref());
+    let mut trust_gate
+        = TrustGate::new(context, package_ident, trust_policy, registry_data.time.as_ref(), &registry_data.versions);
 
     // Iterate in reverse order as we assume that users will most likely use newer versions.
     let mut in_range = registry_data.versions.iter().rev()
@@ -318,7 +463,7 @@ pub async fn resolve_semver_descriptor(context: &InstallContext<'_>, descriptor:
         .peekable();
 
     let candidate = match in_range.peek() {
-        Some(_) => in_range.find(|(version, _)| age_gate.approves(version)),
+        Some(_) => in_range.find(|(version, _)| age_gate.approves(version) && trust_gate.approves(version)),
 
         // The `*` range never matches a prerelease, so a package whose only
         // published versions are prereleases wouldn't be installable at all;
@@ -326,7 +471,7 @@ pub async fn resolve_semver_descriptor(context: &InstallContext<'_>, descriptor:
         // this scoped to `*` so that the semantics of other ranges are left
         // untouched.
         None if params.range.is_wildcard() => registry_data.versions.iter().rev()
-            .find(|(version, _)| params.range.check_ignore_rc(*version) && age_gate.approves(version)),
+            .find(|(version, _)| params.range.check_ignore_rc(*version) && age_gate.approves(version) && trust_gate.approves(version)),
 
         None => None,
     };
@@ -342,7 +487,7 @@ pub async fn resolve_semver_descriptor(context: &InstallContext<'_>, descriptor:
         return Err(error);
     }
 
-    if let Some(error) = age_gate.into_error(&descriptor.range) {
+    if let Some(error) = rejected_candidates_error(age_gate, trust_gate, &descriptor.range) {
         return Err(error);
     }
 
@@ -360,6 +505,8 @@ pub async fn resolve_tag_descriptor(context: &InstallContext<'_>, descriptor: &D
         = http_npm::get_registry_for_ident(&project.config, Some(package_ident), false)?;
     let minimal_age_gate
         = http_npm::get_minimal_age_gate(&project.config, registry_base, package_ident);
+    let trust_policy
+        = http_npm::get_trust_policy(&project.config, registry_base, package_ident);
 
     let authorization
         = http_npm::get_authorization(&http_npm::GetAuthorizationOptions {
@@ -379,6 +526,7 @@ pub async fn resolve_tag_descriptor(context: &InstallContext<'_>, descriptor: &D
             authorization: authorization.as_deref(),
             global_folder: &project.config.settings.global_folder.value,
             refresh_lockfile: context.refresh_lockfile,
+            trust_evidence: trust_policy != NpmTrustPolicy::Off,
             background_writes: context.background_writes.as_deref(),
         }).await?;
 
@@ -405,19 +553,18 @@ pub async fn resolve_tag_descriptor(context: &InstallContext<'_>, descriptor: &D
         result => result?,
     };
 
-    let time
-        = registry_data.time;
-
     let mut age_gate
-        = AgeGate::new(context, package_ident, minimal_age_gate, time.as_ref());
+        = AgeGate::new(context, package_ident, minimal_age_gate, registry_data.time.as_ref());
+    let mut trust_gate
+        = TrustGate::new(context, package_ident, trust_policy, registry_data.time.as_ref(), &registry_data.versions);
 
     let metadata_url
         = url::Url::parse(&format!("{}{}", registry_base, npm::registry_url_for_all_versions(package_ident)))?;
     let is_offline
         = !project.http_client.config.is_network_enabled(&metadata_url);
 
-    for (version, manifest) in registry_data.versions.into_iter().rev() {
-        if version > latest_version {
+    for (version, manifest) in registry_data.versions.iter().rev() {
+        if *version > latest_version {
             continue;
         }
 
@@ -425,12 +572,12 @@ pub async fn resolve_tag_descriptor(context: &InstallContext<'_>, descriptor: &D
             continue;
         }
 
-        if !age_gate.approves(&version) {
+        if !age_gate.approves(version) || !trust_gate.approves(version) {
             continue;
         }
 
         let manifest
-            = JsonDocument::hydrate_from_value(&manifest)?;
+            = JsonDocument::hydrate_from_value(manifest)?;
 
         if is_offline {
             let Some(package_cache) = context.package_cache else {
@@ -438,7 +585,7 @@ pub async fn resolve_tag_descriptor(context: &InstallContext<'_>, descriptor: &D
             };
 
             let registry_reference
-                = registry_reference_for_manifest(&project.config, package_ident, &version, &manifest)?;
+                = registry_reference_for_manifest(&project.config, package_ident, version, &manifest)?;
             let locator
                 = descriptor.resolve_with(registry_reference.into());
 
@@ -447,12 +594,12 @@ pub async fn resolve_tag_descriptor(context: &InstallContext<'_>, descriptor: &D
             }
         }
 
-        return build_resolution_result(context, descriptor, package_ident, version, manifest);
+        return build_resolution_result(context, descriptor, package_ident, version.clone(), manifest);
     }
 
     // Offline, the versions missing from the cache were skipped as well
     if !is_offline {
-        if let Some(error) = age_gate.into_error(&descriptor.range) {
+        if let Some(error) = rejected_candidates_error(age_gate, trust_gate, &descriptor.range) {
             return Err(error);
         }
     }

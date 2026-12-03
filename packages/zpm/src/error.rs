@@ -328,6 +328,27 @@ pub enum Error {
         minimal_age: std::time::Duration,
     },
 
+    #[error(
+        "No candidates trusted enough for {}: {} rejects the versions published with weaker trust evidence than an earlier version, and the newest one that matches, {}@{}, was published {}, whereas {}@{} was published {} before it. This can be the sign of a compromised package. To install it anyway, add it to {}.",
+        range.to_print_string(),
+        DataType::Code.colorize("npmTrustPolicy"),
+        ident.to_print_string(),
+        version.to_print_string(),
+        evidence.to_publication_string(),
+        ident.to_print_string(),
+        earlier_version.to_print_string(),
+        earlier_evidence.to_publication_string(),
+        DataType::Code.colorize("npmPreapprovedPackages"),
+    )]
+    NoCandidatesTrustedEnough {
+        range: Range,
+        ident: Ident,
+        version: zpm_semver::Version,
+        evidence: crate::npm::TrustEvidence,
+        earlier_version: zpm_semver::Version,
+        earlier_evidence: crate::npm::TrustEvidence,
+    },
+
     #[error("I/O error ({inner})\n\n{}", render_backtrace(backtrace))]
     IoError {
         inner: Arc<std::io::Error>,

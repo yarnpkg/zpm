@@ -367,10 +367,20 @@
     },
     "npmPreapprovedPackages": {
       "type": "array",
-      "description": "List of package descriptors (package@range) that bypass the minimum age check. Use this for packages that you trust or that need to be installed immediately.",
+      "description": "List of package descriptors (package@range) that bypass the minimum age check and the trust policy. Use this for packages that you trust or that need to be installed immediately.",
       "items": {
         "type": "zpm_primitives::VersionFilter"
       }
+    },
+    "npmTrustPolicy": {
+      "type": "crate::NpmTrustPolicy",
+      "description": "Whether npm package versions published with weaker trust evidence than the versions published before them can be installed. With `no-downgrade`, a version is rejected if a version published before it had stronger evidence (from strongest to weakest: a staged publish, a trusted publisher, a provenance attestation, none); prereleases only count when the rejected version is a prerelease itself. Such a downgrade can be the sign of a compromised package. Versions matching `npmPreapprovedPackages` bypass the check.",
+      "default": "off"
+    },
+    "npmTrustPolicyIgnoreAfter": {
+      "type": ["std::time::Duration", "null"],
+      "unit": "m",
+      "description": "Skips the `npmTrustPolicy` check for the versions published more than this duration ago, since a downgrade that has been public for that long is unlikely to be an undetected compromise. Values without unit are in minutes, like for `npmMinimalAgeGate`."
     },
     "npmAuthIdent": {
       "type": ["string", "null"],
@@ -549,6 +559,10 @@
             "unit": "m",
             "description": "Minimum age of an npm package version to be considered for matching packages (values without unit are in minutes)"
           },
+          "npmTrustPolicy": {
+            "type": ["crate::NpmTrustPolicy", "null"],
+            "description": "Whether to reject the versions of matching packages published with weaker trust evidence than the versions published before them (`no-downgrade`) or not (`off`)"
+          },
           "npmAlwaysAuth": {
             "type": ["boolean", "null"],
             "description": "Whether to always send authentication headers when querying npm registries for matching packages"
@@ -583,6 +597,10 @@
             "type": ["std::time::Duration", "null"],
             "unit": "m",
             "description": "Minimum age of an npm package version to be considered from matching sources (values without unit are in minutes)"
+          },
+          "npmTrustPolicy": {
+            "type": ["crate::NpmTrustPolicy", "null"],
+            "description": "Whether to reject the package versions from matching sources published with weaker trust evidence than the versions published before them (`no-downgrade`) or not (`off`)"
           },
           "pypiMinimalAgeGate": {
             "type": ["std::time::Duration", "null"],
