@@ -27,7 +27,7 @@ catalogs:
 
 `catalog:` without a name reads from the default `catalog` setting. `catalog:name` reads from the matching entry in `catalogs`.
 
-Catalog entries are resolved during install to the range configured for the dependency ident. If the named catalog or dependency entry doesn't exist, Yarn reports an error rather than falling back to another range.
+Catalog entries are resolved during install to the range configured for that package name. If the named catalog or package entry doesn't exist, Yarn reports an error rather than falling back to another range.
 
 ## Upgrading catalog entries
 

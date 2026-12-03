@@ -12,31 +12,31 @@ This workflow works well in the majority of cases, but what of large high-veloci
 The migration mode is a tool that lets you configure the repository so that only some people use the new release, allowing you to efficiently perform gradual rollouts.
 
 :::warning[WARNING]
-Keep in mind the procedure described here is intended for **high-velocity repositories** with **dozens of contributors**. Those repositories tend to have dedicated developer experience teams that can afford spending more time to validate software migrations.
+Keep in mind the procedure described here is intended for **high-velocity repositories** with **dozens of contributors**. Those repositories tend to have dedicated developer experience teams that can afford to spend more time validating software migrations.
 
 For most other situations the `yarn set version` flow is recommended.
 :::
 
 ## What is the migration mode?
 
-Under the migration mode, [Yarn Switch](/concepts/switch) will use the `packageManagerMigration` field from your `package.json` rather than `packageManager`.
+Under the migration mode, [Yarn Switch](/concepts/switch) uses the `packageManagerMigration` field from your `package.json` rather than `packageManager`.
 
-Some default settings will also change:
+Some default settings also change:
 
-- The lockfile will be written in the `.yarn/ignore/migration` folder rather than the project root.
-- The local cache will be disabled; new downloaded packages will be stored in the global system cache.
+- The lockfile is written in `.yarn/ignore/migration` rather than the project root.
+- The local cache is disabled; newly downloaded packages are stored in the global system cache.
 
-Those changes are all in the service of one goal: **the Yarn version you're migrating to isn't allowed to have lasting effect on the repository**. This ensures that only contributors who opted-in to the migration can be impacted by potential regressions.
+Those changes serve one goal: **the Yarn version you're migrating to isn't allowed to have a lasting effect on the repository**. Only contributors who opt into the migration can be affected by potential regressions.
 
 ## How to enable the migration mode?
 
 1. Add a new `packageManagerMigration` field next to the existing `packageManager` field.
 
-2. Anyone who wish to opt-in to the migration should run `yarn switch link --migration`.
+2. Anyone who wishes to opt into the migration runs `yarn switch link --migration`.
 
-3. Opting-out from the migration is as simple as running `yarn switch unlink`.
+3. Opting out is as simple as running `yarn switch unlink`.
 
-Yarn Switch will automatically unlink migrations once the `packageManagerMigration` field is removed from the repository.
+Yarn Switch automatically unlinks migrations once the `packageManagerMigration` field is removed from the repository.
 
 ## Special considerations
 

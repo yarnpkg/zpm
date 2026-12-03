@@ -1,22 +1,22 @@
-You pull the latest changes, start the app, and it crashes on a module it can't find: someone added a dependency, and you forgot to run `yarn install`. Again.
+You pull the latest commits, start the app, and hit a missing-module error: a teammate added a dependency and you forgot to run `yarn install`.
 
-Yarn 6 does the remembering for you. Before a command that needs the project to be installed — running a script, most of the time — it checks whether the manifest changed since the last install, and installs first when it did. That's a *lazy install*.
+Yarn 6 remembers for you. Before running commands that rely on your install—such as package scripts—Yarn checks whether your manifests, lockfile, or configuration changed since the last install, and refreshes the install automatically when needed. That's a *lazy install*.
 
 ## Start the app without installing
 
-This project is in the state of a fresh clone: nothing is installed. Its `start` script runs [app.sh](file:app.sh), a stand-in for a real app, which lists the dependencies it finds in `node_modules`. There's no such folder yet; start the app anyway.
+This repository starts like a fresh clone: nothing is installed yet. Its `start` script runs [app.sh](file:app.sh), a lightweight stand-in for a real app that lists whatever dependencies it finds in `node_modules`. Even though `node_modules` doesn't exist yet, start the app:
 
 ```sh
 yarn start
 ```
 
-The app found `ms`, in a `node_modules` folder that just appeared in the file tree. Yarn saw that the project had never been installed, and took care of it before running the script. An install that takes a while shows an `Installing dependencies...` spinner; other than that, a lazy install prints nothing unless it fails.
+The app found `ms` inside a `node_modules` directory that just appeared in the file tree. Yarn saw the project hadn't been installed yet and installed it before executing the script. Longer lazy installs display an `Installing dependencies...` spinner; otherwise they stay quiet unless something fails.
 
-> This project is set up to install its packages into `node_modules` — that's the one line of [.yarnrc.yml](file:.yarnrc.yml) — so that a shell script can look at them. The next tutorial is about that setting; lazy installs work the same without it.
+> This project sets `nodeLinker: node-modules` in [.yarnrc.yml](file:.yarnrc.yml) so a shell script can inspect installed folders directly. The next tutorial covers linkers—lazy installs work the same with Plug'n'Play.
 
 ## Add a dependency by hand
 
-Editing the manifest yourself is another way to end up with an install that's out of date. Add `picocolors` to [package.json](file:package.json):
+Editing `package.json` directly is another way an install falls out of sync. Add `picocolors` to [package.json](file:package.json):
 
 ```diff json
    "dependencies": {
@@ -28,45 +28,43 @@ Editing the manifest yourself is another way to end up with an install that's ou
 
 <!-- check: picocolors-added -->
 
-Then start the app again, without installing anything.
+Now start the app again without running `yarn install`:
 
 ```sh
 yarn start
 ```
 
-`picocolors` is loaded. Yarn noticed that [package.json](file:package.json) had changed since the last install, and ran a complete one: the package was resolved, written to `node_modules`, and locked in [yarn.lock](file:yarn.lock) — have a look.
+`picocolors` loaded right away. Yarn detected that [package.json](file:package.json) had changed since the last install, resolved the package, wrote it into `node_modules`, and updated [yarn.lock](file:yarn.lock).
 
-Scripts aren't special here: `yarn why`, `yarn info`, `yarn exec` and the other commands that rely on the install start with the same check.
+This isn't limited to scripts: `yarn why`, `yarn info`, `yarn exec`, and other commands that read the install perform the same check.
 
-## Put the change aside
+## Revert the change with git
 
-More often than not, it's git that changes the manifest: a pull, a switch to another branch, or a stash, which takes uncommitted changes away. Try that one.
+More often, git modifies your project files during a pull, branch switch, or stash. Simulate that with `git stash`:
 
 ```sh
 git stash
 ```
 
-[package.json](file:package.json) and [yarn.lock](file:yarn.lock) are back to what was committed. But git doesn't track `node_modules`, where `picocolors` still is: unfold the folder in the file tree to see it. That's the state a project is in after a switch to a branch with other dependencies.
+[package.json](file:package.json) and [yarn.lock](file:yarn.lock) are back to the committed state, while `node_modules` (which git ignores) still contains `picocolors`—unfold `node_modules` in the file tree to check.
 
 ## Start the app once more
 
-`picocolors` is gone from the manifest, but not from `node_modules`. So what does the app load now?
+`picocolors` is gone from `package.json`, but still sitting in `node_modules`. Start the app again:
 
 ```sh
 yarn start
 ```
 
-Only `ms`: Yarn brought `node_modules` back in line with the manifest before starting the app. Whatever you check out, scripts run with the dependencies it declares.
+Only `ms` loads now: Yarn synced `node_modules` back to the manifest before running the script.
 
-The check itself costs next to nothing. Yarn compares when the manifest and the settings were last modified with when the last install ran: nothing more recent, nothing to do.
-
-> It also means that a change to `yarn.lock` alone goes unnoticed. After a pull that only brings a new lockfile (a colleague upgraded the dependency of a dependency, say), `yarn install` is still yours to run.
+On the happy path, this check is virtually free—Yarn compares the modification times of your manifests, `yarn.lock`, and configuration files against the last install state, and skips straight to your command when nothing changed. Even a pull that only updates `yarn.lock` is picked up automatically.
 
 ## Keep CI strict
 
-On your machine, an install that updates the lockfile by itself is convenient. On CI it would hide the very mistake that `--immutable` reported in the previous tutorial: a manifest committed without the lockfile that goes with it.
+Locally, letting a lazy install update `yarn.lock` is convenient. On CI, silent lockfile edits would mask the exact mistake `--immutable` catches: a `package.json` committed without its matching `yarn.lock`.
 
-Lazy installs follow the `enableImmutableInstalls` setting. A CI would turn it on through the `YARN_ENABLE_IMMUTABLE_INSTALLS` environment variable; here, add it to [.yarnrc.yml](file:.yarnrc.yml):
+Lazy installs respect [`enableImmutableInstalls`](/configuration/yarnrc#field-enableimmutableinstalls), which Yarn turns on automatically on CI environments (or via `YARN_ENABLE_IMMUTABLE_INSTALLS=1`). To simulate CI inside this sandbox, enable it in [.yarnrc.yml](file:.yarnrc.yml):
 
 ```diff yaml
  nodeLinker: node-modules
@@ -75,7 +73,7 @@ Lazy installs follow the `enableImmutableInstalls` setting. A CI would turn it o
 
 <!-- check: immutable -->
 
-Then make the same change as before to [package.json](file:package.json):
+Make the same edit to [package.json](file:package.json) again:
 
 ```diff json
    "dependencies": {
@@ -87,12 +85,12 @@ Then make the same change as before to [package.json](file:package.json):
 
 <!-- check: picocolors-again -->
 
-And start the app.
+And try starting the app:
 
 ```sh fails
 yarn start
 ```
 
-Same edit, same command, opposite result: Yarn printed what the install would change in the lockfile, and stopped there. The app didn't start.
+Same edit, same command, opposite outcome: Yarn printed what would change in `yarn.lock` and exited with an error before starting the app.
 
-> CI jobs should still begin with `yarn install --immutable`: it fails for the same reason, before anything else runs. More about [`enableImmutableInstalls`](/configuration/yarnrc#field-enableimmutableinstalls) in the settings reference, along with [`lazyInstallMode`](/configuration/yarnrc#field-lazyinstallmode), which narrows lazy installs down to the part of a monorepo you're working in.
+> CI jobs should still run `yarn install` (which is immutable by default on CI) as their first step so lockfile mismatches fail fast. See [`enableImmutableInstalls`](/configuration/yarnrc#field-enableimmutableinstalls) and [`lazyInstallMode`](/configuration/yarnrc#field-lazyinstallmode) in the settings reference for more options.

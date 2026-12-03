@@ -35,25 +35,25 @@ It instructs Yarn Switch to download the latest version of Yarn on its `zpm` rel
 
 ## Updating Yarn
 
-Any time you'll want to update Yarn to the latest version, just run:
+Whenever you want to update Yarn to the latest version, run:
 
 ```bash
 yarn switch up
 ```
 
-Yarn Switch will then update your project to the latest available Yarn version on the configured release line.
+Yarn Switch updates your project to the latest available Yarn version on the configured release line.
 
 ## Alternative installs
 
 ### Corepack
 
-While Corepack doesn't support installing different binaries depending on the platform, we provide a compatibility setting under the form of `YARNSW_COREPACK_COMPAT` which, when set, will instruct Corepack to install Yarn Switch and transparently forward Yarn CLI commands to it.
+While Corepack doesn't support installing platform-specific binaries directly, setting `YARNSW_COREPACK_COMPAT=1` tells Corepack to install Yarn Switch and forward Yarn commands to it.
 
-While not recommended for a local setup, this compatibility layer can unlock you if you work in environments where dependencies are installed with Corepack before you even have a chance to run your own code, such as Netlify runners.
+This isn't recommended for local development, but it unblocks environments where Corepack installs dependencies before your own build commands run (such as certain CI or PaaS runners).
 
 ### GitHub Actions
 
-We provide a `yarnpkg/setup-action` repository that runs the standard installation flow on GitHub Actions:
+Use [`yarnpkg/setup-action`](https://github.com/yarnpkg/setup-action) to install Yarn on GitHub Actions (see [GitHub Actions](/getting-started/github-actions) for a pinned example):
 
 ```yaml
 jobs:
@@ -68,10 +68,9 @@ jobs:
 
 ### Self-managed binaries
 
-Our [release tarballs](https://github.com/yarnpkg/zpm/releases) all provide two binaries:
+Our [release archives](https://github.com/yarnpkg/zpm/releases) include two binaries:
 
-- `yarn` is the [Yarn Switch](/concepts/switch) binary, which adds support for reading the `packageManager` field.
+- `yarn` is [Yarn Switch](/concepts/switch), which reads `packageManager` and dispatches to the right release.
+- `yarn-bin` is the package manager binary itself (`yarn install`, `yarn add`, etc.).
 
-- `yarn-bin` is the "true" binary, containing all commands such as `yarn install`, `yarn add`, etc.
-
-You can bypass Yarn Switch by extracting the `yarn-bin` binary somewhere into your `$PATH` and renaming it into `yarn`.
+To bypass Yarn Switch, extract `yarn-bin` somewhere on your `PATH` and rename it to `yarn`.

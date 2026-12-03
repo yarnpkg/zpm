@@ -17,29 +17,29 @@ All install modes are **stable** and **production-ready**. Yarn uses PnP install
 
 *For more details about Plug'n'Play installs, check the [dedicated section](/concepts/pnp).*
 
-Under this mode Yarn will generate a single Node.js loader file directory referencing your packages from their cache location. No need for file copies, or even symlinks / hardlinks.
+Under this mode, Yarn generates a single Node.js loader file directly referencing your packages from their cache location—no file copies, symlinks, or hard links needed.
 
 <div class="[&_table]:table-fixed [&_th]:w-[50%]">
 
 | Pros | Cons |
 | --- | --- |
-| Extremely fast | Less idiomatic |
+| Extremely fast | Less conventional layout |
 | Content-addressable store | IDE integrations often require [SDKs](/getting-started/editor-sdks) |
 | Protects against ghost dependencies | Sometimes requires `packageExtensions` |
 | Semantic dependency errors | |
 | Perfect hoisting optimizations | |
-| Provides a [dependency tree API](/advanced/pnpapi) | |
+| Provides a [dependency tree API](/appendix/pnpapi) | |
 | Can be upgraded into [zero-installs](/concepts/zero-installs) | |
 
 </div>
 
 :::note
-Yarn Plug'n'Play has been the default installation strategy in Yarn since 2019, and the compatibility story significantly improved along the years as we worked with tooling authors to smoothen the edges.
+Yarn Plug'n'Play has been the default installation strategy in Yarn since 2019, and ecosystem compatibility has improved substantially over the years as bundlers and linters added native support.
 :::
 
 ## `nodeLinker: pnpm`
 
-Under this mode, a flat virtual store is generated in `node_modules/.yarn/store` containing one folder for each dependency in the project. Each dependency folder is populated with hardlinks obtained from Yarn's content-addressable store (the `index` folder within the `globalFolder`). Finally, symlinks to the relevant folders from the virtual store are placed into the `node_modules` folders.
+Under this mode, a flat virtual store is generated in `node_modules/.yarn/store` containing one folder for each dependency in the project. Each dependency folder is populated with hard links obtained from Yarn's content-addressable store (the `index` folder within the `globalFolder`). Finally, symlinks to the relevant folders from the virtual store are placed into the `node_modules` folders.
 
 If the store and the project are on different filesystems (a common occurrence with Docker volumes), Yarn copies the files instead; see [Hardlinks and the store](/concepts/hardlinks) for how to avoid it.
 
@@ -48,14 +48,14 @@ If the store and the project are on different filesystems (a common occurrence w
 | Pros | Cons |
 | --- | --- |
 | Slower than PnP, but still very fast | Symlinks aren't always supported by tools |
-| Content-addressable store | Hard links can lead to strange behaviors |
+| Content-addressable store | Hard links can lead to unexpected behavior if mutated |
 | Protects against _some_ ghost dependencies | Generic dependency errors |
 | No need for IDE SDKs | Sometimes requires `packageExtensions` |
 
 </div>
 
 :::note
-The pnpm mode is an interesting middle ground between traditional `node_modules` installs and the more modern Yarn PnP installs; it doesn't decrease the performances much and provides a slightly better compatibility story, at the cost of losing a couple of interesting features.
+The `pnpm` mode is a practical middle ground between traditional `node_modules` and Plug'n'Play: it keeps most of the performance and strictness benefits while offering broader compatibility with tools that expect a `node_modules` tree.
 :::
 
 ## `nodeLinker: node-modules`

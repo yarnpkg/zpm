@@ -17,14 +17,14 @@ yarn add my-pkg@file:./relative/path/to/dependency/folder
 Unlike [`git:` dependencies](/protocol/git), the folder pointed to by `file:` doesn't go through `yarn pack` before being imported in the project. Yarn still snapshots the folder into a cache archive and hashes that archive, but package lifecycle scripts and publish-time packing rules aren't applied.
 :::
 
-## Folder-based links
+## Folder-based dependencies
 
-When `file:` points to a folder, Yarn will copy it rather than directly reference its sources. For the `node_modules` linker, it means that the content of the generated `node_modules` will be unique files, and that changes performed there won't affect the original source folder.
+When `file:` points to a folder, Yarn copies it into the cache rather than linking to its source files. Under the `node-modules` linker, changes made inside `node_modules` won't affect the original source directory. To refresh the cached snapshot after editing the source folder, run `YARN_UPDATE_FILE_CACHE=1 yarn install`.
 
+## Tarball-based dependencies
+
+When `file:` points to a `.tgz` archive, Yarn lets you import files from inside the archive directly (or unpacks it into `node_modules` under the `node-modules` linker):
+
+```sh
+yarn add my-pkg@file:./relative/path/to/package.tgz
 ```
-file:./relative/path/to/package.tgz
-```
-
-## Tarball-based links
-
-When `file:` points to a `.tgz` file, Yarn will transparently let you require files from within the archive. For the `node_modules` linker, it means that the archive will be unpacked into the generated `node_modules` folder.

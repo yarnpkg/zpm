@@ -30,18 +30,18 @@ function slugify(s) {
     .replace(/^-|-$/g, ``);
 }
 
-// Protocols with a page in src/docs/advanced/general-reference/protocols; inline
+// Protocols with a page in src/docs/reference/protocols; inline
 // `foo:` codes for any other protocol (such as `virtual:`) aren't turned into links
 const PROTOCOL_PAGES = new Set([`catalog`, `exec`, `file`, `git`, `jsr`, `link`, `npm`, `patch`, `portal`, `pypi`, `workspace`]);
 
-const LANG_ALIASES = {js: `javascript`, ts: `typescript`, sh: `shell`};
+const LANG_ALIASES = {docker: `dockerfile`, js: `javascript`, ps1: `powershell`, rs: `rust`, sh: `shell`, ts: `typescript`, yml: `yaml`};
 
 let _hlPromise;
 function getHighlighter() {
   if (!_hlPromise) {
     _hlPromise = createHighlighter({
       themes: [cssVarsTheme],
-      langs: [`javascript`, `typescript`, `json`, `yaml`, `bash`, `html`, `css`, `jsx`, `tsx`, `diff`, `shell`],
+      langs: [`javascript`, `typescript`, `json`, `yaml`, `bash`, `html`, `css`, `jsx`, `tsx`, `diff`, `shell`, `rust`, `dockerfile`, `powershell`],
     });
   }
   return _hlPromise;
@@ -202,17 +202,18 @@ export default function remarkDocs() {
       if (!parent) return;
       const type = node.name;
 
-      if ([`note`, `tip`, `warning`, `danger`].includes(type)) {
+      if ([`note`, `tip`, `warning`, `caution`, `danger`].includes(type)) {
         const labelChild = node.children.find(c => c.data?.directiveLabel);
         const label = labelChild ? toString(labelChild) : type.toUpperCase();
+        const styleType = type === `caution` ? `warning` : type;
 
         node.children = node.children.filter(c => !c.data?.directiveLabel);
 
         const data = node.data || (node.data = {});
         data.hName = `div`;
         data.hProperties = {
-          className: [`admonition`, type],
-          dataAdmonition: type,
+          className: [`admonition`, styleType],
+          dataAdmonition: styleType,
           dataLabel: label,
         };
       }

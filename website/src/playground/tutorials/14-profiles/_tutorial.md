@@ -1,22 +1,22 @@
-In a monorepo, the same development tools come back in every workspace: a test runner, an assertion library, a formatter… Each `package.json` ends up with its own copy of the list, kept in sync by hand, and copied once more whenever a workspace is created.
+In a monorepo, the same dev tools appear in almost every workspace—test runners, assertion libraries, formatters. Copying them into every `package.json` means keeping dozens of files in sync by hand and duplicating the list again for every new workspace.
 
-*Workspace profiles* let you write that list once, in the configuration of the project, and have the workspaces refer to it.
+*Workspace profiles* let you declare those shared dev-dependency sets once in `.yarnrc.yml` and apply them to workspaces by name.
 
-## Look at the starting point
+## Inspect the starting point
 
-This project has three workspaces. [@acme/api](file:packages/api/package.json) and [@acme/web](file:packages/web/package.json) are tested with `uvu` and `chai`, and both list them in their `devDependencies`. [@acme/cli](file:packages/cli/package.json) is new, and has no tests yet.
+This repository has three workspaces. [@acme/api](file:packages/api/package.json) and [@acme/web](file:packages/web/package.json) both list `uvu` and `chai` in their `devDependencies`, while [@acme/cli](file:packages/cli/package.json) is new and has no test tools yet.
 
-Ask Yarn which workspaces depend on `chai`.
+Check which workspaces depend on `chai`:
 
 ```sh
 yarn why chai
 ```
 
-Two workspaces, two declarations to maintain. They don't say the same thing, either: the tests of `web` haven't been ported to Chai 6, so it has to stay on `^5.3.3` for now.
+Two workspaces, two separate declarations—and they've already drifted: `@acme/web`'s tests haven't been updated for Chai 6 yet, so it has to stay on `^5.3.3` for now.
 
 ## Define a profile
 
-A *profile* is a named set of development dependencies, declared under `workspaceProfiles` in [.yarnrc.yml](file:.yarnrc.yml). Create one for the two testing tools:
+Declare a named set of dev dependencies under `workspaceProfiles` in [.yarnrc.yml](file:.yarnrc.yml):
 
 ```diff yaml
  # The settings of the project: https://yarnpkg.com/configuration/yarnrc
@@ -30,7 +30,7 @@ A *profile* is a named set of development dependencies, declared under `workspac
 
 <!-- check: profile -->
 
-A workspace opts in by naming the profile in the `extends` field of its manifest. In [packages/api/package.json](file:packages/api/package.json), replace the list with that field:
+Workspaces opt into a profile through their `extends` field. Replace `devDependencies` in [packages/api/package.json](file:packages/api/package.json) with `extends`:
 
 ```diff json
  {
@@ -50,19 +50,19 @@ A workspace opts in by naming the profile in the `extends` field of its manifest
 
 <!-- check: api-extends -->
 
-That manifest doesn't name a single package anymore. Run `yarn info` in the workspace to list what it depends on.
+That manifest no longer lists a single dependency directly. Run `yarn info` inside `@acme/api` to see what it still has:
 
 ```sh
 yarn workspace @acme/api info --name-only
 ```
 
-Both tools are still there. Yarn noticed that the project had changed and installed it again before answering; while doing so, it added the entries of the profile to the `devDependencies` of the workspace, as if they were still written in its `package.json`.
+Both `chai` and `uvu` are still there. Yarn saw the config and manifest changed, refreshed the install before answering, and merged the `testing` profile into `@acme/api`'s `devDependencies`.
 
-## Keep an exception
+## Keep a per-workspace override
 
-`@acme/web` uses the same test runner, but it isn't ready for the Chai 6 of the profile. That's fine: what a workspace declares itself wins over what its profiles say.
+`@acme/web` uses `uvu` too, but still needs Chai 5. Anything a workspace declares in its own `devDependencies` overrides its profiles.
 
-In [packages/web/package.json](file:packages/web/package.json), remove `uvu`, keep `chai`, and extend the profile:
+In [packages/web/package.json](file:packages/web/package.json), drop `uvu`, keep `chai`, and extend `testing`:
 
 ```diff json
  {
@@ -84,27 +84,27 @@ In [packages/web/package.json](file:packages/web/package.json), remove `uvu`, ke
 
 <!-- check: web-extends -->
 
-Then ask again who depends on `chai`.
+Check `chai` again:
 
 ```sh
 yarn why chai
 ```
 
-Exactly what the first step printed: `api` gets Chai 6, through the profile this time, and `web` keeps its Chai 5. The exception now stands out in the manifest of `web`, too: the only tool it still declares is the one where it differs from the rest of the project.
+The resolved tree matches Step 1: `@acme/api` gets Chai 6 from the profile, and `@acme/web` keeps Chai 5. Better yet, the override now stands out clearly in `@acme/web`'s manifest as the single intentional exception.
 
-## Review the change
+## Review what changed
 
-Moving dependencies around tends to make for nervous reviews. See what this one amounts to for git.
+Check git to see how small the diff is:
 
 ```sh
 git diff --stat
 ```
 
-The configuration and two manifests — but not `yarn.lock`. Yarn installed the project again each time you changed it, and never found anything to update in the lockfile: the workspaces depend on the very same packages as before, they just don't spell them out anymore. That makes profiles safe to adopt in an existing project, one workspace at a time.
+Only `.yarnrc.yml`, the two manifests, and `yarn.lock` (where Yarn records the `workspaceProfiles` metadata—none of the resolved package versions changed at all). That makes profiles easy to adopt incrementally across an existing monorepo.
 
-## Set up a new workspace
+## Onboard a new workspace
 
-The profile pays off as soon as a workspace needs the same tools. `@acme/cli` is about to get its first tests: rather than copying lines from a neighbor, extend the profile in [packages/cli/package.json](file:packages/cli/package.json).
+Profiles pay off immediately when setting up a new package. Give `@acme/cli` the testing tools by extending `testing` in [packages/cli/package.json](file:packages/cli/package.json):
 
 ```diff json
  {
@@ -119,19 +119,19 @@ The profile pays off as soon as a workspace needs the same tools. `@acme/cli` is
 
 <!-- check: cli-extends -->
 
-See who depends on `chai` now.
+Check `chai` again:
 
 ```sh
 yarn why chai
 ```
 
-`@acme/cli` joined the list, with the same Chai 6 as `@acme/api`. Upgrades work the same way: change a range in [.yarnrc.yml](file:.yarnrc.yml), and every workspace extending the profile follows — except `web`, for as long as it keeps its own entry.
+`@acme/cli` now inherits the same Chai 6 and `uvu` versions as `@acme/api`. Later, upgrading a tool in `.yarnrc.yml` (or via `yarn up`) updates every workspace extending the profile at once—except `@acme/web`, until its explicit override is removed.
 
-> A typo in `extends` doesn't go unnoticed: Yarn fails with `Workspace profile not found` rather than leaving the workspace without its tools.
+> A typo in `extends` fails loudly with `Workspace profile not found` instead of silently omitting dev tools.
 
-## Give a tool to every workspace
+## Apply a profile everywhere with `default`
 
-Some tools are wanted everywhere — a formatter, for instance. A profile named `default` applies to every workspace of the project, without any `extends`. Add one to [.yarnrc.yml](file:.yarnrc.yml):
+Some tools belong in every workspace, like a formatter. A profile named `default` automatically applies to every workspace without needing `extends`. Add one to [.yarnrc.yml](file:.yarnrc.yml):
 
 ```diff yaml
  workspaceProfiles:
@@ -146,12 +146,12 @@ Some tools are wanted everywhere — a formatter, for instance. A profile named 
 
 <!-- check: default-profile -->
 
-Then ask who depends on `prettier`.
+See who depends on `prettier` now:
 
 ```sh
 yarn why prettier
 ```
 
-Four workspaces depend on Prettier: the three packages, and `acme@workspace:.` — the root of the project, which never asked for anything. Not a single `package.json` was edited. The next tutorial relies on that same profile to give Node.js to every workspace.
+All four workspaces depend on Prettier—the three packages plus the root workspace `acme@workspace:.`—without editing a single `package.json`.
 
-> Profiles only provide development dependencies: what a package needs at runtime stays in its own manifest. They can also be built out of each other, with an `extends` list of their own. And they aren't *catalogs*, which share the *version* of a dependency that each workspace still declares: a profile shares the dependency itself. See the [profiles documentation](/concepts/profiles).
+> Profiles only supply `devDependencies`; runtime dependencies always stay in each workspace's own `package.json`. Profiles can also extend other profiles. Unlike *catalogs* (which share version ranges for dependencies each workspace still lists), profiles share the dependency entries themselves. See [Workspace profiles](/concepts/profiles) for details.

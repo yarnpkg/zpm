@@ -1,36 +1,36 @@
-A project's direct dependencies are only the tip of the iceberg: each of them brings its own.
+Direct dependencies in `package.json` are only the tip of the iceberg—each package brings its own transitive dependencies along.
 
 ## Install the project
 
-[package.json](file:package.json) lists a single package here, but see how many get installed.
+[package.json](file:package.json) lists just one dependency, `express`, yet dozens of packages get installed:
 
 ```sh
 yarn install
 ```
 
-Open [yarn.lock](file:yarn.lock) to see them all. When one of them shows up in a security advisory or a bug report, the first question is usually *"why do I have this?"*.
+Open [yarn.lock](file:yarn.lock) to see the full set. When one of those transitive packages shows up in a security advisory or bug report, the first question is usually *"why is this in my project?"*
 
-## Ask why a package is here
+## Ask why a package is installed
 
-`yarn why` answers that question by listing everything that depends on a package.
+`yarn why` answers that by showing every package that depends on it:
 
 ```sh
 yarn why debug
 ```
 
-Five different packages depend on `debug`, yet they all share the same copy.
+Several packages depend on `debug`, yet they all share the same resolved copy.
 
-## Follow the whole path
+## Follow the full dependency chain
 
-With `--recursive`, Yarn prints the whole path from your project down to the package.
+Add `--recursive` to trace the full path from your project down to a deeply nested package:
 
 ```sh
 yarn why ms --recursive
 ```
 
-## See what a package needs
+## Inspect what a package depends on
 
-`yarn info` goes the other way around, and details a package of the project and its dependencies.
+`yarn info` goes in the opposite direction, showing a package's version and its own dependencies:
 
 ```sh
 yarn info express
@@ -38,7 +38,7 @@ yarn info express
 
 ## Keep the tree tidy
 
-As projects grow, ranges added at different times can end up resolved to different versions even though a single one would satisfy them all. `yarn dedupe` merges them; its `--check` flag only reports whether there's anything to do, which is handy on CI.
+Over time, ranges added at different points can resolve to multiple versions of the same package even when one version satisfies them all. `yarn dedupe` merges duplicates; `--check` reports whether anything can be deduplicated without modifying the lockfile, which is useful on CI.
 
 ```sh
 yarn dedupe --check

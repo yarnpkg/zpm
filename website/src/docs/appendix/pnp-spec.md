@@ -1,8 +1,10 @@
 ---
-category: appendixes
+category: appendix
 slug: appendix/pnp-spec
 title: Plug'n'Play specification
 description: Official specification for Yarn Plug'n'Play.
+sidebar:
+  order: 3
 ---
 
 ## About this document
@@ -26,7 +28,7 @@ Resolving a package import thus becomes a matter of interlacing those two operat
 - Then retrieve its dependencies, check if the requested package is amongst them
 - If it is, then retrieve the dependency information, and return its location
 
-Extra features can then be designed, but are optional. For example, Yarn leverages the information it knows about the project to throw semantic errors when a dependency cannot be resolved: since we know the state of the whole dependency tree, we also know why a package may be missing.
+Extra features can then be designed, but are optional. For example, Yarn uses the information it knows about the project to throw semantic errors when a dependency cannot be resolved: since we know the state of the whole dependency tree, we also know why a package may be missing.
 
 ## Basic concepts
 
@@ -47,21 +49,21 @@ All algorithms in this specification assume that paths have been normalized acco
 
 For improved compatibility with legacy codebases, Plug'n'Play supports a feature we call "fallback". The fallback triggers when a package makes a resolution request to a dependency it doesn't list in its dependencies. In normal circumstances the resolver would throw, but when the fallback is enabled the resolver should first try to find the dependency packages amongst the dependencies of a set of special packages. If it finds it, it then returns it transparently.
 
-In a sense, the fallback can be seen as a limited and safer form of hoisting. While hoisting allows unconstrainted access through multiple levels of dependencies, the fallback requires to explicitly define a fallback package - usually the top-level one.
+In a sense, the fallback can be seen as a limited and safer form of hoisting. While hoisting allows unconstrained access through multiple levels of dependencies, the fallback requires explicitly defining a fallback package—usually the top-level one.
 
 ## Package locations
 
-While the Plug'n'Play specification doesn't by itself require runtimes to support anything else than the regular filesystem when accessing package files, producers may rely on more complex data storage mechanisms. For instance, Yarn itself requires the two following extensions which we strongly recommend to support:
+While the Plug'n'Play specification doesn't by itself require runtimes to support anything else than the regular filesystem when accessing package files, producers may rely on more complex data storage mechanisms. For instance, Yarn itself requires the two following extensions which we strongly recommend supporting:
 
 ### Zip access
 
-Files named `*.zip` must be treated as folders for the purpose of file access. For instance, `/foo/bar.zip/package.json` requires to access the `package.json` file located within the `/foo/bar.zip` zip archive.
+Files named `*.zip` must be treated as folders for the purpose of file access. For instance, `/foo/bar.zip/package.json` resolves to the `package.json` file located within the `/foo/bar.zip` zip archive.
 
 If writing a JS tool, the [`@yarnpkg/fslib`](https://yarnpkg.com/package/@yarnpkg/fslib) package may be of assistance, providing a zip-aware filesystem layer called `ZipOpenFS`.
 
 ### Virtual folders
 
-In order to properly represent packages listing peer dependencies, Yarn relies on a concept called [Virtual Packages](/advanced/lexicon#virtual-package). Their most notable property is that they all have different paths (so that Node.js instantiates them as many times as needed), while still being baked by the same concrete folder on disk.
+In order to properly represent packages listing peer dependencies, Yarn relies on a concept called [Virtual Packages](/appendix/lexicon#virtual-package). Their most notable property is that they all have different paths (so that Node.js instantiates them as many times as needed), while still being backed by the same concrete folder on disk.
 
 This is done by adding path support for the following scheme:
 
@@ -93,18 +95,13 @@ The `__virtual__` folder name appeared with Yarn 3.0. Earlier releases used `$$v
 
 ## Manifest reference
 
-When [`pnpEnableInlining`](/configuration/yarnrc#field-pnpenableinlining) is explicitly set to `false`, Yarn will generate an additional `.pnp.data.json` file containing the following fields.
+When [`pnpEnableInlining`](/configuration/yarnrc#field-pnpenableinlining) is explicitly set to `false`, Yarn writes the Plug'n'Play data tables to a separate `.pnp.data.json` file alongside `.pnp.cjs`.
 
-This document only covers the data file itself - you should define your own in-memory data structures, populated at runtime with the information from the manifest. For example, Yarn turns the `packageRegistryData` table into two separate memory tables: one that maps a path to a package, and another that maps a package to a path.
+This document only covers the data file itself—you should define your own in-memory data structures, populated at runtime with the information from the manifest. For example, Yarn turns the `packageRegistryData` table into two separate memory tables: one that maps a path to a package, and another that maps a package to a path.
 
 :::note
-You may notice that various places use arrays of tuples in place of maps. This is mostly intended to make it easier to hydrate ES6 maps, but also sometimes to have non-string keys (for instance `packageRegistryData` will have a `null` key in one particular case).
+You may notice that various places use arrays of tuples in place of maps. This is mostly intended to make it easier to hydrate ES6 maps, but also sometimes to have non-string keys (for instance `packageRegistryData` has a `null` key for the top-level package).
 :::
-
-import pnpSchema from "@/utils/configuration/pnp.json";
-import JsonToDoc from "@/components/JsonToDoc";
-
-<JsonToDoc client:only="preact" json={pnpSchema} />
 
 ## Resolution algorithm
 
@@ -214,7 +211,7 @@ RESOLVE_TO_UNQUALIFIED(specifier, parentURL)
 GET_PACKAGE(manifest, locator)
 ```
 
-1. Let `referenceMap` be the entry from `parentPkg.packageRegistryData` referenced by `locator.ident`
+1. Let `referenceMap` be the entry from `manifest.packageRegistryData` referenced by `locator.ident`
 
 2. Let `pkg` be the entry from `referenceMap` referenced by `locator.reference`
 
@@ -229,7 +226,7 @@ FIND_LOCATOR(manifest, moduleUrl)
 ```
 
 :::note
-The algorithm described here is quite inefficient. You should make sure to prepare data structure more suited for this task when you read the manifest.
+The algorithm described here is quite inefficient. You should make sure to prepare a data structure more suited for this task when you read the manifest.
 :::
 
 1. Let `bestLength` be **0**
@@ -254,7 +251,7 @@ The algorithm described here is quite inefficient. You should make sure to prepa
 
          1. If `registryPkg.packageLocation.length` is greater than `bestLength`, then
 
-            1. If `relativeUrl` starts with `registryPkg.packageLocation`, then
+            1. If `relativeUrlWithDot` starts with `registryPkg.packageLocation`, then
 
                1. Set `bestLength` to `registryPkg.packageLocation.length`
 
@@ -294,7 +291,7 @@ Finding the right PnP manifest to use for a resolution isn't always trivial. The
 
   To do that, call [`FIND_CLOSEST_PNP_MANIFEST`](#find_closest_pnp_manifest)`(require.main.filename)` once at the start of the process, cache its result, and return it for each call to [`FIND_PNP_MANIFEST`](#find_pnp_manifest) (if you're running in Node.js, you can even use `require.resolve('pnpapi')` which will do this work for you).
 
-- Try to operate within a multi-project world. **This is rarely required**. We support it inside the Node.js PnP loader, but only because of "project generator" tools like `create-react-app` which are run via `yarn create react-app` and require two different projects (the generator one `and` the generated one) to cooperate within the same Node.js process.
+- Try to operate within a multi-project world. **This is rarely required**. We support it inside the Node.js PnP loader, mainly for scaffolding tools run via `yarn create` that need two different projects (the generator and the generated project) to cooperate within the same Node.js process.
 
   Supporting this use case is difficult, as it requires a bookkeeping mechanism to track the manifests used to access modules, reusing them as much as possible and only looking for a new one when the chain breaks.
 
@@ -326,7 +323,7 @@ FIND_CLOSEST_PNP_MANIFEST(url)
 
 6. Otherwise,
 
-   1. Return [`FIND_PNP_MANIFEST`](#find_pnp_manifest)`(directoryPath)`
+   1. Return [`FIND_CLOSEST_PNP_MANIFEST`](#find_closest_pnp_manifest)`(directoryPath)`
 
 ### PARSE_BARE_IDENTIFIER
 

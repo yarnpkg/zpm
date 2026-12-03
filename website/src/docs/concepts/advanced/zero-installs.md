@@ -21,34 +21,23 @@ While simple in appearance, I'm sure you'll quickly raise questions about its fe
 
 That's true, and that's why we don't recommend checking-in your `node_modules` directory. That's where [Yarn Plug'n'Play](/concepts/pnp) comes to the rescue! Under this mode, Yarn doesn't generate a `node_modules` directory. Instead, a single file is generated called the `.pnp.cjs` file (plus another called `.pnp.loader.mjs` for ESM support).
 
-These files are [Node.js loaders](https://nodejs.org/api/module.html#customization-hooks) that contains a mapping of all dependencies to their respective locations on disk, allowing Yarn to resolve dependencies without needing to generate a `node_modules` directory. Their content is deterministic, so they can safely be checked-in to version control.
+These files are [Node.js loaders](https://nodejs.org/api/module.html#customization-hooks) that contain a mapping of all dependencies to their locations on disk, letting Node.js resolve imports without a `node_modules` directory. Their output is deterministic, so they can be committed cleanly to version control.
 
-Those loaders are one key to Zero Installs, but not the only one. The `.pnp.cjs` file will contain by default references to dependencies from your global filesystem cache. This cache is unique to your machine, so if someone else uses it they will probably be missing some packages. But Yarn has a way to address that, thanks to the `enableGlobalCache` option.
+Those loaders are one half of Zero Installs; the other is the package cache. By default, `.pnp.cjs` references packages in your machine's global cache, which won't exist on someone else's machine. Setting [`enableGlobalCache`](/configuration/yarnrc#field-enableglobalcache) to `false` moves the cache inside the repository, under `.yarn/cache`, storing each package as a single zip archive.
 
-With this setting set to `false`, Yarn will keep your project's cache into your project, in the `.yarn/cache` directory. Thanks to that, any package you add to your project will be stored as a separate unique zip file in that directory. And while you might think keeping binary files into your repository is an unfathomable idea, it turns out Git providers are perfectly fine with this pattern.
+The loaders are only worth committing along with that cache, so `yarn init` ignores `.pnp.*` by default. Remove `.pnp.*` from `.gitignore` when opting into Zero Installs.
 
-The loaders are only worth committing along with that cache, so `yarn init` lists them in the `.gitignore` it creates. Remove the `.pnp.*` entry when you opt in.
+That solves the problems with checking in `node_modules`:
 
-It also solves the issues we discussed with checking-in `node_modules` folders:
-
-- The Yarn Plug'n'Play dependency tree is guaranteed to be perfectly flat, so no package will ever be updated just because you add or remove unrelated dependencies.
-
-- Zip archives can be stored uncompressed, allowing Git to compute deltas between versions.
-
-- Each third-party package is tracked as a single file, making it easy for Git to track changes.
+- The Plug'n'Play dependency map is completely flat, so adding or removing one package never churns unrelated files.
+- Zip archives can be stored uncompressed (`compressionLevel: 0`), letting Git compute deltas across versions.
+- Each third-party package is a single file, keeping Git status and diffs small.
 
 ## Limitations
 
-What I write here is based on my experience with an internal repository I worked on. It used the strategy described in this paper for more than five years until we switched to Lazy Installs.
+In large, high-velocity monorepos (thousands of workspaces, 30+ `yarn.lock` updates per day), Zero Installs runs into real scaling costs—which is why Yarn 6 defaults to Lazy Installs instead:
 
-Keep in mind that this repository had an impressive scale (we're talking thousands of workspaces), and was very active (30+ `yarn.lock` updates per day). That Zero Install worked at all for so long demonstrates that the pattern is viable, especially when starting right away with the mitigations we discovered along the way.
-
-So with that context in mind, here are the challenges we faced:
-
-- Some Yarn updates required regenerating all of the cache files, which Git didn't like. This is less of an issue on modern releases, as we control much better the byte representation of the cache files, and can avoid unnecessary updates.
-
-- We discovered that storing files uncompressed in Git was better than storing them compressed. As an example this [uncompressed repo](https://github.com/yarnpkg/example-repo-zip0) weights [1.25GiB](https://api.github.com/repos/yarnpkg/example-repo-zip0), whereas [this identical compressed one](https://github.com/yarnpkg/example-repo-zipn) weights [2.1GiB](https://api.github.com/repos/yarnpkg/example-repo-zipn).
-
-- We also found out that the zip cache is only part of the story, and not actually the heaviest contributor to the repository size. Surprisingly, the actual heaviest contributor was the `.pnp.cjs` file. This was due in part to the very large amount of workspaces and inter-dependencies (leading to the `.pnp.cjs` file being almost 25MiB), but also to Git's delta algorithm being inefficient at dealing with that update pattern.
-
-- Generally speaking, the issues were mostly that once a problem was spotted, it was difficult to fully address it, as it would have required rewriting the full commit history.
+- Older Yarn updates occasionally changed archive bytes and forced large cache diffs. Modern releases control the byte representation much more strictly to avoid unnecessary churn.
+- Storing archives uncompressed shrinks Git repository size dramatically because Git can delta-compress them: an [uncompressed repo](https://github.com/yarnpkg/example-repo-zip0) weighs [1.25 GiB](https://api.github.com/repos/yarnpkg/example-repo-zip0), compared to [2.1 GiB](https://api.github.com/repos/yarnpkg/example-repo-zipn) for the [identical compressed repo](https://github.com/yarnpkg/example-repo-zipn).
+- At very large scale, the biggest contributor to Git repo growth is actually `.pnp.cjs` itself—a 25 MiB file updated dozens of times a day doesn't delta-compress well in Git.
+- Once repository history bloats, fixing it later requires rewriting Git history.

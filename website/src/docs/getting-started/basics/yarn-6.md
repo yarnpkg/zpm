@@ -2,20 +2,20 @@
 category: getting-started
 slug: concepts/yarn-6
 title: Yarn 6.x
-description: What's new in Yarn 6, the Rust-based rewrite of Yarn.
+description: What's new in Yarn 6, the Rust rewrite of Yarn.
 sidebar:
   order: 2
 ---
 
-Yarn 6.x is a ground-up rewrite of Yarn in Rust, designed to push past the performance ceiling that JavaScript imposed on large-scale monorepos. While the core principles remain the same - correctness, developer experience, and performance - the native implementation unlocks dramatically faster operations and lower memory footprints.
+Yarn 6 is a ground-up rewrite of Yarn in Rust. Moving off JavaScript removes the performance ceiling we hit on very large monorepos—cutting install times and memory usage while keeping the same workflows and compatibility guarantees.
 
 :::note
-Yarn 6.x is currently in preview. The first stable release is expected in **Q3 2026**. Preview releases are already deployed in production at Datadog with minimal breaking changes.
+Yarn 6 is currently in release candidate / preview. Preview builds are already running in production on large monorepos (including at Datadog) with minimal breaking changes.
 :::
 
 ## Performance
 
-The Rust rewrite delivers significant speed improvements across the board, particularly on warm cache scenarios where Yarn 6.x is up to 5x faster than its JavaScript predecessor:
+Rewriting the core in Rust makes both cold and warm installs substantially faster—up to 5x faster on warm caches than Yarn 4:
 
 | Project | Cache | Yarn 4.x | Yarn 6.x |
 | --- | --- | --- | --- |
@@ -24,34 +24,28 @@ The Rust rewrite delivers significant speed improvements across the board, parti
 | Gatsby | Cold | 19.8s | 11.7s |
 | Gatsby | Warm | 1.7s | 0.3s |
 
-These gains are especially impactful in massive monorepos, where install times were previously a bottleneck. They also enable features that would have been too expensive to run in JavaScript, such as Lazy Installs.
+See live numbers across package managers on the [benchmarks dashboard](/benchmarks/). Beyond faster `yarn install` runs, native startup speed also makes automatic lazy installs practical on every command.
 
-## Lazy Installs
+## Lazy installs
 
-Previous Yarn versions offered two modes: regular installs (run `yarn install` after every pull) and [Zero Installs](/concepts/zero-installs) (check install artifacts into the repository). Zero Installs removed the need for explicit installs but came at the cost of repository size, which became prohibitive in large monorepos.
+Earlier Yarn releases offered two models: run `yarn install` manually after every pull, or commit cached packages with [Zero Installs](/concepts/zero-installs). Zero Installs eliminated forgotten installs, but storing cache archives and large `.pnp.cjs` maps in Git doesn't scale well to multi-thousand-workspace monorepos.
 
-Yarn 6.x introduces a third option as the new default: **Lazy Installs**.
+Yarn 6 defaults to a third model: **lazy installs**.
 
-Under this model, Yarn silently performs an install whenever it detects that the on-disk artifacts are out of sync with the project: its `package.json` files, its lockfile, or its configuration. This check happens automatically before most commands - including `yarn run` - and has negligible overhead in the happy path thanks to the native Rust implementation.
-
-In practice, this means you no longer need to remember to run `yarn install` after switching branches or pulling changes. Yarn handles it for you, without bloating your repository with cached packages.
+Before running commands that depend on your install (such as `yarn run`, `yarn why`, or `yarn exec`), Yarn checks whether your manifests, lockfile, or configuration changed since the last install. If nothing changed, the check finishes in milliseconds and stays out of your way; if something changed—for instance after a `git pull` or branch switch—Yarn updates the install automatically first. You get branch-switching convenience without bloating your Git history.
 
 ## Yarn Switch
 
-With Node.js [phasing out Corepack](https://github.com/nodejs/TSC/pull/1697#issuecomment-2737093616), Yarn 6.x ships with its own version manager: [Yarn Switch](/concepts/switch). Written in Rust, it reads the `packageManager` field from your project and transparently downloads, caches, and forwards commands to the correct Yarn version.
-
-For more details, see the [Yarn Switch documentation](/concepts/switch).
+With Node.js [phasing out Corepack](https://github.com/nodejs/TSC/pull/1697#issuecomment-2737093616), Yarn 6 ships with its own Rust version manager, [Yarn Switch](/concepts/switch). It reads the `packageManager` field in `package.json`, downloads and caches the exact Yarn binary your project asks for, and forwards commands to it.
 
 ## Versioning roadmap
 
-The transition from Yarn 4.x to 6.x follows a deliberate path:
+The move from Yarn 4 to Yarn 6 happens in three stages:
 
-1. **Yarn 5.x** is a stepping stone release based on the JavaScript codebase. It introduces some of the deprecations coming in 6.x, giving you time to adapt.
-2. **Yarn 6.x** is the Rust-based release. Once stable, all active development will shift to this codebase.
-3. **Yarn 5.x LTS** will receive critical bugfixes for approximately 30 months after 6.x reaches stable.
+1. **Yarn 5.x** is a JavaScript stepping-stone release introducing early deprecations ahead of 6.x.
+2. **Yarn 6.x** is the Rust release. Once stable, active feature development moves exclusively here.
+3. **Yarn 5.x LTS** receives critical bug fixes for roughly 30 months after 6.x reaches stable.
 
 ## Backward compatibility
 
-Backward compatibility is a primary concern. Yarn 6.x is validated against the exact same test suite as its predecessors, ensuring that existing projects can upgrade with minimal friction.
-
-Projects using the `pnp`, `pnpm`, or `node-modules` linkers will continue to work as before. The same applies to workspaces, constraints, and other Yarn features. If your project works on Yarn 4.x, it should work on Yarn 6.x.
+Yarn 6 runs against the same acceptance test suite as Yarn 4 so existing projects can upgrade with minimal disruption. All three linkers (`pnp`, `pnpm`, `node-modules`), workspaces, JavaScript constraints, and lockfile migration from Yarn 1.x and 4.x are supported. See [Breaking Changes](/getting-started/breaking-changes) for the full list of intentional changes.

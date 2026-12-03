@@ -9,31 +9,31 @@ sidebar:
 
 Workspaces are a core part of Yarn's design, making it easy to manage multiple packages within the same repository - a pattern you may already be familiar with under the name of "monorepo".
 
-In Yarn, each workspace is an isolated unit of that can reference other workspaces in its dependencies. As all workspaces have their own `package.json` file, they can choose whether to share scripts and dependencies with their siblings or not.
+In Yarn, each workspace is an isolated package that can reference sibling workspaces in its dependencies. Because every workspace has its own `package.json`, it chooses which scripts and dependencies to share.
 
-All projects use workspaces - even those that don't have multiple packages! The root workspace is always present, and it serves as the default workspace for the project.
+All projects use workspaces—even single-package repositories. The root workspace is always present and serves as the default workspace for the project.
 
-## Why should I use a monorepo?
+## Why use a monorepo?
 
-Monorepos offer several key benefits.
+Monorepos offer several practical benefits:
 
-- Applying changes to multiple packages can be done in a single PR. This impacts refactorings, incentivizes modular code, encourages collaboration, and can simplify release processes that involve different environments like backend and frontend.
+- Changes spanning multiple packages land in a single PR, making cross-cutting refactors, shared modules, and coordinated frontend/backend releases much simpler.
 
-- Sharing information between workspaces is much easier than between multiple repositories. Ensuring that your frontend types are up-to-date with your backend types is usually trivial.
+- Sharing code and types across packages is straightforward—keeping frontend types aligned with backend types requires no publish cycle.
 
-- Because you have a single source of truth, you can more easily understand what was the state of the world at any given time to trace changes and dependencies.
+- Having a single repository gives you one atomic history of how every package worked together at any commit.
 
-They also have a couple of drawbacks:
+They also come with trade-offs:
 
-- It's very difficult to have different privacy settings between different parts of the repository. Unless your project is fully public, you'll likely need to extract your public dependencies into separate repositories.
+- You can't easily mix public and private visibility inside the same repository. If part of the codebase must be open-source while the rest stays private, you'll usually need a separate repository (or a syncing workflow).
 
-- Good CI hygiene is essential to keep operations smooth. If some of the teams working on the monorepo aren't careful and let failing status checks reach production, they will be repercussed in every PR and may hinder your ability to merge changes.
+- CI hygiene matters more: if a failing check slips into `main`, every PR in the monorepo feels it until the build is fixed.
 
-From the author's experience, those drawbacks can be mitigated well enough that monorepos are a great choice for most projects, in both the open-source and corporate worlds.
+In practice, those trade-offs are manageable enough that monorepos work well for both open-source projects and large engineering organizations.
 
-## How to declare workspaces in Yarn?
+## Declaring workspaces
 
-Workspaces are declared in Yarn by adding a `workspaces` field to your `package.json` files, listing the workspaces' directories. This field accepts glob patterns, so you would usually put something like this:
+Add a `workspaces` field to your root `package.json` listing the workspace directories (glob patterns are supported):
 
 ```json
 {
@@ -43,18 +43,18 @@ Workspaces are declared in Yarn by adding a `workspaces` field to your `package.
 }
 ```
 
-## How to manage workspaces in Yarn?
+## Managing workspaces
 
-Yarn puts various tools at your disposal to help you manage your project. These includes:
+Yarn ships several tools specifically for working across workspaces:
 
-- The special [`catalog:`](/protocol/catalog) protocol lets you share dependency ranges between workspaces. Because this protocol is transparently replaced at publish-time, it's suitable for both public and internal packages.
+- The [`catalog:`](/protocol/catalog) protocol shares dependency ranges across workspaces and is replaced with standard ranges at publish time.
 
-- Another special protocol, [`workspace:`](/protocol/workspace), lets a workspace declare dependencies on other workspaces. Just like `catalog:` it's transparently replaced at publish-time.
+- The [`workspace:`](/protocol/workspace) protocol declares dependencies on sibling workspaces and is also replaced at publish time.
 
-- [Constraints](/concepts/constraints) let you ensure that your workspaces follow consistent rules. In a sense they can be seen as a linter / autofixer for monorepos.
+- [Constraints](/concepts/constraints) lint and auto-fix dependency versions and manifest fields across the whole repository.
 
-- Our CLI accepts a path as optional first argument, provided it contains a `/`. As an example, running `yarn ./documentation vite` would run the `vite` binary in the `documentation` workspace.
+- Any first CLI argument containing a `/` runs the command in that directory—for example, `yarn ./documentation vite` runs `vite` inside `documentation`.
 
-- [Workspace profiles](/concepts/profiles), which let you declare in your configuration dependencies that should be automatically added to your workspaces' dependencies.
+- [Workspace profiles](/concepts/profiles) declare shared dev dependencies once in `.yarnrc.yml` and apply them to workspaces automatically.
 
-Plus various workspace-related commands which you can find in our [CLI reference](/cli).
+For workspace commands (`yarn workspaces list`, `yarn workspaces foreach`, `yarn workspaces focus`, etc.), see the [CLI reference](/cli/install/).

@@ -1,6 +1,6 @@
 {
   "title": "Tasks",
-  "description": "Run builds and tests across workspaces, in the right order and in parallel.",
+  "description": "Describe what depends on what, and let Yarn run builds and tests in order.",
   "open": [
     "taskfile",
     "packages/app/package.json"
@@ -11,7 +11,7 @@
       "label": "Give every workspace a build task",
       "add": {
         "path": "taskfile",
-        "text": "@defaultTask\nbuild: *:build&"
+        "text": "@defaultTask\nbuild: *:build"
       }
     },
     {

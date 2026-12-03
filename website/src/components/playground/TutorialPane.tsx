@@ -98,7 +98,7 @@ function CurrentStep({hasPendingChecks, icons, isFastForwarding, number, onRunCo
 
   const hint = command
     ? command.interactive
-      ? `It keeps running until you stop it, as told above.`
+      ? `It keeps running until you stop it, as described above.`
       : hasPendingChecks
         ? `Make the change above, then run the command.`
         : command.mayFail

@@ -1,58 +1,58 @@
-Larger projects are often split into several packages living in the same repository — a *monorepo*. Yarn calls these packages *workspaces*: they share one install and one lockfile, and can depend on each other without being published.
+Larger codebases are often organized as multiple packages inside one repository—a *monorepo*. Yarn calls these local packages *workspaces*: they share one install and one lockfile, and can depend on each other without publishing.
 
-Declaring them is the easy part. What takes some getting used to is running commands in the right workspaces, in the right order.
+Declaring workspaces is easy. What takes practice is running commands across the right workspaces in the right order.
 
 ## List the workspaces
 
-The `workspaces` field of the root [package.json](file:package.json) declares that every folder of `packages` is a workspace.
+The `workspaces` field in the root [package.json](file:package.json) declares that every directory in `packages/` is a workspace.
 
 ```sh
 yarn workspaces list
 ```
 
-Three packages, plus the root of the project (`.`), which is a workspace like any other. Only their paths are printed; `--json` gives their names too. Two of them are related: [packages/app/package.json](file:packages/app/package.json) depends on `@acme/utils`, through a range that starts with `workspace:`. We'll come back to it.
+You'll see three packages plus the repository root (`.`), which is also a workspace. Pass `--json` to print their names alongside their paths. Two of them are linked: [packages/app/package.json](file:packages/app/package.json) depends on `@acme/utils` using a `workspace:` range.
 
-## Run a script in a workspace
+## Run a script in one workspace
 
-Each package has a `build` script. `yarn workspace <name>` runs a command in the workspace of that name, wherever you are in the repository. Use it to build the app.
+Each package defines a `build` script. `yarn workspace <name>` runs a command inside that workspace from anywhere in the repository. Try building `@acme/app`:
 
 ```sh fails
 yarn workspace @acme/app run build
 ```
 
-The script did run in `packages/app`, and that's where it failed. As [its manifest](file:packages/app/package.json) shows, it bundles the app with the *build* of the utils, `../utils/dist/index.js`, which nobody produced yet. A dependency between two workspaces is also a dependency between their builds: the utils have to go first.
+The script ran inside `packages/app` and failed. As [its manifest](file:packages/app/package.json) shows, it reads `../utils/dist/index.js`—the build output of `@acme/utils`, which hasn't been built yet. A dependency between two workspaces means `@acme/utils` must be built first.
 
-> A path works as well as a name: `yarn packages/app build`. And from inside `packages/app`, a plain `yarn build` is all it takes.
+> You can also pass a relative path instead of `yarn workspace <name>`: `yarn packages/app build`. From inside `packages/app`, plain `yarn build` is enough.
 
-## Run it everywhere
+## Run it across all workspaces
 
-Building workspaces one at a time, in an order you'd have to remember, doesn't go very far. `yarn workspaces foreach` runs a command in several workspaces; `--all` selects every one of them.
+Running workspace builds by hand in the right order doesn't scale. `yarn workspaces foreach` runs a command across multiple workspaces; `--all` selects every workspace.
 
 ```sh fails
 yarn workspaces foreach --all run build
 ```
 
-Each line starts with the workspace it comes from. The cli and the utils were built, but look at the first block: `@acme/app` exited with code 1, like in the previous step. Workspaces were visited in alphabetical order, so the app was built before the utils it needs. The root wasn't visited at all: workspaces that don't have the script are skipped.
+Each output block is labeled with its workspace. `@acme/cli` and `@acme/utils` succeeded, yet look at the first block: `@acme/app` exited with code 1. Workspaces ran in alphabetical order, so `@acme/app` started before `@acme/utils` had produced `dist/index.js`. The root workspace was skipped because it has no `build` script.
 
-> Since the utils did get built in the end, running the same command a second time would succeed. That's what makes this mistake hard to notice: it works on a machine where old builds are lying around, and fails on a fresh checkout — typically on CI.
+> Because `@acme/utils` did get built at the end, running the exact same command a second time would appear to pass. That's what makes missing build ordering tricky: it works locally with leftover `dist/` folders and breaks on a clean CI checkout.
 
 ## Build dependencies first
 
-With `--topological`, a workspace only starts once the workspaces it depends on are done.
+Add `--topological` so each workspace waits until every workspace it depends on has finished:
 
 ```sh
 yarn workspaces foreach --all --topological run build
 ```
 
-The utils went first this time, and the app found what it was looking for: see [packages/app/dist/bundle.js](file:packages/app/dist/bundle.js). The order comes straight from the `workspace:` dependencies declared in the manifests; there's nothing else to maintain.
+This time `@acme/utils` built first and `@acme/app` succeeded—open [packages/app/dist/bundle.js](file:packages/app/dist/bundle.js) to see the combined output. Yarn derives the order directly from your `workspace:` dependencies.
 
-> Add `--parallel` to build the workspaces that don't depend on each other at the same time, and `--jobs` to cap how many run at once. The usual incantation is `yarn workspaces foreach -Ap --topological run build`.
+> Add `--parallel` to build independent workspaces concurrently and `--jobs` to cap concurrency. A common build command is `yarn workspaces foreach -Ap --topological run build`.
 
 ## Build only what changed
 
-In a large repository, rebuilding and testing everything for a one-line change is a waste of time. Since the project is a git repository, Yarn can tell which workspaces a change affects.
+In a large monorepo, rebuilding every package for a one-line edit wastes time. Because this project is a git repository, Yarn can determine which workspaces are affected by your changes.
 
-Make one: in [packages/utils/index.js](file:packages/utils/index.js), change the greeting.
+Edit the greeting in [packages/utils/index.js](file:packages/utils/index.js):
 
 ```diff javascript
 -const greeting = `Hello`;
@@ -61,38 +61,38 @@ Make one: in [packages/utils/index.js](file:packages/utils/index.js), change the
 
 <!-- check: greeting -->
 
-`--since` selects the workspaces whose files differ from the main branch, whether the changes are committed or not; here, that's the edit you just made. `--recursive` adds the workspaces that depend on them.
+`--since` selects workspaces whose files differ from the main branch (committed or uncommitted), and `--recursive` adds every workspace that depends on them:
 
 ```sh
 yarn workspaces foreach --since --recursive --topological run build
 ```
 
-Two workspaces were built: the utils because you just edited them, and the app because it depends on them — its [bundle](file:packages/app/dist/bundle.js) has the new greeting. The cli has nothing to do with this change, and was left alone.
+Only two workspaces rebuilt: `@acme/utils` (which you edited) and `@acme/app` (which depends on it—its [bundle](file:packages/app/dist/bundle.js) now contains the new greeting). `@acme/cli` is unaffected and was skipped.
 
-> `--since` compares with `main` or `master`, unless told otherwise by the [`changesetBaseRefs`](/configuration/yarnrc#field-changesetbaserefs) setting or by an explicit ref: `--since=origin/main`. To see the selection without running anything, `yarn workspaces list` takes the same two flags.
+> `--since` diffs against `main` or `master` by default (configurable via [`changesetBaseRefs`](/configuration/yarnrc#field-changesetbaserefs) or explicitly with `--since=origin/main`). Pass the same flags to `yarn workspaces list` to preview the selection without running anything.
 
 ## Depend on another workspace
 
-The cli would like to use that greeting too. `yarn add` accepts the name of a workspace just like the name of a package from the registry.
+Now let `@acme/cli` use `@acme/utils` too. `yarn add` accepts local workspace names just like npm packages:
 
 ```sh
 yarn workspace @acme/cli add @acme/utils
 ```
 
-Look at [packages/cli/package.json](file:packages/cli/package.json). Next to `picocolors`, which comes from the registry, `@acme/utils` was recorded as `workspace:^`: Yarn noticed that a package of that name is part of the project. The `workspace:` protocol means that the cli always uses the folder from the repository, never a published release. The link went to [yarn.lock](file:yarn.lock) as well: there's a single one, at the root, for all the workspaces.
+Open [packages/cli/package.json](file:packages/cli/package.json). Next to `picocolors` (from npm), Yarn added `"@acme/utils": "workspace:^"` because it matched a workspace in this repo. The `workspace:` protocol guarantees `@acme/cli` always resolves to the local folder rather than a published release—and because Yarn 6 reads workspace links directly from manifests, adding a workspace-to-workspace dependency doesn't even touch `yarn.lock`.
 
-The `^` only matters the day the cli is published. Other package managers wouldn't know what to do with `workspace:^`, so Yarn replaces it in the published manifest by a regular range built from the version the utils have at that time: `^1.0.0` here. Likewise `workspace:~` would become `~1.0.0`, and `workspace:*` the exact `1.0.0`.
+The `^` only matters if `@acme/cli` is ever published. Other package managers don't understand `workspace:^`, so `yarn pack` and `yarn npm publish` replace it in the published manifest with a standard range built from `@acme/utils`'s version (`^1.0.0` here; `workspace:~` becomes `~1.0.0`, and `workspace:*` becomes `1.0.0`).
 
-> `yarn why` knows about workspaces too: `yarn why @acme/utils` lists the ones that depend on the utils.
+> `yarn why` works for workspaces too: `yarn why @acme/utils` shows every workspace depending on it.
 
-## Build what a workspace needs
+## Build what one workspace needs
 
-Without `--since`, `--recursive` follows dependencies the other way: it selects a workspace along with everything it depends on. `--from` tells which workspace to start from.
+Without `--since`, `--recursive` follows dependencies in the other direction, selecting a workspace plus everything it depends on. Use `--from` to pick the starting workspace:
 
 ```sh
 yarn workspaces foreach --recursive --topological --from @acme/cli run build
 ```
 
-The utils, then the cli: the dependency you added a moment ago is already taken into account. The app isn't needed by the cli, so it wasn't built. From inside `packages/cli`, `--from` can be left out, as the selection starts from the workspace you're in.
+`@acme/utils` built first, followed by `@acme/cli`—your newly added dependency is already reflected in the graph—while `@acme/app` wasn't built because `@acme/cli` doesn't need it. From inside `packages/cli`, you can omit `--from`.
 
-> `yarn workspaces foreach` has a few more ways to select workspaces, such as `--include` and `--exclude`; they're listed in its [reference](/cli/workspaces/foreach). Installs can be narrowed down to what a workspace needs as well: that's the topic of the next tutorial.
+> `yarn workspaces foreach` also supports `--include` and `--exclude`; see its [CLI reference](/cli/workspaces/foreach). You can scope *installs* to a single workspace and its dependencies too—that's the next tutorial.

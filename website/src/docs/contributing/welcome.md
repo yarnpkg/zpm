@@ -19,6 +19,6 @@ While the older codebase, codenamed Berry, was written in TypeScript, the newer 
 **Opportunities:**
 
 - No runtime dependencies outside of the system itself.
-- Control over performances.
+- Control over performance.
 
-While we believe that the benefits will outweight the negative aspects, we also want to ensure that the community is well-supported and that everyone can contribute to the project. For this reason we have written various articles to explain the architecture of ZPM, and how to contribute to it.
+While we believe the benefits outweigh the trade-offs, we also want contributing to be approachable. The guides in this section cover ZPM's architecture, data structures, and workflow.
