@@ -270,59 +270,7 @@ impl Up {
             }
         }
 
-        // The files are restored if the install shows that the new ranges
-        // can't be used
-        let mut manifest_update
-            = ManifestUpdate::new();
-
-        Declaration::write_ranges(&mut manifest_update, &changes)?;
-
-        let mut project
-            = Project::new(None).await?;
-
-        if self.no_time_gate {
-            project.config.settings.disable_age_gate();
-        }
-
-        let lockfile
-            = project.lockfile()?;
-
-        let mut enforced_resolutions
-            = BTreeMap::new();
-
-        for LooseResolution {descriptor, locator} in resolutions_by_upgrade.into_values() {
-            // The lockfile records the package an alias points to rather
-            // than the alias itself
-            let aliased_descriptor
-                = descriptor.range.inner_descriptor();
-
-            if let (Some(locator), None) = (&locator, &aliased_descriptor) {
-                enforced_resolutions.insert(descriptor, Some(locator.clone()));
-                continue;
-            }
-
-            // Ranges that weren't resolved upfront are left to the install,
-            // which must resolve them again rather than reuse what the
-            // lockfile recorded for them (once per dependent for the ranges
-            // that are relative to the package declaring them).
-            let recorded_descriptor
-                = aliased_descriptor.unwrap_or(descriptor);
-
-            let locked_descriptors = lockfile.resolutions.keys()
-                .filter(|locked| locked.ident == recorded_descriptor.ident && locked.range == recorded_descriptor.range);
-
-            for locked_descriptor in locked_descriptors {
-                enforced_resolutions.insert(locked_descriptor.clone(), None);
-            }
-        }
-
-        manifest_update.install(&mut project, RunInstallOptions {
-            mode: self.mode,
-            enforced_resolutions,
-            ..Default::default()
-        }).await?;
-
-        Ok(())
+        install_upgrades(&changes, resolutions_by_upgrade.into_values(), self.mode, self.no_time_gate).await
     }
 
     /**
@@ -493,4 +441,68 @@ impl Up {
 
         Ok(())
     }
+}
+
+/**
+ * Write the new ranges of upgraded declarations, then run the install that
+ * applies them. The resolutions computed for the new ranges are enforced,
+ * so that the lockfile ends up on the versions they were resolved to (the
+ * ones the user was told about) rather than on whatever it recorded for
+ * them before; this is also true for ranges that didn't change.
+ *
+ * The files are restored if the install shows that the new ranges can't be
+ * used.
+ */
+pub(super) async fn install_upgrades(changes: &[(&Declaration, Range)], resolutions: impl IntoIterator<Item = LooseResolution>, mode: Option<InstallMode>, no_time_gate: bool) -> Result<(), Error> {
+    let mut manifest_update
+        = ManifestUpdate::new();
+
+    Declaration::write_ranges(&mut manifest_update, changes)?;
+
+    let mut project
+        = Project::new(None).await?;
+
+    if no_time_gate {
+        project.config.settings.disable_age_gate();
+    }
+
+    let lockfile
+        = project.lockfile()?;
+
+    let mut enforced_resolutions
+        = BTreeMap::new();
+
+    for LooseResolution {descriptor, locator} in resolutions {
+        // The lockfile records the package an alias points to rather
+        // than the alias itself
+        let aliased_descriptor
+            = descriptor.range.inner_descriptor();
+
+        if let (Some(locator), None) = (&locator, &aliased_descriptor) {
+            enforced_resolutions.insert(descriptor, Some(locator.clone()));
+            continue;
+        }
+
+        // Ranges that weren't resolved upfront are left to the install,
+        // which must resolve them again rather than reuse what the
+        // lockfile recorded for them (once per dependent for the ranges
+        // that are relative to the package declaring them).
+        let recorded_descriptor
+            = aliased_descriptor.unwrap_or(descriptor);
+
+        let locked_descriptors = lockfile.resolutions.keys()
+            .filter(|locked| locked.ident == recorded_descriptor.ident && locked.range == recorded_descriptor.range);
+
+        for locked_descriptor in locked_descriptors {
+            enforced_resolutions.insert(locked_descriptor.clone(), None);
+        }
+    }
+
+    manifest_update.install(&mut project, RunInstallOptions {
+        mode,
+        enforced_resolutions,
+        ..Default::default()
+    }).await?;
+
+    Ok(())
 }

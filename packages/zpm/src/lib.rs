@@ -57,6 +57,8 @@ pub mod tasks;
 pub mod tasks_ui;
 pub mod tree_resolver;
 pub mod trust;
+pub mod tui;
+pub mod upgrade_interactive;
 pub mod versioning;
 pub mod workspace_glob;
 pub mod workspace_graph;

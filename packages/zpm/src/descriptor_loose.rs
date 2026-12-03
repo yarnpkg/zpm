@@ -8,7 +8,7 @@ use zpm_primitives::{AnonymousSemverRange, AnonymousTagRange, BuiltinRange, Desc
 use zpm_semver::RangeKind;
 use zpm_utils::{DataType, FromFileString, Path, ToFileString};
 
-use crate::{error::Error, install::InstallContext, manifest::helpers::{parse_manifest_from_bytes, read_manifest}, project::Project, report::{with_report_result, StreamReport, StreamReportConfig}, resolvers};
+use crate::{error::Error, install::{InstallContext, ResolutionResult}, manifest::helpers::{parse_manifest_from_bytes, read_manifest}, project::Project, report::{with_report_result, StreamReport, StreamReportConfig}, resolvers};
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct ResolveOptions {
@@ -453,6 +453,105 @@ impl LooseDescriptor {
         }
     }
 
+    /**
+     * Resolve the newest version that the range a dependency is declared
+     * with accepts, as the range to declare for it: a range with the
+     * modifier of the options (`^1.2.0` becomes `^1.5.3` when `1.5.3` is
+     * the newest `1.x` release) that keeps the protocol and the alias of
+     * the declared range. A range that's a version (`1.2.0`) accepts the
+     * versions its caret range accepts, which are the releases it would get
+     * if it allowed any. As for `resolve_upgrade`, the declared descriptor
+     * is the one of the package itself, patches set aside.
+     *
+     * The resolvers of the install are the ones that select the version,
+     * so the settings that restrict what a range can resolve to
+     * (`npmMinimalAgeGate`, `npmPreapprovedPackages`, ...) apply here too.
+     *
+     * Ranges that don't select among versions (tags, `workspace:`, git
+     * repositories, paths, ...) resolve to `None`.
+     */
+    pub async fn resolve_newest_in_range(context: &InstallContext<'_>, options: &ResolveOptions, declared: &Descriptor) -> Result<Option<LooseResolution>, Error> {
+        let ident
+            = &declared.ident;
+
+        let widen = |range: &zpm_semver::Range| match zpm_semver::Version::from_file_string(range.source.as_str()) {
+            Ok(version) => zpm_semver::Range::caret(version),
+            Err(_) => range.clone(),
+        };
+
+        let resolution = match &declared.range {
+            Range::Builtin(BuiltinRange {range}) => {
+                LooseDescriptor::resolve_builtin_newest(context, options, ident, &widen(range)).await?
+            },
+
+            Range::AnonymousSemver(AnonymousSemverRange {range}) if resolvers::builtin::is_builtin_package(ident) => {
+                LooseDescriptor::resolve_builtin_newest(context, options, ident, &widen(range)).await?
+            },
+
+            Range::AnonymousSemver(AnonymousSemverRange {range}) | Range::RegistrySemver(RegistrySemverRange {range, ident: None}) => {
+                LooseDescriptor::resolve_registry_newest(context, options, ident, None, &widen(range)).await?
+            },
+
+            Range::RegistrySemver(RegistrySemverRange {range, ident: range_ident @ Some(_)}) => {
+                LooseDescriptor::resolve_registry_newest(context, options, ident, range_ident.as_ref(), &widen(range)).await?
+            },
+
+            Range::JsrSemver(JsrSemverRange {range, ident: range_ident}) => {
+                let descriptor
+                    = Descriptor::new(ident.clone(), JsrSemverRange {ident: range_ident.clone(), range: widen(range)}.into());
+
+                let Range::JsrSemver(range_params) = &descriptor.range else {
+                    panic!("Invalid range");
+                };
+
+                let resolution_result
+                    = resolvers::jsr::resolve_semver_descriptor(context, &descriptor, range_params).await?;
+
+                LooseDescriptor::pin_jsr_version(context, options, ident, range_ident.as_ref(), resolution_result).await?
+            },
+
+            _ => {
+                return Ok(None);
+            },
+        };
+
+        Ok(Some(resolution))
+    }
+
+    async fn resolve_registry_newest(context: &InstallContext<'_>, options: &ResolveOptions, ident: &Ident, range_ident: Option<&Ident>, range: &zpm_semver::Range) -> Result<LooseResolution, Error> {
+        let descriptor
+            = Descriptor::new(ident.clone(), RegistrySemverRange {ident: range_ident.cloned(), range: range.clone()}.into());
+
+        let Range::RegistrySemver(range_params) = &descriptor.range else {
+            panic!("Invalid range");
+        };
+
+        let resolution_result
+            = resolvers::npm::resolve_semver_descriptor(context, &descriptor, range_params).await?;
+
+        LooseDescriptor::pin_registry_version(context, options, ident, range_ident, resolution_result).await
+    }
+
+    async fn resolve_builtin_newest(context: &InstallContext<'_>, options: &ResolveOptions, ident: &Ident, range: &zpm_semver::Range) -> Result<LooseResolution, Error> {
+        let descriptor
+            = Descriptor::new(ident.clone(), BuiltinRange {range: range.clone()}.into());
+
+        let Range::Builtin(range_params) = &descriptor.range else {
+            panic!("Invalid range");
+        };
+
+        let resolution_result
+            = resolvers::builtin::resolve_builtin_descriptor(context, &descriptor, range_params).await?;
+
+        let range = resolution_result.resolution.version
+            .to_range(options.range_kind);
+
+        Ok(LooseResolution {
+            descriptor: Descriptor::new(ident.clone(), BuiltinRange {range}.into()),
+            locator: Some(resolution_result.resolution.locator),
+        })
+    }
+
     async fn resolve_builtin_latest(context: &InstallContext<'_>, options: &ResolveOptions, ident: &Ident) -> Result<LooseResolution, Error> {
         let any_descriptor
             = Descriptor::new(ident.clone(), BuiltinRange {range: zpm_semver::Range::any()}.into());
@@ -526,6 +625,14 @@ impl LooseDescriptor {
         let resolution_result
             = resolvers::npm::resolve_tag_descriptor(context, &descriptor, &range_params).await?;
 
+        LooseDescriptor::pin_registry_version(context, options, ident, range_ident, resolution_result).await
+    }
+
+    /**
+     * Turn the version a registry range or tag resolved to into the range
+     * to declare for it, with the modifier of the options.
+     */
+    async fn pin_registry_version(context: &InstallContext<'_>, options: &ResolveOptions, ident: &Ident, range_ident: Option<&Ident>, resolution_result: ResolutionResult) -> Result<LooseResolution, Error> {
         let range = resolution_result.resolution.version
             .to_range(options.range_kind);
 
@@ -615,6 +722,13 @@ impl LooseDescriptor {
         let resolution_result
             = resolvers::jsr::resolve_tag_descriptor(context, &descriptor, &range_params).await?;
 
+        LooseDescriptor::pin_jsr_version(context, options, ident, range_ident, resolution_result).await
+    }
+
+    /**
+     * Same as `pin_registry_version`, for the packages published on JSR.
+     */
+    async fn pin_jsr_version(context: &InstallContext<'_>, options: &ResolveOptions, ident: &Ident, range_ident: Option<&Ident>, resolution_result: ResolutionResult) -> Result<LooseResolution, Error> {
         let range = resolution_result.resolution.version
             .to_range(options.range_kind);
 
