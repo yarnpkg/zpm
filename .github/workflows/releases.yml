@@ -4,6 +4,17 @@ on:
   push:
     branches: [main]
 
+  # Manual runs are incremental: instead of doing nothing when the GitHub
+  # release already exists, they add what a partial release still lacks,
+  # artifact by artifact. The workflow files are those of the branch the run
+  # is started from, whatever the commit the CLI is built from.
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: 'Commit to build the CLI from: a full SHA, a tag, or a branch (defaults to the branch the workflow runs from)'
+        type: string
+        required: false
+
 env:
   CARGO_TERM_COLOR: always
 
@@ -13,49 +24,75 @@ jobs:
     runs-on: ubuntu-latest
 
     outputs:
-      needs-release: ${{steps.check.outputs.needs-release}}
+      release-exists: ${{steps.check.outputs.release-exists}}
+      build-matrix: ${{steps.check.outputs.build-matrix}}
       version: ${{steps.version.outputs.version}}
+      sha: ${{steps.version.outputs.sha}}
 
     steps:
+      - name: Check who started the manual run
+        if: github.event_name == 'workflow_dispatch' && github.triggering_actor != 'arcanis'
+        run: |
+          echo "::error::Manual releases can only be started by arcanis"
+          exit 1
+
       - name: Checkout the repo
         uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6
+        with:
+          ref: ${{inputs.ref}}
 
       - name: Compute version
         id: version
         run: |
           version=$(cargo pkgid -p zpm-switch | cut -d "#" -f2)
           echo "version=$version" >> $GITHUB_OUTPUT
+          echo "sha=$(git rev-parse HEAD)" >> $GITHUB_OUTPUT
 
       - name: Check if release exists
         id: check
         run: |
-          if gh release view "v${{steps.version.outputs.version}}" >/dev/null 2>&1; then
-            echo "needs-release=false" >> $GITHUB_OUTPUT
-            echo "Release v${{ steps.version.outputs.version }} already exists"
+          targets='[
+            {"target": "x86_64-unknown-linux-musl", "os": "ubuntu-latest"},
+            {"target": "aarch64-unknown-linux-musl", "os": "ubuntu-latest"},
+            {"target": "i686-unknown-linux-musl", "os": "ubuntu-latest"},
+            {"target": "aarch64-apple-darwin", "os": "macos-latest"},
+            {"target": "x86_64-pc-windows-msvc", "os": "windows-latest"}
+          ]'
+
+          if assets=$(gh release view "v$VERSION" --json assets --jq '[.assets[].name]' 2>/dev/null); then
+            release_exists=true
+            echo "Release v$VERSION already exists"
           else
-            echo "needs-release=true" >> $GITHUB_OUTPUT
-            echo "Release v${{ steps.version.outputs.version }} does not exist"
+            release_exists=false
+            assets='[]'
+            echo "Release v$VERSION does not exist"
           fi
+
+          if [[ "$INCREMENTAL" == true ]]; then
+            # Manual runs build the targets whose archive the release lacks
+            build_matrix=$(jq -c --argjson assets "$assets" 'map(select("yarn-\(.target).zip" | IN($assets[]) | not))' <<< "$targets")
+          elif [[ "$release_exists" == true ]]; then
+            build_matrix='[]'
+          else
+            build_matrix=$(jq -c . <<< "$targets")
+          fi
+
+          echo "Targets to build: $(jq -r 'map(.target) | join(", ")' <<< "$build_matrix")"
+
+          echo "release-exists=$release_exists" >> $GITHUB_OUTPUT
+          echo "build-matrix=$build_matrix" >> $GITHUB_OUTPUT
         env:
           GH_TOKEN: ${{github.token}}
+          VERSION: ${{steps.version.outputs.version}}
+          INCREMENTAL: ${{github.event_name == 'workflow_dispatch'}}
 
   build:
-    if: needs.check.outputs.needs-release == 'true'
+    if: needs.check.outputs.build-matrix != '[]'
     needs: check
 
     strategy:
       matrix:
-        include:
-          - target: x86_64-unknown-linux-musl
-            os: ubuntu-latest
-          - target: aarch64-unknown-linux-musl
-            os: ubuntu-latest
-          - target: i686-unknown-linux-musl
-            os: ubuntu-latest
-          - target: aarch64-apple-darwin
-            os: macos-latest
-          - target: x86_64-pc-windows-msvc
-            os: windows-latest
+        include: ${{fromJSON(needs.check.outputs.build-matrix)}}
 
     name: 'Building ${{matrix.target}}'
     runs-on: ${{matrix.os}}
@@ -63,8 +100,18 @@ jobs:
     steps:
       - name: Checkout the repo
         uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6
+        with:
+          ref: ${{needs.check.outputs.sha}}
 
-      - uses: ./.github/actions/build
+      # The build action is taken from the commit the workflow runs from, not
+      # from the one being built, so that a fix to it applies to manual runs
+      - name: Checkout the build action
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6
+        with:
+          path: .workflow
+          sparse-checkout: .github/actions
+
+      - uses: ./.workflow/.github/actions/build
         id: build
         with:
           target: ${{matrix.target}}
@@ -111,6 +158,7 @@ jobs:
           merge-multiple: true
 
       - name: Create GitHub Release
+        if: needs.check.outputs.release-exists != 'true'
         run: |
           PRERELEASE_OPTIONS=
 
@@ -121,14 +169,25 @@ jobs:
           gh release create "v${{needs.check.outputs.version}}" \
             --title "v${{needs.check.outputs.version}}" \
             --notes "Release of v${{needs.check.outputs.version}}" \
-            --target ${{github.ref}} \
+            --target ${{needs.check.outputs.sha}} \
             $PRERELEASE_OPTIONS \
             artifacts/*
         env:
           GH_TOKEN: ${{github.token}}
 
+      - name: Add the missing artifacts to the GitHub Release
+        if: needs.check.outputs.release-exists == 'true'
+        run: |
+          gh release upload "v${{needs.check.outputs.version}}" artifacts/*
+        env:
+          GH_TOKEN: ${{github.token}}
+
   npm:
-    needs: [check, build]
+    needs: [check, build, release]
+
+    # Regular runs publish the release they just created; manual ones always
+    # go through the packages, to publish those that are still missing
+    if: ${{!cancelled() && !contains(needs.*.result, 'failure') && (github.event_name == 'workflow_dispatch' || needs.release.result == 'success')}}
 
     name: 'Publishing to npm'
     runs-on: ubuntu-latest
@@ -143,11 +202,13 @@ jobs:
       - name: Checkout the repo
         uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6
 
+      # The packages are made from the archives of the GitHub release rather
+      # than from the ones of this run, which may not have built all of them
       - name: Download artifacts
-        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8
-        with:
-          path: artifacts
-          merge-multiple: true
+        run: |
+          gh release download "v${{needs.check.outputs.version}}" --pattern 'yarn-*.zip' --dir artifacts
+        env:
+          GH_TOKEN: ${{github.token}}
 
       - name: Unpack the build of Yarn we just created
         uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9
@@ -230,6 +291,7 @@ jobs:
         uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9
         env:
           YARN_NPM_AUTH_TOKEN: ${{secrets.TEMPORARY_NPM_PUBLISH_TOKEN}}
+          INCREMENTAL: ${{github.event_name == 'workflow_dispatch'}}
         with:
           script: |
             const cp = require(`child_process`);
@@ -240,14 +302,52 @@ jobs:
               withFileTypes: true,
             });
 
+            async function isPublished(name, version) {
+              const res = await fetch(`https://registry.npmjs.org/${name.replace(`/`, `%2f`)}/${version}`);
+              if (res.status !== 200 && res.status !== 404)
+                throw new Error(`Unexpected status ${res.status} when looking for ${name}@${version}`);
+
+              return res.status === 200;
+            }
+
+            // A staged version isn't listed by the registry until it's approved,
+            // and staging it a second time is an error
+            function isStaged(name, version, cwd) {
+              const stdout = cp.execFileSync(`yarn`, [`npm`, `stage`, `list`, name, `--json`], {
+                stdio: [`ignore`, `pipe`, `inherit`],
+                encoding: `utf8`,
+                cwd,
+              });
+
+              return stdout.split(`\n`).filter(line => line).some(line => {
+                return JSON.parse(line).value.locator === `${name}@npm:${version}`;
+              });
+            }
+
             for (const artifact of artifacts) {
               if (!artifact.isDirectory() || !artifact.name.startsWith('yarn-'))
                 continue;
 
               const artifactPath = path.join(artifact.parentPath, artifact.name);
+              const {name, version} = JSON.parse(fs.readFileSync(path.join(artifactPath, `package.json`), `utf8`));
+
+              // Manual runs only publish the packages the registry lacks
+              if (process.env.INCREMENTAL === `true`) {
+                if (await isPublished(name, version)) {
+                  console.log(`Skipping ${artifactPath}: ${name}@${version} is already published`);
+                  continue;
+                }
+
+                if (isStaged(name, version, artifactPath)) {
+                  console.log(`Skipping ${artifactPath}: ${name}@${version} is already staged`);
+                  continue;
+                }
+              }
+
               console.log(`Publishing ${artifactPath}`);
 
-              cp.execFileSync(`yarn`, [`install`], {
+              // The lockfile is created by this install, so it can't be immutable
+              cp.execFileSync(`yarn`, [`install`, `--no-immutable`], {
                 stdio: `inherit`,
                 cwd: artifactPath,
               });
