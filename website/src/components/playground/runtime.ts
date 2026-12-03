@@ -266,6 +266,34 @@ exit 127
 const SHELL_PROFILE = `if command -v bat > /dev/null; then
   alias cat='bat --paging=never --style=plain --theme-light=ansi'
 fi
+
+if [ -n "\${BASH_VERSION:-}" ]; then
+  # Clipanion's bash completion script calls _init_completion from
+  # bash-completion, which isn't installed in this minimal Alpine image.
+  if ! declare -F _init_completion >/dev/null 2>&1; then
+    _init_completion() {
+      cur="\${COMP_WORDS[COMP_CWORD]}"
+      prev="\${COMP_WORDS[COMP_CWORD-1]}"
+      words=("\${COMP_WORDS[@]}")
+      cword=$COMP_CWORD
+    }
+  fi
+
+  case $- in
+    *i*)
+      bind 'set show-all-if-ambiguous on' 2>/dev/null || true
+
+      __pg_report_completions() {
+        local status=$?
+        if [ -n "\${_YARN_COMPLETIONS:-}" ] && [ -z "\${__PG_COMPLETIONS_REPORTED:-}" ]; then
+          __PG_COMPLETIONS_REPORTED=1
+          printf '\\033]${COMMAND_REPORT_OSC};%s;eval "$(yarn --clipanion-completion-script)"\\007' "$status"
+        fi
+      }
+      PROMPT_COMMAND="\${PROMPT_COMMAND:+$PROMPT_COMMAND; }__pg_report_completions"
+      ;;
+  esac
+fi
 `;
 
 const GIT_CONFIG = `[user]
@@ -366,6 +394,7 @@ const WRITE_FILE = `mkdir -p "$(dirname "$0")" && cat > "$0"`;
 const WRITE_EMPTY_FILE = `mkdir -p "$(dirname "$0")" && : > "$0"`;
 
 const SHELL_ENV = {
+  SHELL: `/bin/bash`,
   YARN_NODE_DIST_URL: `http://${NODE_DIST_HOST}`,
   YARN_NODE_UNOFFICIAL_DIST_URL: `http://${NODE_DIST_HOST}`,
   YARN_NPM_AUDIT_REGISTRY: `http://${AUDIT_HOST}`,
@@ -1204,7 +1233,7 @@ export function createPlaygroundRuntime({onOpenFile, onStage, onYarnLabel, yarn}
       await ready;
       await projectReady;
 
-      return await vm!.spawn(`/bin/sh`, [`-l`], {
+      return await vm!.spawn(`/bin/bash`, [`-l`], {
         cols,
         cwd: PROJECT_PATH,
         env: SHELL_ENV,

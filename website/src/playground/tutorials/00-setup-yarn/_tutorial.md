@@ -24,13 +24,15 @@ Once installed, `yarn --version` prints the project's configured Yarn release, `
 
 Yarn includes dynamic tab completion for commands, options, workspaces, and package scripts. Running `yarn --clipanion-completion-script` prints the setup script for your shell (`bash`, `zsh`, or `fish`, detected from `$SHELL` or selected with `--shell`).
 
-Inspect the generated completion script:
+Load it into this terminal session:
 
 ```sh
-yarn --clipanion-completion-script --shell bash
+eval "$(yarn --clipanion-completion-script)"
 ```
 
-To enable tab completion on your own machine, add the line for your shell and reload it:
+Tab completion is now active—try typing `yarn npm ` and pressing `Tab` to list the available subcommands, or `yarn ad` followed by `Tab` to complete `yarn add`.
+
+To enable it permanently on your own machine, add the line for your shell and reload it:
 
 **Bash** (`~/.bashrc`):
 
