@@ -125,7 +125,7 @@ jobs:
           export TEST_BINARY=$root/artifacts/yarn-bin${{matrix.ext}}
           export TEST_SWITCH_BINARY=$root/artifacts/yarn${{matrix.ext}}
 
-          yarn ./tests/acceptance-tests jest --json --outputFile=$root/report.json
+          yarn ./tests/acceptance-tests vitest run --reporter=default --reporter=json --outputFile=$root/report.json
 
       - name: Upload test report
         if: ${{!cancelled()}}
