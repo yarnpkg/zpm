@@ -62,15 +62,15 @@ export const selectHistoryEvents = (state: RootState) => state.history.events;
 export const selectHistoryLoading = (state: RootState) => state.history.loading;
 export const selectHistoryLoaded = (state: RootState) => state.history.loaded;
 
-export const selectLongLivedKeys = createSelector(
+export const selectPersistentKeys = createSelector(
   selectDeclaredTasks,
-  tasks => new Set(tasks.filter(task => task.isLongLived).map(task => `${task.workspace}:${task.taskName}`)),
+  tasks => new Set(tasks.filter(task => task.isPersistent).map(task => `${task.workspace}:${task.taskName}`)),
 );
 
 /** All runs, the most recent first. */
 export const selectRuns = createSelector(
-  [selectHistoryEvents, selectLongLivedKeys],
-  (events, longLivedKeys) => buildRuns(events, longLivedKeys).reverse(),
+  [selectHistoryEvents, selectPersistentKeys],
+  (events, persistentKeys) => buildRuns(events, persistentKeys).reverse(),
 );
 
 export const selectRunsById = createSelector(

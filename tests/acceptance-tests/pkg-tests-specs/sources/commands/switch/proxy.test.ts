@@ -26,12 +26,12 @@ const getYarnBinBinaryPath = () =>
 describe(`Commands`, () => {
   describe(`switch proxy`, () => {
     test(
-      `it should exit with code 0 when a long-lived task receives SIGINT`,
+      `it should exit with code 0 when a persistent task receives SIGINT`,
       makeTemporaryEnv({
         name: `test-package`,
       }, cleanupDaemon(async ({path, run, runSwitch, yarnBinary}) => {
         await xfs.writeFilePromise(ppath.join(path, `taskfile`), [
-          `@long-lived`,
+          `@persistent`,
           `server:`,
           `  echo "server-started"`,
           `  sleep 60`,
@@ -39,11 +39,11 @@ describe(`Commands`, () => {
 
         await run(`install`);
 
-        // Only a shared daemon lets the long-lived task be detached from; on
+        // Only a shared daemon lets the persistent task be detached from; on
         // CI, `tasks run` would otherwise default to a standalone daemon
         const daemon = await runSwitch(`switch`, `daemon`, `--open`);
 
-        // Spawn the long-lived task
+        // Spawn the persistent task
         const child = spawnInterruptible(yarnBinary, [`tasks`, `run`, `server`], {
           cwd: npath.fromPortablePath(path),
           env: {...process.env, [`YARN_DAEMON_SERVER`]: daemon.stdout.trim()},

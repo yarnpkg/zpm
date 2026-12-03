@@ -171,8 +171,8 @@ function PaletteDialog() {
                   <span className={`text-fg-mute`}>:</span>
                   <span className={`text-fg`}><HighlightedText text={entry.task.taskName} ranges={ranges.task} /></span>
                 </span>
-                {entry.task.isLongLived && (
-                  <span className={`inline-flex items-center gap-1 font-mono text-[10.5px] text-fg-mute`} title={`Long-lived task`}>
+                {entry.task.isPersistent && (
+                  <span className={`inline-flex items-center gap-1 font-mono text-[10.5px] text-fg-mute`} title={`Persistent task`}>
                     <InfinityIcon size={13} />
                   </span>
                 )}

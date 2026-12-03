@@ -4,7 +4,7 @@ use zpm_utils::Path;
 use super::{
     coordinator_state::SubscriptionId,
     events::Stream,
-    ipc::{AttachedLongLivedTask, BufferedOutputLine, DaemonNotification, SubscriptionScope, TaskEvent, TaskSubscription},
+    ipc::{AttachedPersistentTask, BufferedOutputLine, DaemonNotification, SubscriptionScope, TaskEvent, TaskSubscription},
     scheduler::ContextualTaskId,
 };
 
@@ -30,7 +30,7 @@ pub enum CoordinatorCommand {
         response_tx: oneshot::Sender<CancelContextResult>,
     },
 
-    /// Stop a specific long-lived task by name.
+    /// Stop a specific persistent task by name.
     StopTask {
         task_name: String,
         workspace: Option<String>,
@@ -69,8 +69,8 @@ pub enum CoordinatorCommand {
         result: TaskCompletionResult,
     },
 
-    /// Long-lived task warm-up period elapsed.
-    /// Sent by a spawned timer after LONG_LIVED_WARMUP_MS.
+    /// Persistent task warm-up period elapsed.
+    /// Sent by a spawned timer once `daemonDefaultWarmupPeriod` has elapsed.
     WarmUpComplete {
         task_id: ContextualTaskId,
         base_task_id: zpm_tasks::TaskId,
@@ -82,9 +82,9 @@ pub enum CoordinatorCommand {
         response_tx: oneshot::Sender<Vec<BufferedOutputLine>>,
     },
 
-    /// List all long-lived tasks.
-    ListLongLivedTasks {
-        response_tx: oneshot::Sender<Vec<LongLivedTaskInfo>>,
+    /// List all persistent tasks.
+    ListPersistentTasks {
+        response_tx: oneshot::Sender<Vec<PersistentTaskInfo>>,
     },
 
     /// Get internal state statistics.
@@ -172,8 +172,8 @@ pub struct PushTasksResult {
     pub task_ids: Vec<ContextualTaskId>,
     /// Dependency task IDs (excluding target tasks)
     pub dependency_ids: Vec<ContextualTaskId>,
-    /// Long-lived tasks that we attached to (already running)
-    pub attached_long_lived: Vec<AttachedLongLivedTask>,
+    /// Persistent tasks that we attached to (already running)
+    pub attached_persistent: Vec<AttachedPersistentTask>,
     /// Error message if the operation failed
     pub error: Option<String>,
 }
@@ -192,9 +192,9 @@ pub struct StopTaskResult {
     pub error: Option<String>,
 }
 
-/// Information about a long-lived task.
+/// Information about a persistent task.
 #[derive(Debug, Clone)]
-pub struct LongLivedTaskInfo {
+pub struct PersistentTaskInfo {
     pub task_id: zpm_tasks::TaskId,
     pub contextual_task_id: ContextualTaskId,
     pub warm_up_complete: bool,

@@ -231,12 +231,12 @@ describe(`Commands`, () => {
     );
 
     test(
-      `it should keep a long-lived task running, listed and stoppable when it is removed from the taskfile`,
+      `it should keep a persistent task running, listed and stoppable when it is removed from the taskfile`,
       makeTemporaryEnv({
         name: `test-package`,
       }, cleanupDaemon(async ({path, run, runSwitch}) => {
         await writeTaskfile(path, `taskfile`, [
-          `@long-lived`,
+          `@persistent`,
           `dev:`,
           `  ${ECHO_PID} > dev.pid`,
           `  sleep 60`,
