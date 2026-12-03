@@ -1024,6 +1024,8 @@ fn inject_otp_headers(request: HttpRequest<'_>, otp: String) -> HttpRequest<'_> 
 
 async fn handle_invalid_authentication_error(params: &NpmHttpParams<'_>, response: HttpResponse) -> Result<HttpResponse, Error> {
     if is_otp_error(&response) {
+        forget_prompted_otp(params.registry);
+
         return Err(Error::AuthenticationError(
             "Invalid OTP token".to_string()
         ));
@@ -1111,6 +1113,28 @@ async fn render_otp_notice(response: &Response) {
     }
 }
 
+/// The one-time password last entered at the prompt, along with the registry
+/// that asked for it. Some commands (`yarn npm unpublish`, or `yarn npm stage
+/// approve` with several packages) send more than one request that requires
+/// one; like npm, Yarn only asks for it once, and sends it again to the same
+/// registry until the registry rejects it.
+static PROMPTED_OTP: Mutex<Option<(String, String)>> = Mutex::new(None);
+
+fn get_prompted_otp(registry: &str) -> Option<String> {
+    PROMPTED_OTP.lock().unwrap().as_ref()
+        .filter(|(otp_registry, _)| otp_registry == registry)
+        .map(|(_, otp)| otp.clone())
+}
+
+fn forget_prompted_otp(registry: &str) {
+    let mut prompted_otp
+        = PROMPTED_OTP.lock().unwrap();
+
+    if prompted_otp.as_ref().is_some_and(|(otp_registry, _)| otp_registry == registry) {
+        *prompted_otp = None;
+    }
+}
+
 async fn ask_for_otp(params: &NpmHttpParams<'_>, response: &Response) -> Result<String, Error> {
     if let Some(otp) = params.otp {
         return Ok(otp.to_owned());
@@ -1118,6 +1142,10 @@ async fn ask_for_otp(params: &NpmHttpParams<'_>, response: &Response) -> Result<
 
     if std::env::var("YARN_IS_TEST_ENV").is_ok() {
         return Ok(std::env::var("YARN_INJECT_NPM_2FA_TOKEN").unwrap_or_default());
+    }
+
+    if let Some(otp) = get_prompted_otp(params.registry) {
+        return Ok(otp);
     }
 
     render_otp_notice(&response).await;
@@ -1142,6 +1170,9 @@ async fn ask_for_otp(params: &NpmHttpParams<'_>, response: &Response) -> Result<
     let otp = report
         .prompt(PromptType::Input("One-time password".to_string()))
         .await;
+
+    *PROMPTED_OTP.lock().unwrap()
+        = Some((params.registry.to_string(), otp.clone()));
 
     Ok(otp)
 }

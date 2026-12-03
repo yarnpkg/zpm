@@ -108,6 +108,24 @@ pub enum Error {
     #[error("{} is not a tag of package {}", DataType::Code.colorize(tag), ident.to_print_string())]
     NpmTagNotFound { tag: String, ident: Ident },
 
+    #[error("No version of package {} matches {}", ident.to_print_string(), DataType::Range.colorize(range))]
+    NpmNoVersionMatchesRange { ident: Ident, range: String },
+
+    #[error("Version {} of package {} isn't published on the registry", version.to_print_string(), ident.to_print_string())]
+    NpmVersionNotPublished { ident: Ident, version: zpm_semver::Version },
+
+    #[error("Can only unpublish a single version, or a whole package; tags and ranges aren't supported ({0})")]
+    InvalidNpmUnpublishSelector(String),
+
+    #[error("Refusing to unpublish every version of package {}: the npm registry won't accept new versions of a package unpublished entirely for 24 hours. Run with {} to do this.", .0.to_print_string(), DataType::Code.colorize("--force"))]
+    CannotUnpublishWholeNpmPackage(Ident),
+
+    #[error("Refusing to unpublish version {} of package {}, its last remaining version: the package would be unpublished entirely, and the npm registry wouldn't accept new versions of it for 24 hours. Run with {} to do this.", version.to_print_string(), ident.to_print_string(), DataType::Code.colorize("--force"))]
+    CannotUnpublishLastNpmVersion { ident: Ident, version: zpm_semver::Version },
+
+    #[error("The registry didn't return the revision of package {}, which is required to modify it", .0.to_print_string())]
+    MissingNpmPackumentRevision(Ident),
+
     #[error("Missing 'name' field in {}", .0.to_print_string())]
     MissingWorkspaceName(Path),
 
