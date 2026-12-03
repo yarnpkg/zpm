@@ -583,7 +583,9 @@ pub struct CoreMetadata {
     pub provides_extra: Vec<String>,
 }
 
-pub fn parse_core_metadata(text: &str) -> CoreMetadata {
+/// The headers of a core metadata file (`METADATA`, `PKG-INFO`), as
+/// lowercased names and their values, in the order they're listed in.
+pub fn parse_core_metadata_headers(text: &str) -> Vec<(String, String)> {
     let mut headers
         = Vec::<String>::new();
 
@@ -605,18 +607,20 @@ pub fn parse_core_metadata(text: &str) -> CoreMetadata {
         }
     }
 
+    headers.into_iter()
+        .filter_map(|header| {
+            let (key, value) = header.split_once(':')?;
+            Some((key.trim().to_ascii_lowercase(), value.trim().to_string()))
+        })
+        .collect()
+}
+
+pub fn parse_core_metadata(text: &str) -> CoreMetadata {
     let mut metadata
         = CoreMetadata::default();
 
-    for header in headers {
-        let Some((key, value)) = header.split_once(':') else {
-            continue;
-        };
-
-        let value
-            = value.trim().to_string();
-
-        match key.trim().to_ascii_lowercase().as_str() {
+    for (key, value) in parse_core_metadata_headers(text) {
+        match key.as_str() {
             "name" => metadata.name = Some(value),
             "version" => metadata.version = Some(value),
             "requires-dist" => metadata.requires_dist.push(value),

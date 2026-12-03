@@ -6,7 +6,7 @@ use zpm_primitives::{DescriptorResolution, IdentResolution, Locator, Reference, 
 use zpm_utils::{tree, AbstractValue, Unit, ToFileString};
 
 use crate::{
-    cache::CompositeCache, error::Error, install::InstallState, project::{Project, Workspace}
+    cache::CompositeCache, error::Error, install::InstallState, project::{Project, Workspace}, sbom::{self, SbomFormat}
 };
 
 /// Inspect packages in the project dependency tree
@@ -27,6 +27,13 @@ use crate::{
 ///
 /// This command only prints information directly related to selected packages. To understand why a package is installed, use `yarn why`.
 ///
+/// With `--sbom`, Yarn instead prints a Software Bill of Materials of the active workspace (or of the whole project with `-A,--all`): a
+/// JSON document listing each package it depends on (directly or not) with its version, license and Package URL, along with the
+/// dependencies between them, which vulnerability scanners and license compliance tools can consume. The `--format` option selects the
+/// format of the document: `cyclonedx` (CycloneDX 1.6, the default) or `spdx` (SPDX 2.3). Packages only needed by development dependencies
+/// are marked as such (`excluded` scope in CycloneDX, `DEV_DEPENDENCY_OF` relationships in SPDX). Set the `SOURCE_DATE_EPOCH` environment
+/// variable to generate a reproducible document.
+///
 /// ## Examples
 ///
 /// Show information about Lodash
@@ -45,6 +52,14 @@ use crate::{
 ///
 /// `yarn info -AR --name-only`
 ///
+/// Generate a CycloneDX SBOM of the active workspace
+///
+/// `yarn info --sbom > sbom.cdx.json`
+///
+/// Generate an SPDX SBOM of the whole project
+///
+/// `yarn info -A --sbom --format=spdx > sbom.spdx.json`
+///
 #[cli::command]
 #[cli::path("info")]
 #[cli::category("Dependency management")]
@@ -58,6 +73,8 @@ Some fields will be hidden by default in order to keep the output readable, but 
 With `--virtuals`, each instance of a package lists what it gets for its peer dependencies: the package that provides it, `✘` when nothing provides a peer dependency the package requires, and `not provided (optional)` when nothing provides an optional one. The latter includes the `@types` package of each peer dependency, which Yarn adds as an optional peer dependency so that the package can use those types when its parent has them.
 
 Note that this command will only print the information directly related to the selected packages - if you wish to know why the package is there in the first place, use `yarn why` which will do just that (it also provides a `-R,--recursive` flag that may be of some help).
+
+With `--sbom`, Yarn instead prints a Software Bill of Materials of the active workspace (or of the whole project with `-A,--all`): a JSON document listing each package it depends on (directly or not) with its version, license and Package URL, along with the dependencies between them, which vulnerability scanners and license compliance tools can consume. The `--format` option selects the format of the document: `cyclonedx` (CycloneDX 1.6, the default) or `spdx` (SPDX 2.3). Packages only needed by development dependencies are marked as such (`excluded` scope in CycloneDX, `DEV_DEPENDENCY_OF` relationships in SPDX). Set the `SOURCE_DATE_EPOCH` environment variable to generate a reproducible document.
 "#)]
 pub struct Info {
     /// Print versions of a package from the whole project
@@ -96,12 +113,28 @@ pub struct Info {
     #[cli::option("--json", default = false)]
     json: bool,
 
+    /// Print a Software Bill of Materials of the dependency tree
+    #[cli::option("--sbom", default = false)]
+    sbom: bool,
+
+    /// Format of the Software Bill of Materials (cyclonedx or spdx)
+    #[cli::option("--format")]
+    format: Option<SbomFormat>,
+
     /// Package patterns to match
     patterns: Vec<ReferenceFilter>,
 }
 
 impl Info {
     pub async fn execute(&self) -> Result<(), Error> {
+        if self.sbom {
+            return self.execute_sbom().await;
+        }
+
+        if self.format.is_some() {
+            return Err(Error::ConflictingOptions("--format requires --sbom".to_string()));
+        }
+
         let mut project = Project::new(None).await?;
 
         let active_workspace_idx = if !self.all {
@@ -374,6 +407,58 @@ impl Info {
             value: Some(AbstractValue::new(virtual_instance.clone())),
             children: Some(tree::TreeNodeChildren::Map(children)),
         }
+    }
+
+    async fn execute_sbom(&self) -> Result<(), Error> {
+        // The document always describes the whole dependency tree of the
+        // selected workspaces, in a fixed format
+        let incompatible_options = [
+            ("-R,--recursive", self.recursive),
+            ("-X,--extra", !self.extra.is_empty()),
+            ("--cache", self.cache),
+            ("--dependents", self.dependents),
+            ("--manifest", self.manifest),
+            ("--name-only", self.name_only),
+            ("--virtuals", self.virtuals),
+            ("--json", self.json),
+        ];
+
+        for (name, is_set) in incompatible_options {
+            if is_set {
+                return Err(Error::ConflictingOptions(format!("--sbom can't be combined with {}", name)));
+            }
+        }
+
+        if !self.patterns.is_empty() {
+            return Err(Error::ConflictingOptions("--sbom can't be combined with package patterns; it always describes the whole dependency tree".to_string()));
+        }
+
+        let source_date_epoch
+            = std::env::var("SOURCE_DATE_EPOCH").ok();
+
+        let (timestamp, reproducible)
+            = sbom::document_timestamp(source_date_epoch.as_deref())?;
+
+        let mut project
+            = Project::new(None).await?;
+
+        if !self.all && project.active_workspace_idx().is_err() {
+            return Err(Error::ProjectNotFound(project.shell_cwd.clone()));
+        }
+
+        project
+            .lazy_install().await?;
+
+        let sbom = sbom::collect::collect(&project, sbom::collect::CollectOptions {
+            all: self.all,
+            tool_version: zpm_switch::get_bin_version(),
+            timestamp,
+            reproducible,
+        }).await?;
+
+        print!("{}", sbom.render(self.format.unwrap_or_default())?);
+
+        Ok(())
     }
 
     fn extract_selection(&self, project: &Project, active_workspace_idx: Option<usize>, filter: impl Fn(&Locator) -> bool) -> Result<BTreeSet<Locator>, Error> {

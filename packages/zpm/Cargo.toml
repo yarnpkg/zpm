@@ -70,6 +70,7 @@ interprocess = { workspace = true, features = ["tokio"] }
 sha1 = { workspace = true }
 sha2 = { workspace = true }
 smallvec = { workspace = true }
+spdx = { workspace = true }
 hex = { workspace = true }
 p256 = { workspace = true }
 spki = { workspace = true }

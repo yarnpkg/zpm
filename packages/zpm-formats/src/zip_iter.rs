@@ -103,6 +103,56 @@ impl<'a> ZipIterator<'a> {
     }
 }
 
+impl<'a> ZipIterator<'a> {
+    /// Returns the first entry whose name matches the predicate. Unlike
+    /// iterating over the archive, it doesn't decompress the other entries.
+    pub fn find_entry(mut self, predicate: impl Fn(&zpm_utils::Path) -> bool) -> Result<Option<Entry<'a>>, Error> {
+        while self.central_directory_record_offset < self.end_of_central_directory_record_offset {
+            let offset
+                = self.central_directory_record_offset;
+
+            let record_bytes
+                = self.buffer.get(offset..)
+                    .ok_or_else(|| Error::InvalidZipFile("Central directory record out of bounds".to_string()))?;
+
+            let (central_directory_record, _) = CentralDirectoryRecord::ref_from_prefix(record_bytes)
+                .map_err(|_| Error::InvalidZipFile("Failed to parse central directory record".to_string()))?;
+
+            let name_offset
+                = offset + std::mem::size_of::<CentralDirectoryRecord>();
+            let name_length
+                = central_directory_record.header.file_name_length.get() as usize;
+
+            let name_bytes
+                = self.buffer.get(name_offset..name_offset + name_length)
+                    .ok_or_else(|| Error::InvalidZipFile("File name out of bounds".to_string()))?;
+
+            self.central_directory_record_offset = name_offset
+                + name_length
+                + central_directory_record.header.extra_field_length.get() as usize
+                + central_directory_record.file_comment_length.get() as usize;
+
+            if !predicate(&crate::zip::parse_entry_name(name_bytes)?) {
+                continue;
+            }
+
+            let local_file_header_offset
+                = central_directory_record.relative_offset_of_local_header.get() as usize;
+
+            let header_bytes
+                = self.buffer.get(local_file_header_offset..)
+                    .ok_or_else(|| Error::InvalidZipFile("Local file header out of bounds".to_string()))?;
+
+            let (general_record, _) = GeneralRecord::ref_from_prefix(header_bytes)
+                .map_err(|_| Error::InvalidZipFile("Failed to parse general record".to_string()))?;
+
+            return Ok(Some(self.parse_entry_at(local_file_header_offset, central_directory_record, general_record)?));
+        }
+
+        Ok(None)
+    }
+}
+
 impl<'a> Iterator for ZipIterator<'a> {
     type Item = Result<Entry<'a>, Error>;
 
@@ -152,6 +202,27 @@ mod tests {
         tarball.extend(std::iter::repeat(0xff).take(4096));
 
         assert!(crate::zip::entries_from_zip(&tarball).is_err());
+    }
+
+    #[test]
+    fn test_find_entry() {
+        use crate::zip::ToZip;
+
+        let entries = vec![
+            crate::Entry::new_file(zpm_utils::Path::try_from("pkg/index.js").unwrap(), std::borrow::Cow::Borrowed(b"index")),
+            crate::Entry::new_file(zpm_utils::Path::try_from("pkg.dist-info/METADATA").unwrap(), std::borrow::Cow::Borrowed(b"metadata")),
+        ];
+
+        let archive
+            = entries.to_zip();
+
+        let entry
+            = crate::zip::find_entry_from_zip(&archive, |name| name.as_str().ends_with("/METADATA")).unwrap().unwrap();
+
+        assert_eq!(entry.name.as_str(), "pkg.dist-info/METADATA");
+        assert_eq!(entry.data.as_ref(), b"metadata");
+
+        assert!(crate::zip::find_entry_from_zip(&archive, |name| name.as_str() == "missing").unwrap().is_none());
     }
 
     #[test]
