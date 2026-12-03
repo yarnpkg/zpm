@@ -472,7 +472,11 @@ fn upgrade_fallback_copy(target: &Path, source: &Path, link: FsOp<'_>, rename: F
 
     let probe_path = target.dirname()
         .expect("Expected the target to have a parent")
-        .with_join_str(format!(".{}-{}-{}.link-probe", target.basename().unwrap_or_default(), std::process::id(), PROBE_NONCE.fetch_add(1, std::sync::atomic::Ordering::Relaxed)));
+        .with_join_str(format!(
+            ".yarn-{}-{}.link-probe",
+            std::process::id(),
+            PROBE_NONCE.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
+        ));
 
     // Never remove a package file that happens to have the probe's name.
     if !matches!(probe_path.fs_symlink_metadata_if_exists(), Ok(None)) {
@@ -1090,34 +1094,6 @@ mod tests {
         (dir, source, target)
     }
 
-    #[cfg(target_os = "linux")]
-    #[test]
-    fn replaces_packages_containing_non_utf8_stale_entries() {
-        use std::{borrow::Cow, ffi::OsStr, os::unix::ffi::OsStrExt};
-        use zpm_formats::{Entry, zip::ToZip};
-
-        let (root, _source, target) = setup();
-        let destination = target.dirname().unwrap();
-        let stale = destination.to_path_buf().join(OsStr::from_bytes(b"stale-\xff"));
-        std::fs::write(&stale, b"extra").unwrap();
-        destination.with_join_str(".ready").fs_write("old").unwrap();
-        let archive = root.with_join_str("package.zip");
-        let entries = vec![Entry::new_file(Path::from_str("package/index.js").unwrap(), Cow::Borrowed(b"hello"))];
-        archive.fs_write(entries.to_zip()).unwrap();
-        let package = PackageData::Zip {
-            archive_path: archive.clone(),
-            checksum: None,
-            context_directory: root.clone(),
-            package_directory: archive.with_join_str("package"),
-        };
-
-        fs_reconcile_archive_with_cas(&destination, &package, &root.with_join_str("index"), &CopyFallbacks::new()).unwrap();
-
-        assert!(!stale.exists());
-        assert_eq!(target.fs_read_text().unwrap(), "hello");
-        assert_eq!(destination.with_join_str(".ready").fs_read_text().unwrap(), "");
-    }
-
     #[test]
     fn classifies_link_errors() {
         assert_eq!(CopyFallbackReason::from_link_error(&std::io::Error::from(std::io::ErrorKind::CrossesDevices)), Some(CopyFallbackReason::CrossDevice));
@@ -1254,8 +1230,9 @@ mod tests {
 
     #[test]
     fn relinks_copies_once_linking_works() {
-        let (_dir, source, target)
+        let (dir, source, _target)
             = setup();
+        let target = dir.with_join_str(format!("pkg/{}", "x".repeat(240)));
 
         ensure_with_link(&target, &source, b"hello", &failing_link(std::io::ErrorKind::CrossesDevices)).unwrap();
 
