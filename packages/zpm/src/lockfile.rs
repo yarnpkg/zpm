@@ -3,13 +3,11 @@ use std::{collections::{BTreeMap, BTreeSet}, fmt::{self, Debug, Display}, hash::
 use rkyv::Archive;
 use serde::{de::{self, Visitor}, Deserialize, Deserializer, Serialize, Serializer};
 use serde_with::{serde_as, DefaultOnError};
-use zpm_config::Configuration;
-use zpm_parsers::JsonDocument;
-use zpm_primitives::{Descriptor, Ident, Locator, PeerRange, Range, Reference, RegistryReference, RegistrySemverRange, SemverDescriptor};
-use zpm_utils::{FromFileString, Hash64, Path, ToFileString, UrlEncoded};
+use zpm_primitives::{Descriptor, Ident, Locator, PeerRange, Range, Reference, RegistryReference, SemverDescriptor};
+use zpm_utils::{FromFileString, Hash64, ToFileString};
 
 use crate::{
-    error::Error, http_npm, install::{DependencyNormalizer, InstallContext, normalize_resolutions_with}, manifest::resolutions::ResolutionsField, npm, primitives_exts::RangeExt, project::Project, resolvers::{Resolution, workspace::applicable_profiles}
+    error::Error, install::{DependencyNormalizer, InstallContext, normalize_resolutions_with}, manifest::resolutions::ResolutionsField, primitives_exts::RangeExt, project::Project, resolvers::{Resolution, workspace::applicable_profiles}
 };
 
 const LOCKFILE_VERSION: u64 = 11;
@@ -294,6 +292,15 @@ pub struct Lockfile {
      * doesn't change the island is reused as-is, without running the solver.
      */
     pub island_hashes: BTreeMap<String, Hash64>,
+
+    /**
+     * Versions another package manager locked, for lockfiles imported from
+     * one. Some of them don't record the ranges the transitive dependencies
+     * were requested with (pnpm), so the npm descriptors that aren't pinned
+     * by `resolutions` resolve to the highest of those versions that
+     * satisfies them. Never written to the lockfile.
+     */
+    pub preferred_versions: BTreeMap<Ident, BTreeSet<zpm_semver::Version>>,
 }
 
 impl Lockfile {
@@ -307,6 +314,7 @@ impl Lockfile {
             transient_entries: BTreeMap::new(),
             islands: BTreeMap::new(),
             island_hashes: BTreeMap::new(),
+            preferred_versions: BTreeMap::new(),
         }
     }
 
@@ -740,204 +748,6 @@ pub fn legacy_berry_lockfile_version(data: &str) -> Option<u64> {
         .and_then(|version| version.trim().trim_matches(|c| c == '"' || c == '\'').parse().ok())
 }
 
-/// Dependency entry from pnpm list --json output
-#[derive(Debug, Deserialize, Clone)]
-struct PnpmListDependency {
-    #[serde(default)]
-    version: Option<String>,
-
-    #[serde(default)]
-    resolved: Option<String>,
-
-    #[serde(default)]
-    path: Option<String>,
-
-    #[serde(default)]
-    dependencies: BTreeMap<String, PnpmListDependency>,
-}
-
-/// The command running pnpm. When installed through npm on Windows, pnpm is
-/// a `.cmd` wrapper, which the standard library doesn't look for.
-fn pnpm_command() -> std::process::Command {
-    #[cfg(windows)]
-    {
-        let program
-            = std::env::var("PATH").ok()
-                .and_then(|path| crate::shims::windows::resolve_program("pnpm", &path));
-
-        if let Some(program) = program {
-            return std::process::Command::new(program);
-        }
-    }
-
-    std::process::Command::new("pnpm")
-}
-
-/// Builds a lockfile from pnpm's installed packages using `pnpm list --json`.
-///
-/// The approach:
-/// 1. Run `pnpm list --json` to get the full dependency tree
-///    (uses `--depth=Infinity` on pnpm >= 10.29.3, `--depth=3` on older versions)
-/// 2. Recursively walk the tree to collect all packages with their resolved URLs
-/// 3. For each package, read its package.json to get the original dependency ranges
-/// 4. Build descriptor -> locator mappings
-pub fn from_pnpm_node_modules(project_cwd: &Path, config: &Configuration) -> Result<Lockfile, Error> {
-    let pnpm_dir
-        = project_cwd
-            .with_join_str("node_modules/.pnpm");
-
-    if !pnpm_dir.fs_exists() {
-        return Ok(Lockfile::new());
-    }
-
-    let depth_flag = pnpm_command()
-        .arg("--version")
-        .output()
-        .ok()
-        .and_then(|o| String::from_utf8(o.stdout).ok())
-        .and_then(|v| zpm_semver::Version::from_file_string(v.trim()).ok())
-        .filter(|v| *v >= zpm_semver::Version::from_file_string("10.29.3").unwrap())
-        .map_or("--depth=3", |_| "--depth=Infinity");
-
-    let output = pnpm_command()
-        .args(["list", "-r", "--json", depth_flag])
-        .current_dir(project_cwd.to_path_buf())
-        .output()
-        .map_err(|_| Error::PnpmNodeModulesReadError)?;
-
-    if !output.status.success() {
-        return Err(Error::PnpmNodeModulesReadError);
-    }
-
-    let json_output
-        = String::from_utf8_lossy(&output.stdout);
-
-    let mut pnpm_list: Vec<PnpmListDependency>
-        = JsonDocument::hydrate_from_str(&json_output)
-            .map_err(|_| Error::PnpmNodeModulesReadError)?;
-
-    let mut lockfile = Lockfile::new();
-    lockfile.metadata.version = 1;
-
-    while let Some(entry) = pnpm_list.pop() {
-        pnpm_list.extend(entry.dependencies.values().cloned());
-
-        let Some(package_path_str) = &entry.path else {
-            continue;
-        };
-
-        let Ok(raw_path) = Path::try_from(package_path_str.as_str()) else {
-            continue;
-        };
-
-        let package_path = if raw_path.is_relative() {
-            project_cwd.with_join_str("node_modules").with_join(&raw_path)
-        } else {
-            raw_path
-        };
-
-        #[derive(Debug, Deserialize)]
-        struct Manifest {
-            #[serde(default)]
-            dependencies: BTreeMap<String, String>,
-            #[serde(default, rename = "optionalDependencies")]
-            optional_dependencies: BTreeMap<String, String>,
-        }
-
-        let manifest: Option<Manifest>
-            = package_path
-                .with_join_str("package.json")
-                .fs_read_text()
-                .ok()
-                .and_then(|content| JsonDocument::hydrate_from_str(&content).ok());
-
-        let Some(manifest) = manifest else {
-            continue;
-        };
-
-        let all_dependencies
-            = manifest.dependencies.into_iter().map(|(n, r)| (n, r, false))
-                .chain(manifest.optional_dependencies.into_iter().map(|(n, r)| (n, r, true)));
-
-        for (name, range, is_optional) in all_dependencies {
-            let Ok(ident) = Ident::from_file_string(&name) else {
-                continue;
-            };
-
-            // We only support importing raw semver ranges for now
-            let Ok(range) = zpm_semver::Range::from_file_string(&range) else {
-                continue;
-            };
-
-            let Some(resolved_entry) = entry.dependencies.get(&name) else {
-                continue;
-            };
-
-            if is_optional {
-                let installed = resolved_entry.path.as_ref().and_then(|p| {
-                    let p
-                        = Path::try_from(p.as_str()).ok()?;
-
-                    let p = if p.is_relative() {
-                        project_cwd.with_join_str("node_modules").with_join(&p)
-                    } else {
-                        p
-                    };
-
-                    Some(p.with_join_str("package.json").fs_exists())
-                });
-
-                if !installed.unwrap_or(false) {
-                    continue;
-                }
-            }
-
-            let Some(version) = &resolved_entry.version else {
-                continue;
-            };
-
-            // All semver ranges are assumed to resolve to a registry package, so they should have a `resolved`
-            // field pointing to a .tgz url.
-            let Some(resolved_field) = &resolved_entry.resolved else {
-                continue;
-            };
-
-            let descriptor = Descriptor::new(ident.clone(), Range::RegistrySemver(RegistrySemverRange {
-                ident: None,
-                range,
-            }));
-
-            let Ok(version) = zpm_semver::Version::from_file_string(version.as_str()) else {
-                continue;
-            };
-
-            let registry_base
-                = http_npm::get_registry_for_ident(&config, Some(&ident), false)?;
-
-            // Store the tarball URL only if it's non-conventional (can't be computed from registry + path)
-            let url = if npm::is_conventional_tarball_url(&registry_base, &ident, &version, resolved_field.clone()) {
-                None
-            } else {
-                Some(UrlEncoded::new(resolved_field.clone()))
-            };
-
-            let locator = Locator::new(ident.clone(), RegistryReference {
-                ident: ident,
-                version,
-                url,
-            }.into());
-
-            lockfile.entries.insert(locator.clone(), LockfileEntry {
-                checksum: None,
-                resolution: Resolution::new_empty(locator.clone(), Default::default()),
-            });
-
-            lockfile.resolutions.insert(descriptor, locator);
-        }
-    }
-
-    Ok(lockfile)
-}
 #[cfg(test)]
 mod tests {
     use zpm_parsers::JsonDocument;

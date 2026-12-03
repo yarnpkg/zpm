@@ -21,8 +21,9 @@ use crate::{
     http::HttpClient,
     http_npm,
     install::{InstallContext, InstallManager, InstallResult, InstallState},
-    lockfile::{Lockfile, LockfileMetadata, LockfileProject, from_legacy_berry_lockfile, from_pnpm_node_modules},
+    lockfile::{Lockfile, LockfileMetadata, LockfileProject, from_legacy_berry_lockfile},
     lockfile_classic::{from_classic_lockfile, is_classic_lockfile},
+    lockfile_import::{find_foreign_lockfile, import_foreign_lockfile, normalize_workspace_path, ForeignLockfile, ForeignLockfileContext, ForeignLockfileImport},
     lockfile_migration::{LockfileMigration, migrate_legacy_lockfile_settings},
     manifest::{Manifest, helpers::read_manifest_with_size},
     manifest_finder::CachedManifestFinder,
@@ -491,14 +492,22 @@ impl Project {
             = self.lockfile_path();
 
         let mut lockfile
-            = Project::lockfile_from(&lockfile_path, &self.config)?;
+            = self.lockfile_from(&lockfile_path)?;
 
         if self.config.settings.enable_migration_mode.value {
             let source_lockfile_path
                 = self.project_cwd.with_join_str(LOCKFILE_NAME);
 
             let source_lockfile
-                = Project::lockfile_from(&source_lockfile_path, &self.config)?;
+                = self.lockfile_from(&source_lockfile_path)?;
+
+            // Only set when the source is the lockfile of another package
+            // manager; they fill the gaps of its resolutions
+            for (ident, versions) in source_lockfile.preferred_versions {
+                lockfile.preferred_versions.entry(ident)
+                    .or_default()
+                    .extend(versions);
+            }
 
             // The resolutions from the main lockfile take precedence so that
             // migrated installs follow the changes made by the other
@@ -536,15 +545,16 @@ impl Project {
         Ok(lockfile)
     }
 
-    fn lockfile_from(lockfile_path: &Path, config: &Configuration) -> Result<Lockfile, Error> {
-        if !lockfile_path.fs_exists() {
-            // Check for pnpm node_modules in the same directory
-            if let Some(project_cwd) = lockfile_path.dirname() {
-                let pnpm_dir
-                    = project_cwd.with_join_str("node_modules/.pnpm");
+    fn lockfile_from(&self, lockfile_path: &Path) -> Result<Lockfile, Error> {
+        let config
+            = &self.config;
 
-                if pnpm_dir.fs_exists() {
-                    return from_pnpm_node_modules(&project_cwd, config);
+        if !lockfile_path.fs_exists() {
+            // Projects migrating from another package manager keep the
+            // versions it locked
+            if let Some(project_cwd) = lockfile_path.dirname() {
+                if let Some((foreign_lockfile, ignored_lockfiles)) = find_foreign_lockfile(&project_cwd) {
+                    return self.lockfile_from_foreign(&project_cwd, foreign_lockfile, ignored_lockfiles);
                 }
             }
 
@@ -588,6 +598,77 @@ impl Project {
                 .map_err(|e| Error::LockfileParseError(e))?;
 
         Ok(lockfile)
+    }
+
+    fn lockfile_from_foreign(&self, project_cwd: &Path, foreign_lockfile: &ForeignLockfile, ignored_lockfiles: Vec<&ForeignLockfile>) -> Result<Lockfile, Error> {
+        // Same as for Yarn Classic lockfiles: importing the lockfile is a
+        // modification like any other, but we prefer to explain why it
+        // happens rather than show a diff
+        if self.config.settings.enable_immutable_installs.value {
+            return Err(Error::ForeignLockfileImmutableMigration(foreign_lockfile.rel_path.to_string()));
+        }
+
+        let lockfile_name
+            = DataType::Path.colorize(foreign_lockfile.rel_path);
+        let tool_name
+            = foreign_lockfile.format.tool_name();
+
+        let src = project_cwd
+            .with_join_str(foreign_lockfile.rel_path)
+            .fs_read_text()?;
+
+        let context = ForeignLockfileContext {
+            config: &self.config,
+            workspace_paths: self.workspaces.iter()
+                .map(|workspace| normalize_workspace_path(&workspace.rel_path.to_file_string()))
+                .collect(),
+        };
+
+        let import = match import_foreign_lockfile(foreign_lockfile, &src, &context)? {
+            ForeignLockfileImport::Imported(import) => import,
+
+            ForeignLockfileImport::Unreadable(reason) => {
+                crate::report::if_active(|report| {
+                    report.warn(format!("Can't import {} ({}); the dependencies will be resolved again", lockfile_name, reason));
+                });
+
+                return Ok(Lockfile::new());
+            },
+        };
+
+        crate::report::if_active(|report| {
+            let preferred_count = import.lockfile.preferred_versions.values()
+                .map(|versions| versions.len())
+                .sum::<usize>();
+
+            report.info(format!(
+                "Migrating from {} ({}); {} descriptors will keep the version they were locked to, and the others will prefer the {} versions it lists",
+                tool_name,
+                lockfile_name,
+                import.pinned_count,
+                preferred_count,
+            ));
+
+            for ignored_lockfile in ignored_lockfiles {
+                report.warn(format!(
+                    "{} has been ignored, since {} takes precedence over it",
+                    DataType::Path.colorize(ignored_lockfile.rel_path),
+                    lockfile_name,
+                ));
+            }
+
+            for warning in import.warnings {
+                report.warn(warning);
+            }
+
+            report.info(format!(
+                "{} has been left untouched; delete it once the project doesn't use {} anymore",
+                lockfile_name,
+                tool_name,
+            ));
+        });
+
+        Ok(import.lockfile)
     }
 
     pub fn import_install_state(&mut self) -> Result<&mut Self, Error> {
@@ -1495,8 +1576,15 @@ impl Project {
         // Migrated installs also read the main lockfile, so the install must
         // be considered stale when it changes (for example after a pull)
         if self.config.settings.enable_migration_mode.value {
-            let source_changed_at
+            let mut source_changed_at
                 = Project::file_changed_at(&self.project_cwd.with_join_str(LOCKFILE_NAME))?;
+
+            // Or the lockfile of the package manager the project migrates from
+            if source_changed_at.is_none() {
+                if let Some((foreign_lockfile, _)) = find_foreign_lockfile(&self.project_cwd) {
+                    source_changed_at = Project::file_changed_at(&self.project_cwd.with_join_str(foreign_lockfile.rel_path))?;
+                }
+            }
 
             return Ok(Some(changed_at.max(source_changed_at.unwrap_or(0))));
         }
