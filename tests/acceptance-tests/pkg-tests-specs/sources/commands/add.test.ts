@@ -959,7 +959,7 @@ describe(`Commands`, () => {
           [`one-fixed-dep`]: `1.0.0`,
         },
       }, {
-        approvedGitRepositories: [`https://github.com/yarnpkg/*`],
+        approvedSources: [`https://github.com/yarnpkg/*`],
       }, async ({path, run, source}) => {
         await run(`install`);
 
@@ -972,7 +972,7 @@ describe(`Commands`, () => {
         const url = await tests.startPackageServer();
 
         await expect(run(`add`, `has-prepack@${url}/repositories/has-prepack.git`)).rejects.toThrow(
-          /doesn't match any of the patterns in 'approvedGitRepositories'/,
+          /doesn't match any of the patterns in 'approvedSources'/,
         );
 
         await expect(xfs.readFilePromise(manifestPath, `utf8`)).resolves.toEqual(manifestBefore);

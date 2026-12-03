@@ -8,7 +8,7 @@ description: How git dependencies work in Yarn.
 The `git:` protocol fetches packages directly from a git repository. This is useful when you need to use a version of a package that has not been published to the npm registry.
 
 :::caution
-Git dependencies are only allowed when their repository matches an entry in the `approvedGitRepositories` setting. The default allowlist is empty, so projects must opt in before Yarn will fetch from git.
+Git dependencies are only allowed when their repository matches one of the patterns in the `approvedSources` setting, wherever they appear in the dependency tree. The default list is empty, so projects must opt in before Yarn will fetch from git. GitHub repositories are approved by a pattern matching either `https://github.com/<owner>/<repo>.git` or `git@github.com:<owner>/<repo>.git`, however the dependency is written; other repositories are matched against their URL as written, so their ssh and https forms need separate patterns.
 :::
 
 ```sh

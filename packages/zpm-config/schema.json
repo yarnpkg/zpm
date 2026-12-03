@@ -3,12 +3,13 @@
   "type": "object",
   "title": "Settings",
   "propertyAliases": {
+    "approvedSources": ["approvedGitRepositories"],
     "enableAutoTypes": ["tsEnableAutoTypes"]
   },
   "properties": {
-    "approvedGitRepositories": {
+    "approvedSources": {
       "type": "array",
-      "description": "Array of glob patterns for git repository URLs that are allowed to be fetched. An empty list blocks all git dependencies.",
+      "description": "Glob patterns of the git repositories and tarball URLs that dependencies can be fetched from, wherever they appear in the dependency tree (lockfile entries and cached packages included). The default empty list blocks every git and tarball URL dependency; npm registry packages, local paths (`file:`, `portal:`, `link:`), and workspaces aren't affected. Patterns are matched against the full URL (`*` doesn't match `/`, `**` matches anything): tarball URLs as written in the dependency (`https://example.com/tarballs/*`), GitHub repositories as both `https://github.com/<owner>/<repo>.git` and `git@github.com:<owner>/<repo>.git` whichever way the dependency is written, and other git repositories as written minus their fragment and the `git+` prefix of `git+https:` URLs, so that their ssh and https forms need separate patterns. Formerly `approvedGitRepositories`, which still works as an alias.",
       "items": {
         "type": "string"
       },
