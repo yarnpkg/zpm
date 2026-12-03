@@ -1,30 +1,24 @@
-Yarn is already installed in this sandbox so you can try commands right away. This tutorial walks through setting Yarn up on your own machine—installing [Yarn Switch](/concepts/switch), enabling shell completion, creating your first project, and managing Yarn versions.
+Yarn is already installed in this sandbox so you can try commands right away, and you can also run the real installer below. This tutorial walks through setting Yarn up on your own machine—installing [Yarn Switch](/concepts/switch), enabling shell completion, creating your first project, and managing Yarn versions.
 
 ## Install Yarn Switch
 
 Instead of installing a single global Yarn version, you install [Yarn Switch](/concepts/switch)—a lightweight `yarn` launcher that reads each project's `packageManager` field, downloads and caches the exact Yarn binary it expects, and forwards commands to it.
 
-On macOS and Linux:
+On macOS and Linux, run the installer:
 
-```bash snippet
+```sh
 curl -sS https://repo.yarnpkg.com/install | bash
 ```
 
-On Windows (PowerShell):
+The installer downloads Yarn Switch into `~/.yarn/switch/bin` and updates your shell profile (`~/.bashrc`, `~/.zshrc`, or `~/.config/fish/config.fish`)—on your own machine, restart your terminal and IDE for the `PATH` change to take effect.
+
+On Windows, run the PowerShell installer instead:
 
 ```powershell
 powershell -c "irm https://repo.yarnpkg.com/install.ps1 | iex"
 ```
 
-The installer places `yarn` in `~/.yarn/switch/bin` and updates your shell profile (`~/.bashrc`, `~/.zshrc`, or `~/.config/fish/config.fish`)—restart your terminal and IDE for the `PATH` change to take effect.
-
-In this sandbox, Yarn is already on `PATH`. Check the installed version:
-
-```sh
-yarn --version
-```
-
-On your own machine, Yarn Switch delegates `yarn --version` to the project's configured Yarn release. Run `yarn switch --version` to check Switch's own version, or `yarn switch update` to update Switch itself.
+Once installed, `yarn --version` prints the project's configured Yarn release, `yarn switch --version` prints Switch's own version, and `yarn switch update` updates Switch itself.
 
 ## Register shell completion
 

@@ -1,6 +1,6 @@
 import kernelUrl                                                                  from 'unkernel/unkernel.wasm?url';
 import {BaseDisk, checkSupport, createKernel, fetchRoutes, MemoryFs, wispBackend} from 'unkernel/web';
-import type {KernelInstance, MemoryFsChange, Pty}                                 from 'unkernel/web';
+import type {HostCommandContext, KernelInstance, MemoryFsChange, Pty}             from 'unkernel/web';
 
 import type {PlaygroundFile}                                                      from '../../playground/types';
 
@@ -108,6 +108,128 @@ fi
 exit $status
 `;
 }
+
+const CURL_PIPE_FILE = `/tmp/.pg-curl-pipe`;
+
+// The guest has no direct internet access, and Unkernel's built-in curl shim
+// tries `apk add curl` whenever flags like `-L` are omitted. Routing curl
+// through the host's `pg-fetch` command lets scripts like Yarn Switch's
+// installer (`curl -sS https://repo.yarnpkg.com/install | bash`) run for real.
+const CURL_WRAPPER = `#!/bin/sh
+trap : INT
+
+for arg in "$@"; do
+  case $arg in
+    http://*.playground|http://*.playground/*)
+      exec /usr/local/bin/curl.orig "$@"
+      ;;
+  esac
+done
+
+url=
+out=
+fail=
+silent=
+showerr=
+progress=
+orig_args="$*"
+
+while [ $# -gt 0 ]; do
+  arg=$1
+  shift
+
+  case $arg in
+    -[!-]?*)
+      rest=\${arg#-?}
+      arg=\${arg%"$rest"}
+      case $arg in
+        -[oHAemX]) set -- "$rest" "$@" ;;
+        *) set -- "-$rest" "$@" ;;
+      esac
+      ;;
+  esac
+
+  case $arg in
+    -f|--fail) fail=1 ;;
+    -s|--silent) silent=1 ;;
+    -S|--show-error) showerr=1 ;;
+    -L|--location) ;;
+    -\\#|--progress-bar) progress=1 ;;
+    --no-progress-meter) ;;
+    -o|--output)
+      [ $# -gt 0 ] || { echo "curl: option $arg: requires parameter" >&2; exit 2; }
+      out=$1
+      shift
+      ;;
+    --url)
+      [ $# -gt 0 ] || { echo "curl: option --url: requires parameter" >&2; exit 2; }
+      url=$1
+      shift
+      ;;
+    -H|--header|-A|--user-agent|-e|--referer|-m|--max-time|-X|--request)
+      [ $# -gt 0 ] && shift
+      ;;
+    -*) ;;
+    *) url=$arg ;;
+  esac
+done
+
+if [ -z "$url" ]; then
+  echo "curl: no URL specified" >&2
+  exit 2
+fi
+
+if [ ! -t 1 ] && [ -z "$out" ] && [ -z "\${PG_IN_PIPE_BASH:-}" ]; then
+  printf '%s curl %s\\n' "$(date +%s)" "$orig_args" > ${CURL_PIPE_FILE}
+fi
+
+set --
+[ -n "$fail" ] && set -- "$@" --fail
+[ -n "$silent" ] && set -- "$@" --silent
+[ -n "$showerr" ] && set -- "$@" --show-error
+[ -n "$progress" ] && set -- "$@" --progress-bar
+set -- "$@" "$url"
+
+if [ -n "$out" ] && [ "$out" != "-" ]; then
+  pg-fetch "$@" > "$out"
+  status=$?
+  [ "$status" -eq 0 ] || rm -f "$out"
+else
+  pg-fetch "$@"
+  status=$?
+fi
+
+if [ -t 1 ] && [ -z "\${PG_IN_PIPE_BASH:-}" ]; then
+  printf '\\033]${COMMAND_REPORT_OSC};%s;curl %s\\007' "$status" "$orig_args"
+fi
+
+exit $status
+`;
+
+// Reports `curl ... | bash` pipelines once bash finishes running the piped
+// script, while staying out of the way of every other bash invocation.
+const BASH_WRAPPER = `#!/bin/sh
+trap : INT
+
+if [ -t 1 ] && [ ! -t 0 ] && [ $# -eq 0 ] && [ -z "\${PG_IN_PIPE_BASH:-}" ]; then
+  start=$(date +%s)
+  PG_IN_PIPE_BASH=1 /bin/bash "$@"
+  status=$?
+
+  if [ -f ${CURL_PIPE_FILE} ]; then
+    read -r ts pipe_cmd < ${CURL_PIPE_FILE}
+    rm -f ${CURL_PIPE_FILE}
+
+    if [ -n "$ts" ] && [ "$ts" -ge $((start - 2)) ]; then
+      printf '\\033]${COMMAND_REPORT_OSC};%s;%s | bash\\007' "$status" "$pipe_cmd"
+    fi
+  fi
+
+  exit $status
+fi
+
+exec /bin/bash "$@"
+`;
 
 // The image comes with launchers that install tools from the internet on
 // first use; they sit last on the PATH.
@@ -387,16 +509,24 @@ async function findCachedRelease(cache: Cache | null) {
   return null;
 }
 
+const memoryArchiveCache = new Map<string, Uint8Array>();
+
 async function fetchYarnArchive(url: string, cache: Cache | null, onProgress: (ratio: number | null) => void) {
   const cached = await cache?.match(url);
-  if (cached)
-    return new Uint8Array(await cached.arrayBuffer());
+  if (cached) {
+    const archive = new Uint8Array(await cached.arrayBuffer());
+    memoryArchiveCache.set(url, archive);
+    return archive;
+  }
 
   const response = await fetch(url);
   if (!response.ok)
     throw new Error(`HTTP ${response.status}`);
 
   const archive = await readBody(response, onProgress);
+
+  memoryArchiveCache.clear();
+  memoryArchiveCache.set(url, archive);
 
   // An archive never changes (those the website serves are named after
   // their content), so it's kept until the playground moves to another
@@ -409,6 +539,148 @@ async function fetchYarnArchive(url: string, cache: Cache | null, onProgress: (r
   } catch {}
 
   return archive;
+}
+
+const FETCH_CHUNK_SIZE = 64 * 1024;
+const PROGRESS_BAR_WIDTH = 72;
+
+function formatProgressBar(ratio: number) {
+  const clamped = Math.min(1, Math.max(0, ratio));
+  const filled = Math.round(clamped * PROGRESS_BAR_WIDTH);
+  const percent = (clamped * 100).toFixed(1).padStart(5, ` `);
+
+  return `\r${`#`.repeat(filled)}${` `.repeat(PROGRESS_BAR_WIDTH - filled)} ${percent}%`;
+}
+
+function normalizeFetchUrl(rawUrl: string) {
+  if (!/^[a-zA-Z][a-zA-Z0-9+.-]*:\/\//.test(rawUrl))
+    return `https://${rawUrl}`;
+
+  // The page runs over HTTPS in production, where plain HTTP fetches are
+  // blocked as mixed content; upgrade Yarn's own endpoints transparently.
+  if (rawUrl.startsWith(`http://repo.yarnpkg.com/`))
+    return `https://${rawUrl.slice(`http://`.length)}`;
+
+  return rawUrl;
+}
+
+async function writeBytes(writer: WritableStreamDefaultWriter<Uint8Array | string>, bytes: Uint8Array) {
+  for (let offset = 0; offset < bytes.length; offset += FETCH_CHUNK_SIZE) {
+    await writer.write(bytes.subarray(offset, offset + FETCH_CHUNK_SIZE));
+  }
+}
+
+/**
+ * Host command backing `/usr/local/bin/curl` inside the guest: downloads
+ * URLs through the browser's `fetch()` (reusing Yarn's cached release archive
+ * when available) and writes the response body to stdout.
+ */
+async function pgFetchCommand(ctx: HostCommandContext) {
+  let fail = false;
+  let silent = false;
+  let showError = false;
+  let progressBar = false;
+  let rawUrl: string | null = null;
+
+  for (const arg of ctx.args) {
+    if (arg === `--fail`) {
+      fail = true;
+    } else if (arg === `--silent`) {
+      silent = true;
+    } else if (arg === `--show-error`) {
+      showError = true;
+    } else if (arg === `--progress-bar`) {
+      progressBar = true;
+    } else {
+      rawUrl = arg;
+    }
+  }
+
+  const stderr = ctx.stderr.getWriter();
+  const stdout = ctx.stdout.getWriter();
+
+  const reportError = async (message: string) => {
+    if (!silent || showError) {
+      await stderr.write(`${message}\n`);
+    }
+  };
+
+  try {
+    if (!rawUrl) {
+      await reportError(`curl: no URL specified`);
+      return 2;
+    }
+
+    const url = normalizeFetchUrl(rawUrl);
+    const showProgress = progressBar && ctx.isTTY.stderr;
+
+    const cachedBytes = memoryArchiveCache.get(url)
+      ?? await (async () => {
+        const cache = await openYarnCache();
+        const match = await cache?.match(url);
+        return match ? new Uint8Array(await match.arrayBuffer()) : null;
+      })();
+
+    if (cachedBytes) {
+      if (showProgress)
+        await stderr.write(`${formatProgressBar(1)}\n`);
+
+      await writeBytes(stdout, cachedBytes);
+      return 0;
+    }
+
+    let response: Response;
+    try {
+      response = await fetch(url, {signal: ctx.signal});
+    } catch (error) {
+      if (ctx.signal.aborted)
+        return 130;
+
+      await reportError(`curl: (7) Failed to fetch ${url}: ${formatError(error)}`);
+      return 7;
+    }
+
+    if (!response.ok && fail) {
+      await reportError(`curl: (22) The requested URL returned error: ${response.status}`);
+      return 22;
+    }
+
+    if (!response.body) {
+      const bytes = new Uint8Array(await response.arrayBuffer());
+
+      if (showProgress)
+        await stderr.write(`${formatProgressBar(1)}\n`);
+
+      await writeBytes(stdout, bytes);
+      return 0;
+    }
+
+    const total = Number(response.headers.get(`content-length`)) || 0;
+    const reader = response.body.getReader();
+
+    let received = 0;
+
+    while (true) {
+      const {done, value} = await reader.read();
+      if (done)
+        break;
+
+      await writeBytes(stdout, value);
+      received += value.length;
+
+      if (showProgress && total > 0) {
+        await stderr.write(formatProgressBar(received / total));
+      }
+    }
+
+    if (showProgress)
+      await stderr.write(`${formatProgressBar(1)}\n`);
+
+    return 0;
+  } finally {
+    stdout.releaseLock();
+    stderr.releaseLock();
+  }
 }
 
 type YarnCandidate = {
@@ -786,6 +1058,7 @@ export function createPlaygroundRuntime({onOpenFile, onStage, onYarnLabel, yarn}
             openInEditor(ctx.cwd, target);
           }
         },
+        'pg-fetch': pgFetchCommand,
       },
       distro,
       kernel: kernelUrl,
@@ -818,6 +1091,9 @@ export function createPlaygroundRuntime({onOpenFile, onStage, onYarnLabel, yarn}
     for (const [name, target] of Object.entries(WRAPPED_COMMANDS))
       tools.writeFile(`/wrappers/${name}`, createCommandWrapper(name, target), {mode: 0o755});
 
+    tools.writeFile(`/wrappers/curl`, CURL_WRAPPER, {mode: 0o755});
+    tools.writeFile(`/wrappers/bash`, BASH_WRAPPER, {mode: 0o755});
+
     const toolsMount = await kernel.mount(TOOLS_PATH, tools, {readOnly: true});
 
     // Without a usable image the kernel falls back to a bare rescue shell;
@@ -825,6 +1101,7 @@ export function createPlaygroundRuntime({onOpenFile, onStage, onYarnLabel, yarn}
     const setup = await kernel.exec(`sh`, [`-c`, [
       `grep -q '^user:' /etc/passwd`,
       `mkdir -p ${YARN_HOME} ${WRAPPERS_PATH} ${SHIMS_PATH}`,
+      `[ ! -f ${WRAPPERS_PATH}/curl ] || mv ${WRAPPERS_PATH}/curl ${WRAPPERS_PATH}/curl.orig`,
       `cp -p ${TOOLS_PATH}/wrappers/* ${WRAPPERS_PATH}/`,
       `rm -f ${SHIMS_PATH}/node ${SHIMS_PATH}/npm ${SHIMS_PATH}/npx`,
       `cp -p ${TOOLS_PATH}/node ${SHIMS_PATH}/`,

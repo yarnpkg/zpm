@@ -168,9 +168,20 @@ const COMMAND_ALIASES: Record<string, string> = {
   '-R': `--recursive`,
 };
 
+const CURL_IGNORED_FLAGS = /^(-[fsSL]+|--fail|--silent|--show-error|--location)$/;
+
 function normalizeCommand(line: string) {
   // The shell reports its arguments once it's done with their quotes.
   const words = line.trim().split(/\s+/).map(word => COMMAND_ALIASES[word] ?? word.replace(/^(["'])(.*)\1$/, `$2`));
+
+  // Different curl flag combinations (`-sS`, `-L`, `-fsSL`, ...) and optional
+  // scheme all run the same installer when piped to bash.
+  if (words[0] === `curl`)
+    return words
+      .filter((word, index) => index === 0 || !CURL_IGNORED_FLAGS.test(word))
+      .map(word => word.replace(/^https?:\/\//, ``))
+      .join(` `);
+
 
   // Installing is what Yarn does when it isn't asked for anything.
   return words.join(` `) === `yarn` ? `yarn install` : words.join(` `);
