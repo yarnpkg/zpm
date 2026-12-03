@@ -51,6 +51,17 @@ const ECHO_PID = process.platform === `win32`
   : `echo $$`;
 
 /**
+ * The shell creates the file of a redirection before the command writing into
+ * it runs; on Windows, `cat` takes a while to start, and the file stays empty
+ * meanwhile.
+ */
+async function readPid(pidFile: PortablePath) {
+  await waitUntil(async () => (await xfs.existsPromise(pidFile)) && (await xfs.readFilePromise(pidFile, `utf8`)).trim() !== ``);
+
+  return parseInt(await xfs.readFilePromise(pidFile, `utf8`), 10);
+}
+
+/**
  * Run tasks through the background daemon, which outlives the command. A run
  * that never completes is reported as an error rather than left to time the
  * test out, so that the daemon (and the stuck run with it) gets stopped.
@@ -245,9 +256,8 @@ describe(`Commands`, () => {
         await run(`install`);
 
         runSwitch(`tasks`, `run`, `--no-standalone`, `dev`, {env}).catch(() => {});
-        await waitUntil(() => xfs.existsPromise(ppath.join(path, `dev.pid` as PortablePath)));
 
-        const pid = parseInt(await xfs.readFilePromise(ppath.join(path, `dev.pid` as PortablePath), `utf8`), 10);
+        const pid = await readPid(ppath.join(path, `dev.pid` as PortablePath));
 
         await writeTaskfile(path, `taskfile`, [
           `other:`,

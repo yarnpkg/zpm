@@ -1168,7 +1168,7 @@ describe(`Commands`, () => {
         ];
 
         const readServerPid = async (path: PortablePath) => {
-          return parseInt(await xfs.readFilePromise(ppath.join(path, `server.pid` as PortablePath), `utf8`), 10);
+          return readPid(ppath.join(path, `server.pid` as PortablePath));
         };
 
         test(
@@ -1383,10 +1383,8 @@ describe(`Commands`, () => {
               [`YARN_DAEMON_SERVER`]: daemon.stdout.trim(),
             });
 
-            await waitUntil(() => xfs.existsPromise(ppath.join(path, `client.pid`)));
-
+            const clientPid = await readPid(ppath.join(path, `client.pid`));
             const serverPid = await readServerPid(path);
-            const clientPid = parseInt(await xfs.readFilePromise(ppath.join(path, `client.pid`), `utf8`), 10);
 
             await interrupt(child);
             expect((await closed).code).toBe(130);
