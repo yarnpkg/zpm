@@ -278,8 +278,8 @@ export type PlaygroundRuntime = {
   fs: ProjectFs;
   /** The paths (relative to the project) that git ignores; folders are listed without their content. */
   listIgnoredPaths(): Promise<Array<string>>;
-  /** Replaces the content of the project folder, and makes it a repository. */
-  loadProject(files: Array<PlaygroundFile>): void;
+  /** Replaces the content of the project folder, and makes it a repository unless `init` is false. */
+  loadProject(files: Array<PlaygroundFile>, options?: {init?: boolean}): void;
   /** Resolves once the guest is booted and Yarn is installed in it. */
   ready: Promise<void>;
   spawnShell(size: {cols: number, rows: number}): Promise<PlaygroundShell>;
@@ -643,6 +643,7 @@ export function createPlaygroundRuntime({onOpenFile, onStage, onYarnLabel, yarn}
   // Chained so that a project is never prepared while the previous run is
   // still going; shells wait for the last one.
   let projectReady = Promise.resolve();
+  let shouldInitProject = true;
 
   function prepareProject() {
     const kernel = vm;
@@ -650,22 +651,25 @@ export function createPlaygroundRuntime({onOpenFile, onStage, onYarnLabel, yarn}
       return;
 
     projectReady = projectReady.then(async () => {
-      // Read at the last moment: when projects are loaded in a row, only
-      // the last one is still there. A project without a manifest (or with
-      // a broken one, which a tutorial may be about) keeps it as it is.
-      let tutorialManifest: Record<string, unknown> | null = null;
-      try {
-        tutorialManifest = JSON.parse(fs.readText(`/package.json`));
-      } catch {}
-
-      const name = typeof tutorialManifest?.name === `string`
-        ? tutorialManifest.name
-        : `playground`;
-
-      const manifest = `${JSON.stringify({name}, null, 2)}\n`;
-
       try {
         await kernel.exec(`sh`, [`-c`, PREPARE_PROJECT_AS_ROOT], {user: `root`});
+
+        if (!shouldInitProject)
+          return;
+
+        // Read at the last moment: when projects are loaded in a row, only
+        // the last one is still there. A project without a manifest (or with
+        // a broken one, which a tutorial may be about) keeps it as it is.
+        let tutorialManifest: Record<string, unknown> | null = null;
+        try {
+          tutorialManifest = JSON.parse(fs.readText(`/package.json`));
+        } catch {}
+
+        const name = typeof tutorialManifest?.name === `string`
+          ? tutorialManifest.name
+          : `playground`;
+
+        const manifest = `${JSON.stringify({name}, null, 2)}\n`;
 
         const prepare = await kernel.exec(`sh`, [`-c`, PREPARE_PROJECT], {env: SHELL_ENV, input: manifest});
         if (prepare.exitCode !== 0)
@@ -888,7 +892,9 @@ export function createPlaygroundRuntime({onOpenFile, onStage, onYarnLabel, yarn}
 
     writeFile,
 
-    loadProject(files) {
+    loadProject(files, {init = true} = {}) {
+      shouldInitProject = init;
+
       for (const name of fs.list(`/`))
         fs.rm(`/${name}`, {force: true, recursive: true});
 

@@ -27,6 +27,8 @@ export type PlaygroundTutorialManifest = {
   /** The edits the tutorial text refers to, to wait for them to be made. */
   checks?: Array<PlaygroundCheck>;
   description: string;
+  /** Whether the sandbox runs `yarn init` before starting the tutorial; defaults to true. */
+  init?: boolean;
   /** Files opened in the editor when the tutorial starts. */
   open?: Array<string>;
   title: string;
@@ -68,6 +70,8 @@ export type PlaygroundTutorial = {
   description: string;
   files: Array<PlaygroundFile>;
   id: string;
+  /** Whether the sandbox runs `yarn init` before starting the tutorial. */
+  init: boolean;
   /** What `_tutorial.md` says before its first step, as html. */
   intro: string;
   open: Array<string>;

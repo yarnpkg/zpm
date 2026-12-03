@@ -405,7 +405,7 @@ export function PlaygroundWorkspace({icons, tutorials, yarn}: Props) {
       yarn,
     });
 
-    runtime.loadProject(tutorial.files);
+    runtime.loadProject(tutorial.files, {init: tutorial.init});
 
     return runtime;
   });
@@ -639,7 +639,7 @@ export function PlaygroundWorkspace({icons, tutorials, yarn}: Props) {
     if (!next)
       return;
 
-    runtime.loadProject(next.files);
+    runtime.loadProject(next.files, {init: next.init});
 
     setTutorialId(id);
     setProjectGeneration(generation => generation + 1);
