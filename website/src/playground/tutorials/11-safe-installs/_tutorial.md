@@ -1,22 +1,22 @@
-Attacks on the npm ecosystem tend to look alike: someone gets hold of the right to publish a package that people trust, pushes a release that runs something of theirs on every machine that installs it, and a few hours go by before anybody notices.
+Supply-chain attacks on npm tend to follow the same pattern: someone compromises a trusted package, publishes a release that runs malicious code on every machine that installs it, and hours pass before anyone notices.
 
-Yarn's defaults get in the way at each step: it only fetches code from places you approved, it doesn't let dependencies run commands during an install, and it leaves new releases alone until they've been public for a while. This project is a few years old, and runs into all three.
+Yarn's defaults push back at each stage: it only fetches code from approved sources, it blocks dependency install scripts by default, and it ignores newly published releases until they've been public for a while. This older project runs into all three.
 
 ## Install the project
 
-[package.json](file:package.json) lists two dependencies. One of them, `left-pad`, doesn't come from the npm registry: `github:left-pad/left-pad` asks for whatever that repository contains at the moment.
+[package.json](file:package.json) lists two dependencies. One of them, `left-pad`, doesn't come from the npm registry: `github:left-pad/left-pad` asks for whatever is currently in that git repository.
 
 ```sh fails
 yarn install
 ```
 
-Yarn refused to contact the repository: the request `has been blocked because it doesn't match any of the patterns in 'approvedGitRepositories'`.
+Yarn refused to contact GitHub: the request `has been blocked because it doesn't match any of the patterns in 'approvedGitRepositories'`.
 
-Code taken from a repository skips what a registry guarantees, starting with the fact that a published release can't be modified afterwards. Yarn thus only fetches git dependencies from the repositories listed in the [`approvedGitRepositories`](/configuration/yarnrc#field-approvedgitrepositories) setting, wherever in the dependency tree they're asked for, and that list starts empty.
+Code pulled straight from a repository skips registry guarantees—starting with immutability, since published versions can't be silently rewritten. Yarn therefore only fetches git dependencies matching [`approvedGitRepositories`](/configuration/yarnrc#field-approvedgitrepositories) anywhere in the dependency tree, and that list starts empty.
 
 ## Use the published release
 
-The project could approve the repository, with a pattern such as `https://github.com/left-pad/*`. That would only say where code may come from, though, not that it can be trusted. Since nothing here needs unreleased code, the better fix is to depend on a release from the registry:
+You could approve the repository with a pattern like `https://github.com/left-pad/*`, though that only controls *where* code comes from, not whether it's safe. Since this project doesn't need unreleased commits, switch to the published npm release instead:
 
 ```diff json
    "dependencies": {
@@ -32,15 +32,15 @@ The project could approve the repository, with a pattern such as `https://github
 yarn install
 ```
 
-The install goes through, and ends with a line the previous tutorials never showed: `core-js@npm:2.6.10 lists build scripts, but its build has been explicitly disabled through configuration`.
+The install succeeds and prints a line you haven't seen in earlier tutorials: `core-js@npm:2.6.10 lists build scripts, but its build has been explicitly disabled through configuration`.
 
-A package can declare *install scripts* (`preinstall`, `install`, `postinstall`): commands to run on your machine once it's installed, usually to compile native code. It's also the shortest path for a malicious release, since those commands can do anything you can, reading your tokens and SSH keys included. So Yarn doesn't run the scripts of dependencies; the configuration the message refers to is [`enableScripts`](/configuration/yarnrc#field-enablescripts), which is off by default.
+A package can declare *install scripts* (`preinstall`, `install`, `postinstall`) that run automatically on your machine during install—often to compile native addons, but also the easiest path for a malicious release to steal tokens or SSH keys. Yarn blocks dependency build scripts by default via [`enableScripts`](/configuration/yarnrc#field-enablescripts), which starts `false`.
 
 ## Allow one package to build
 
-Some packages don't work without their script. Rather than turning `enableScripts` on for the whole tree, allow them one at a time, in the [`dependenciesMeta`](/configuration/manifest#field-dependenciesmeta) field of [package.json](file:package.json).
+Some packages genuinely need their install script to work. Rather than turning `enableScripts` on for the entire tree, opt in one package at a time via [`dependenciesMeta`](/configuration/manifest#field-dependenciesmeta) in [package.json](file:package.json).
 
-Let's do it for core-js. Its `postinstall` script is `node postinstall || echo "ignore"`, which runs a file that prints a message asking to support the project.
+Let's allow `core-js`. Its `postinstall` script (`node postinstall || echo "ignore"`) runs a script that prints a message asking users to support the project:
 
 ```diff json
      "left-pad": "^1.3.0"
@@ -56,21 +56,21 @@ Let's do it for core-js. Its `postinstall` script is `node postinstall || echo "
 
 <!-- check: core-js-built -->
 
-Then install with `--inline-builds`, to see what the scripts print (it's hidden otherwise).
+Install with `--inline-builds` so Yarn prints the script's output instead of hiding it (this takes several seconds the first time while Yarn lazily downloads Node.js from [.node-version](file:.node-version)):
 
 ```sh
 yarn install --inline-builds
 ```
 
-This time Yarn ran the script: `core-js@npm:2.6.10 must be built because it never has been before`. The log that follows shows its two halves. `node` isn't available in this sandbox, hence the line under `STDERR`; the script then fell back on `echo`, hence the `ignore` under `STDOUT`.
+This time Yarn ran the script: `core-js@npm:2.6.10 must be built because it never has been before`. Under `STDOUT`, you see `core-js`'s funding banner printed by `node postinstall`.
 
-This one is harmless, but nothing restricts what an install script does. Listing the packages allowed to run one in `package.json` means that each addition shows up in a diff, for someone to review.
+This script is harmless, but nothing sandboxes what an install script can do. Allowing packages one by one in `package.json` ensures every new build script shows up in code review.
 
 ## Make releases wait
 
-Install scripts aren't the only way in: a malicious release can also wait for your application to load it. What works against it is time, as compromised releases tend to be noticed and removed within hours or days. Yarn therefore ignores releases that are too recent — published less than a day ago by default, a delay set by [`npmMinimalAgeGate`](/configuration/yarnrc#field-npmminimalagegate).
+Blocking install scripts isn't enough on its own—a compromised package can wait until your app imports it. Time helps here, because malicious releases are usually spotted and unpublished within hours or days. Yarn ignores releases published too recently—less than a day ago by default, controlled by [`npmMinimalAgeGate`](/configuration/yarnrc#field-npmminimalagegate).
 
-Releases that young are hard to come by on demand. For the sake of the demonstration, stretch the delay to 2000 days, about five and a half years, in [.yarnrc.yml](file:.yarnrc.yml):
+Brand-new releases are hard to summon on demand. To see the gate in action, stretch the delay to 2000 days (about five and a half years) in [.yarnrc.yml](file:.yarnrc.yml):
 
 ```diff yaml
  # The settings of the project.
@@ -80,49 +80,49 @@ Releases that young are hard to come by on demand. For the sake of the demonstra
 
 <!-- check: age-gate -->
 
-Then add lodash, a package that still gets new releases.
+Now add `lodash`, which still receives new releases:
 
 ```sh
 yarn add lodash
 ```
 
-Nothing unusual in the output: the gate doesn't make installs fail, it changes what they pick.
+Nothing unusual shows up in the output: the age gate doesn't fail an install outright, it filters which versions are eligible.
 
 ## Check what was picked
 
-See which lodash the project ended up with.
+See which version of `lodash` Yarn resolved:
 
 ```sh
 yarn why lodash
 ```
 
-4.17.21, a release from February 2021, although the registry has more recent ones. They're too young for this project; as far as it's concerned, they don't exist yet.
+`4.17.21`, a release from February 2021, even though newer releases exist on the registry. As far as this project is concerned, releases younger than 2000 days don't exist yet.
 
-> A real project would keep the default, or stretch it to a few days: the longer the delay, the more time others have to catch a bad release before you get it.
+> In a real project, keep the 1-day default or raise it to a few days: the longer the window, the more time the ecosystem has to catch a compromised release before it reaches you.
 
 ## Audit what was picked
 
-Old doesn't mean safe, though. [`yarn npm audit`](/cli/npm/audit) asks the registry which advisories are known for the versions the project depends on.
+Old doesn't automatically mean safe. [`yarn npm audit`](/cli/npm/audit) checks your resolved versions against the registry's security advisories:
 
 ```sh fails
 yarn npm audit
 ```
 
-The entries about lodash are vulnerabilities found in 4.17.21 since it came out; `Vulnerable Versions` shows that later releases fixed them, the very ones the gate keeps away. The other entries aren't vulnerabilities: these releases of core-js and left-pad were marked as deprecated by their authors, which the audit reports as well (`--no-deprecations` leaves them out).
+The `lodash` entries report vulnerabilities discovered in `4.17.21` since it was released; `Vulnerable Versions` shows that newer releases fixed them—the exact ones your 2000-day gate held back. The remaining entries aren't vulnerabilities: those versions of `core-js` and `left-pad` were deprecated by their authors, which `yarn npm audit` flags too (pass `--no-deprecations` to hide them).
 
 ## Ask for a recent release
 
-Ask for one of the releases that have the fixes, 4.18.1.
+Try requesting `4.18.1`, which includes the fixes:
 
 ```sh fails
 yarn add lodash@4.18.1
 ```
 
-Yarn finds no candidate: the release exists, but it's too recent for this project. That's also what you would get with the default delay when asking for a version published an hour ago.
+Yarn finds no matching candidate: the release exists, but it's too young for the age gate—just like requesting a version published an hour ago under the default 1-day gate.
 
 ## Approve that release
 
-A gate that delays attacks delays fixes just as much. For a one-off, `yarn add` and `yarn up` accept a `--no-time-gate` flag. To make the exception part of the project instead, list the release in [`npmPreapprovedPackages`](/configuration/yarnrc#field-npmpreapprovedpackages):
+A gate that delays attacks also delays urgent security fixes. For a one-off install, `yarn add` and `yarn up` accept `--no-time-gate`. To record an exception in the project itself, list the package in [`npmPreapprovedPackages`](/configuration/yarnrc#field-npmpreapprovedpackages):
 
 ```diff yaml
  npmMinimalAgeGate: 2000d
@@ -136,6 +136,6 @@ A gate that delays attacks delays fixes just as much. For a one-off, `yarn add` 
 yarn add lodash@4.18.1
 ```
 
-It goes through, for that release only: every other one still has to wait. Entries can also be ranges or name patterns, such as `@my-company/*` for packages you publish yourself.
+That release installs cleanly while every other package still waits out the gate. Entries can also be version ranges or patterns such as `@my-company/*` for internal packages you publish yourself.
 
-The gate only matters when Yarn picks a version. What's recorded in [yarn.lock](file:yarn.lock) gets installed without being checked against it again: your teammates and your CI get 4.18.1 from the lockfile, whatever its age.
+The age gate only runs during version resolution. Once a version is recorded in [yarn.lock](file:yarn.lock), Yarn installs it without re-checking its age—so teammates and CI get `4.18.1` straight from the lockfile.

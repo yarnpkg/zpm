@@ -9,9 +9,9 @@ sidebar:
 
 Yarn manages your dependency versions, but what about the Yarn version? That's the role of Yarn Switch.
 
-Distributed as a separate binary with each Yarn release, Yarn Switch is a light binary that substitutes to the Yarn binaries and ensures that your team always uses the correct version of Yarn for the active project.
+Distributed as a lightweight binary alongside each Yarn release, Yarn Switch stands in for the `yarn` executable and makes sure everyone on your team runs the exact Yarn version configured for the active project.
 
-Here's what happens under the hood when you run a Yarn command:
+Here is what happens when you run a Yarn command:
 
 1. Yarn Switch (`~/.yarn/switch/bin/yarn`) gets called.
 2. It finds the nearest `package.json` file containing a `packageManager` field or a named `devEngines.packageManager` entry, stopping at a Yarn lockfile if it finds one first.
@@ -21,13 +21,13 @@ Here's what happens under the hood when you run a Yarn command:
    - Listing Yarn in `devEngines.packageManager` (as a single entry or as part of an array, with or without a `packageManager` field) isn't supported and is reported as an error; remove that entry and use the `packageManager` field instead.
 
    These checks apply even when a local or migration link is active, regardless of `onFail`. Only an explicit `yarn switch <selector> ...` invocation bypasses them.
-4. It then checks whether the requested version is available locally. If not, it downloads it.
-5. It executes the cached binary, passing along any CLI arguments you provided.
+4. It checks whether the requested version is cached locally, downloading it if needed.
+5. It executes the cached binary, forwarding all CLI arguments.
 
 :::note
-Yarn Switch is very similar in idea to [Corepack](https://github.com/nodejs/corepack), except it's officially maintained by the Yarn team and is designed specifically for Yarn.
+Yarn Switch plays a role similar to [Corepack](https://github.com/nodejs/corepack), except it's maintained directly by the Yarn team and built specifically for Yarn.
 
-Given that the Node.js TSC [decided to phase out Corepack into Node.js](https://github.com/nodejs/TSC/pull/1697#issuecomment-2737093616), we decided to refocus our efforts, and now recommend using Yarn Switch over Corepack when possible.
+With the Node.js TSC [phasing Corepack out of Node.js](https://github.com/nodejs/TSC/pull/1697#issuecomment-2737093616), we recommend using Yarn Switch instead of Corepack whenever possible.
 :::
 
 ## Where are the binaries downloaded from?

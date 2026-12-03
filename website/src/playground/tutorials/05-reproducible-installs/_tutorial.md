@@ -1,8 +1,8 @@
-The range `^4.17.21` in [package.json](file:package.json) accepts any lodash release from 4.17.21 up to, but not including, 5.0.0. Newer ones have been published since this project was set up.
+The range `^4.17.21` in [package.json](file:package.json) allows any `lodash` release from `4.17.21` up to (but not including) `5.0.0`. Newer releases have been published since this project was created.
 
 ## Install the project
 
-And yet installing it will give you 4.17.21, because that's what [yarn.lock](file:yarn.lock) says.
+Running `yarn install` still gives you `4.17.21`, because that's what [yarn.lock](file:yarn.lock) pins:
 
 ```sh
 yarn install
@@ -10,19 +10,19 @@ yarn install
 
 ## Check what was installed
 
-See for yourself which lodash the project ended up with.
+Verify which version of `lodash` the project resolved to:
 
 ```sh
 yarn why lodash
 ```
 
-That's the whole point of the lockfile: ranges say what a project is *compatible* with, the lockfile says what it was actually *tested* with. An install only ever changes it for the dependencies you ask it to change.
+That's the purpose of a lockfile: `package.json` declares what ranges your project is *compatible* with, while `yarn.lock` records the exact versions it was *tested* with. Regular installs never bump a locked package unless you ask them to.
 
-## Install like a CI
+## Install like CI
 
-On CI, a lockfile that needs changes is a red flag: it means that what's about to be tested isn't what was committed. The `--immutable` flag turns that situation into an error.
+On CI, a lockfile that needs edits is a red flag—it means the code being tested doesn't match what was committed. Passing `--immutable` turns any lockfile change into an error (and Yarn enables this automatically on CI environments).
 
-Let's trigger it. Add a dependency to [package.json](file:package.json) by hand, without telling Yarn:
+Let's trigger it. Add `ms` to [package.json](file:package.json) by hand without updating the lockfile:
 
 ```diff json
    "dependencies": {
@@ -34,20 +34,20 @@ Let's trigger it. Add a dependency to [package.json](file:package.json) by hand,
 
 <!-- check: ms-added -->
 
-Then install the way a CI would.
+Now run an immutable install:
 
 ```sh fails
 yarn install --immutable
 ```
 
-Yarn refuses to go any further: the lockfile has nothing for `ms`, and it isn't allowed to add it.
+Yarn stops immediately: `yarn.lock` has no entry for `ms`, and `--immutable` forbids updating it.
 
-## Fix the lockfile
+## Update the lockfile
 
-Run a regular install to fix the lockfile — in a real project you would then commit it.
+Run a regular install to update `yarn.lock` (in a real repository you would then commit both files together):
 
 ```sh
 yarn install
 ```
 
-> Yarn also stores a checksum for each package in the lockfile, and verifies it whenever the package is downloaded again. A package that changes after you've locked it is reported rather than silently installed.
+> Yarn also stores a checksum for each package in `yarn.lock` and verifies it whenever the archive is downloaded again. If a published package's contents ever change after you lock it, Yarn flags the mismatch instead of installing it silently.

@@ -1,28 +1,28 @@
-When several workspaces depend on the same package, each of them declares its own range — and over time, they drift apart. That's what happened here: the two workspaces of this project don't agree on which `ms` to use.
+When several workspaces depend on the same package, each declares its own version range—and over time those ranges drift apart. That's already happened here: the two workspaces don't agree on which version of `ms` to use.
 
 ## Install the project
 
-Start by installing the project as it is.
+Start by installing the project as it is:
 
 ```sh
 yarn install
 ```
 
-## Look for duplicates
+## Spot the duplicate
 
-Ask Yarn what depends on `ms`.
+Check which workspaces depend on `ms`:
 
 ```sh
 yarn why ms
 ```
 
-Two copies of the same library, one of them years old. It's rarely intended, and upgrading means remembering every place that needs to be changed.
+Two versions of the same small library, one of them years old. Duplicates like this are rarely intentional, and upgrading means hunting down every `package.json` that mentions the package.
 
-## Declare the version once
+## Declare the range once
 
-A *catalog* is a list of ranges kept in [.yarnrc.yml](file:.yarnrc.yml), which workspaces refer to rather than repeating them. This project already has one for `picocolors`: both workspaces declare it as `catalog:`, and the range comes from the configuration.
+A *catalog* defines shared dependency ranges once in [.yarnrc.yml](file:.yarnrc.yml) so workspaces can reference them instead of repeating them. This project already has one for `picocolors`: both workspaces declare `"picocolors": "catalog:"` and inherit the range from `.yarnrc.yml`.
 
-Let's do the same for `ms`. Add it to the catalog in [.yarnrc.yml](file:.yarnrc.yml):
+Add `ms` to the catalog in [.yarnrc.yml](file:.yarnrc.yml):
 
 ```diff yaml
  catalog:
@@ -32,9 +32,9 @@ Let's do the same for `ms`. Add it to the catalog in [.yarnrc.yml](file:.yarnrc.
 
 <!-- check: catalog-entry -->
 
-## Use it in the workspaces
+## Point the workspaces at the catalog
 
-Each workspace still has its own range of `ms`. Replace it in [packages/app/package.json](file:packages/app/package.json):
+Replace the explicit `ms` range in [packages/app/package.json](file:packages/app/package.json):
 
 ```diff json
    "dependencies": {
@@ -58,20 +58,20 @@ And in [packages/utils/package.json](file:packages/utils/package.json):
 
 <!-- check: utils-catalog -->
 
-Then install again.
+Then install again:
 
 ```sh
 yarn install
 ```
 
-## Check the result
+## Verify the result
 
-See what depends on `ms` now.
+Check `ms` in the dependency tree now:
 
 ```sh
 yarn why ms
 ```
 
-A single version is left. From now on, upgrading `ms` for the whole project is a one-line change.
+Only a single version remains. From now on, upgrading `ms` across the entire repository is a one-line change in `.yarnrc.yml` (or `yarn up --catalog ms`).
 
-> A project can have several named catalogs, for instance to keep two major versions of a framework around during a migration. See the [catalog protocol](/protocol/catalog).
+> A project can also define multiple named catalogs—for example to keep two major versions of a framework around during a migration. See the [catalog protocol](/protocol/catalog).

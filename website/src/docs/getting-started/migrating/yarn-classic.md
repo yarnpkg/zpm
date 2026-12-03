@@ -25,17 +25,17 @@ Some Yarn 6 defaults would change how your project installs, so the first instal
 | --- | --- | --- |
 | [`nodeLinker`](/configuration/yarnrc#field-nodelinker) | `node-modules` | Yarn Classic projects expect a `node_modules` folder |
 | [`approvedGitRepositories`](/configuration/yarnrc#field-approvedgitrepositories) | `["**"]` | Yarn Classic fetched git dependencies from any repository |
-| [`enableScripts`](/configuration/yarnrc#field-enablescripts) | `true` | Yarn Classic ran the build scripts of dependencies |
+| [`enableScripts`](/configuration/yarnrc#field-enablescripts) | `true` | Yarn Classic ran dependency build scripts |
 | [`npmMinimalAgeGate`](/configuration/yarnrc#field-npmminimalagegate) | `0s` | Yarn Classic installed freshly published versions right away |
 
 Settings you already defined in the project `.yarnrc.yml`, the home `.yarnrc.yml`, or through their environment variable (for example `YARN_NODE_LINKER`) are left untouched. Once your project works with Yarn 6, you can remove them to opt into the stricter defaults described in the [breaking changes](/getting-started/breaking-changes#configuration-defaults), and switch to [Plug'n'Play](/concepts/node-linkers).
 
-Under the [migration mode](/getting-started/migration-mode), the root lockfile stays in the Yarn Classic format, so Yarn uses those settings for every command without writing them.
+Under [migration mode](/getting-started/migration-mode), the root lockfile stays in the Yarn Classic format, so Yarn uses those settings for every command without writing them.
 
 ## What changes
 
-- Some entries can't be imported: git dependencies, packages installed from an arbitrary url, and entries whose version was overridden through the `resolutions` field. Yarn prints a warning for each of them and resolves them again.
+- Some entries can't be imported: git dependencies, packages installed from an arbitrary URL, and entries whose version was overridden through the `resolutions` field. Yarn prints a warning for each of them and resolves them again.
 
-- Yarn doesn't read the `.npmrc` and `.yarnrc` files. Packages are always fetched from the registry configured through [`npmRegistryServer`](/configuration/yarnrc#field-npmregistryserver) and [`npmScopes`](/configuration/yarnrc#field-npmscopes), even if your lockfile references other urls; Yarn warns you when your lockfile was generated against a registry that isn't the one it's configured to use.
+- Yarn doesn't read `.npmrc` or `.yarnrc` files. Packages are always fetched from the registry configured through [`npmRegistryServer`](/configuration/yarnrc#field-npmregistryserver) and [`npmScopes`](/configuration/yarnrc#field-npmscopes), even if your lockfile references other URLs; Yarn warns you when your lockfile was generated against a registry that isn't the one it's configured to use.
 
 - Yarn Classic checksums aren't reused; Yarn computes its own checksums when it first downloads the packages.

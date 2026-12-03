@@ -7,62 +7,65 @@ sidebar:
   order: 5
 ---
 
-Yarn has used a library called Clipanion to power its CLI ever since the Berry codebase. Where other frameworks tend to either use functional dedicated APIs to declare their commands, Clipanion attempts to provide a more intuitive and user-friendly experience, while remaining highly integrated with TypeScript.
-
-The same is true in the ZPM codebase, as we ported Clipanion over to Rust (repository [here](https://github.com/arcanis/clipanion-rs)). The syntax is similar to the TypeScript implementation of Clipanion, with some twists and new capabilities.
+Yarn uses [Clipanion](https://github.com/arcanis/clipanion-rs)—a Rust port of the CLI framework originally written for Yarn Berry—to declare commands, parse options, and generate help text and website CLI docs.
 
 ## Example
 
+Commands live under `packages/zpm/src/commands/`. Each command is a `pub struct` annotated with Clipanion macros:
+
 ```rs
 use clipanion::cli;
+use crate::error::Error;
 
 #[cli::command]
 #[cli::path("commit")]
 #[cli::category("Miscellaneous commands")]
-struct MyCommand {
-  #[cli::option("-v,--verbose")]
+pub struct Commit {
+  #[cli::option("-v,--verbose", default = false)]
   verbose: bool,
 
   #[cli::option("-m,--message")]
   message: Option<String>,
 
-  all: Vec<String>,
+  files: Vec<String>,
 }
 
-impl MyCommand {
-  pub async fn execute(&self) -> Result<(), String> {
+impl Commit {
+  pub async fn execute(&self) -> Result<(), Error> {
     // ...
     Ok(())
   }
 }
 ```
 
+Once defined, register the command module and add a variant to the `YarnCli` enum in `packages/zpm/src/commands/mod.rs` so the CLI can dispatch to it.
+
 ## Typed parameters
 
-Clipanion supports typed parameters out of the box. Any type that implements the `FromStr` trait can be used as a parameter. This is for example the case of the `Ident` / `Descriptor` / `Locator` types:
+Any type implementing `FromStr` can be used as a positional or option parameter—including Yarn's `Ident`, `Descriptor`, `LooseDescriptor`, and `Locator` types:
 
 ```rs
 #[cli::command]
 #[cli::path("add")]
-struct AddCommand {
-  packages: Vec<Ident>,
+pub struct Add {
+  descriptors: Vec<LooseDescriptor>,
 }
 ```
 
 ## Documentation
 
-Clipanion will leverage Rust [doc comments](https://doc.rust-lang.org/rust-by-example/meta/doc.html#doc-comments) to generate documentation for each command. The documentation will be displayed in the help output of the CLI:
+Clipanion reads Rust [doc comments](https://doc.rust-lang.org/rust-by-example/meta/doc.html#doc-comments) on the struct and its fields to generate both `--help` output and the website CLI reference:
 
 ```rs
 /// Commit changes to the repository.
 ///
-/// This command will commit all changes to the repository.
+/// This command commits all staged changes to the repository.
 #[cli::command]
 #[cli::path("commit")]
 #[cli::category("Miscellaneous commands")]
-struct CommitCommand {
-  /// Verbose mode.
-  #[cli::option("-v,--verbose")]
+pub struct Commit {
+  /// Print detailed output.
+  #[cli::option("-v,--verbose", default = false)]
   verbose: bool,
 
   /// Commit message.
@@ -70,6 +73,6 @@ struct CommitCommand {
   message: Option<String>,
 
   /// Files to commit.
-  all: Vec<String>,
+  files: Vec<String>,
 }
 ```

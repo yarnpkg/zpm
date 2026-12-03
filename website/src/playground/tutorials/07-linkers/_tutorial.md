@@ -1,33 +1,33 @@
-Once Yarn knows which packages a project needs, it still has to make them available to Node.js. The component in charge of that is called the *linker*, and Yarn comes with several.
+Once Yarn resolves which packages a project needs, it still has to expose them to Node.js. The component responsible for that is the *linker*, and Yarn ships with three.
 
 ## Install with Plug'n'Play
 
-The default linker writes no package to the project at all.
+The default linker doesn't create a `node_modules` folder at all:
 
 ```sh
 yarn install
 ```
 
-All it generates is [.pnp.cjs](file:.pnp.cjs), which maps every package to its location in Yarn's cache and lists what each one is allowed to import. There's no folder to populate, so installs are fast; and because a package can only import what it declares in its own dependencies, mistakes that would have gone unnoticed until production are caught right away.
+All it generates is [.pnp.cjs](file:.pnp.cjs), which maps every package directly to its archive in Yarn's cache and records which dependencies each package is allowed to import. Skipping `node_modules` makes installs fast, and enforcing declared dependencies catches missing entries immediately instead of in production.
 
-## Switch to node_modules
+## Switch to `node_modules`
 
-Some tools insist on finding their dependencies in a `node_modules` folder. For those, the linker can be changed in the project's configuration.
+Some tools still assume packages live inside a `node_modules` directory. You can switch linkers in the project configuration:
 
 ```sh
 yarn config set nodeLinker node-modules
 ```
 
-That command created [.yarnrc.yml](file:.yarnrc.yml), the file holding the settings of a project. Like the lockfile, it's meant to be committed.
+That created [.yarnrc.yml](file:.yarnrc.yml), which stores project-level Yarn settings. Like `yarn.lock`, commit it to your repository.
 
 ## Install again
 
-The setting applies from the next install.
+The new linker takes effect on the next install:
 
 ```sh
 yarn install
 ```
 
-The Plug'n'Play map is gone, and a `node_modules` folder took its place: unfold it in the file tree to look at the packages. It shows dimmed because git ignores it — unlike the Plug'n'Play map, it's rebuilt on each machine rather than committed.
+`.pnp.cjs` is gone and a `node_modules` folder took its place—unfold it in the file tree to inspect the packages. It appears dimmed because git ignores it: just like `.pnp.cjs`, it's generated from the lockfile on each machine rather than committed.
 
-> A third linker, `pnpm`, builds `node_modules` out of links to a shared store. The [linkers documentation](/concepts/node-linkers) compares them in detail.
+> Yarn also includes a `pnpm` linker, which builds `node_modules` out of symlinks and hard links to a shared global store. See [Node.js linkers](/concepts/node-linkers) for a full comparison.

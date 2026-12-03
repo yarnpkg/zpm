@@ -13,31 +13,29 @@ This document lists the **intended breaking changes**. Yarn 6 being still in dev
 
 ### Not implemented
 
-Reimplementing a codebase comes with challenges, and the two following features haven't been implemented **yet**. We plan to address them before the first stable release:
+Reimplementing a codebase comes with trade-offs. One Berry feature hasn't been implemented **yet**:
 
-- Plugins; various other projects (Biome, Oxc, etc) are experimenting on that topic, and we prefer to let them clear the way before building our own solutions.
-
-- Windows support; we already have a path abstraction to prepare for this task, but no tests have been run on Windows yet and various things are likely broken. We recommend WSL as a workaround.
+- **Plugins** — Several projects in the JS tooling ecosystem (Biome, Oxc, etc.) are actively exploring native plugin architectures, and we want to see those patterns mature before committing to a plugin API for Yarn 6.
 
 ### Important features
 
-Some new features have been implemented. They are not "breaking changes" per se, but may make some of your existing tooling obsolete, so be sure to take a look at them:
+Some new features aren't breaking changes, but may replace third-party tools you currently use:
 
-- [Native Node.js version management](/concepts/nvm), which allows Yarn to treat Node.js as any other dependency, removing the need for third-party tools like nvm / fnm / volta / ...
+- [Native Node.js and Python versioning](/concepts/nvm), letting Yarn lock and install runtimes via `.node-version`, `.python-version`, or `@yarnpkg/node` instead of external managers like nvm, fnm, or Volta.
 
-- [Workspace profiles](/concepts/profiles), which let you define a set of dependencies to reuse in your workspaces
+- [Workspace profiles](/concepts/profiles), letting you define reusable dev-dependency sets in `.yarnrc.yml` and apply them across workspaces.
 
 ### Lockfile
 
-- The lockfile (`yarn.lock`) is now formatted in JSON to benefit from heavily optimized JSON parsers. Some of its layout has slightly changed:
+- The lockfile (`yarn.lock`) is now formatted as JSON to take advantage of fast JSON parsers. Its layout changed slightly:
 
   - All records are wrapped in an `entries` field.
-  - Record definition have most of their fields wrapped in a `resolution` field.
-  - We generally recommend using `yarn info --json` rather than manually parsing the lockfile.
+  - Record definitions wrap most of their fields in a `resolution` field.
+  - We recommend using `yarn info --json` rather than parsing `yarn.lock` manually.
 
-- Workspaces aren't stored in the lockfile anymore as they would waste gigabytes of storage on very large monorepos despite Yarn never using those entries.
+- Workspaces aren't stored in the lockfile anymore—Yarn reads them directly from their manifests, avoiding gigabytes of workspace entries on very large monorepos.
 
-- Yarn Classic (1.x) lockfiles can be migrated directly, without going through Yarn 4 first; see [Migrating from Yarn Classic](/getting-started/migrating-from-yarn-classic).
+- Yarn Classic (1.x) lockfiles can be migrated directly without going through Yarn 4 first; see [Migrating from Yarn Classic](/getting-started/migrating-from-yarn-classic).
 
 ### Configuration defaults
 
@@ -57,38 +55,38 @@ This only happens once, since the lockfile is then rewritten in the new format: 
 
 - Support for the legacy Prolog constraints engine has been dropped. Constraints must be migrated to the [JavaScript engine](/concepts/constraints) introduced in Yarn 4.
 
-- Support for the `yarnPath` field has been dropped. Use [Yarn Switch](/concepts/switch) to manage Yarn versions in your repository. Use `yarn switch link` should you need to use a local binary.
+- Support for the `yarnPath` field has been dropped. Use [Yarn Switch](/concepts/switch) to manage Yarn versions in your repository. Use `yarn switch link` when you need to point a repository at a local binary.
 
 - Several Berry configuration settings aren't implemented in Yarn 6 and have been removed from the configuration reference: `cacheMigrationMode`, `changesetIgnorePatterns`, `checksumBehavior`, `constraintsPath`, `defaultLanguageName`, `defaultProtocol`, `enableColors`, `enableHyperlinks`, `enableInlineBuilds`, `enableInlineHunks`, `enableMessageNames`, `enableOfflineMode`, `enableTelemetry`, `ignorePath`, `initFields`, `installStatePath`, `pnpEnableEsmLoader`, `pnpMode`, `progressBarStyle`, `taskPoolConcurrency`, `taskPoolMode`, `telemetryInterval`, `telemetryUserId`, and `yarnPath`.
 
 - Selectors in the `resolutions` field only accept semver ranges, dist-tags, and `npm:` aliases on the overridden package (`pkg@^1.0.0`, `pkg@latest`, `pkg@npm:other@^1.0.0`), and semver ranges on the parent package (`parent@^1.0.0/pkg`, which matches every parent version satisfying the range). Selectors referencing other protocols (`pkg@workspace:^1.0.0`, `pkg@patch:…`, `pkg@file:…`, …) are rejected; use the bare package name (`pkg`) or a `parent/pkg` selector instead. The `npm:` prefix that Yarn 4 added to the keys it generated (`pkg@npm:1.0.0`) is still accepted, but isn't needed anymore.
 
-- The path-first cwd syntax is now preferred: pass the cwd path as first argument on the CLI (for example `yarn ./packages/foo add lodash`, or `yarn /path/to/project install`). As long as it contains a slash, it'll be interpreted as a path (this syntax works with both Yarn Berry and Yarn ZPM). The `--cwd` flag remains supported for compatibility.
+- The path-first cwd syntax is now preferred: pass the target path as the first CLI argument (for example `yarn ./packages/foo add lodash`, or `yarn /path/to/project install`). Any first argument containing a `/` is interpreted as a path (this syntax works with both Yarn Berry and Yarn 6). The `--cwd` flag remains supported for compatibility.
 
 ### Internal design
 
-- Yarn doesn't support anymore having multiple workspaces in the same project sharing the same name but with different version. If set, workspace names must be unique across the project.
+- Yarn no longer supports multiple workspaces in the same project sharing the same name with different versions. Workspace names must be unique across the project.
 
-- Yarn will now prioritize referencing workspaces by their name rather than their path when serializing their locators (ie you'll see `foo@workspace:foo` rather than `foo@workspace:packages/foo`).
+- Yarn now references workspaces by name rather than path when serializing locators (`foo@workspace:foo` rather than `foo@workspace:packages/foo`).
 
-- Yarn won't overwrite your `package.json` formatting anymore. This currently includes the sorting of the keys in the `dependencies` / `devDependencies` / `peerDependencies` fields.
+- Yarn preserves your `package.json` formatting and whitespace when editing manifests, while still sorting dependency keys (`dependencies`, `devDependencies`, `peerDependencies`) alphabetically on `yarn install`.
 
-- Yarn will automatically run transparent installs when it detects your project changed since the last time an install was run.
+- Yarn automatically runs lazy installs when it detects your project manifests, lockfile, or configuration changed since the last install.
 
-- The `yarn config` command, when called with no arguments, has a different output.
+- Calling `yarn config` with no arguments uses an updated output format.
 
 ### Deprecations
 
-- The `.pnp.cjs` file isn't generated with the `+x` flag anymore.
+- `.pnp.cjs` is no longer generated with the `+x` executable bit.
 
-- The `yarn version` and `yarn version apply` commands have a couple of changes:
+- The `yarn version` and `yarn version apply` commands have two changes:
 
-  - They will only update package versions and won't update the cross-dependency ranges anymore (so they don't have an `--exact` flag either). Use the magic workspace ranges instead (`workspace:^`, `workspace:~`, `workspace:=`).
+  - They only update package versions and no longer rewrite cross-dependency ranges (so they don't have an `--exact` flag either). Use workspace ranges (`workspace:^`, `workspace:~`, `workspace:*`) instead.
 
-  - The `--recursive` flag isn't supported at the moment. Please reach out if you find it useful, as its behaviour doesn't feel intuitive and I feel like it might be in need of a rework. Consider using `--all` instead.
+  - The `--recursive` flag isn't supported; consider using `--all` instead.
 
-- Behavior inherited from npm, packages are currently allowed to omit listing dependencies on `node-gyp` if the package happens to contain a `binding.gyp` file.
+- Inherited from npm, packages are currently allowed to omit declaring `node-gyp` if they contain a `binding.gyp` file.
 
-  This behavior is unsafe as the only reasonable thing the package manager can do is to imply a dependency on `*`, meaning there are no guarantees as to the version of `node-gyp` projects would end up using.
+  This behavior is unsafe because the package manager can only imply an unconstrained `*` range, offering no guarantee about which `node-gyp` version gets used.
 
-  This undocumented behavior is now **deprecated** and will be removed in a future release. Popular packages that already rely on it will get an hardcoded package extension so they keep working, but the implicit `node-gyp` dependency won't be applied to any other package going forward.
+  This undocumented behavior is now **deprecated** and will be removed in a future release. Popular packages that rely on it receive a hardcoded package extension so they keep working, but the implicit `node-gyp` dependency won't be extended to new packages going forward.

@@ -8,7 +8,7 @@
   "checks": [
     {
       "id": "greeting",
-      "label": "Change the greeting of the utils",
+      "label": "Change the utils greeting",
       "replace": {
         "path": "packages/utils/index.js",
         "line": "const greeting = `Hello`;",

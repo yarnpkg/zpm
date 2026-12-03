@@ -28,7 +28,7 @@ Create a `taskfile` next to the root `package.json`:
 
 ```text
 @defaultTask
-build: *:build&
+build: *:build
 
 @defaultTask
 test: build
@@ -36,14 +36,14 @@ test: build
 
 Keep the `build` and `test` scripts in each workspace's `package.json`. The `@defaultTask` annotation supplies the task to every non-root workspace that doesn't define its own task with the same name. When the default has no commands, Yarn runs the workspace's matching package script after its dependencies complete.
 
-The dependency builds matched by `*:build` run concurrently, with or without `&`. The suffix matters between the entries of a dependency list: Yarn runs them one after the other unless they're marked with `&`, whereas Turbo's `dependsOn` array doesn't impose an order between its entries. In both cases, the [`taskConcurrency`](/configuration/yarnrc#field-taskconcurrency) setting caps how many tasks run at the same time.
+The dependency builds matched by `*:build` run concurrently on their own—no `&` suffix is needed. The `&` suffix matters *between* entries in a dependency list: Yarn runs separate entries one after the other unless marked with `&`, whereas Turbo's `dependsOn` array doesn't impose an order between its entries. In both cases, [`taskConcurrency`](/configuration/yarnrc#field-taskconcurrency) caps how many tasks run at the same time.
 
 ## Translate task dependencies
 
 | Turbo configuration | Yarn taskfile |
 | --- | --- |
 | `"dependsOn": ["build"]` | `test: build` |
-| `"dependsOn": ["^build"]` | `build: *:build&` |
+| `"dependsOn": ["^build"]` | `build: *:build` |
 | `"dependsOn": ["lint", "build"]` | `test: lint& build&` |
 | `"dependsOn": ["utils#build"]` | `build: utils:build` |
 
@@ -84,7 +84,7 @@ All the selected tasks run in a single task graph, so shared dependencies only b
 
 `--since` accepts an explicit ref (`--since=origin/main`) and otherwise uses the `changesetBaseRefs` setting. Multi-workspace runs stop at the first failure unless `--continue` is set.
 
-For CI, add `--standalone` before the task name to run without connecting to a background daemon:
+On CI, Yarn runs in standalone mode automatically (without starting a background daemon). To force standalone execution locally as well, pass `--standalone` before the task name:
 
 ```bash
 yarn ./packages/app tasks run --standalone test
@@ -94,7 +94,7 @@ yarn ./packages/app tasks run --standalone test
 
 An inherited task without a matching package script still waits for its task dependencies. This is similar to Turbo's [transit nodes](https://turborepo.com/docs/core-concepts/package-and-task-graph#transit-nodes).
 
-For example, suppose `app` depends on `bridge`, which depends on `core`. Only `app` and `core` have a `build` script. With the shared `build: *:build&` definition above, running the build task in `app` produces this order:
+For example, suppose `app` depends on `bridge`, which depends on `core`. Only `app` and `core` have a `build` script. With the shared `build: *:build` definition above, running the build task in `app` produces this order:
 
 ```text
 core:build   → runs core's build script
@@ -110,7 +110,7 @@ A workspace can override a root default by defining the task in its own taskfile
 
 ```text
 # packages/app/taskfile
-build: *:build&
+build: *:build
   yarn run build "$@"
   yarn run generate-manifest
 ```

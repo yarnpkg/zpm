@@ -1,17 +1,17 @@
-You've reached the end of the tutorials — this last project is yours to experiment with.
+You've reached the end of the tutorials—this last project is an open sandbox for you to experiment in.
 
 A few things to try:
 
-- `yarn add` your favorite packages, and inspect them with `yarn why` and `yarn info`.
-- Compare the linkers on a larger project: `yarn config set nodeLinker node-modules`.
+- Run `yarn add` with your favorite packages, then inspect the tree with `yarn why` and `yarn info`.
+- Compare linkers on a larger project with `yarn config set nodeLinker node-modules`.
 - Turn the project into a monorepo by adding a `workspaces` field to [package.json](file:package.json).
-- Add Node.js with `yarn add --dev @yarnpkg/node@builtin:^24`, and run what you installed.
-- Browse the settings Yarn supports with `yarn config`, and its commands with `yarn --help`.
+- Run JavaScript via `yarn node` (powered by [.node-version](file:.node-version)), or pin a different major version in a workspace with `yarn add --dev @yarnpkg/node@^22`.
+- Explore Yarn's settings with `yarn config` and its commands with `yarn --help`.
 
 ### Good to know
 
 - From the terminal, `code <file>` opens a file in the editor, creating it if needed.
-- The sandbox is reset when the page is reloaded; nothing is kept between visits besides which tutorials you completed.
-- It can reach the npm registry, but not the rest of the internet: packages that download something else while installing won't work.
+- Reloading the page resets the sandbox; only your completed tutorial progress is saved locally.
+- The sandbox can reach the npm registry and Node.js downloads, but not the rest of the internet—packages that download arbitrary URLs during install won't work.
 
-Ready to use Yarn for real? The [installation guide](/getting-started) takes a minute to follow.
+Ready to use Yarn on your own machine? The [installation guide](/getting-started) takes a minute.

@@ -1,40 +1,184 @@
 {
   "__metadata": {
-    "version": 10
+    "version": 11
+  },
+  "project": {
+    "engines": {
+      "node": "24"
+    }
   },
   "entries": {
-    "@acme/app@workspace:^": {
+    "@yarnpkg/node@builtin:24": {
       "checksum": null,
       "resolution": {
-        "resolution": "@acme/app@workspace:@acme/app",
-        "version": "1.0.0",
-        "dependencies": {
-          "@acme/utils": "workspace:^"
+        "resolution": "@yarnpkg/node@builtin:24.23.0",
+        "version": "24.23.0",
+        "variants": [
+          "@yarnpkg/node-linux-x64@builtin:24.23.0",
+          "@yarnpkg/node-linux-arm64@builtin:24.23.0",
+          "@yarnpkg/node-darwin-x64@builtin:24.23.0",
+          "@yarnpkg/node-darwin-arm64@builtin:24.23.0",
+          "@yarnpkg/node-win-x64@builtin:24.23.0",
+          "@yarnpkg/node-win-arm64@builtin:24.23.0",
+          "@yarnpkg/node-linux-x64-musl@builtin:24.23.0",
+          "@yarnpkg/node-linux-arm64-musl@builtin:24.23.0"
+        ]
+      }
+    },
+    "@yarnpkg/node-darwin-arm64@builtin:24.23.0": {
+      "checksum": null,
+      "resolution": {
+        "resolution": "@yarnpkg/node-darwin-arm64@builtin:24.23.0",
+        "version": "24.23.0",
+        "requirements": {
+          "cpu": [
+            "arm64"
+          ],
+          "os": [
+            "darwin"
+          ]
+        },
+        "bin": {
+          "node": "bin/node"
         }
       }
     },
-    "@acme/cli@workspace:^": {
+    "@yarnpkg/node-darwin-x64@builtin:24.23.0": {
       "checksum": null,
       "resolution": {
-        "resolution": "@acme/cli@workspace:@acme/cli",
-        "version": "1.0.0",
-        "dependencies": {
-          "picocolors": "^1.1.1"
+        "resolution": "@yarnpkg/node-darwin-x64@builtin:24.23.0",
+        "version": "24.23.0",
+        "requirements": {
+          "cpu": [
+            "x64"
+          ],
+          "os": [
+            "darwin"
+          ]
+        },
+        "bin": {
+          "node": "bin/node"
         }
       }
     },
-    "@acme/utils@workspace:^": {
+    "@yarnpkg/node-linux-arm64@builtin:24.23.0": {
       "checksum": null,
       "resolution": {
-        "resolution": "@acme/utils@workspace:@acme/utils",
-        "version": "1.0.0"
+        "resolution": "@yarnpkg/node-linux-arm64@builtin:24.23.0",
+        "version": "24.23.0",
+        "requirements": {
+          "cpu": [
+            "arm64"
+          ],
+          "os": [
+            "linux"
+          ],
+          "libc": [
+            "glibc"
+          ]
+        },
+        "bin": {
+          "node": "bin/node"
+        }
       }
     },
-    "acme@workspace:^": {
+    "@yarnpkg/node-linux-arm64-musl@builtin:24.23.0": {
       "checksum": null,
       "resolution": {
-        "resolution": "acme@workspace:acme",
-        "version": "0.0.0"
+        "resolution": "@yarnpkg/node-linux-arm64-musl@builtin:24.23.0",
+        "version": "24.23.0",
+        "requirements": {
+          "cpu": [
+            "arm64"
+          ],
+          "os": [
+            "linux"
+          ],
+          "libc": [
+            "musl"
+          ]
+        },
+        "bin": {
+          "node": "bin/node"
+        }
+      }
+    },
+    "@yarnpkg/node-linux-x64@builtin:24.23.0": {
+      "checksum": null,
+      "resolution": {
+        "resolution": "@yarnpkg/node-linux-x64@builtin:24.23.0",
+        "version": "24.23.0",
+        "requirements": {
+          "cpu": [
+            "x64"
+          ],
+          "os": [
+            "linux"
+          ],
+          "libc": [
+            "glibc"
+          ]
+        },
+        "bin": {
+          "node": "bin/node"
+        }
+      }
+    },
+    "@yarnpkg/node-linux-x64-musl@builtin:24.23.0": {
+      "checksum": null,
+      "resolution": {
+        "resolution": "@yarnpkg/node-linux-x64-musl@builtin:24.23.0",
+        "version": "24.23.0",
+        "requirements": {
+          "cpu": [
+            "x64"
+          ],
+          "os": [
+            "linux"
+          ],
+          "libc": [
+            "musl"
+          ]
+        },
+        "bin": {
+          "node": "bin/node"
+        }
+      }
+    },
+    "@yarnpkg/node-win-arm64@builtin:24.23.0": {
+      "checksum": null,
+      "resolution": {
+        "resolution": "@yarnpkg/node-win-arm64@builtin:24.23.0",
+        "version": "24.23.0",
+        "requirements": {
+          "cpu": [
+            "arm64"
+          ],
+          "os": [
+            "win32"
+          ]
+        },
+        "bin": {
+          "node": "node.exe"
+        }
+      }
+    },
+    "@yarnpkg/node-win-x64@builtin:24.23.0": {
+      "checksum": null,
+      "resolution": {
+        "resolution": "@yarnpkg/node-win-x64@builtin:24.23.0",
+        "version": "24.23.0",
+        "requirements": {
+          "cpu": [
+            "x64"
+          ],
+          "os": [
+            "win32"
+          ]
+        },
+        "bin": {
+          "node": "node.exe"
+        }
       }
     },
     "picocolors@npm:^1.1.1": {

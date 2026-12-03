@@ -93,12 +93,10 @@ build: lint typecheck
   echo "Building"
 ```
 
-When you run `yarn build`, the execution order is:
+When you run `yarn tasks run build` (or `yarn build`, if there isn't a `build` script in `package.json`), the execution order is:
 1. `lint` runs first
 2. `typecheck` runs after `lint` completes
 3. `build` runs after `typecheck` completes
-
-This creates a strict ordering where each task waits for the previous one to finish.
 
 ## Parallel dependencies
 
@@ -115,11 +113,9 @@ build: lint& typecheck&
   echo "Building"
 ```
 
-Now when you run `yarn build`:
+Now when you run `yarn tasks run build`:
 1. `lint` and `typecheck` run simultaneously
 2. `build` runs after both complete
-
-Parallel execution can significantly speed up your build pipeline when tasks are independent of each other.
 
 The number of tasks that actually run at the same time is capped by the [`taskConcurrency`](/configuration/yarnrc#field-taskconcurrency) setting, which defaults to the number of CPUs available. On a machine (or in a container) with a single CPU, parallel dependencies therefore run one at a time unless you raise it; `&` only means that they don't have to wait for each other.
 

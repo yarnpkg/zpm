@@ -82,7 +82,7 @@ yarn workspace api run test  # scripts run with the venv activated
 
 IDEs only need to be pointed at `<project>/.venv/bin/python`.
 
-## Differences with uv
+## Differences from uv
 
 - Markers are evaluated for the platforms listed in `supportedArchitectures` and the island's Python version, rather than solved for every possible environment: a lockfile generated for macOS and Linux won't contain Windows wheels unless Windows is listed.
 - An island targets a single Python version (`pythonVersion`); uv's lockfiles can fork on `python_version` markers.

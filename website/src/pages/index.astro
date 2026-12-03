@@ -206,7 +206,7 @@ html[data-theme="light"] img.cat { filter: brightness(0.15); }
 
           <div id="install-box" role="group" aria-label="Install command" class="install-glow relative bg-[var(--card)] border border-[var(--card-border)] rounded-[14px] pl-[18px] pr-1.5 py-1.5 flex items-center gap-3.5 font-mono text-xs sm:text-sm max-w-[480px] backdrop-blur-md transition-colors hover:border-[var(--line-strong)] cursor-pointer">
             <span class="text-[var(--fg-mute)] select-none">$</span>
-            <span class="text-[var(--fg)] flex-1 whitespace-nowrap overflow-hidden text-ellipsis"><span class="text-[var(--accent)]">curl</span> repo.yarnpkg.com/install | <span class="text-[var(--accent)]">bash</span></span>
+            <span class="text-[var(--fg)] flex-1 whitespace-nowrap overflow-hidden text-ellipsis"><span class="text-[var(--accent)]">curl</span> -sS https://repo.yarnpkg.com/install | <span class="text-[var(--accent)]">bash</span></span>
             <button id="copy-btn" aria-label="Copy install command" class="bg-transparent text-[var(--fg-dim)] border border-[var(--line)] rounded-lg px-3 py-2 font-[inherit] text-xs cursor-pointer inline-flex items-center gap-1.5 transition-all hover:text-[var(--fg)] hover:border-[var(--line-strong)]">
               <svg width="12" height="12" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.4">
                 <rect x="3" y="3" width="7" height="7" rx="1"/>
@@ -272,11 +272,11 @@ html[data-theme="light"] img.cat { filter: brightness(0.15); }
       <div class="grid grid-cols-1 md:grid-cols-3 border-t border-l border-[var(--line)]">
         <FeatureCard number="01" title="Deterministic by default">
           <svg slot="icon" width="18" height="18" viewBox="0 0 18 18" fill="none" stroke="currentColor" stroke-width="1.4"><rect x="3" y="3" width="12" height="12" rx="1"/><path d="M3 7h12M7 3v12"/></svg>
-          A single <span class="mono">yarn.lock</span> produces byte-identical <span class="mono">node_modules</span> across machines, OSes, and CI providers. If it installs for you, it installs for them.
+          A single <span class="mono">yarn.lock</span> produces identical installs across machines, OSes, and CI providers. If it installs for you, it installs for everyone else.
         </FeatureCard>
         <FeatureCard number="02" title="Plug'n'Play resolution">
           <svg slot="icon" width="18" height="18" viewBox="0 0 18 18" fill="none" stroke="currentColor" stroke-width="1.4"><path d="M9 2v14M2 9h14" opacity="0.5"/><path d="M4 4l10 10M14 4L4 14"/></svg>
-          Skip <span class="mono">node_modules</span> entirely. PnP maps imports directly to the content-addressable cache — one install instead of thousands of file copies.
+          Skip <span class="mono">node_modules</span> entirely. PnP maps imports directly to the content-addressable cache — one file instead of thousands of copies.
         </FeatureCard>
         <FeatureCard number="03" title="Offline-first cache">
           <svg slot="icon" width="18" height="18" viewBox="0 0 18 18" fill="none" stroke="currentColor" stroke-width="1.4"><circle cx="9" cy="9" r="6"/><path d="M9 5v4l3 2"/></svg>
@@ -284,15 +284,15 @@ html[data-theme="light"] img.cat { filter: brightness(0.15); }
         </FeatureCard>
         <FeatureCard number="04" title="Workspaces, first-class">
           <svg slot="icon" width="18" height="18" viewBox="0 0 18 18" fill="none" stroke="currentColor" stroke-width="1.4"><rect x="3" y="3" width="5" height="5"/><rect x="10" y="3" width="5" height="5"/><rect x="3" y="10" width="5" height="5"/><rect x="10" y="10" width="5" height="5"/></svg>
-          Monorepo primitives are native, not bolted on: topological builds, shared ranges, and constraint-based version policies across hundreds of packages.
+          Monorepo support is built in from the start: topological builds, shared catalogs, workspace profiles, and version policies across hundreds of packages.
         </FeatureCard>
         <FeatureCard number="05" title="Parallel everything">
           <svg slot="icon" width="18" height="18" viewBox="0 0 18 18" fill="none" stroke="currentColor" stroke-width="1.4"><path d="M2 14l5-8 3 5 2-3 4 6"/><path d="M2 14h14" opacity="0.5"/></svg>
-          Fetch, link, and build stages run concurrently with bounded worker pools. <span class="mono">yarn install</span> saturates your CPU, not your patience.
+          Fetch, link, and build stages run concurrently in Rust with bounded worker pools, keeping even large monorepo installs fast.
         </FeatureCard>
         <FeatureCard number="06" title="Constraints engine">
           <svg slot="icon" width="18" height="18" viewBox="0 0 18 18" fill="none" stroke="currentColor" stroke-width="1.4"><rect x="3" y="4" width="12" height="10" rx="1"/><path d="M6 8h6M6 11h4"/></svg>
-          Enforce version policy declaratively across a monorepo. Prolog-style rules catch drift before it lands in <span class="mono">main</span>.
+          Enforce dependency and manifest rules declaratively in JavaScript or TypeScript across your monorepo, catching drift before it lands in <span class="mono">main</span>.
         </FeatureCard>
       </div>
     </div>
@@ -301,7 +301,7 @@ html[data-theme="light"] img.cat { filter: brightness(0.15); }
   <!-- Performance -->
   <section id="performance" class="relative py-[120px] px-8 border-t border-[var(--line)] bg-[color-mix(in_oklch,var(--bg-0)_75%,transparent)] backdrop-blur-[2px]">
     <div class="max-w-[1240px] mx-auto">
-      <SectionHeader label="§ 02 — BENCHMARKS" description="We don't just say we're fast - we prove it to ourselves. Our team runs automated tests every four hours to catch any regression.">
+      <SectionHeader label="§ 02 — BENCHMARKS" description="We don't just claim we're fast — our CI runs automated benchmarks every four hours to catch regressions.">
         Performant
       </SectionHeader>
 
@@ -376,14 +376,14 @@ html[data-theme="light"] img.cat { filter: brightness(0.15); }
         { label: 'Protocols', href: '/concepts/protocols/' },
       ]} />
       <FooterColumn title="COMMUNITY" links={[
-        { label: 'GitHub', href: 'https://github.com/yarnpkg/berry' },
+        { label: 'GitHub', href: 'https://github.com/yarnpkg/zpm' },
         { label: 'Discord', href: 'https://discord.gg/yarnpkg' },
-        { label: 'Contributing', href: '/contributing/welcome/' },
-        { label: 'Architecture', href: '/advanced/architecture/' },
+        { label: 'Contributing', href: '/contributing/building/' },
+        { label: 'Architecture', href: '/contributing/design/' },
       ]} />
       <FooterColumn title="MORE" links={[
         { label: 'Blog', href: '/blog' },
-        { label: 'Changelog', href: '/advanced/changelog/' },
+        { label: 'Releases', href: 'https://github.com/yarnpkg/zpm/releases' },
       ]} />
     </div>
     <div class="max-w-[1240px] mx-auto mt-12 pt-6 border-t border-[var(--line)] flex justify-between text-xs text-[var(--fg-mute)] mono">
@@ -436,7 +436,7 @@ const copyLabel = document.getElementById(`copy-label`);
 
 installBox.addEventListener(`click`, async () => {
   try {
-    await navigator.clipboard.writeText(`curl repo.yarnpkg.com/install | bash`);
+    await navigator.clipboard.writeText(`curl -sS https://repo.yarnpkg.com/install | bash`);
     installBox.classList.add(`copied`);
     copyLabel.textContent = `Copied`;
     setTimeout(() => { installBox.classList.remove(`copied`); copyLabel.textContent = `Copy`; }, 1400);

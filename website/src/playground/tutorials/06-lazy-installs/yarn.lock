@@ -1,15 +1,183 @@
 {
   "__metadata": {
-    "version": 10
+    "version": 11
+  },
+  "project": {
+    "engines": {
+      "node": "24"
+    }
   },
   "entries": {
-    "lazy-installs@workspace:^": {
+    "@yarnpkg/node@builtin:24": {
       "checksum": null,
       "resolution": {
-        "resolution": "lazy-installs@workspace:lazy-installs",
-        "version": "0.0.0",
-        "dependencies": {
-          "ms": "^2.1.3"
+        "resolution": "@yarnpkg/node@builtin:24.23.0",
+        "version": "24.23.0",
+        "variants": [
+          "@yarnpkg/node-linux-x64@builtin:24.23.0",
+          "@yarnpkg/node-linux-arm64@builtin:24.23.0",
+          "@yarnpkg/node-darwin-x64@builtin:24.23.0",
+          "@yarnpkg/node-darwin-arm64@builtin:24.23.0",
+          "@yarnpkg/node-win-x64@builtin:24.23.0",
+          "@yarnpkg/node-win-arm64@builtin:24.23.0",
+          "@yarnpkg/node-linux-x64-musl@builtin:24.23.0",
+          "@yarnpkg/node-linux-arm64-musl@builtin:24.23.0"
+        ]
+      }
+    },
+    "@yarnpkg/node-darwin-arm64@builtin:24.23.0": {
+      "checksum": null,
+      "resolution": {
+        "resolution": "@yarnpkg/node-darwin-arm64@builtin:24.23.0",
+        "version": "24.23.0",
+        "requirements": {
+          "cpu": [
+            "arm64"
+          ],
+          "os": [
+            "darwin"
+          ]
+        },
+        "bin": {
+          "node": "bin/node"
+        }
+      }
+    },
+    "@yarnpkg/node-darwin-x64@builtin:24.23.0": {
+      "checksum": null,
+      "resolution": {
+        "resolution": "@yarnpkg/node-darwin-x64@builtin:24.23.0",
+        "version": "24.23.0",
+        "requirements": {
+          "cpu": [
+            "x64"
+          ],
+          "os": [
+            "darwin"
+          ]
+        },
+        "bin": {
+          "node": "bin/node"
+        }
+      }
+    },
+    "@yarnpkg/node-linux-arm64@builtin:24.23.0": {
+      "checksum": null,
+      "resolution": {
+        "resolution": "@yarnpkg/node-linux-arm64@builtin:24.23.0",
+        "version": "24.23.0",
+        "requirements": {
+          "cpu": [
+            "arm64"
+          ],
+          "os": [
+            "linux"
+          ],
+          "libc": [
+            "glibc"
+          ]
+        },
+        "bin": {
+          "node": "bin/node"
+        }
+      }
+    },
+    "@yarnpkg/node-linux-arm64-musl@builtin:24.23.0": {
+      "checksum": null,
+      "resolution": {
+        "resolution": "@yarnpkg/node-linux-arm64-musl@builtin:24.23.0",
+        "version": "24.23.0",
+        "requirements": {
+          "cpu": [
+            "arm64"
+          ],
+          "os": [
+            "linux"
+          ],
+          "libc": [
+            "musl"
+          ]
+        },
+        "bin": {
+          "node": "bin/node"
+        }
+      }
+    },
+    "@yarnpkg/node-linux-x64@builtin:24.23.0": {
+      "checksum": null,
+      "resolution": {
+        "resolution": "@yarnpkg/node-linux-x64@builtin:24.23.0",
+        "version": "24.23.0",
+        "requirements": {
+          "cpu": [
+            "x64"
+          ],
+          "os": [
+            "linux"
+          ],
+          "libc": [
+            "glibc"
+          ]
+        },
+        "bin": {
+          "node": "bin/node"
+        }
+      }
+    },
+    "@yarnpkg/node-linux-x64-musl@builtin:24.23.0": {
+      "checksum": null,
+      "resolution": {
+        "resolution": "@yarnpkg/node-linux-x64-musl@builtin:24.23.0",
+        "version": "24.23.0",
+        "requirements": {
+          "cpu": [
+            "x64"
+          ],
+          "os": [
+            "linux"
+          ],
+          "libc": [
+            "musl"
+          ]
+        },
+        "bin": {
+          "node": "bin/node"
+        }
+      }
+    },
+    "@yarnpkg/node-win-arm64@builtin:24.23.0": {
+      "checksum": null,
+      "resolution": {
+        "resolution": "@yarnpkg/node-win-arm64@builtin:24.23.0",
+        "version": "24.23.0",
+        "requirements": {
+          "cpu": [
+            "arm64"
+          ],
+          "os": [
+            "win32"
+          ]
+        },
+        "bin": {
+          "node": "node.exe"
+        }
+      }
+    },
+    "@yarnpkg/node-win-x64@builtin:24.23.0": {
+      "checksum": null,
+      "resolution": {
+        "resolution": "@yarnpkg/node-win-x64@builtin:24.23.0",
+        "version": "24.23.0",
+        "requirements": {
+          "cpu": [
+            "x64"
+          ],
+          "os": [
+            "win32"
+          ]
+        },
+        "bin": {
+          "node": "node.exe"
         }
       }
     },

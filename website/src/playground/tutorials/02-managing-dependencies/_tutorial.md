@@ -1,8 +1,8 @@
-You rarely need to edit the dependencies of [package.json](file:package.json) by hand: Yarn has a command for each change, which updates the manifest, the lockfile and the install in one go. Keep the file open while you go through this tutorial to see it change.
+You rarely need to edit dependencies in [package.json](file:package.json) by hand. Yarn has a command for each change, updating the manifest, the lockfile, and the install in one step. Keep `package.json` open as you go through this tutorial to watch it update.
 
 ## Add a dependency
 
-`yarn add` looks up the latest release of a package and records a range compatible with it.
+`yarn add` looks up the latest release of a package and adds a compatible range to `dependencies`.
 
 ```sh
 yarn add ms
@@ -10,7 +10,7 @@ yarn add ms
 
 ## Add a development dependency
 
-Tools that are only needed while working on the project, such as formatters or test runners, belong to the `devDependencies`. That's what `--dev` (or `-D`) is for.
+Tools only needed during development—formatters, linters, test runners—belong in `devDependencies`. Pass `--dev` (or `-D`):
 
 ```sh
 yarn add --dev prettier
@@ -18,7 +18,7 @@ yarn add --dev prettier
 
 ## Upgrade a package
 
-This project depends on an old release of lodash, pinned to an exact version. `yarn up` moves a package to its latest release, in every place where the project uses it.
+This project pins an older release of `lodash` to an exact version. `yarn up` upgrades a package to its latest release everywhere the project declares it.
 
 ```sh
 yarn up lodash
@@ -26,7 +26,7 @@ yarn up lodash
 
 ## Remove a package
 
-Finally, this project doesn't need `left-pad` anymore.
+Finally, remove `left-pad`, which this project no longer needs.
 
 ```sh
 yarn remove left-pad
@@ -34,10 +34,10 @@ yarn remove left-pad
 
 ## Review the changes
 
-Four commands later, ask git for everything that changed in the manifest.
+Four commands later, check git to see everything that changed in the manifest:
 
 ```sh
 git diff package.json
 ```
 
-> Editing `package.json` yourself works too: run `yarn install` afterwards and Yarn will bring the lockfile and the install up to date.
+> Editing `package.json` by hand works too—run `yarn install` afterwards (or let a lazy install handle it on the next script run) to update the lockfile and install.

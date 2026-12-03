@@ -1,20 +1,20 @@
-Some tasks don't end: a development server, a test runner in watch mode, a compiler waiting for files to change. Run like the tasks of the previous tutorial, they would keep the terminal busy for as long as they run.
+Some tasks never exit on their own: a dev server, a test watcher, or a compiler watching for file edits. Run like the one-shot tasks in the previous tutorial, they would tie up your terminal as long as they run.
 
-*Long-lived* tasks run in the background instead, once for the whole project, until they're stopped. This project is a small TypeScript program: let's keep its compiler running.
+*Long-lived* tasks run in the background instead—one shared instance per project—until you stop them. This project is a small TypeScript program; let's run its compiler in watch mode.
 
 ## Install the project
 
-[package.json](file:package.json) depends on TypeScript, and on Node.js to run it, as seen in a previous tutorial. The program itself is in [src/index.ts](file:src/index.ts), and [tsconfig.json](file:tsconfig.json) has TypeScript compile it to a `dist` folder.
+[package.json](file:package.json) depends on TypeScript, and [.node-version](file:.node-version) provides Node.js lazily on first use. The source lives in [src/index.ts](file:src/index.ts), and [tsconfig.json](file:tsconfig.json) compiles it into `dist`.
 
 ```sh
 yarn install
 ```
 
-Node.js weighs over a hundred megabytes, which is why this install takes a little while.
+TypeScript is installed, while Node.js stays lazy until the first command actually runs it.
 
-## Keep the compiler running
+## Start the compiler in watch mode
 
-`tsc --watch` compiles the project, then waits for its files to change to compile them again. Declare it as a task in the [taskfile](file:taskfile):
+`tsc --watch` compiles the project and then watches for file changes. Declare it as a `@long-lived` task in [taskfile](file:taskfile):
 
 ```diff
  # The tasks of the project
@@ -26,31 +26,31 @@ Node.js weighs over a hundred megabytes, which is why this install takes a littl
 
 <!-- check: watch-task -->
 
-- `@long-lived` is what lets the task keep running once you're done looking at it.
-- Commands of a task get the binaries of the project through `yarn`, which also runs them with the project's Node.js: hence `yarn tsc`.
-- `--preserveWatchOutput` keeps `tsc` from clearing the screen each time it compiles.
+- `@long-lived` lets the task keep running in the background after you detach.
+- `yarn tsc` runs TypeScript using the project's locked Node.js.
+- `--preserveWatchOutput` stops `tsc` from clearing the screen between rebuilds.
 
-Run the task. Its first compilation takes about a minute in this sandbox, after which it doesn't end by itself: once `tsc` says it's watching for file changes, press `Ctrl+C`.
+Start the task. On this first run Yarn downloads Node.js lazily and runs `tsc`'s initial compilation (which takes about a minute in the browser's emulated CPU). Once `tsc` prints `Watching for file changes`, press `Ctrl+C` to detach:
 
 ```sh interactive="Watching for file changes"
 yarn tasks run watch
 ```
 
-`Ctrl+C` didn't stop `tsc`: it detached the terminal from it, as Yarn said. Tasks run in a daemon, a process Yarn starts in the background on the first `yarn tasks` command; the task is still running there. Without `@long-lived`, `Ctrl+C` would have stopped it, like it stops any other task.
+`Ctrl+C` didn't kill `tsc`—it only detached your terminal. Tasks run inside a background daemon that Yarn starts automatically on the first `yarn tasks` call, so `watch` is still running there. Without `@long-lived`, `Ctrl+C` would have stopped it.
 
 ## See what's running
 
-`yarn tasks` lists the long-lived tasks of the project that are running.
+`yarn tasks` lists every long-lived task currently running in the project:
 
 ```sh
 yarn tasks
 ```
 
-There's one, and only ever one: running `yarn tasks run watch` again would attach the terminal to that instance rather than start a second compiler. The task belongs to the project, not to the terminal that started it.
+There's one instance—and there will only ever be one. Running `yarn tasks run watch` again reattaches your terminal to the existing compiler instead of spawning a second one.
 
-## Make a mistake
+## Introduce a type error
 
-Have the program greet the world with some more enthusiasm. In [src/index.ts](file:src/index.ts):
+Update [src/index.ts](file:src/index.ts) to pass a second argument to `greet`:
 
 ```diff typescript
  import {greet} from './greet';
@@ -61,13 +61,16 @@ Have the program greet the world with some more enthusiasm. In [src/index.ts](fi
 
 <!-- check: mistake -->
 
-Nothing showed up in the terminal, and yet `tsc` saw the change: it compiled the project again, in the background, and found that `greet` takes a single argument. What it prints goes to the daemon, which keeps it for whoever asks.
+Nothing appears in your terminal, yet `tsc` noticed the save and started recompiling in the background (finding that `greet` only accepts one argument). Its output is captured by the daemon, ready for you to inspect—note that recompilation can take a few seconds inside the sandbox.
 
-## Follow the tasks from the terminal
+## Follow and fix it in the terminal UI
 
-`yarn tasks ui` opens an interface to the tasks of the project. The tasks are on the left (`↑` and `↓` select them), and the output of the selected one on the right, as it comes, whichever command started the task. Run it: `watch`, the only task so far, is selected, and the error is there.
+`yarn tasks ui` opens an interactive terminal interface listing every task on the left (`↑` / `↓` to select) and streaming the selected task's output on the right.
 
-Keep the interface open, and let `greet` take that second argument, in [src/greet.ts](file:src/greet.ts):
+Do these in order:
+
+1. Click **Run** below to open `yarn tasks ui` and see `tsc`'s type error on the right.
+2. While the interface stays open, update [src/greet.ts](file:src/greet.ts) to accept the second argument:
 
 ```diff typescript
 -export const greet = (name: string) => `Hello, ${name}!`;
@@ -76,17 +79,17 @@ Keep the interface open, and let `greet` take that second argument, in [src/gree
 
 <!-- check: fix -->
 
-Saving the file is enough: `tsc` compiles the project again, and the interface shows it found no errors this time. Press `q` to quit.
+3. Watch `tsc` recompile with zero errors, then press `q` to quit the UI.
 
 ```sh interactive
 yarn tasks ui
 ```
 
-Quitting the interface didn't stop the task either. Besides following them, the interface runs, stops and restarts tasks (`Enter`, `s` and `r`), and browses their previous runs (`[` and `]`); `?` lists all of its keys. On your machine, `yarn daemon` opens the same thing in your browser.
+Quitting the interface leaves `watch` running in the daemon. From `yarn tasks ui`, you can also run, stop, and restart tasks (`Enter`, `s`, `r`) or browse earlier runs (`[` and `]`); press `?` for all shortcuts. On your own machine, `yarn daemon` opens the same panel in a browser.
 
-## Depend on the compiler
+## Depend on the watcher
 
-A task depending on a long-lived one doesn't wait for it to end, since it never does. Add one that runs the compiled program:
+A task that depends on a long-lived task doesn't wait for it to exit. Add a `start` task that runs the compiled output:
 
 ```diff
  @long-lived
@@ -99,24 +102,24 @@ A task depending on a long-lived one doesn't wait for it to end, since it never 
 
 <!-- check: start-task -->
 
-Then run it.
+Run it:
 
 ```sh
 yarn tasks run start
 ```
 
-The program ran at once, with the change you made, and the command ended — while `watch` didn't. `start` used the instance of `watch` that was already running, rather than starting another one.
+The compiled program ran right away with your updated greeting and exited—while `watch` kept running. `start` reused the already-running `watch` instance instead of starting a new one.
 
-Had `watch` not been running, Yarn would have started it, then `start` once `watch` had been running for a warm-up period: a second, by default, which the [`daemonDefaultWarmupPeriod`](/configuration/yarnrc#field-daemondefaultwarmupperiod) setting changes. It's a delay rather than a signal; a compiler slower than that to write its files would have `start` run too early.
+Had `watch` not been running yet, Yarn would have started it and waited through a short warm-up delay (one second by default, configurable via [`daemonDefaultWarmupPeriod`](/configuration/yarnrc#field-daemondefaultwarmupperiod)) before launching `start`. Because it's a fixed timer rather than a readiness signal, a slow initial compile can finish after the warm-up expires.
 
 ## Stop the compiler
 
-A long-lived task keeps running until it's stopped.
+A long-lived task keeps running until you stop it explicitly:
 
 ```sh
 yarn tasks stop watch
 ```
 
-`yarn tasks` doesn't list it anymore, and the files of `src` can change without anything noticing.
+`yarn tasks` no longer lists `watch`, and editing files in `src/` won't trigger any rebuilds.
 
-> [Task dependencies](/concepts/tasks#long-lived-tasks) has more about long-lived tasks, and about the interfaces that follow the tasks of a project.
+> See [Task dependencies](/concepts/tasks#long-lived-tasks) for more on long-lived tasks and the daemon UI.

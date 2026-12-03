@@ -2,7 +2,6 @@
   "name": "greeter",
   "private": true,
   "devDependencies": {
-    "@yarnpkg/node": "builtin:^24",
     "typescript": "^5.9.3"
   }
 }

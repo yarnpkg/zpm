@@ -11,16 +11,16 @@ Some install modes don't write a separate copy of each package file into your pr
 
 ## The store
 
-When it installs a package, Yarn stores each of its files in a content-addressed store: a folder where files are named after the hash of their content, located under the `index` folder of the [global folder](/configuration/yarnrc#field-globalfolder) (`~/.yarn/zpm/index` by default). The files Yarn puts in your project are then hard links to the files of the store.
+When it installs a package, Yarn stores each of its files in a content-addressed store: a folder where files are named after the hash of their content, located under the `index` folder of the [global folder](/configuration/yarnrc#field-globalfolder) (`~/.yarn/zpm/index` by default). The files Yarn puts in your project are hard links to files in that store.
 
-A hard link isn't a shortcut like a symlink: it's another name for the exact same file on disk. A file that appears in a hundred projects is stored only once, and linking it into a new project is almost free, as Yarn doesn't need to write its content again.
+A hard link isn't a shortcut like a symlink: it's another name for the exact same file on disk. A file that appears in a hundred projects is stored only once, and linking it into a new project is almost free, since Yarn doesn't need to write its content again.
 
 The store is used by the following [linkers](/concepts/node-linkers):
 
-- `nodeLinker: pnpm`, which always links the files of its virtual store from the global store.
+- `nodeLinker: pnpm`, which always links its virtual store files from the global store.
 - `nodeLinker: node-modules` with `nmMode: hardlinks-global`.
 
-With `nmMode: hardlinks-local`, Yarn doesn't use the global store; instead, identical files within the project are hard links to each other.
+With `nmMode: hardlinks-local`, Yarn doesn't use the global store; instead, identical files within the project are hard-linked to each other.
 
 ## When Yarn copies files instead
 
@@ -35,9 +35,9 @@ Hard links have two limitations, and when Yarn hits one of them it copies the fi
 A hard link can only point to a file on the same filesystem (or drive, on Windows). If the store and the project's `node_modules` folders live on different filesystems, no file can be linked. This is common in setups such as:
 
 - **Docker containers** where the project is a bind mount (`docker run -v $(pwd):/app`), or where `node_modules` is a named volume, while the global folder lives in the container's own filesystem under `/root`.
-- **CI environments** where the checkout lives on a different disk than the home folder; for example GitHub Actions Windows runners check out the repository on `D:` while the home folder is on `C:`.
+- **CI environments** where the checkout lives on a different disk from the home folder; for example, GitHub Actions Windows runners check out the repository on `D:` while the home folder is on `C:`.
 - **Separate partitions**, for example when `/home` is its own partition and the project lives under `/srv` or `/data`, or when working from `/mnt/c` in WSL.
-- **Windows drives**, when the project lives on another drive than your user profile.
+- **Windows drives**, when the project lives on a different drive from your user profile.
 
 Only the files that cross the filesystem boundary are affected; if just one workspace's `node_modules` is on another filesystem, only its files are copied.
 
@@ -104,7 +104,7 @@ If a copy can't be replaced (on Windows, typically because a process has the fil
 If you can't move the global folder, you can switch to an install mode that doesn't rely on the store:
 
 - `nmMode: hardlinks-local` (with `nodeLinker: node-modules`) only links identical files within the project, so it only needs the project's `node_modules` folders to be on the same filesystem.
-- `nmMode: classic` (the default for `nodeLinker: node-modules`) writes regular files, without any hard link.
+- `nmMode: classic` (the default for `nodeLinker: node-modules`) writes regular files, without hard links.
 - [`nodeLinker: pnp`](/concepts/pnp) (the default) doesn't copy or link package files at all; most packages are read directly from the cache archives.
 
 ### Silence the warning

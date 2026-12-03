@@ -2,33 +2,37 @@
 category: concepts
 slug: concepts/patches
 title: Dependency patches
-description: How to fix your dependencies without having to fork them entirely while waiting for an update.
+description: Fix a bug in a dependency without forking it while waiting for an upstream release.
 sidebar:
   order: 2
 ---
 
-It sometimes happen that you need to make small changes to a dependency, just to workaround some small issue. The recommended action is to make a PR upstream, but it may take time until your changes get through review and end up in a release; what to do in the meantime? You have two options:
+Sometimes you need a small fix in a third-party dependency right away. Submitting an upstream PR is the right long-term move, but reviews and releases take time. In the meantime, you have two options:
 
-- You can use the `git:` protocol, which will let you install a project straight from its development repository, provided it was correctly setup.
+- Use the [`git:`](/protocol/git) protocol to install directly from a fork or branch (provided the repository is configured to pack cleanly).
+- Use the [`patch:`](/protocol/patch) protocol to store just the diff in your repository and let Yarn apply it on every install.
 
-- Or you can use the `patch:` protocol to make small changes to the dependencies straight from your project, while keeping them separated from the original code.
-
-No more waiting around for pull requests to be merged and published, no more forking repos just to fix that one tiny thing preventing your app from working: the builtin patch mechanism will always let you unblock yourself.
+Patching lets you keep the fix small, reviewable in git, and isolated from the upstream package.
 
 ## Making patches
 
-To create a patch, run the `yarn patch` command and pass it a package name. Yarn will extract the requested package to a temporary folder which you're then free to edit as you wish.
+Run `yarn patch <package>` to extract a package into a temporary directory you can edit freely.
 
-Once you're done with your changes, all that remains is to run `yarn patch-commit -s` and pass it the path to the temporary folder Yarn generated: a patch file will be generated in `.yarn/patches` and applied to your project. Commit it, and you're set to go.
+Once you've made your changes, run `yarn patch-commit -s <path>` with the temporary directory Yarn printed. Yarn writes a `.patch` file into `.yarn/patches` and updates your `package.json` to reference it. Commit both files so teammates and CI get the fix automatically.
 
 ## Maintaining patches
 
-By default, `yarn patch` will always reset the patch. If you wish to add new changes, use the `yarn patch ! --update` flag and follow the same procedure as before - your patch will be regenerated.
+By default, `yarn patch <package>` starts from the original unpatched package. To build on top of an existing patch instead, pass `--update`:
 
-Upgrading a patched dependency through `yarn up` or `yarn add` keeps its patch: the new range is wrapped in the same `patch:` reference. If the patch doesn't apply to the new version anymore, the install fails and reports the dependency whose patch couldn't be applied. You can then either generate the patch again from the new version, or remove the `patch:` reference from your `package.json` if the new version makes it unnecessary.
+```sh
+yarn patch --update <package>
+```
+
+Then run `yarn patch-commit -s <path>` again to regenerate the patch file.
+
+Upgrading a patched dependency through `yarn up` or `yarn add` preserves its `patch:` wrapper. If the patch no longer applies cleanly to the new version, the install fails and tells you which dependency needs attention—so you can either refresh the patch against the new version or remove the `patch:` reference if upstream fixed the issue.
 
 ## Limitations
 
-- Patches are computed at fetch time rather than resolution time, so package dependencies have already been extracted by the time Yarn reads your patched files. Prefer the `packageExtensions` mechanism to add new dependencies to a package.
-
-- Patches are ill-suited for modifying binary files. Minified files are problematic as well, although we would welcome a PR improving the feature to automatically process such files through a file formatter.
+- Patches are applied at fetch time rather than resolution time, after dependencies have already been read from metadata. Use [`packageExtensions`](/configuration/yarnrc#field-packageextensions) if you need to add or fix a package's declared dependencies.
+- Patches are poorly suited to binary or heavily minified files, where line-based diffs are fragile.

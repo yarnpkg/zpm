@@ -1,101 +1,100 @@
-Sooner or later, a security advisory lands on a package you never asked for: a dependency of one of your dependencies. The fix is out, but your project keeps installing the vulnerable version, and the `package.json` that asks for it isn't yours to edit. Which version gets installed is decided in your project, though, and Yarn gives you the last word.
+Sooner or later, a security advisory hits a transitive dependency—a package you never listed yourself. A patched release exists, yet your project keeps installing the vulnerable version because an upstream package's `package.json` asks for it. Even when you don't own that manifest, Yarn lets your project override which version gets installed.
 
-Here, the advisory is about `minimist`, a small library that parses command-line arguments: versions before 1.2.6 are affected, and the fix also exists as 0.2.4 for the packages that still rely on the older versions.
+In this project, the advisory affects `minimist`, a small CLI argument parser: versions before `1.2.6` are vulnerable, and a backported fix exists in `0.2.4` for older `0.x` consumers.
 
-## List the advisories
+## Audit the dependency tree
 
-This project is an old command-line tool. [`yarn npm audit`](/cli/npm/audit) asks the registry which advisories are known for the versions a project installs. By itself it only looks at the dependencies the project lists; `--recursive` (or `-R`) covers the whole tree.
+This project is an older CLI tool. [`yarn npm audit`](/cli/npm/audit) checks the registry for advisories affecting your dependencies; by default it inspects direct dependencies only, so pass `--recursive` (or `-R`) to scan the entire tree:
 
 ```sh fails
 yarn npm audit --recursive
 ```
 
-Every entry is about `minimist`, and `Tree Versions` shows that the project has two copies of it: the advisory from the introduction is reported for both 0.0.10 and 1.2.5, and an older one for 0.0.10 alone. The command exits with an error whenever it has something to report, which is what lets a CI job fail on it.
+Every advisory points to `minimist`, and `Tree Versions` shows two copies installed: `0.0.10` and `1.2.5`. The command exits non-zero whenever advisories are found, letting CI jobs fail on them.
 
-## Find who asks for it
+## Find what brings `minimist` in
 
-`minimist` isn't in [package.json](file:package.json): something else brings it in. The audit named the `Dependents`; `yarn why` also tells what they ask for.
+`minimist` isn't in [package.json](file:package.json). `yarn why` shows which packages depend on it and what ranges they declare:
 
 ```sh
 yarn why minimist
 ```
 
-0.0.10 comes with `optimist`, 1.2.5 with `rc`. What follows `via` is the range each of them asks for, and it makes the two cases very different:
+`0.0.10` comes from `optimist`, and `1.2.5` comes from `rc`. The ranges after `via` show two different situations:
 
-- `rc` asks for `^1.2.0`, which accepts the fixed 1.2.6 and every 1.x release after it. Only the lockfile keeps it on 1.2.5, the latest release when this project was last locked.
-- `optimist` asks for `~0.0.1`: a 0.0.x release and nothing else, so the fix is out of its reach. Its own last release dates back to 2014; that range isn't going to change.
+- `rc` asks for `^1.2.0`, which already allows `1.2.6` and newer `1.x` releases—only `yarn.lock` is holding it back at `1.2.5`.
+- `optimist` asks for `~0.0.1`, which only permits `0.0.x` releases. Because `optimist` hasn't been updated since 2014, its range won't change upstream.
 
-## Refresh what the range allows
+## Refresh what the range already allows
 
-Start with `rc`. There's nothing to override: its range already accepts the fix, the lockfile just has to pick again. `yarn up --recursive` (or `-R`) does that: it resolves again every range that points to the package you name, wherever it sits in the tree, without editing any `package.json`.
+Start with `rc`. Its range already accepts the fix, so `yarn.lock` just needs to re-resolve it. `yarn up --recursive` (or `-R`) re-resolves every lockfile entry matching a package name without editing any `package.json`:
 
 ```sh
 yarn up --recursive minimist
 ```
 
-Yarn asked the registry again for the two ranges of `minimist` (`Resolved 2 packages`), and one of the answers was a version it didn't have yet (`fetched 1 package`).
+Yarn queried the registry for both `minimist` ranges (`Resolved 2 packages`) and fetched the newer release (`fetched 1 package`).
 
-## See what moved
+## Inspect the diff
 
-Ask git what that changed.
+Check what changed in git:
 
 ```sh
 git diff
 ```
 
-A single entry of [yarn.lock](file:yarn.lock): `minimist@npm:^1.2.0` now resolves to 1.2.8 instead of 1.2.5, with the checksum that goes with it. No manifest was edited, because that range was fine all along. The entry for `~0.0.1` didn't move: 0.0.10 is the best that range has to offer.
+Only one entry in [yarn.lock](file:yarn.lock) moved: `minimist@npm:^1.2.0` now resolves to `1.2.8` instead of `1.2.5`. No manifest changed because `rc`'s range was fine all along. Meanwhile `~0.0.1` stayed on `0.0.10`, the highest version that range allows.
 
-> To choose the version yourself rather than take the latest, say because the newest release is broken, [`yarn set resolution`](/cli/set/resolution) points an entry of the lockfile to the version you name: `yarn set resolution minimist@npm:^1.2.0 npm:1.2.7`. It only touches the lockfile, and doesn't check that the range accepts the version. For anything outside the range, use what comes next.
+> To pin a specific version in `yarn.lock` instead of taking the latest—for instance if the newest release has a bug—use [`yarn set resolution`](/cli/set/resolution) (for example `yarn set resolution minimist@npm:^1.2.0 npm:1.2.7`). It only edits the lockfile and doesn't validate the range; to override outside a range persistently, use `resolutions` next.
 
-## Override the range
+## Override the locked range
 
-For `optimist`, the range itself is the problem, so the project has to overrule it. That's what the [`resolutions`](/configuration/manifest#field-resolutions) field is for: each key selects dependencies in the tree, each value is the range to use *instead of* the one they declare.
-
-Add it to [package.json](file:package.json):
+For `optimist`, the declared range itself blocks the fix. The [`resolutions`](/configuration/manifest#field-resolutions) field in [package.json](file:package.json) lets your project replace specific dependency ranges anywhere in the tree:
 
 ```diff json
    "dependencies": {
      "optimist": "^0.6.1",
      "rc": "^1.2.8"
+-  }
 +  },
 +  "resolutions": {
 +    "optimist/minimist": "^0.2.4"
-   }
++  }
  }
 ```
 
 <!-- check: override -->
 
-The key reads "`minimist`, when it's a dependency of `optimist`". A bare `minimist` key would apply to every dependency on that package, and take the copy of `rc` down to 0.2.4 as well; `minimist@~0.0.1` would apply wherever that exact range is declared. Then install.
+The selector `optimist/minimist` targets `minimist` only when requested by `optimist`. A bare `"minimist"` key would downgrade `rc`'s copy to `0.2.4` as well, while `"minimist@~0.0.1"` would target any package requesting that exact range. Run `yarn install` to apply the override:
 
 ```sh
 yarn install
 ```
 
-A single package was resolved again, and the fixed version downloaded. The value is a range like any other: `^0.2.4` accepts 0.2.4 and the 0.2.x releases that may follow, and the lockfile pins the one that was picked.
+Yarn resolved the overridden range and fetched `0.2.4`. Because the value is a normal range (`^0.2.4`), `yarn.lock` pins the resolved version.
 
-Open [yarn.lock](file:yarn.lock): a `dependencyOverrides` section appeared at the top, listing the overrides the lockfile was computed with. Commit both files together, since `yarn install --immutable` rejects a lockfile whose overrides aren't those of `package.json`.
+Open [yarn.lock](file:yarn.lock): a `dependencyOverrides` section now records the overrides used to build the lockfile. Commit both files together—`yarn install --immutable` rejects a lockfile whose overrides don't match `package.json`.
 
-## Check the result
+## Verify the resolved versions
 
-Ask again who depends on `minimist`.
+Run `yarn why` again:
 
 ```sh
 yarn why minimist
 ```
 
-Both copies are past their fix, by different means, and `via` shows it: `rc` gets 1.2.8 through its own range, while `optimist` gets 0.2.4 through `^0.2.4` — the range you wrote, not the `~0.0.1` its manifest still declares.
+Both copies are now on patched versions: `rc` resolves `1.2.8` through its own range, and `optimist` gets `0.2.4` via your `^0.2.4` override instead of its `~0.0.1` manifest range.
 
-That's also the risk: `optimist` now runs with a `minimist` its authors never tested it with, and Yarn won't warn you if the two don't get along. Pick the closest version that has the fix (0.2.4 here, rather than 1.x), keep the key as narrow as the problem, and run your tests.
+Keep overrides narrow and test thoroughly: `optimist` is now running against a `minimist` version its maintainers never tested it with, and Yarn won't warn if behavior changed.
 
-## Audit again
+## Re-run the audit
 
-Ask the registry once more.
+Verify that no advisories remain:
 
 ```sh
 yarn npm audit --recursive
 ```
 
-`No audit suggestions`: nothing in the tree matches a known advisory anymore.
+`No audit suggestions`: every vulnerable version is gone.
 
-An override never expires by itself. Once the package in between asks for a fixed version, or once you've dropped it, delete the line and run `yarn install`: the tree goes back to what the packages ask for.
+Overrides never expire automatically. Once you upgrade or drop the parent package, remove the `resolutions` entry and run `yarn install` to return to normal resolution.

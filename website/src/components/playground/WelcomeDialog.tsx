@@ -39,17 +39,17 @@ export function WelcomeDialog({isOpen, onClose, versionLabel}: Props) {
 
         <div className={`pg-prose`}>
           <p>
-            This playground is a small Linux machine running entirely in this browser tab, with Yarn {versionLabel} installed. Feel free to experiment: nothing here can break anything, and the reset button at the bottom of the activity bar puts a tutorial back in its initial state.
+            This playground runs a small Linux environment right in your browser tab, with Yarn {versionLabel} installed. Feel free to experiment: you can't break anything here, and the reset button at the bottom of the activity bar restores a tutorial to its starting state.
           </p>
 
           <p>A quick tour before we start:</p>
 
           <ul>
             <li>
-              The <strong>terminal</strong> is a regular shell, opened in the project folder. Commands can be typed there, or started from their <em>Run</em> button.
+              The <strong>terminal</strong> is a regular shell opened in the project directory. Type commands directly, or click their <em>Run</em> button.
             </li>
             <li>
-              The <strong>file tree</strong> lists the files of the project. Opening one brings up the <strong>editor</strong>, with the terminal moving underneath; the <em>Terminal</em> tab gives it the whole space back.
+              The <strong>file tree</strong> shows the project's files. Opening a file brings up the <strong>editor</strong> and moves the terminal underneath; the <em>Terminal</em> tab gives it the full pane again.
             </li>
           </ul>
         </div>

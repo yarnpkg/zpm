@@ -2,7 +2,7 @@
 category: getting-started
 slug: getting-started/github-actions
 title: GitHub Actions
-description: Useful tools and settings when operating within GitHub Action environments.
+description: Using Yarn in GitHub Actions workflows.
 ---
 
 Yarn provides a [`yarnpkg/setup-action`](https://github.com/yarnpkg/setup-action) action you can use in your CI workflows:

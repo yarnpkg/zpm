@@ -11,7 +11,6 @@
   "sidebarToTopbar": {
     "getting-started": "install",
     "concepts": "concepts",
-    "advanced": "extra",
     "appendix": "extra",
     "contributing": "extra",
     "extra": "extra",
@@ -23,14 +22,12 @@
     "appendix": "extra",
     "appendixes": "extra",
     "contributing": "extra",
-    "advanced": "advanced",
     "protocols": "reference",
     "reference": "reference"
   },
   "sidebars": {
     "getting-started": { "sections": ["getting-started"] },
     "concepts": { "sections": ["concepts"] },
-    "advanced": { "sections": ["advanced"] },
     "appendix": { "sections": ["appendix"] },
     "contributing": { "sections": ["contributing"] },
     "extra": { "sections": ["appendix", "contributing"] },
@@ -43,6 +40,7 @@
         { "label": "Protocols", "href": "/protocol/npm/", "pagePrefix": "protocol/" }
       ],
       "protocols": [
+        { "label": "catalog:", "href": "/protocol/catalog/", "page": "protocol/catalog" },
         { "label": "exec:", "href": "/protocol/exec/", "page": "protocol/exec" },
         { "label": "file:", "href": "/protocol/file/", "page": "protocol/file" },
         { "label": "git:", "href": "/protocol/git/", "page": "protocol/git" },
@@ -51,6 +49,7 @@
         { "label": "npm:", "href": "/protocol/npm/", "page": "protocol/npm" },
         { "label": "patch:", "href": "/protocol/patch/", "page": "protocol/patch" },
         { "label": "portal:", "href": "/protocol/portal/", "page": "protocol/portal" },
+        { "label": "pypi:", "href": "/protocol/pypi/", "page": "protocol/pypi" },
         { "label": "workspace:", "href": "/protocol/workspace/", "page": "protocol/workspace" }
       ]
     }

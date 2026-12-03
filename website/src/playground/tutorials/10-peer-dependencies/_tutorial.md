@@ -1,68 +1,68 @@
-Some packages are made to extend another one: a React component library, an ESLint plugin, a Babel preset… They only work if they use the very same copy of their host as your application does — two copies of React in one page don't share their state, and hooks break. So rather than depending on the host, which could get them a copy of their own, they declare it as a *peer dependency*: "I'll use the one my user has".
+Some libraries extend a host package—a React component library, an ESLint plugin, a Babel preset. They only work if they share the exact same copy of the host as your application: two copies of React in one app don't share state, and hooks break. Instead of listing the host in `dependencies` (which could install a separate copy), they list it in `peerDependencies`: *"use whichever copy my consumer provides."*
 
-That makes it your project's job to provide the host, and Yarn's job to tell you when you don't. [package.json](file:package.json) lists two small libraries made for React here, but not React itself.
+That makes it your project's job to install the host, and Yarn's job to warn you when it's missing or incompatible. Here, [package.json](file:package.json) depends on two small React helpers without listing `react` itself.
 
 ## Install the project
 
-Install the project and read what Yarn has to say about it.
+Run `yarn install` and read the warning at the end:
 
 ```sh
 yarn install
 ```
 
-The install went through, with a warning at the end: `my-app` *doesn't provide* `react`, which `use-sync-external-store` *requested*. That library has React as a peer dependency, so Yarn didn't install any React for it: which one to use is the project's call, and the project hasn't made it.
+The install succeeded, with a warning: `my-app` *doesn't provide* `react`, which `use-sync-external-store` *requested*. Because `react` is a peer dependency, Yarn won't install it behind your back—your project has to choose which version to provide.
 
-## Ask who wants what
+## Inspect the peer requirement
 
-Each warning carries a code, here `peadd4c`, which identifies the requirement it's about. `yarn explain peer-requirements` turns it into the full picture.
+Each peer warning includes a short code—here `peadd4c`—identifying the requirement. Pass it to `yarn explain peer-requirements` for the full breakdown:
 
 ```sh
 yarn explain peer-requirements peadd4c
 ```
 
-The tree lists every package asking `my-app` for `react`, along with the versions it accepts: a single one here, which works with React 16.8, 17 or 18. The last line is the verdict: nothing is provided.
+The output lists every package asking `my-app` for `react` and the ranges they accept: here, a single library expecting React 16.8, 17, or 18—and nothing is currently provided.
 
-## Provide the peer
+## Provide React
 
-A missing peer is fixed by adding it to the project, like any other dependency.
+Fix a missing peer dependency by adding it to your project like any regular dependency:
 
 ```sh
 yarn add react
 ```
 
-The warning changed. React is now *listed by your project*, but `yarn add` picked its latest release, and `use-sync-external-store` only vouches for React 16.8, 17 and 18. The code is still `peadd4c`: same requirement, unmet for another reason.
+The warning changed: `react` is now listed by your project, but `yarn add` installed the latest major release, whereas `use-sync-external-store@1.2.0` only declares compatibility up to React 18. Notice the requirement code is still `peadd4c`—the same requirement, now unmet due to a version mismatch.
 
-> An out-of-range peer doesn't always mean that things are broken, only that the authors of the package never claimed it works with that version. It's a good reason to check.
+> An out-of-range peer warning doesn't always mean code is broken; it means the library's maintainers haven't declared support for that version yet—a prompt to check.
 
-## Settle the mismatch
+## Resolve the version mismatch
 
-There are two ways out: provide a React that the library accepts (`yarn add react@^18.0.0` would do), or find a release of the library that accepts ours. The lockfile kept `use-sync-external-store` at 1.2.0, as the tree showed, which is years old. Let's upgrade it.
+You have two options: install an older React (`yarn add react@^18.0.0`), or upgrade the library to a release that supports your React version. The lockfile pinned `use-sync-external-store` at `1.2.0`, which is years old. Upgrade it:
 
 ```sh
 yarn up use-sync-external-store
 ```
 
-No peer dependency section this time: the newer release widened its range, and Yarn has nothing left to report.
+The peer warning disappears: the newer release widened its `peerDependencies` range to support current React.
 
-## See who shares React
+## Verify both packages share React
 
-`yarn why` only follows regular dependencies by default. With `--peers`, it also lists the packages that reach `react` through a peer dependency.
+By default, `yarn why` only follows regular `dependencies`. Add `--peers` to include peer edges as well:
 
 ```sh
 yarn why react --peers
 ```
 
-Both entries lead to the same `react` package: the project, which depends on it, and `use-sync-external-store`, which borrows the project's. One copy, shared — that's what the peer dependency was for.
+Both entries point to the exact same `react` package: your project depends on it directly, and `use-sync-external-store` borrows your copy.
 
-The code in brackets identifies an *instance* of the library: a package with peer dependencies may be given different peers in different places of a dependency tree, so Yarn tracks each combination separately, as a [virtual package](/concepts/virtual-packages).
+The bracketed hash identifies a specific *instance* of the library. Because a package with peer dependencies might receive different peers in different parts of a monorepo, Yarn tracks each unique combination as a [virtual package](/concepts/virtual-packages).
 
-> `yarn info use-sync-external-store --virtuals` shows the same link from the library's side: its instances, and what each of their peers resolved to. An implicit `@types/react` is listed as well, for the sake of TypeScript projects; it's optional, and not provided here.
+> `yarn info use-sync-external-store --virtuals` shows the same relationship from the library's side, including an implicit optional `@types/react` peer that Yarn adds for TypeScript projects.
 
-## Fix a package that forgot
+## Fix a package that forgot to declare its peer
 
-One package is missing from that list: `unstated-next`, the other library of [package.json](file:package.json). Its code imports React as well, but its manifest never mentions it, so Yarn can't tell: it didn't warn about it in the first step, and can't check which version it gets. Under Plug'n'Play, such a package only works as long as the project itself happens to list what it needs, through a compatibility fallback.
+One library is conspicuously missing from that list: `unstated-next`, the other dependency in [package.json](file:package.json). It imports React too, yet never listed `react` in its `peerDependencies`. Yarn couldn't warn about it or validate its React version, and under Plug'n'Play it only works via a top-level compatibility fallback.
 
-No need to wait for its authors to fix it: the `packageExtensions` setting adds the missing declaration on your side. Create [.yarnrc.yml](file:.yarnrc.yml) with:
+You don't have to wait for an upstream fix: [`packageExtensions`](/configuration/yarnrc#field-packageextensions) lets you declare the missing peer on your side. Create `.yarnrc.yml` with:
 
 ```diff yaml
 +packageExtensions:
@@ -73,12 +73,12 @@ No need to wait for its authors to fix it: the `packageExtensions` setting adds 
 
 <!-- check: extension -->
 
-Then list all the peer requirements of the project, by leaving the code out. Since the configuration changed, Yarn updates the install before answering.
+Now list every peer requirement in the project by omitting the code (Yarn automatically refreshes the install because `.yarnrc.yml` changed):
 
 ```sh
 yarn explain peer-requirements
 ```
 
-There's a single requirement, and it's met: `my-app` provides `react` to `unstated-next`, and to the other dependency that asked for it. Both libraries now use the project's copy.
+There is one requirement, and it's satisfied: `my-app` provides `react` to both `unstated-next` and `use-sync-external-store`.
 
-> The key of an extension is a package name followed by the versions it applies to; `@*` means all of them. Installs warn about the extensions that stopped being useful, for instance once the package declares the dependency itself. See the [`packageExtensions`](/configuration/yarnrc#field-packageextensions) setting, and the [peer dependencies](/concepts/peer-dependencies) documentation for more about the topic.
+> Each extension key matches a package name and range (`@*` applies to all versions). Yarn warns if an extension becomes redundant after an upstream release adds the missing declaration. See [`packageExtensions`](/configuration/yarnrc#field-packageextensions) and [Peer dependencies](/concepts/peer-dependencies) for more.

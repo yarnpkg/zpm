@@ -52,35 +52,35 @@ Profiles can extend other profiles, allowing you to build up complex configurati
 
 ## Precedence
 
-When the same dependency is defined in several places, the most specific definition wins. From the most to the least specific:
+When the same dependency is defined in several places, the most specific definition wins:
 
 1. The workspace's own `devDependencies`.
 
-2. The profiles listed in the `extends` field of the workspace. When two of them define the dependency, the one listed last wins.
+2. Profiles listed directly in the workspace's `extends` field. If two listed profiles define the same dependency, the later one wins.
 
-3. The profiles those profiles extend, then the profiles these ones extend, and so on. A profile always wins over the profiles it extends, and what a profile inherits never wins over a profile the workspace lists itself, whatever the order. Between two profiles at the same distance from the workspace, the one listed last wins (and what it extends wins over what the other extends).
+3. Profiles inherited transitively through `extends` chains. A profile always overrides the profiles it extends, and an inherited profile never overrides one the workspace lists directly. Between two profiles at the same depth, the one listed later wins (along with its ancestors).
 
-4. The `default` profile, followed by the profiles it extends. It only provides what nothing else defines, even when it's named in an `extends` list.
+4. The `default` profile and anything it extends. It only fills in dependencies that nothing else defines, even if named in an `extends` list.
 
-For instance, with the following configuration:
+For example, with this configuration:
 
 ```yaml
 workspaceProfiles:
   default:
     devDependencies:
-      "@yarnpkg/node": "builtin:^24.0.0"
-      "typescript": "^5.0.0"
+      "eslint": "^9.0.0"
+      "prettier": "^3.6.0"
 
-  legacy:
+  legacy-lint:
     devDependencies:
-      "@yarnpkg/node": "builtin:^22.0.0"
+      "eslint": "^8.57.0"
 ```
 
-A workspace declaring `"extends": ["legacy"]` uses Node.js 22 and TypeScript 5, and the other workspaces Node.js 24 and TypeScript 5. A workspace that lists `@yarnpkg/node` in its own `devDependencies` uses that version, whatever the profiles say.
+A workspace with `"extends": ["legacy-lint"]` gets ESLint 8 and Prettier 3, while every other workspace gets ESLint 9 and Prettier 3. A workspace listing `eslint` in its own `devDependencies` uses that range regardless of any profile.
 
-## Upgrading the dependencies of a profile
+## Upgrading profile dependencies
 
-`yarn up` treats the dependencies declared by the profiles of your `.yarnrc.yml` like those declared by your workspaces: the range of each profile entry matching the requested packages is updated in place, along with the `package.json` files that declare the same dependency. Whatever wraps the range of an entry (a patch, an alias) is kept, as it is in a manifest.
+`yarn up` updates matching entries inside `workspaceProfiles` in `.yarnrc.yml` right alongside matching entries in workspace `package.json` files, preserving any `patch:` or alias wrapper:
 
 ```bash
 # Updates `typescript` in every profile and workspace that declares it

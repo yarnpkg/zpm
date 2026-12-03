@@ -128,7 +128,7 @@ The Python version of an island comes, in order of precedence, from:
 
 1. the island's own `pythonVersion`;
 2. a `.python-version` file in the folder of one of the island's workspaces, which installs the matching [python-build-standalone](https://github.com/astral-sh/python-build-standalone) build through `@yarnpkg/python` for this island (see [island version files](/concepts/nvm#island-version-files));
-3. the `.python-version` file at the root of the project, which does the same for the whole project (see [Node.js versioning](/concepts/nvm#the-version-files));
+3. the `.python-version` file at the root of the project, which does the same for the whole project (see [Node.js versioning](/concepts/nvm#version-files));
 4. the global `pythonVersion` setting.
 
 The islands using a `.python-version` file use the exact version it resolved to.

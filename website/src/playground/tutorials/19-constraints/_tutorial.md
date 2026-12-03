@@ -1,8 +1,8 @@
-The more workspaces a project has, the harder it gets to keep them consistent: same license, same versions of shared dependencies, same fields filled in… *Constraints* turn those conventions into rules that Yarn checks, and can often fix by itself.
+As a monorepo grows, keeping every workspace consistent gets harder: the same license, matching versions of shared dependencies, required manifest fields, and so on. *Constraints* turn those conventions into executable rules that Yarn checks—and can often auto-fix.
 
 ## Install the project
 
-Rules are written in JavaScript, in [yarn.config.cjs](file:yarn.config.cjs). Since they run on Node.js, this project depends on `@yarnpkg/node`, as seen in a previous tutorial.
+Rules live in [yarn.config.cjs](file:yarn.config.cjs) and execute using the project's Node.js from [.node-version](file:.node-version). Start by installing the project:
 
 ```sh
 yarn install
@@ -10,29 +10,29 @@ yarn install
 
 ## Check the rules
 
-The project starts with a single rule: every workspace must be released under the MIT license. Notice that it doesn't *check* anything — it states what the field should be, and Yarn compares that with what the manifests say.
+This repository starts with one rule: every workspace must declare the `MIT` license. Notice that the rule doesn't write an `if` check—it declares what the field *should* be, and Yarn compares that against every `package.json`.
 
-> Like everything involving Node.js, this takes a few seconds in the sandbox.
+> Because `yarn constraints` runs Node.js (downloading it lazily on the first run), this step takes several seconds in the browser sandbox.
 
 ```sh fails
 yarn constraints
 ```
 
-Two workspaces are missing the field.
+Two workspaces (`acme` and `@acme/utils`) are missing the `license` field.
 
-## Let Yarn fix them
+## Auto-fix the violations
 
-Rather than editing them by hand, ask Yarn to apply the rule.
+Instead of editing each manifest by hand, let Yarn apply the rule:
 
 ```sh
 yarn constraints --fix
 ```
 
-Open [packages/utils/package.json](file:packages/utils/package.json) to see the result.
+Open [packages/utils/package.json](file:packages/utils/package.json) to see the added `"license": "MIT"` field.
 
-## Write a rule
+## Write a dependency rule
 
-The two packages of this project depend on different versions of `ms`. Let's require a single one. In [yarn.config.cjs](file:yarn.config.cjs), add a second loop right after the first:
+The two packages in this repo currently depend on different versions of `ms`. Add a second loop right after the first in [yarn.config.cjs](file:yarn.config.cjs) to enforce one version:
 
 ```diff javascript
      for (const workspace of Yarn.workspaces()) {
@@ -46,20 +46,20 @@ The two packages of this project depend on different versions of `ms`. Let's req
 
 <!-- check: ms-rule -->
 
-Then apply it.
+Apply the new rule:
 
 ```sh
 yarn constraints --fix
 ```
 
-## Install what changed
+## Install the updated range
 
-The rule changed a manifest; install the dependency it now asks for.
+The rule updated `packages/utils/package.json`; run `yarn install` to bring the lockfile and install in sync:
 
 ```sh
 yarn install
 ```
 
-Run on CI, `yarn constraints` makes sure the rules keep being followed — it fails as soon as one is broken.
+Running `yarn constraints` on CI catches any rule violations before they merge—exiting non-zero as soon as a manifest drifts.
 
-> Constraints have access to the whole project: workspaces, their dependencies, any field of their manifests. The [constraints documentation](/concepts/constraints) covers what can be done with them.
+> Constraints can inspect every workspace, dependency, and manifest field in the repository. See the [constraints documentation](/concepts/constraints) for the full API, including TypeScript support via `yarn.config.ts`.

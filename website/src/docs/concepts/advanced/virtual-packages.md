@@ -30,18 +30,16 @@ Those virtual packages have different representations on disk depending on your 
 
 - The node-modules and pnpm linkers will duplicate those packages on disk.
 
-- The Yarn Plug'n'Play linker will keep those packages virtual; each of them will be assigned unique "virtual paths" (ie `/my/project/.yarn/__virtual__/...`), but they will all turn into the same path before Node.js performs the actuall syscalls. This is similar in idea to symlinks, but without actually being symlinks to prevent Node.js resolving them when passing file names to `realpath` before `import` calls.
+- The Yarn Plug'n'Play linker keeps those packages virtual: each gets a unique virtual path (for example `/my/project/.yarn/__virtual__/...`) that resolves back to the same archive on disk before Node.js performs actual syscalls. This works like symlinks without using real symlinks, avoiding Node.js collapsing paths via `realpath` during `import` calls.
 
 :::note
-You may wonder *"why is this so complicated in Yarn? Why doesn't it work just like npm and pnpm, which don't need all that complexity?"* - that's because their only partially support peer deps!
+You may wonder why Yarn needs this complexity when npm and pnpm don't: they only partially support peer dependencies!
 
-Due to the reliance on the filesystem, both node-modules and pnpm installs are unable to enforce the peer dependency contract with workspaces. This limitation is referred to as the nm / peer deps issue, which is documented [here](/appendix/workspaces-and-peer-deps).
+Because they rely on the filesystem tree, both `node-modules` and `pnpm` linkers cannot enforce the peer dependency contract across workspaces. See [Workspaces & peer deps](/appendix/workspaces-and-peer-deps) for an example.
 :::
 
 ## Package duplication
 
-We saw that Yarn will create a virtual package for each peer dependency set so that each package gets exactly what it should per the dependency graph. This is all fine when everything is working as expected, but it comes with challenges.
+Creating a virtual package for each unique peer dependency set guarantees every package receives the exact peers its ancestor provides—but it also means you should keep an eye on the peer versions your project supplies. Providing different peer versions in different parts of the tree creates multiple virtual instances of the same package, which can hurt runtime performance, break `instanceof` checks, or split shared state such as React contexts.
 
-For one, it goes both ways: while you can be sure that all virtual packages will get exactly what you provide, it also means you have to be careful about the peer dependencies you provide. If you're not careful you may cause a package to be duplicated one or more times in separate virtual package instances. This can lead to worse runtime performances, broken `instanceof` checks, and broken features relying on shared data structures (such as React contexts).
-
-Another issue are dependency cycles. Yarn will optimize the dependency graph to avoid keeping multiple copies of the same virtual package with the same peer dependency sets, but that strategy has limits. We haven't found a satisfying way to deduplicate that depend on each other.
+Dependency cycles are another edge case: Yarn deduplicates virtual packages that end up with identical peer dependency sets, but packages that depend on each other in a cycle cannot always be merged.
