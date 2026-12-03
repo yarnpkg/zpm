@@ -96,7 +96,7 @@ jobs:
         working-directory: ../head
         run: ./target/release-lto/yarn-bin debug bench gatsby install-cache-and-lock
 
-      - name: Generate benchmark comment
+      - name: Collect benchmark results
         uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9
         with:
           script: |
@@ -106,15 +106,6 @@ jobs:
               const head = JSON.parse(fs.readFileSync(`../head/bench-gatsby-${mode}.json`, 'utf8'));
               return {base, head};
             };
-
-            const formatTime = (t) => `${t.toFixed(3)}s`;
-            const formatDiff = (pct) => {
-              const num = parseFloat(pct);
-              if (num > 0) return `+${pct}% ⚠️`;
-              if (num < 0) return `${pct}% ✅`;
-              return `${pct}%`;
-            };
-            const formatPct = (base, head) => (((head - base) / base) * 100).toFixed(2);
 
             const benches = [
               {mode: 'install-full-cold', label: 'gatsby install-full-cold'},
@@ -143,45 +134,23 @@ jobs:
 
             fs.writeFileSync('bench-merged.json', JSON.stringify(mergedResults, null, 2));
 
-            const renderSection = ({mode, label}) => {
-              const {base, head} = readResults(mode);
-              const baseStats = base.results[0];
-              const headStats = head.results[0];
+            // The comment is rendered by the perfcheck-comment workflow, which
+            // can't trust the content of this run's artifacts: only pass it the
+            // numbers it needs, along with the pull request number
+            const pick = ({mean, median, min, max, stddev, times}) => ({mean, median, min, max, stddev, times});
 
-              const meanPct = formatPct(baseStats.mean, headStats.mean);
-              const medianPct = formatPct(baseStats.median, headStats.median);
-
-              return `### ${label}
-
-              | Metric | Base | Head | Difference |
-              |--------|------|------|------------|
-              | **Mean** | ${formatTime(baseStats.mean)} | ${formatTime(headStats.mean)} | ${formatDiff(meanPct)} |
-              | **Median** | ${formatTime(baseStats.median)} | ${formatTime(headStats.median)} | ${formatDiff(medianPct)} |
-              | **Min** | ${formatTime(baseStats.min)} | ${formatTime(headStats.min)} | |
-              | **Max** | ${formatTime(baseStats.max)} | ${formatTime(headStats.max)} | |
-              | **Std Dev** | ${formatTime(baseStats.stddev)} | ${formatTime(headStats.stddev)} | |
-
-              <details>
-              <summary>📊 Raw benchmark data (${label})</summary>
-
-              **Base times:** ${baseStats.times.map(t => formatTime(t)).join(', ')}
-
-              **Head times:** ${headStats.times.map(t => formatTime(t)).join(', ')}
-              </details>`;
+            const results = {
+              benchmarks: Object.fromEntries(benches.map(({mode}) => {
+                const {base, head} = readResults(mode);
+                return [mode, {base: pick(base.results[0]), head: pick(head.results[0])}];
+              })),
             };
 
-            const sections = benches.map(renderSection).join('\n\n---\n\n');
-            const comment = `## ⏱️ Benchmark Results
-
-            ${sections}
-            `.split('\n').map(l => l.trim()).join('\n');
-
-            // Save comment body and PR number for the perfcheck-comment workflow
             fs.mkdirSync('perfcheck-comment', { recursive: true });
-            fs.writeFileSync('perfcheck-comment/comment-body.md', comment);
+            fs.writeFileSync('perfcheck-comment/results.json', JSON.stringify(results, null, 2));
             fs.writeFileSync('perfcheck-comment/pr-number.txt', String(context.issue.number));
 
-      - name: Upload comment body artifact
+      - name: Upload comment data artifact
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
         with:
           name: perfcheck-comment
