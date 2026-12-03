@@ -31,6 +31,14 @@ const ECHO_PID = process.platform === `win32`
   ? `cat /proc/$$/winpid`
   : `echo $$`;
 
+/**
+ * The shell creates the file of a redirection before the command writing into
+ * it runs, and `cat` takes a while to start on Windows; the pid is written
+ * under another name and moved in place, so that the file is complete as soon
+ * as it exists.
+ */
+const writePid = (file: string) => `${ECHO_PID} > ${file}.tmp && mv ${file}.tmp ${file}`;
+
 function isProcessAlive(pid: number) {
   try {
     // Sending signal 0 checks if process exists without actually sending a signal
@@ -1160,7 +1168,7 @@ describe(`Commands`, () => {
           `@long-lived`,
           `server:`,
           `  echo started >> server-starts`,
-          `  ${ECHO_PID} > server.pid`,
+          `  ${writePid(`server.pid`)}`,
           `  sleep 60`,
           ``,
           `client: server`,
@@ -1367,11 +1375,11 @@ describe(`Commands`, () => {
             await xfs.writeFilePromise(ppath.join(path, `taskfile`), [
               `@long-lived`,
               `server:`,
-              `  ${ECHO_PID} > server.pid`,
+              `  ${writePid(`server.pid`)}`,
               `  sleep 60`,
               ``,
               `client: server`,
-              `  ${ECHO_PID} > client.pid`,
+              `  ${writePid(`client.pid`)}`,
               `  sleep 30`,
             ].join(`\n`));
 
@@ -2974,7 +2982,7 @@ describe(`Commands`, () => {
 
           await xfs.writeFilePromise(ppath.join(path, `taskfile`), [
             `long-task:`,
-            `  ${ECHO_PID} > task.pid`,
+            `  ${writePid(`task.pid`)}`,
             `  touch running`,
             `  sleep 5`,
           ].join(`\n`));
@@ -3027,7 +3035,7 @@ describe(`Commands`, () => {
           await xfs.writeFilePromise(ppath.join(path, `taskfile`), [
             `stubborn-task:`,
             `  trap '' TERM`,
-            `  ${ECHO_PID} > task.pid`,
+            `  ${writePid(`task.pid`)}`,
             `  touch running`,
             `  sleep 5`,
           ].join(`\n`));
@@ -3091,7 +3099,7 @@ describe(`Commands`, () => {
           await xfs.writeFilePromise(ppath.join(path, `taskfile`), [
             `@long-lived`,
             `server:`,
-            `  ${ECHO_PID} > server.pid`,
+            `  ${writePid(`server.pid`)}`,
             `  sleep 30`,
             ``,
             `client: server`,
@@ -3128,7 +3136,7 @@ describe(`Commands`, () => {
       // anything that walks the process tree of the task (like `taskkill`).
       const NESTED_TASK = [
         `  (exec sh -c "exec node linger.js nested.pid") &`,
-        `  ${ECHO_PID} > task.pid`,
+        `  ${writePid(`task.pid`)}`,
         `  sleep 30`,
       ];
 
