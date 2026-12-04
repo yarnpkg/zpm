@@ -159,6 +159,9 @@ pub enum Error {
     #[error("The lockfile would have been modified by this install, which is explicitly forbidden.")]
     ImmutableLockfileModification,
 
+    #[error("The lockfile lacks the checksums of packages restricted to some systems ({packages}), which this install would have added. Immutable installs require them: run {} without {} on a project whose {} setting lists every system it's installed on (this one is {system}), and commit the result.", DataType::Code.colorize("yarn install"), DataType::Code.colorize("--immutable"), DataType::Code.colorize("systemSet"))]
+    ImmutableLockfileMissingChecksums {packages: String, system: String},
+
     #[error("Cannot autofix a lockfile when running an immutable install.")]
     ImmutableLockfileAutofix,
 
