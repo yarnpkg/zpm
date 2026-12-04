@@ -1079,6 +1079,17 @@ impl Settings {
         }
     }
 
+    pub fn disable_trust_gate(&mut self) {
+        self.npm_trust_policy.force(NpmTrustPolicy::Off, Source::Cli);
+
+        for rule in &mut self.source_rules {
+            rule.npm_trust_policy.value = None;
+        }
+        for rule in &mut self.package_rules {
+            rule.npm_trust_policy.value = None;
+        }
+    }
+
     fn validate(&self) -> Result<(), ConfigurationError> {
         for (index, rule) in self.package_rules.iter().enumerate() {
             if !rule.has_filter() {

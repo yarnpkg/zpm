@@ -172,4 +172,4 @@ yarn add chokidar@^4.0.0 --no-time-gate
 
 This time the install succeeds: Yarn skipped 4.0.3 and 4.0.2, and installed 4.0.1, the newest release that didn't lose the evidence of the ones before it (run `yarn why chokidar` to check).
 
-The trust policy follows the same rules as the age gate: [`npmPreapprovedPackages`](/configuration/yarnrc#field-npmpreapprovedpackages) lets the releases you vetted through, and the versions already recorded in [yarn.lock](file:yarn.lock) aren't checked again.
+The trust policy follows the same rules as the age gate: [`npmPreapprovedPackages`](/configuration/yarnrc#field-npmpreapprovedpackages) lets the releases you vetted through, `yarn add` and `yarn up` accept `--no-trust-gate` for a one-off install, and the versions already recorded in [yarn.lock](file:yarn.lock) aren't checked again.

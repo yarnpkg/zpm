@@ -363,6 +363,16 @@ impl TrustEvidence {
     }
 }
 
+/// Why `npmTrustPolicy` rejects a version: an earlier version was published
+/// with stronger evidence.
+#[derive(Clone, Debug)]
+pub struct TrustDowngrade {
+    pub version: Version,
+    pub evidence: TrustEvidence,
+    pub earlier_version: Version,
+    pub earlier_evidence: TrustEvidence,
+}
+
 /**
  * The versions of a package that have trust evidence, in publication order,
  * to find the strongest evidence published before a given version without

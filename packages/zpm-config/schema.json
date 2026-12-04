@@ -374,7 +374,7 @@
     },
     "npmTrustPolicy": {
       "type": "crate::NpmTrustPolicy",
-      "description": "Whether npm package versions published with weaker trust evidence than the versions published before them can be installed. With `no-downgrade`, a version is rejected if a version published before it had stronger evidence (from strongest to weakest: a staged publish, a trusted publisher, a provenance attestation, none); prereleases only count when the rejected version is a prerelease itself. Such a downgrade can be the sign of a compromised package. Versions matching `npmPreapprovedPackages` bypass the check.",
+      "description": "Whether npm package versions published with weaker trust evidence than the versions published before them can be installed. With `no-downgrade`, a version is rejected if a version published before it had stronger evidence (from strongest to weakest: a staged publish, a trusted publisher, a provenance attestation, none); prereleases only count when the rejected version is a prerelease itself. Such a downgrade can be the sign of a compromised package. Versions matching `npmPreapprovedPackages` bypass the check, and `--no-trust-gate` disables it (along with its `packageRules` and `sourceRules` overrides) for a `yarn add` or `yarn up` command.",
       "default": "off"
     },
     "npmTrustPolicyIgnoreAfter": {

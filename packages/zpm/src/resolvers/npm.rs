@@ -14,7 +14,7 @@ use crate::{
     http_npm,
     install::{InstallContext, InstallOpResult, IntoResolutionResult, ResolutionResult},
     manifest::RemoteManifest,
-    npm::{self, TrustEvidence, TrustHistory},
+    npm::{self, TrustDowngrade, TrustEvidence, TrustHistory},
     resolvers::{Resolution, workspace},
 };
 
@@ -211,14 +211,16 @@ impl<'a> AgeGate<'a> {
     }
 
     /// The error to report when no candidate was found for the range, if
-    /// the gate rejected some.
-    fn into_error(self, range: &Range) -> Option<Error> {
+    /// the gate rejected some. `trust_downgrade` is set when the trust policy
+    /// rejects the version as well.
+    fn into_error(self, range: &Range, trust_downgrade: Option<TrustDowngrade>) -> Option<Error> {
         self.newest_rejected.map(|(version, released)| Error::NoCandidatesOldEnough {
             range: range.clone(),
             ident: self.ident.clone(),
             version,
             released,
             minimal_age: self.minimal_age,
+            trust_downgrade: trust_downgrade.map(Box::new),
         })
     }
 }
@@ -237,13 +239,6 @@ struct TrustGate<'a> {
     newest_rejected: Option<TrustDowngrade>,
 }
 
-struct TrustDowngrade {
-    version: zpm_semver::Version,
-    evidence: TrustEvidence,
-    earlier_version: zpm_semver::Version,
-    earlier_evidence: TrustEvidence,
-}
-
 impl<'a> TrustGate<'a> {
     fn new(context: &'a InstallContext<'a>, ident: &'a Ident, policy: NpmTrustPolicy, release_times: Option<&'a BTreeMap<zpm_semver::Version, DateTime<Utc>>>, versions: &'a BTreeMap<zpm_semver::Version, RawJsonValue<'a>>) -> Self {
         TrustGate {
@@ -258,31 +253,40 @@ impl<'a> TrustGate<'a> {
     }
 
     fn approves(&mut self, version: &zpm_semver::Version) -> bool {
-        if self.policy == NpmTrustPolicy::Off {
+        let Some(downgrade) = self.downgrade(version) else {
             return true;
+        };
+
+        if self.newest_rejected.as_ref().is_none_or(|newest| newest.version < *version) {
+            self.newest_rejected = Some(downgrade);
+        }
+
+        false
+    }
+
+    /// The downgrade the policy rejects the version for, if it does; unlike
+    /// `approves`, the version isn't recorded as rejected.
+    fn downgrade(&mut self, version: &zpm_semver::Version) -> Option<TrustDowngrade> {
+        if self.policy == NpmTrustPolicy::Off {
+            return None;
         }
 
         // Registries that don't tell when versions were released (GitHub
         // Packages) don't tell which ones came first either; as with the age
         // gate, their packages can't be checked
-        let Some(release_times) = self.release_times else {
-            return true;
-        };
-
-        let Some(released) = release_times.get(version) else {
-            return true;
-        };
-
-        let Some(manifest) = self.versions.get(version) else {
-            return true;
-        };
+        let release_times
+            = self.release_times?;
+        let released
+            = release_times.get(version)?;
+        let manifest
+            = self.versions.get(version)?;
 
         let project = self.context.project
             .expect("The project is required for resolving a workspace package");
 
         if let Some(ignore_after) = project.config.settings.npm_trust_policy_ignore_after.value {
             if self.context.install_time > *released + ignore_after {
-                return true;
+                return None;
             }
         }
 
@@ -296,31 +300,26 @@ impl<'a> TrustGate<'a> {
             }))
         });
 
-        let Some((earlier_evidence, earlier_version)) = history.strongest_before(released, version.rc.is_some()) else {
-            return true;
-        };
+        let (earlier_evidence, earlier_version)
+            = history.strongest_before(released, version.rc.is_some())?;
 
         let evidence
             = TrustEvidence::from_packument_version(manifest);
 
         if evidence >= earlier_evidence {
-            return true;
+            return None;
         }
 
         if is_preapproved(self.context, self.ident, version) {
-            return true;
+            return None;
         }
 
-        if self.newest_rejected.as_ref().is_none_or(|newest| newest.version < *version) {
-            self.newest_rejected = Some(TrustDowngrade {
-                version: version.clone(),
-                evidence,
-                earlier_version: earlier_version.clone(),
-                earlier_evidence,
-            });
-        }
-
-        false
+        Some(TrustDowngrade {
+            version: version.clone(),
+            evidence,
+            earlier_version: earlier_version.clone(),
+            earlier_evidence,
+        })
     }
 
     /// The error to report when no candidate was found for the range, if
@@ -350,18 +349,25 @@ fn is_preapproved(context: &InstallContext<'_>, ident: &Ident, version: &zpm_sem
 /// The error to report when no candidate was found for the range, if the
 /// gates rejected some: the one about the newest version they rejected (the
 /// age gate is checked first, so it's the one reporting the versions both
-/// would reject).
-fn rejected_candidates_error(age_gate: AgeGate<'_>, trust_gate: TrustGate<'_>, range: &Range) -> Option<Error> {
+/// reject, telling that the trust policy rejects them as well).
+fn rejected_candidates_error(age_gate: AgeGate<'_>, mut trust_gate: TrustGate<'_>, range: &Range) -> Option<Error> {
     let newest_age_rejection
         = age_gate.newest_rejected.as_ref().map(|(version, _)| version);
     let newest_trust_rejection
         = trust_gate.newest_rejected.as_ref().map(|downgrade| &downgrade.version);
 
+    // The trust policy only checks the versions the age gate approves, so the
+    // age gate approved this one: only the trust policy has to be bypassed
     if newest_trust_rejection > newest_age_rejection {
-        trust_gate.into_error(range)
-    } else {
-        age_gate.into_error(range)
+        return trust_gate.into_error(range);
     }
+
+    // The trust policy never checked this one; if it rejects it as well, the
+    // error must tell, since bypassing the age gate wouldn't be enough
+    let trust_downgrade
+        = newest_age_rejection.and_then(|version| trust_gate.downgrade(version));
+
+    age_gate.into_error(range, trust_downgrade)
 }
 
 pub fn resolve_aliased(descriptor: &Descriptor, dependencies: Vec<InstallOpResult>) -> Result<ResolutionResult, Error> {

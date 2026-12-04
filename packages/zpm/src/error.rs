@@ -31,6 +31,35 @@ fn render_catalog_hint(catalogs: &[String]) -> String {
     }
 }
 
+/// The options of `yarn add` and `yarn up` that bypass the gates rejecting a
+/// version, as in "pass {}".
+fn render_gate_options(age_gate: bool, trust_gate: bool) -> String {
+    let options = [(age_gate, "--no-time-gate"), (trust_gate, "--no-trust-gate")].into_iter()
+        .filter(|(rejects, _)| *rejects)
+        .map(|(_, option)| DataType::Code.colorize(option))
+        .collect::<Vec<_>>()
+        .join(" and ");
+
+    format!("{options} to {} or {}", DataType::Code.colorize("yarn add"), DataType::Code.colorize("yarn up"))
+}
+
+/// Tells that `npmTrustPolicy` rejects the version that the age gate
+/// rejected, if it does.
+fn render_trust_downgrade_hint(ident: &Ident, trust_downgrade: Option<&crate::npm::TrustDowngrade>) -> String {
+    let Some(downgrade) = trust_downgrade else {
+        return String::new();
+    };
+
+    format!(
+        " {} rejects it as well: it was published {}, whereas {}@{} was published {} before it, which can be the sign of a compromised package.",
+        DataType::Code.colorize("npmTrustPolicy"),
+        downgrade.evidence.to_publication_string(),
+        ident.to_print_string(),
+        downgrade.earlier_version.to_print_string(),
+        downgrade.earlier_evidence.to_publication_string(),
+    )
+}
+
 fn render_backtrace(backtrace: &std::backtrace::Backtrace) -> String {
     if backtrace.status() == std::backtrace::BacktraceStatus::Captured {
         backtrace.to_string().trim_end().to_string()
@@ -308,17 +337,16 @@ pub enum Error {
     MissingNodeBuild(String, String),
 
     #[error(
-        "No candidates old enough for {}: {} requires versions to be at least {} old, and the newest one that matches, {}@{}, was published on {}. To install it anyway, add it to {}, or pass {} to {} or {}.",
+        "No candidates old enough for {}: {} requires versions to be at least {} old, and the newest one that matches, {}@{}, was published on {}.{} To install it anyway, add it to {}, or pass {}.",
         range.to_print_string(),
         DataType::Code.colorize("npmMinimalAgeGate"),
         minimal_age.to_print_string(),
         ident.to_print_string(),
         version.to_print_string(),
         released.format("%Y-%m-%d %H:%M UTC"),
+        render_trust_downgrade_hint(ident, trust_downgrade.as_deref()),
         DataType::Code.colorize("npmPreapprovedPackages"),
-        DataType::Code.colorize("--no-time-gate"),
-        DataType::Code.colorize("yarn add"),
-        DataType::Code.colorize("yarn up"),
+        render_gate_options(true, trust_downgrade.is_some()),
     )]
     NoCandidatesOldEnough {
         range: Range,
@@ -326,10 +354,13 @@ pub enum Error {
         version: zpm_semver::Version,
         released: chrono::DateTime<chrono::Utc>,
         minimal_age: std::time::Duration,
+        /// Set when `npmTrustPolicy` rejects the version as well, in which
+        /// case both have to be bypassed to install it.
+        trust_downgrade: Option<Box<crate::npm::TrustDowngrade>>,
     },
 
     #[error(
-        "No candidates trusted enough for {}: {} rejects the versions published with weaker trust evidence than an earlier version, and the newest one that matches, {}@{}, was published {}, whereas {}@{} was published {} before it. This can be the sign of a compromised package. To install it anyway, add it to {}.",
+        "No candidates trusted enough for {}: {} rejects the versions published with weaker trust evidence than an earlier version, and the newest one that matches, {}@{}, was published {}, whereas {}@{} was published {} before it. This can be the sign of a compromised package. To install it anyway, add it to {}, or pass {}.",
         range.to_print_string(),
         DataType::Code.colorize("npmTrustPolicy"),
         ident.to_print_string(),
@@ -339,6 +370,7 @@ pub enum Error {
         earlier_version.to_print_string(),
         earlier_evidence.to_publication_string(),
         DataType::Code.colorize("npmPreapprovedPackages"),
+        render_gate_options(false, true),
     )]
     NoCandidatesTrustedEnough {
         range: Range,
