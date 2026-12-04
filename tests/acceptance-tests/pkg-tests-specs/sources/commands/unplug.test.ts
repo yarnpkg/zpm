@@ -1,5 +1,5 @@
 import {xfs, ppath, Filename} from '@yarnpkg/fslib';
-import {yarn}                 from 'pkg-tests-core';
+import {tests, yarn}          from 'pkg-tests-core';
 
 import {setPackageWhitelist}  from '../../../pkg-tests-core/sources/utils/tests';
 
@@ -9,8 +9,102 @@ const unplugged = {
   unplugged: true,
 };
 
+// On Linux, unplugged packages are written from a pack of their files kept
+// in the global folder (which the tests keep inside the project)
+const listPacks = async (path: string) => {
+  const packFolder = ppath.join(path as any, `.yarn/global/packs` as any);
+  if (!xfs.existsSync(packFolder))
+    return [];
+
+  return (await xfs.readdirPromise(packFolder)).filter(name => name.endsWith(`.pack`));
+};
+
 describe(`Commands`, () => {
   describe(`unplug`, () => {
+    tests.testIf(
+      () => process.platform === `linux`,
+      `it should write unplugged packages from a pack, built once`,
+      makeTemporaryEnv({
+        dependencies: {
+          [`no-deps`]: `1.0.0`,
+          [`one-fixed-dep`]: `1.0.0`,
+        },
+        dependenciesMeta: {
+          [`no-deps`]: unplugged,
+          [`one-fixed-dep`]: unplugged,
+        },
+      }, async ({path, run, source}) => {
+        await run(`install`);
+
+        const packs = await listPacks(path);
+        expect(packs).toHaveLength(2);
+
+        const packTimes = await Promise.all(packs.map(async pack => {
+          return (await xfs.statPromise(ppath.join(path, `.yarn/global/packs` as any, pack as any))).mtimeMs;
+        }));
+
+        await xfs.removePromise(ppath.join(path, `.yarn/unplugged` as any));
+        await run(`install`, `--force`);
+
+        await expect(source(`require('one-fixed-dep')`)).resolves.toEqual({
+          name: `one-fixed-dep`,
+          version: `1.0.0`,
+          dependencies: {
+            [`no-deps`]: {
+              name: `no-deps`,
+              version: `1.0.0`,
+            },
+          },
+        });
+
+        // The packs were reused rather than built again
+        await expect(listPacks(path)).resolves.toEqual(packs);
+        await expect(Promise.all(packs.map(async pack => {
+          return (await xfs.statPromise(ppath.join(path, `.yarn/global/packs` as any, pack as any))).mtimeMs;
+        }))).resolves.toEqual(packTimes);
+      }),
+    );
+
+    tests.testIf(
+      () => process.platform === `linux`,
+      `it should unplug packages whose pack is damaged`,
+      makeTemporaryEnv({
+        dependencies: {
+          [`no-deps`]: `1.0.0`,
+        },
+        dependenciesMeta: {
+          [`no-deps`]: unplugged,
+        },
+      }, async ({path, run, source}) => {
+        await run(`install`);
+
+        const packs = await listPacks(path);
+        expect(packs).toHaveLength(1);
+
+        const packPath = ppath.join(path, `.yarn/global/packs` as any, packs[0] as any);
+        const packSize = (await xfs.statPromise(packPath)).size;
+
+        // A pack whose index is fine but whose data was cut short
+        await xfs.truncatePromise(packPath, packSize - 8);
+        await xfs.removePromise(ppath.join(path, `.yarn/unplugged` as any));
+        await run(`install`, `--force`);
+
+        await expect(source(`require('no-deps')`)).resolves.toEqual({
+          name: `no-deps`,
+          version: `1.0.0`,
+        });
+
+        // The damaged pack was discarded, and is built again next time
+        await expect(listPacks(path)).resolves.toEqual([]);
+
+        await xfs.removePromise(ppath.join(path, `.yarn/unplugged` as any));
+        await run(`install`, `--force`);
+
+        await expect(listPacks(path)).resolves.toEqual(packs);
+        expect((await xfs.statPromise(packPath)).size).toEqual(packSize);
+      }),
+    );
+
     test(
       `it should unplug all dependencies satisfying a range`,
       makeTemporaryEnv({

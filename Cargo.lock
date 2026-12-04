@@ -5989,6 +5989,7 @@ dependencies = [
  "wax",
  "zpm-allocator",
  "zpm-config",
+ "zpm-file-index",
  "zpm-formats",
  "zpm-git",
  "zpm-import",

@@ -101,6 +101,104 @@ pub fn fs_extract_archive(destination: &Path, package_data: &PackageData) -> Res
     fs_extract_archive_impl(destination, package_data, ExtractMode::Classic, false)
 }
 
+/// Like [`fs_extract_archive`], but writes the files from the pack of the
+/// package in `pack_root` (built from its archive the first time it's
+/// needed), which copies them with `copy_file_range` instead of reading
+/// them and writing them back. On filesystems that support it (Btrfs,
+/// XFS), the files of a block or more then share their blocks with the
+/// pack rather than being copied at all. The archive is extracted as
+/// before if anything goes wrong with the pack.
+///
+/// Packs are keyed by locator and archive checksum, so the packages
+/// without a known checksum are extracted as before.
+pub fn fs_extract_archive_from_pack(destination: &Path, package_data: &PackageData, locator: &Locator, checksum: Option<&zpm_utils::Hash64>, pack_root: &Path) -> Result<bool, Error> {
+    let ready_path = destination
+        .with_join_str(".ready");
+
+    if ready_path.fs_exists() || matches!(package_data, PackageData::MissingZip {..}) {
+        return Ok(false);
+    }
+
+    let Some(checksum) = checksum else {
+        return fs_extract_archive(destination, package_data);
+    };
+
+    let pack_path = pack_root.with_join_str(format!(
+        "{}-{}-{}.pack",
+        locator.ident.slug(),
+        locator.reference.slug(),
+        checksum.short(),
+    ));
+
+    let materialized = ensure_pack(&pack_path, package_data).and_then(|_| {
+        zpm_file_index::pack::materialize_pack(&pack_path.to_path_buf(), &destination.to_path_buf())
+            .map_err(|error| Error::from(PathError::from(error)))
+    });
+
+    if materialized.is_err() {
+        // A pack that can't be read is built again the next time
+        let _ = pack_path.fs_rm_file().ok_missing();
+
+        return fs_extract_archive(destination, package_data);
+    }
+
+    ready_path
+        .fs_write(vec![])?;
+
+    Ok(true)
+}
+
+/// Builds the pack of a package from its archive, unless it already
+/// exists. The pack is written to a temporary file first and renamed in
+/// place, so that concurrent installs never see a partial pack.
+fn ensure_pack(pack_path: &Path, package_data: &PackageData) -> Result<(), Error> {
+    if pack_path.fs_exists() {
+        return Ok(());
+    }
+
+    static PACK_TMP_NONCE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+    let package_subpath
+        = package_data.package_subpath();
+
+    let package_bytes = match package_data {
+        PackageData::Zip {archive_path, ..} => archive_path.fs_read()?,
+        _ => panic!("Expected a zip archive"),
+    };
+
+    let entries
+        = zpm_formats::zip::entries_from_zip(&package_bytes)?
+            .into_iter()
+            .strip_path_prefix(&package_subpath)
+            .collect::<Vec<_>>();
+
+    let files = entries.iter()
+        .map(|entry| (entry.name.as_str().to_string(), entry.mode, &entry.data[..]))
+        .collect::<Vec<_>>();
+
+    let pack_root = pack_path.dirname()
+        .expect("Packs are always stored in a folder");
+
+    let tmp_path = pack_root.with_join_str(format!(
+        ".tmp-{}-{}-{}",
+        std::process::id(),
+        PACK_TMP_NONCE.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
+        pack_path.basename().unwrap_or_default(),
+    ));
+
+    pack_root.fs_create_dir_all()?;
+
+    let written = zpm_file_index::pack::write_pack(&tmp_path.to_path_buf(), &files)
+        .map_err(|error| Error::from(PathError::from(error)))
+        .and_then(|_| tmp_path.fs_rename(pack_path).map(|_| ()).map_err(Error::from));
+
+    if written.is_err() {
+        let _ = tmp_path.fs_rm_file().ok_missing();
+    }
+
+    written
+}
+
 /// Like [`fs_extract_archive`] but hardlinks each file through a
 /// content-addressed index at `index_root` so identical contents share
 /// one inode across packages and projects. Modified hardlinks are
