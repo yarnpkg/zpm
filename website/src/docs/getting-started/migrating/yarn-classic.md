@@ -24,7 +24,7 @@ Some Yarn 6 defaults would change how your project installs, so the first instal
 | Setting | Value | Why |
 | --- | --- | --- |
 | [`nodeLinker`](/configuration/yarnrc#field-nodelinker) | `node-modules` | Yarn Classic projects expect a `node_modules` folder |
-| [`approvedGitRepositories`](/configuration/yarnrc#field-approvedgitrepositories) | `["**"]` | Yarn Classic fetched git dependencies from any repository |
+| [`approvedSources`](/configuration/yarnrc#field-approvedsources) | `["**"]` | Yarn Classic fetched git and tarball URL dependencies from any source |
 | [`enableScripts`](/configuration/yarnrc#field-enablescripts) | `true` | Yarn Classic ran dependency build scripts |
 | [`npmMinimalAgeGate`](/configuration/yarnrc#field-npmminimalagegate) | `0s` | Yarn Classic installed freshly published versions right away |
 

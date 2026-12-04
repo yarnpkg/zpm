@@ -21,6 +21,13 @@ const TESTED_URLS = {
   [`https://github.com/yarnpkg/util-deprecate.git#b3562c2798507869edb767da869cd7b85487726d`]: {version: `1.0.0`, runOnCI: true},
 };
 
+// The test environment approves every source; some tests need the default
+const WITH_DEFAULT_APPROVED_SOURCES = {
+  env: {
+    YARN_APPROVED_SOURCES: undefined,
+  },
+};
+
 const makeCloneMetricsWrapper = ({realGitPath, metricsDir}: {realGitPath: string, metricsDir: string}) => `
 #!/usr/bin/env node
 const fs = require('fs');
@@ -216,12 +223,87 @@ describe(`Protocols`, () => {
           },
         },
         {
-          approvedGitRepositories: [`https://github.com/yarnpkg/*`],
+          approvedSources: [`https://github.com/yarnpkg/*`],
         },
         async ({run}) => {
           await expect(run(`install`)).rejects.toThrow(
-            /doesn't match any of the patterns in 'approvedGitRepositories'/,
+            /doesn't match any of the patterns in 'approvedSources'/,
           );
+        },
+      ),
+    );
+
+    test(
+      `it should block git dependencies by default`,
+      makeTemporaryEnv(
+        {
+          dependencies: {
+            [`has-prepack`]: tests.startPackageServer().then(url => `${url}/repositories/has-prepack.git`),
+          },
+        },
+        async ({run}) => {
+          await expect(run(`install`, WITH_DEFAULT_APPROVED_SOURCES)).rejects.toThrow(
+            /has-prepack@http:\/\/localhost:\d+\/repositories\/has-prepack\.git[^:]*: Request to 'http:\/\/localhost:\d+\/repositories\/has-prepack\.git' has been blocked because it doesn't match any of the patterns in 'approvedSources'/,
+          );
+        },
+      ),
+    );
+
+    test(
+      `it should install git dependencies from repositories matching a pattern`,
+      makeTemporaryEnv(
+        {
+          dependencies: {
+            [`has-prepack`]: tests.startPackageServer().then(url => `${url}/repositories/has-prepack.git`),
+          },
+        },
+        async ({run, source}) => {
+          const url = await tests.startPackageServer();
+
+          await run(`install`, {approvedSources: [`${url}/repositories/*`]});
+
+          await expect(source(`require('has-prepack')`)).resolves.toEqual(42);
+        },
+      ),
+    );
+
+    test(
+      `it should block git dependencies locked in the lockfile and already in the cache`,
+      makeTemporaryEnv(
+        {
+          dependencies: {
+            [`has-prepack`]: tests.startPackageServer().then(url => `${url}/repositories/has-prepack.git`),
+          },
+        },
+        async ({path, run}) => {
+          // Approved by the test environment
+          await run(`install`);
+
+          await expect(xfs.readFilePromise(ppath.join(path, `yarn.lock`), `utf8`)).resolves.toContain(`has-prepack@git:`);
+
+          await expect(run(`install`, {approvedSources: [`https://github.com/yarnpkg/*`]})).rejects.toThrow(
+            /has-prepack@git:http:\/\/localhost:\d+\/repositories\/has-prepack\.git#[^:]*: Request to 'http:\/\/localhost:\d+\/repositories\/has-prepack\.git' has been blocked/,
+          );
+        },
+      ),
+    );
+
+    test(
+      `it should still read the former approvedGitRepositories setting`,
+      makeTemporaryEnv(
+        {
+          dependencies: {
+            [`has-prepack`]: tests.startPackageServer().then(url => `${url}/repositories/has-prepack.git`),
+          },
+        },
+        async ({path, run, source}) => {
+          const url = await tests.startPackageServer();
+
+          await xfs.writeFilePromise(ppath.join(path, `.yarnrc.yml`), `approvedGitRepositories:\n  - "${url}/repositories/*"\n`);
+
+          await run(`install`, WITH_DEFAULT_APPROVED_SOURCES);
+
+          await expect(source(`require('has-prepack')`)).resolves.toEqual(42);
         },
       ),
     );
@@ -235,13 +317,13 @@ describe(`Protocols`, () => {
           },
         },
         {
-          approvedGitRepositories: [],
+          approvedSources: [],
         },
         async ({run}) => {
           const error = await run(`install`).then(() => null, error => error);
 
           expect(error).not.toBeNull();
-          expect(error.stdout).toContain(`util-deprecate@github:yarnpkg/util-deprecate#v1.0.1: Request to 'https://github.com/yarnpkg/util-deprecate.git' has been blocked because it doesn't match any of the patterns in 'approvedGitRepositories'. To approve it, add a matching pattern (for example 'https://github.com/yarnpkg/util-deprecate.git') to 'approvedGitRepositories' in your .yarnrc.yml, or use '**' to approve all git repositories.`);
+          expect(error.stdout).toContain(`util-deprecate@github:yarnpkg/util-deprecate#v1.0.1: Request to 'https://github.com/yarnpkg/util-deprecate.git' has been blocked because it doesn't match any of the patterns in 'approvedSources'. To approve it, add a matching pattern (for example 'https://github.com/yarnpkg/util-deprecate.git') to 'approvedSources' in your .yarnrc.yml, or use '**' to approve all git repositories and tarball URLs.`);
           expect(error.stdout).not.toContain(`Invalid Git specifier`);
         },
       ),
@@ -256,14 +338,14 @@ describe(`Protocols`, () => {
           },
         },
         {
-          approvedGitRepositories: [`https://github.com/other/*`],
+          approvedSources: [`https://github.com/other/*`],
         },
         async ({run}) => {
           const error = await run(`install`).then(() => null, error => error);
 
           expect(error).not.toBeNull();
-          expect(error.stdout).toMatch(/has-prepack@http:\/\/localhost:\d+\/repositories\/has-prepack\.git#master: Request to 'http:\/\/localhost:\d+\/repositories\/has-prepack\.git' has been blocked because it doesn't match any of the patterns in 'approvedGitRepositories'/);
-          expect(error.stdout).toContain(`or use '**' to approve all git repositories.`);
+          expect(error.stdout).toMatch(/has-prepack@http:\/\/localhost:\d+\/repositories\/has-prepack\.git#master: Request to 'http:\/\/localhost:\d+\/repositories\/has-prepack\.git' has been blocked because it doesn't match any of the patterns in 'approvedSources'/);
+          expect(error.stdout).toContain(`or use '**' to approve all git repositories and tarball URLs.`);
           expect(error.stdout).not.toContain(`Invalid Git specifier`);
         },
       ),

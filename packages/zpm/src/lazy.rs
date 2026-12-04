@@ -143,7 +143,7 @@ pub fn is_lazy_package_ready(project: &Project, locator: &Locator) -> bool {
 
 /// Fetches the package along with what fetching it requires (the package
 /// it's bound to, the package it patches, ...).
-fn fetch_with_dependencies<'a>(context: &'a InstallContext<'a>, locator: &'a Locator) -> futures::future::BoxFuture<'a, Result<FetchResult, Error>> {
+pub fn fetch_with_dependencies<'a>(context: &'a InstallContext<'a>, locator: &'a Locator) -> futures::future::BoxFuture<'a, Result<FetchResult, Error>> {
     Box::pin(async move {
         let mut dependencies
             = vec![];

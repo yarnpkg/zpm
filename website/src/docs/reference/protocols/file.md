@@ -28,3 +28,5 @@ When `file:` points to a `.tgz` archive, Yarn lets you import files from inside 
 ```sh
 yarn add my-pkg@file:./relative/path/to/package.tgz
 ```
+
+Local archives don't need to be approved. Archives fetched from an `http:` or `https:` URL are [tarball URL dependencies](/concepts/protocols#tarball-urls), which Yarn only installs from the sources listed in `approvedSources`.

@@ -10,13 +10,13 @@ Yarn's defaults push back at each stage: it only fetches code from approved sour
 yarn install
 ```
 
-Yarn refused to contact GitHub: the request `has been blocked because it doesn't match any of the patterns in 'approvedGitRepositories'`.
+Yarn refused to contact GitHub: the request `has been blocked because it doesn't match any of the patterns in 'approvedSources'`.
 
-Code pulled straight from a repository skips registry guarantees—starting with immutability, since published versions can't be silently rewritten. Yarn therefore only fetches git dependencies matching [`approvedGitRepositories`](/configuration/yarnrc#field-approvedgitrepositories) anywhere in the dependency tree, and that list starts empty.
+Code pulled straight from a repository or a tarball URL skips registry guarantees—starting with immutability, since published versions can't be silently rewritten. Yarn therefore only fetches git and tarball URL dependencies matching [`approvedSources`](/configuration/yarnrc#field-approvedsources) anywhere in the dependency tree, and that list starts empty.
 
 ## Use the published release
 
-You could approve the repository with a pattern like `https://github.com/left-pad/*`, though that only controls *where* code comes from, not whether it's safe. Since this project doesn't need unreleased commits, switch to the published npm release instead:
+You could approve the repository by adding a pattern like `https://github.com/left-pad/*` to `approvedSources`, though that only controls *where* code comes from, not whether it's safe. Since this project doesn't need unreleased commits, switch to the published npm release instead:
 
 ```diff json
    "dependencies": {

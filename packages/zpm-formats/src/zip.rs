@@ -19,6 +19,12 @@ pub fn entries_from_zip(buffer: &[u8]) -> Result<Vec<Entry<'_>>, Error> {
     ZipIterator::new(buffer)?.collect()
 }
 
+/// Returns the first entry whose name matches the predicate, without
+/// decompressing the other entries.
+pub fn find_entry_from_zip(buffer: &[u8], predicate: impl Fn(&Path) -> bool) -> Result<Option<Entry<'_>>, Error> {
+    ZipIterator::new(buffer)?.find_entry(predicate)
+}
+
 pub fn first_entry_from_zip(buffer: &[u8]) -> Result<Entry<'_>, Error> {
     ZipIterator::new(buffer)?.next()
         .unwrap_or_else(|| Err(Error::InvalidZipFile("Empty".to_string())))
