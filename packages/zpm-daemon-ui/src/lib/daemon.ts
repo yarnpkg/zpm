@@ -1,5 +1,5 @@
 import type {
-  AttachedLongLivedTask,
+  AttachedPersistentTask,
   DaemonMeta,
   DaemonMessage,
   DaemonNotification,
@@ -7,7 +7,7 @@ import type {
   DaemonRequestEnvelope,
   DaemonResponse,
   DeclaredTaskInfo,
-  LongLivedTaskInfo,
+  PersistentTaskInfo,
   BufferedOutputLine,
   SubscriptionScope,
   TaskEvent,
@@ -208,11 +208,11 @@ export class DaemonConnection {
     return {version: response.version, cwd: response.cwd};
   }
 
-  async listLongLivedTasks(): Promise<Array<LongLivedTaskInfo>> {
-    const response = await this.request({type: `listLongLivedTasks`});
+  async listPersistentTasks(): Promise<Array<PersistentTaskInfo>> {
+    const response = await this.request({type: `listPersistentTasks`});
     if (response.type === `error`)
       throw new Error(response.message);
-    if (response.type !== `longLivedTaskList`)
+    if (response.type !== `persistentTaskList`)
       throw new Error(`Unexpected response: ${response.type}`);
     return response.tasks;
   }
@@ -305,7 +305,7 @@ export class DaemonConnection {
   }
 
   /**
-   * Stop a long-lived task. Regular tasks are stopped by cancelling the
+   * Stop a persistent task. Regular tasks are stopped by cancelling the
    * context they run in.
    */
   async stopTask(taskName: string, workspace: string | null): Promise<{success: boolean, error: string | null}> {
@@ -322,7 +322,7 @@ export class DaemonConnection {
     workspace: string,
     contextId: string,
     opts?: {outputSubscription?: SubscriptionScope, statusSubscription?: SubscriptionScope},
-  ): Promise<{taskIds: Array<string>, dependencyCount: number, attachedLongLived: Array<AttachedLongLivedTask>}> {
+  ): Promise<{taskIds: Array<string>, dependencyCount: number, attachedPersistent: Array<AttachedPersistentTask>}> {
     const response = await this.request({
       type: `pushTasks`,
       tasks,
@@ -336,7 +336,7 @@ export class DaemonConnection {
       throw new Error(response.message);
     if (response.type !== `tasksEnqueued`)
       throw new Error(`Unexpected response: ${response.type}`);
-    return {taskIds: response.taskIds, dependencyCount: response.dependencyCount, attachedLongLived: response.attachedLongLived};
+    return {taskIds: response.taskIds, dependencyCount: response.dependencyCount, attachedPersistent: response.attachedPersistent};
   }
 
   // Private

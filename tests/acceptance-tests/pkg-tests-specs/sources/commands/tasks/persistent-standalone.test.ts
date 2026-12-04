@@ -65,9 +65,9 @@ const isAlive = (pid: number) => {
 };
 
 describe(`Commands`, () => {
-  describe(`tasks run (persistent tasks with workspace dependencies)`, () => {
+  describe(`tasks run --standalone (persistent tasks)`, () => {
     test(
-      `it should build the dependencies, then keep the @long-lived dev task running until interrupted`,
+      `it should build the dependencies, then keep the @persistent dev task running until interrupted`,
       makeTemporaryMonorepoEnv({
         name: `root`,
         workspaces: [`packages/*`],
@@ -80,7 +80,7 @@ describe(`Commands`, () => {
           `build: *:build`,
           ``,
           `@defaultTask`,
-          `@long-lived`,
+          `@persistent`,
           `dev: *:build`,
         ].join(`\n`));
 
@@ -110,7 +110,7 @@ describe(`Commands`, () => {
 
     testIf(
       `sigterm`,
-      `SIGTERM should stop the run and its long-lived tasks`,
+      `SIGTERM should stop the run and its persistent tasks`,
       makeTemporaryMonorepoEnv({
         name: `root`,
         workspaces: [`packages/*`],
@@ -119,7 +119,7 @@ describe(`Commands`, () => {
       }, async ({path, run}) => {
         await xfs.writeFilePromise(ppath.join(path, `taskfile` as PortablePath), [
           `@defaultTask`,
-          `@long-lived`,
+          `@persistent`,
           `dev: *:build`,
         ].join(`\n`));
 

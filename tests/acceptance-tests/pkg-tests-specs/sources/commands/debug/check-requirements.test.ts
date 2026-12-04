@@ -1,3 +1,5 @@
+import {Filename, ppath, xfs} from '@yarnpkg/fslib';
+
 describe(`Commands`, () => {
   describe(`debug check-requirements`, () => {
     for (const [requirements, os, expected] of [
@@ -9,7 +11,12 @@ describe(`Commands`, () => {
     ] as const) {
       test(
         `it should report ${JSON.stringify(requirements)} as ${expected ? `valid` : `invalid`} on ${os}`,
-        makeTemporaryEnv({}, async ({run}) => {
+        makeTemporaryEnv({}, async ({path, run}) => {
+          // The default system set also covers Linux x64 (glibc)
+          await xfs.writeJsonPromise(ppath.join(path, Filename.rc), {
+            systemSet: [{os: `current`, cpu: `current`, libc: `current`}],
+          });
+
           const {stdout} = await run(`debug`, `check-requirements`, JSON.stringify(requirements), {
             env: {
               YARN_OS_OVERRIDE: os,

@@ -29,7 +29,7 @@ Several features that normally require separate tools ship directly inside Yarn:
 
 - [**Workspaces**](/concepts/workspaces) are built into the core model—every project is a workspace, with `workspace:` references, shared version [catalogs](/protocol/catalog), and focused installs (`yarn workspaces focus`).
 - [**Constraints**](/concepts/constraints) let you validate and auto-fix dependency versions and `package.json` fields across every workspace using JavaScript or TypeScript rules.
-- [**Task dependencies**](/concepts/tasks) provide a `taskfile` runner with sequential and parallel execution, cross-workspace dependency graphs, long-lived background tasks, and a terminal/web UI.
+- [**Task dependencies**](/concepts/tasks) provide a `taskfile` runner with sequential and parallel execution, cross-workspace dependency graphs, persistent background tasks, and a terminal/web UI.
 - [**Dependency patching**](/concepts/patches) lets you patch a bug in a third-party package and commit the diff to your repo without forking it.
 - [**Node.js and Python versioning**](/concepts/nvm) read `.node-version` and `.python-version` (or explicit `@yarnpkg/node` dependencies), lock the exact runtime in `yarn.lock`, and download it lazily on first use.
 - [**Workspace profiles**](/concepts/profiles) let you declare shared dev dependencies once in `.yarnrc.yml` and apply them across workspaces.

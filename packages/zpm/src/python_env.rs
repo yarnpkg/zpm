@@ -112,8 +112,8 @@ impl Platform {
     }
 }
 
-/// The platforms Yarn knows how to select wheels for. `supportedArchitectures`
-/// is projected on this list to obtain the platforms an island targets.
+/// The platforms Yarn knows how to select wheels for. `systemSet` is
+/// projected on this list to obtain the platforms an island targets.
 pub fn known_platforms() -> Vec<Platform> {
     vec![
         Platform {os: Os::MacOS, cpu: Cpu::Aarch64, libc: None},
@@ -187,7 +187,7 @@ impl PythonTargets {
                 .unwrap_or(PythonVersion {major: 3, minor: 12, patch: None});
 
         let systems
-            = config.settings.supported_systems();
+            = config.settings.system_sets();
 
         let mut platforms
             = known_platforms().into_iter()

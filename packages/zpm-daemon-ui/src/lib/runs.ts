@@ -1,11 +1,11 @@
 import type {TaskEvent, TaskEventState} from '../generated/daemon-protocol';
 
 /**
- * The context in which the daemon runs every long-lived task. Their
+ * The context in which the daemon runs every persistent task. Their
  * contextual ids don't change from one run to the next, which is why runs are
  * told apart by their events rather than by their ids.
  */
-export const LONG_LIVED_CONTEXT_ID = `4d84fea4-e0d4-4df6-8190-f312b86968b3`;
+export const PERSISTENT_CONTEXT_ID = `4d84fea4-e0d4-4df6-8190-f312b86968b3`;
 
 export type RunStatus =
   | `queued`
@@ -17,7 +17,7 @@ export type RunStatus =
   | `cancelled`;
 
 export interface Run {
-  /** Unique across runs, including the runs of a long-lived task. */
+  /** Unique across runs, including the runs of a persistent task. */
   id: string;
   /** The id the daemon knows the task by (`workspace:task@context`). */
   contextualTaskId: string;
@@ -76,12 +76,12 @@ export function isFinishedStatus(status: RunStatus): boolean {
   return !isActiveStatus(status);
 }
 
-function statusFromState(state: TaskEventState, isLongLived: boolean): RunStatus {
+function statusFromState(state: TaskEventState, isPersistent: boolean): RunStatus {
   switch (state.type) {
     case `scheduled`: return `queued`;
-    // Live notifications don't say whether the task is long-lived, so the
+    // Live notifications don't say whether the task is persistent, so the
     // started events they're turned into are fixed up here.
-    case `started`: return isLongLived ? `warming-up` : `running`;
+    case `started`: return isPersistent ? `warming-up` : `running`;
     case `warm-up`: return `warming-up`;
     case `live`: return `live`;
     case `completed`: return `succeeded`;
@@ -104,7 +104,7 @@ function pidFromState(state: TaskEventState): number | null {
  *
  * Returns the runs from the oldest to the most recent.
  */
-export function buildRuns(events: ReadonlyArray<TaskEvent>, longLivedKeys: ReadonlySet<string>): Array<Run> {
+export function buildRuns(events: ReadonlyArray<TaskEvent>, persistentKeys: ReadonlySet<string>): Array<Run> {
   const sorted = [...events].sort((a, b) => a.date - b.date);
 
   const runs: Array<Run> = [];
@@ -116,15 +116,15 @@ export function buildRuns(events: ReadonlyArray<TaskEvent>, longLivedKeys: Reado
     if (!parsed)
       continue;
 
-    const isLongLived = longLivedKeys.has(parsed.taskKey) || parsed.contextId === LONG_LIVED_CONTEXT_ID;
-    const status = statusFromState(event.state, isLongLived);
+    const isPersistent = persistentKeys.has(parsed.taskKey) || parsed.contextId === PERSISTENT_CONTEXT_ID;
+    const status = statusFromState(event.state, isPersistent);
 
     let run = latestById.get(event.contextualTaskId);
 
     const startsRun = event.state.type === `scheduled` || event.state.type === `started` || event.state.type === `warm-up`;
     const needsNewRun = !run || (isFinishedStatus(run.status) && startsRun);
 
-    // Pushing a task that's already running (a long-lived one) schedules it
+    // Pushing a task that's already running (a persistent one) schedules it
     // again without restarting it.
     if (run && !needsNewRun && event.state.type === `scheduled`)
       continue;
@@ -249,8 +249,8 @@ export function formatVersion(version: string): string {
 }
 
 export function shortContextId(contextId: string): string {
-  if (contextId === LONG_LIVED_CONTEXT_ID)
-    return `long-lived`;
+  if (contextId === PERSISTENT_CONTEXT_ID)
+    return `persistent`;
 
   return contextId.slice(0, 8);
 }

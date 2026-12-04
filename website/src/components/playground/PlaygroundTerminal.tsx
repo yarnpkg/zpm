@@ -230,7 +230,7 @@ function hasPrinted(core: TerminalCore, rows: number, cols: number, from: Screen
  * enough to be stopped the way people would: when it printed `until`, which
  * the tutorial asks the reader to wait for, or else when it printed
  * something (a line of output, or a full-screen interface) and settled. Yarn,
- * for instance, only detaches from a long-lived task once it has handed it
+ * for instance, only detaches from a persistent task once it has handed it
  * over to the daemon, before which Ctrl+C would cancel the whole command.
  *
  * Returns what to call with the output of the command, and when it ends

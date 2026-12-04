@@ -330,12 +330,12 @@ build: lint typecheck test
 
 Tasks from earlier includes take precedence over later ones if there are naming conflicts.
 
-## Long-lived tasks
+## Persistent tasks
 
-Annotate a task with `@long-lived` when it's meant to keep running, like a development server or a watcher:
+Annotate a task with `@persistent` when it's meant to keep running, like a development server or a watcher:
 
 ```
-@long-lived
+@persistent
 dev:
   yarn vite
 
@@ -343,13 +343,15 @@ e2e: dev
   yarn playwright test
 ```
 
-A long-lived task runs in the background, as a single instance shared by the whole project. `yarn tasks run dev` starts it, or attaches to it when it's already running; `yarn tasks` lists the ones that are running, and `yarn tasks stop dev` stops them.
+A persistent task runs in the background, as a single instance shared by the whole project. `yarn tasks run dev` starts it, or attaches to it when it's already running; `yarn tasks` lists the ones that are running, and `yarn tasks stop dev` stops them.
 
-Tasks depending on a long-lived task don't wait for it to exit: they start once it has been running for a warm-up period (the `daemonDefaultWarmupPeriod` setting, one second by default). In this example, `yarn tasks run e2e` starts `dev` if it isn't running yet, after the dependencies listed before it and along with its own dependencies. If `dev` is already running, whatever started it, the run uses it as is and doesn't run its dependencies again.
+Tasks depending on a persistent task don't wait for it to exit: they start once it has been running for a warm-up period (the `daemonDefaultWarmupPeriod` setting, one second by default). In this example, `yarn tasks run e2e` starts `dev` if it isn't running yet, after the dependencies listed before it and along with its own dependencies. If `dev` is already running, whatever started it, the run uses it as is and doesn't run its dependencies again.
 
 Either way, `dev` isn't tied to the run that needed it: it keeps running once `e2e` completes, fails or is interrupted, until it's stopped with `yarn tasks stop dev`.
 
-Runs that don't go through the background daemon (`--standalone`, the default on CI) can't leave anything behind: their long-lived tasks are stopped when the command exits.
+Runs that don't go through the background daemon (`--standalone`, the default on CI) can't leave anything behind: their persistent tasks are stopped when the command exits.
+
+This annotation used to be named `@long-lived`. Rather than run the tasks still annotated with the old name as regular tasks, Yarn refuses to run them and tells you to rename the annotation. It refuses to run the tasks with an annotation it doesn't know as well, such as a misspelled `@persistent`.
 
 ## Watching tasks
 

@@ -23,7 +23,7 @@ only?: boolean,
 /**
  * Task running the command that pushes these tasks (nested `yarn tasks run`); it doesn't hold a concurrency slot while they run.
  */
-callerTaskId?: string, } | { "type": "getTaskOutput", taskId: string, } | { "type": "stopTask", taskName: string, workspace: string | null, } | { "type": "listLongLivedTasks" } | { "type": "listDeclaredTasks" } | { "type": "cancelContext", contextId: string, } | { "type": "getStats" } | { "type": "getTaskHistory" } | { "type": "getAuthUrl" } | { "type": "shutdown" } | { "type": "readFile", path: string, } | { "type": "watchFile", path: string, } | { "type": "watchTasks", output: boolean, };
+callerTaskId?: string, } | { "type": "getTaskOutput", taskId: string, } | { "type": "stopTask", taskName: string, workspace: string | null, } | { "type": "listPersistentTasks" } | { "type": "listDeclaredTasks" } | { "type": "cancelContext", contextId: string, } | { "type": "getStats" } | { "type": "getTaskHistory" } | { "type": "getAuthUrl" } | { "type": "shutdown" } | { "type": "readFile", path: string, } | { "type": "watchFile", path: string, } | { "type": "watchTasks", output: boolean, };
 
 export type BufferedOutputLine = { line: string, stream: string, 
 /**
@@ -33,11 +33,11 @@ export type BufferedOutputLine = { line: string, stream: string,
  */
 index: number, };
 
-export type AttachedLongLivedTask = { taskId: string, startedAtMs: number, };
+export type AttachedPersistentTask = { taskId: string, startedAtMs: number, };
 
 export type DaemonMeta = { version: string, cwd: string, };
 
-export type LongLivedTaskStatus = "stopped" | { "running": { started_at_ms: number, process_id: number | null, } };
+export type PersistentTaskStatus = "stopped" | { "running": { started_at_ms: number, process_id: number | null, } };
 
 export type TaskEventState = { "type": "scheduled" } | { "type": "started", pid: number, } | { "type": "warm-up", pid: number, } | { "type": "live", pid: number, } | { "type": "completed" } | { "type": "failed", exit_code: number | null, signal: number | null, } | { "type": "cancelled" };
 
@@ -55,11 +55,11 @@ contextualTaskId: string,
  */
 state: TaskEventState, };
 
-export type DeclaredTaskInfo = { workspace: string, taskName: string, isLongLived: boolean, };
+export type DeclaredTaskInfo = { workspace: string, taskName: string, isPersistent: boolean, };
 
 export type TaskfileError = { workspace: string, message: string, };
 
-export type LongLivedTaskInfo = { 
+export type PersistentTaskInfo = { 
 /**
  * The workspace name
  */
@@ -71,7 +71,7 @@ taskName: string,
 /**
  * Current status
  */
-status: LongLivedTaskStatus, };
+status: PersistentTaskStatus, };
 
 export type DaemonResponse = { "type": "pong" } | { "type": "meta", version: string, cwd: string, } | { "type": "tasksEnqueued", 
 /**
@@ -83,9 +83,9 @@ taskIds: string[],
  */
 dependencyCount: number, 
 /**
- * Long-lived tasks that we attached to (already running)
+ * Persistent tasks that we attached to (already running)
  */
-attachedLongLived: Array<AttachedLongLivedTask>, } | { "type": "taskOutput", taskId: string, lines: Array<BufferedOutputLine>, } | { "type": "taskStopped", success: boolean, error: string | null, } | { "type": "longLivedTaskList", tasks: Array<LongLivedTaskInfo>, } | { "type": "declaredTaskList", tasks: Array<DeclaredTaskInfo>, errors: Array<TaskfileError>, } | { "type": "contextCancelled", cancelledCount: number, } | { "type": "taskHistory", events: Array<TaskEvent>, } | { "type": "stats", 
+attachedPersistent: Array<AttachedPersistentTask>, } | { "type": "taskOutput", taskId: string, lines: Array<BufferedOutputLine>, } | { "type": "taskStopped", success: boolean, error: string | null, } | { "type": "persistentTaskList", tasks: Array<PersistentTaskInfo>, } | { "type": "declaredTaskList", tasks: Array<DeclaredTaskInfo>, errors: Array<TaskfileError>, } | { "type": "contextCancelled", cancelledCount: number, } | { "type": "taskHistory", events: Array<TaskEvent>, } | { "type": "stats", 
 /**
  * Number of entries in the tasks HashMap
  */

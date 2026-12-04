@@ -3,16 +3,16 @@ use std::process::ExitStatus;
 use clipanion::cli;
 use colored::Colorize;
 
-use crate::daemon::{DaemonClient, LongLivedTaskInfo, LongLivedTaskStatus};
+use crate::daemon::{DaemonClient, PersistentTaskInfo, PersistentTaskStatus};
 use crate::error::Error;
 use crate::project::Project;
 
 use super::helpers::format_start_time;
 
-/// List all long-lived tasks
+/// List all persistent tasks
 ///
-/// This command lists all long-lived tasks currently registered in the project.
-/// Long-lived tasks are background processes that continue running after the
+/// This command lists all persistent tasks currently registered in the project.
+/// Persistent tasks are background processes that continue running after the
 /// initial command completes, such as development servers or watch processes.
 ///
 /// The output shows each task's name, current status (running or stopped),
@@ -20,11 +20,11 @@ use super::helpers::format_start_time;
 ///
 /// ## Examples
 ///
-/// List the long-lived tasks of the project
+/// List the persistent tasks of the project
 ///
 /// `yarn tasks`
 ///
-/// List the long-lived tasks of the project as NDJSON
+/// List the persistent tasks of the project as NDJSON
 ///
 /// `yarn tasks --json`
 ///
@@ -46,7 +46,7 @@ impl TaskList {
             = DaemonClient::connect(&project.project_cwd).await?;
 
         let tasks
-            = client.list_long_lived_tasks().await?;
+            = client.list_persistent_tasks().await?;
 
         client.close();
 
@@ -59,19 +59,19 @@ impl TaskList {
         Ok(super::runner::exit_status_from_code(0))
     }
 
-    fn print_json(&self, tasks: &[LongLivedTaskInfo]) {
+    fn print_json(&self, tasks: &[PersistentTaskInfo]) {
         for task in tasks {
             println!("{}", serde_json::to_string(task).unwrap());
         }
     }
 
-    fn print_human(&self, tasks: &[LongLivedTaskInfo]) {
+    fn print_human(&self, tasks: &[PersistentTaskInfo]) {
         if tasks.is_empty() {
-            println!("No long-lived tasks found in this project.");
+            println!("No persistent tasks found in this project.");
             return;
         }
 
-        println!("{}", "Long-lived tasks:".bold());
+        println!("{}", "Persistent tasks:".bold());
         println!();
 
         for task in tasks {
@@ -79,14 +79,14 @@ impl TaskList {
                 = format!("{}:{}", task.workspace, task.task_name);
 
             match &task.status {
-                LongLivedTaskStatus::Stopped => {
+                PersistentTaskStatus::Stopped => {
                     println!(
                         "  {} {}",
                         task_display.bold(),
                         "(stopped)".dimmed()
                     );
                 }
-                LongLivedTaskStatus::Running { started_at_ms, process_id } => {
+                PersistentTaskStatus::Running { started_at_ms, process_id } => {
                     let started_str
                         = format_start_time(*started_at_ms);
 

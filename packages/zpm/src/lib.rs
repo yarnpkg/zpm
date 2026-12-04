@@ -53,6 +53,7 @@ pub mod report;
 pub mod script;
 pub mod scratchpad;
 pub mod shims;
+pub mod system_fetch;
 pub mod tasks;
 pub mod tasks_ui;
 pub mod tree_resolver;
