@@ -48,34 +48,8 @@ pub fn read_zip_index(path: &Path) -> Result<ZipIndex, Error> {
     let mut file
         = std::fs::File::open(path.to_path_buf())?;
 
-    let file_len
-        = file.metadata()?.len() as usize;
-
-    let end_of_central_directory_record_size
-        = std::mem::size_of::<EndOfCentralDirectoryRecord>();
-
-    if end_of_central_directory_record_size > file_len {
-        return Err(Error::InvalidZipFile("Too small to contain the end of central directory record".to_string()));
-    }
-
-    let end_of_central_directory_record_offset
-        = file_len - end_of_central_directory_record_size;
-
-    let end_of_central_directory_record_bytes
-        = read_file_range(&mut file, end_of_central_directory_record_offset, end_of_central_directory_record_size)?;
-
-    let end_of_central_directory_record = EndOfCentralDirectoryRecord::read_from_bytes(&end_of_central_directory_record_bytes)
-        .map_err(|_| Error::InvalidZipFile("Failed to parse end of central directory record".to_string()))?;
-
-    let central_directory_offset
-        = end_of_central_directory_record.offset_of_central_directory.get() as usize;
-
-    if central_directory_offset > end_of_central_directory_record_offset {
-        return Err(Error::InvalidZipFile("Central directory offset out of bounds".to_string()));
-    }
-
-    let central_directory
-        = read_file_range(&mut file, central_directory_offset, end_of_central_directory_record_offset - central_directory_offset)?;
+    let (file_len, central_directory)
+        = read_central_directory(&mut file)?;
 
     let mut names
         = Vec::new();
@@ -117,6 +91,137 @@ pub fn read_zip_index(path: &Path) -> Result<ZipIndex, Error> {
         names,
         first_entry,
     })
+}
+
+/// Reads the end of central directory record and the central directory of
+/// an archive, and returns them along with the size of the archive.
+fn read_central_directory(file: &mut std::fs::File) -> Result<(usize, Vec<u8>), Error> {
+    let file_len
+        = file.metadata()?.len() as usize;
+
+    let end_of_central_directory_record_size
+        = std::mem::size_of::<EndOfCentralDirectoryRecord>();
+
+    if end_of_central_directory_record_size > file_len {
+        return Err(Error::InvalidZipFile("Too small to contain the end of central directory record".to_string()));
+    }
+
+    let end_of_central_directory_record_offset
+        = file_len - end_of_central_directory_record_size;
+
+    let end_of_central_directory_record_bytes
+        = read_file_range(file, end_of_central_directory_record_offset, end_of_central_directory_record_size)?;
+
+    let end_of_central_directory_record = EndOfCentralDirectoryRecord::read_from_bytes(&end_of_central_directory_record_bytes)
+        .map_err(|_| Error::InvalidZipFile("Failed to parse end of central directory record".to_string()))?;
+
+    let central_directory_offset
+        = end_of_central_directory_record.offset_of_central_directory.get() as usize;
+
+    if central_directory_offset > end_of_central_directory_record_offset {
+        return Err(Error::InvalidZipFile("Central directory offset out of bounds".to_string()));
+    }
+
+    let central_directory
+        = read_file_range(file, central_directory_offset, end_of_central_directory_record_offset - central_directory_offset)?;
+
+    Ok((file_len, central_directory))
+}
+
+/// Where the data of an entry is in its archive.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ZipEntryLocation {
+    pub name: Path,
+    pub mode: u32,
+
+    /// The zip compression method; `0` means that the data is stored as-is,
+    /// and can thus be copied straight from the archive.
+    pub compression_method: u16,
+
+    /// The offset of the (possibly compressed) data in the archive.
+    pub data_offset: u64,
+    pub compressed_size: u64,
+    pub uncompressed_size: u64,
+}
+
+/// Lists the entries of an archive along with the location of their data,
+/// reading only the central directory and the local file headers (not the
+/// data itself), so that the files can be copied from the archive without
+/// being loaded in memory.
+pub fn read_zip_entry_locations(path: &Path) -> Result<Vec<ZipEntryLocation>, Error> {
+    let mut file
+        = std::fs::File::open(path.to_path_buf())?;
+
+    let (file_len, central_directory)
+        = read_central_directory(&mut file)?;
+
+    let mut locations
+        = Vec::new();
+
+    let mut offset
+        = 0;
+
+    while offset < central_directory.len() {
+        let (central_directory_record, _) = CentralDirectoryRecord::ref_from_prefix(&central_directory[offset..])
+            .map_err(|_| Error::InvalidZipFile("Failed to parse central directory record".to_string()))?;
+
+        let name_offset
+            = offset + std::mem::size_of::<CentralDirectoryRecord>();
+        let name_length
+            = central_directory_record.header.file_name_length.get() as usize;
+
+        let name_bytes
+            = central_directory.get(name_offset..name_offset + name_length)
+                .ok_or_else(|| Error::InvalidZipFile("File name out of bounds".to_string()))?;
+
+        let name
+            = parse_entry_name(name_bytes)?;
+
+        let local_file_header_offset
+            = central_directory_record.relative_offset_of_local_header.get() as usize;
+
+        if local_file_header_offset + std::mem::size_of::<GeneralRecord>() > file_len {
+            return Err(Error::InvalidZipFile("Local file header out of bounds".to_string()));
+        }
+
+        // The extra field of the local header doesn't have to be the same
+        // as the one of the central directory, so the data offset can only
+        // be found from the local header
+        let general_record_bytes
+            = read_file_range(&mut file, local_file_header_offset, std::mem::size_of::<GeneralRecord>())?;
+
+        let general_record = GeneralRecord::read_from_bytes(&general_record_bytes)
+            .map_err(|_| Error::InvalidZipFile("Failed to parse general record".to_string()))?;
+
+        let data_offset
+            = local_file_header_offset
+                + std::mem::size_of::<GeneralRecord>()
+                + general_record.header.file_name_length.get() as usize
+                + general_record.header.extra_field_length.get() as usize;
+
+        let compressed_size
+            = central_directory_record.header.compressed_size.get() as usize;
+
+        if data_offset + compressed_size > file_len {
+            return Err(Error::InvalidZipFile("File data out of bounds".to_string()));
+        }
+
+        locations.push(ZipEntryLocation {
+            name,
+            mode: (central_directory_record.external_file_attributes.get() >> 16) as u32,
+            compression_method: central_directory_record.header.compression_method.get(),
+            data_offset: data_offset as u64,
+            compressed_size: compressed_size as u64,
+            uncompressed_size: central_directory_record.header.uncompressed_size.get() as u64,
+        });
+
+        offset = name_offset
+            + name_length
+            + central_directory_record.header.extra_field_length.get() as usize
+            + central_directory_record.file_comment_length.get() as usize;
+    }
+
+    Ok(locations)
 }
 
 fn read_file_range(file: &mut std::fs::File, offset: usize, size: usize) -> Result<Vec<u8>, Error> {
@@ -421,7 +526,7 @@ mod tests {
 
     use zpm_utils::Path;
 
-    use crate::{zip::{entries_from_zip, read_zip_index, ToZip}, CompressionAlgorithm, Entry};
+    use crate::{zip::{entries_from_zip, read_zip_entry_locations, read_zip_index, ToZip}, CompressionAlgorithm, Entry};
 
     fn sample_entries() -> Vec<Entry<'static>> {
         vec![
@@ -482,6 +587,67 @@ mod tests {
         }
 
         assert_index_matches_full_parse(entries);
+    }
+
+    fn assert_locations_match_full_parse(entries: Vec<Entry<'static>>) {
+        let zip_data
+            = entries.to_zip();
+
+        let temp_dir
+            = Path::temp_dir().unwrap();
+
+        let archive_path = temp_dir
+            .with_join_str("archive.zip");
+
+        archive_path.fs_write(&zip_data).unwrap();
+
+        let locations
+            = read_zip_entry_locations(&archive_path).unwrap();
+
+        temp_dir.fs_rm().unwrap();
+
+        let full_entries
+            = entries_from_zip(&zip_data).unwrap();
+
+        assert_eq!(locations.len(), full_entries.len());
+
+        for (location, entry) in locations.iter().zip(&full_entries) {
+            assert_eq!(location.name, entry.name);
+            assert_eq!(location.mode, entry.mode);
+            assert_eq!(location.uncompressed_size, entry.data.len() as u64);
+
+            let data
+                = &zip_data[location.data_offset as usize..(location.data_offset + location.compressed_size) as usize];
+
+            match &entry.compression {
+                None => {
+                    assert_eq!(location.compression_method, 0);
+                    assert_eq!(data, &entry.data[..]);
+                },
+
+                Some(compression) => {
+                    assert_eq!(location.compression_method, 8);
+                    assert_eq!(data, &compression.data[..]);
+                },
+            }
+        }
+    }
+
+    #[test]
+    fn test_read_zip_entry_locations_matches_full_parse() {
+        assert_locations_match_full_parse(sample_entries());
+    }
+
+    #[test]
+    fn test_read_zip_entry_locations_matches_full_parse_when_compressed() {
+        let mut entries
+            = sample_entries();
+
+        for entry in &mut entries {
+            entry.compress_in_place(CompressionAlgorithm::Deflate(6));
+        }
+
+        assert_locations_match_full_parse(entries);
     }
 
     #[test]
