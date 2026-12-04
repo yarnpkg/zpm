@@ -13,7 +13,7 @@
 //! (`pypi:==<version>#platform=<platform>`), each carrying its os/cpu/libc
 //! requirements. The tree resolver picks the variant matching the current
 //! system, like it does for `@yarnpkg/node`, and only the artifacts covered
-//! by `supportedArchitectures` get downloaded.
+//! by `systemSet` get downloaded (cf `systemFetch`).
 
 use std::{collections::{BTreeMap, BTreeSet}, str::FromStr, sync::Arc};
 

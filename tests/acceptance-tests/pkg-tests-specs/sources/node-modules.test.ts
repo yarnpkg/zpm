@@ -2365,7 +2365,7 @@ describe(`Node Modules`, () => {
       }),
   );
 
-  it(`should support supportedArchitectures`,
+  it(`should only install the packages of the current system, even if supportedArchitectures lists other systems`,
     makeTemporaryEnv(
       {
         dependencies: {
@@ -2381,13 +2381,19 @@ describe(`Node Modules`, () => {
           },
         });
 
-        await run(`install`);
+        // The packages of the other systems get downloaded for the lockfile
+        // to record their checksums, but they aren't installed
+        await run(`install`, {
+          env: {
+            YARN_CPU_OVERRIDE: `x64`,
+            YARN_OS_OVERRIDE: `foo`,
+          },
+        });
 
         await expect(xfs.readdirPromise(ppath.join(path, Filename.nodeModules))).resolves.toEqual([
           `.package-map.json`,
           `native`,
           `native-foo-x64`,
-          `native-foo-x86`,
         ]);
       }),
   );
