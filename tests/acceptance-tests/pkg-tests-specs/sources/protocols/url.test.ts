@@ -183,7 +183,7 @@ describe(`Protocols`, () => {
       }, async ({path, run, source}) => {
         await xfs.copyFilePromise(await tests.getPackageArchivePath(`no-deps`, `1.0.0`), ppath.join(path, `no-deps.tgz`));
 
-        for (const name of [`my-pkg`, `my-portal`, `my-link`]) {
+        for (const name of [`my-pkg`, `my-portal`, `my-link`] as Array<Filename>) {
           await xfs.mkdirPromise(ppath.join(path, name));
           await xfs.writeJsonPromise(ppath.join(path, name, Filename.manifest), {name, version: `1.0.0`});
         }
