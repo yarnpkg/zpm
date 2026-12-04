@@ -77,6 +77,7 @@ pub enum YarnCli {
     SyncFs(debug::sync_fs::SyncFs),
 
     Audit(npm::audit::Audit),
+    NpmDeprecate(npm::deprecate::Deprecate),
     NpmInfo(npm::info::Info),
     Login(npm::login::Login),
     LogoutAll(npm::logout_all::LogoutAll),
@@ -88,6 +89,7 @@ pub enum YarnCli {
     NpmTagAdd(npm::tag::add::Add),
     NpmTagList(npm::tag::list::List),
     NpmTagRemove(npm::tag::remove::Remove),
+    NpmUnpublish(npm::unpublish::Unpublish),
     Whoami(npm::whoami::Whoami),
 
     VersionApply(version::apply::VersionApply),
