@@ -164,6 +164,12 @@ async fn expand_with_types<'a>(install_context: &InstallContext<'a>, _resolve_op
 ///
 /// - If the added package specifies a range (such as `^1.0.0`, `latest`, or `rc`), Yarn will add this range as-is in the resulting package.json entry (in particular, tags such as `rc` will be encoded as-is rather than being converted into a semver range).
 ///
+/// The versions that `npmMinimalAgeGate` holds back (published too recently) and those that `npmTrustPolicy` rejects (published with weaker
+/// trust evidence than earlier versions) are skipped when resolving ranges, and the command fails if nothing else matches. `--no-time-gate` and
+/// `--no-trust-gate` respectively disable those checks, including the overrides set in `npmScopes`, `sourceRules`, and `packageRules`, for all
+/// the ranges the command resolves. They don't change the configuration: later commands apply the checks again when they resolve ranges, and keep
+/// the versions recorded in the lockfile as usual.
+///
 /// If the `--mode=<mode>` option is set, Yarn will change which artifacts are generated. The modes currently supported are:
 ///
 /// - `skip-build` will not run the build scripts at all. Note that this is different from setting `enableScripts` to false because the latter will disable build scripts, and thus affect the content of the artifacts generated on disk, whereas the former will just disable the build step - but not the scripts themselves, which just won't run.
@@ -234,6 +240,10 @@ pub struct Add {
     #[cli::option("--no-time-gate", default = false)]
     no_time_gate: bool,
 
+    /// Disable the trust downgrade check (`npmTrustPolicy`) for this command
+    #[cli::option("--no-trust-gate", default = false)]
+    no_trust_gate: bool,
+
     /// Select which install artifacts Yarn should generate
     #[cli::option("--mode")]
     mode: Option<InstallMode>,
@@ -255,6 +265,10 @@ impl Add {
 
         if self.no_time_gate {
             project.config.settings.disable_age_gate();
+        }
+
+        if self.no_trust_gate {
+            project.config.settings.disable_trust_gate();
         }
 
         let range_kind = if self.fixed {
@@ -407,6 +421,10 @@ impl Add {
 
         if self.no_time_gate {
             project.config.settings.disable_age_gate();
+        }
+
+        if self.no_trust_gate {
+            project.config.settings.disable_trust_gate();
         }
 
         let enforced_resolutions

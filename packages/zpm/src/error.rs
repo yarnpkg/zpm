@@ -31,6 +31,35 @@ fn render_catalog_hint(catalogs: &[String]) -> String {
     }
 }
 
+/// The options of `yarn add` and `yarn up` that bypass the gates rejecting a
+/// version, as in "pass {}".
+fn render_gate_options(age_gate: bool, trust_gate: bool) -> String {
+    let options = [(age_gate, "--no-time-gate"), (trust_gate, "--no-trust-gate")].into_iter()
+        .filter(|(rejects, _)| *rejects)
+        .map(|(_, option)| DataType::Code.colorize(option))
+        .collect::<Vec<_>>()
+        .join(" and ");
+
+    format!("{options} to {} or {}", DataType::Code.colorize("yarn add"), DataType::Code.colorize("yarn up"))
+}
+
+/// Tells that `npmTrustPolicy` rejects the version that the age gate
+/// rejected, if it does.
+fn render_trust_downgrade_hint(ident: &Ident, trust_downgrade: Option<&crate::npm::TrustDowngrade>) -> String {
+    let Some(downgrade) = trust_downgrade else {
+        return String::new();
+    };
+
+    format!(
+        " {} rejects it as well: it was published {}, whereas {}@{} was published {} before it, which can be the sign of a compromised package.",
+        DataType::Code.colorize("npmTrustPolicy"),
+        downgrade.evidence.to_publication_string(),
+        ident.to_print_string(),
+        downgrade.earlier_version.to_print_string(),
+        downgrade.earlier_evidence.to_publication_string(),
+    )
+}
+
 fn render_backtrace(backtrace: &std::backtrace::Backtrace) -> String {
     if backtrace.status() == std::backtrace::BacktraceStatus::Captured {
         backtrace.to_string().trim_end().to_string()
@@ -107,6 +136,24 @@ pub enum Error {
 
     #[error("{} is not a tag of package {}", DataType::Code.colorize(tag), ident.to_print_string())]
     NpmTagNotFound { tag: String, ident: Ident },
+
+    #[error("No version of package {} matches {}", ident.to_print_string(), DataType::Range.colorize(range))]
+    NpmNoVersionMatchesRange { ident: Ident, range: String },
+
+    #[error("Version {} of package {} isn't published on the registry", version.to_print_string(), ident.to_print_string())]
+    NpmVersionNotPublished { ident: Ident, version: zpm_semver::Version },
+
+    #[error("Can only unpublish a single version, or a whole package; tags and ranges aren't supported ({0})")]
+    InvalidNpmUnpublishSelector(String),
+
+    #[error("Refusing to unpublish every version of package {}: the npm registry won't accept new versions of a package unpublished entirely for 24 hours. Run with {} to do this.", .0.to_print_string(), DataType::Code.colorize("--force"))]
+    CannotUnpublishWholeNpmPackage(Ident),
+
+    #[error("Refusing to unpublish version {} of package {}, its last remaining version: the package would be unpublished entirely, and the npm registry wouldn't accept new versions of it for 24 hours. Run with {} to do this.", version.to_print_string(), ident.to_print_string(), DataType::Code.colorize("--force"))]
+    CannotUnpublishLastNpmVersion { ident: Ident, version: zpm_semver::Version },
+
+    #[error("The registry didn't return the revision of package {}, which is required to modify it", .0.to_print_string())]
+    MissingNpmPackumentRevision(Ident),
 
     #[error("Missing 'name' field in {}", .0.to_print_string())]
     MissingWorkspaceName(Path),
@@ -311,17 +358,16 @@ pub enum Error {
     MissingNodeBuild(String, String),
 
     #[error(
-        "No candidates old enough for {}: {} requires versions to be at least {} old, and the newest one that matches, {}@{}, was published on {}. To install it anyway, add it to {}, or pass {} to {} or {}.",
+        "No candidates old enough for {}: {} requires versions to be at least {} old, and the newest one that matches, {}@{}, was published on {}.{} To install it anyway, add it to {}, or pass {}.",
         range.to_print_string(),
         DataType::Code.colorize("npmMinimalAgeGate"),
         minimal_age.to_print_string(),
         ident.to_print_string(),
         version.to_print_string(),
         released.format("%Y-%m-%d %H:%M UTC"),
+        render_trust_downgrade_hint(ident, trust_downgrade.as_deref()),
         DataType::Code.colorize("npmPreapprovedPackages"),
-        DataType::Code.colorize("--no-time-gate"),
-        DataType::Code.colorize("yarn add"),
-        DataType::Code.colorize("yarn up"),
+        render_gate_options(true, trust_downgrade.is_some()),
     )]
     NoCandidatesOldEnough {
         range: Range,
@@ -329,6 +375,31 @@ pub enum Error {
         version: zpm_semver::Version,
         released: chrono::DateTime<chrono::Utc>,
         minimal_age: std::time::Duration,
+        /// Set when `npmTrustPolicy` rejects the version as well, in which
+        /// case both have to be bypassed to install it.
+        trust_downgrade: Option<Box<crate::npm::TrustDowngrade>>,
+    },
+
+    #[error(
+        "No candidates trusted enough for {}: {} rejects the versions published with weaker trust evidence than an earlier version, and the newest one that matches, {}@{}, was published {}, whereas {}@{} was published {} before it. This can be the sign of a compromised package. To install it anyway, add it to {}, or pass {}.",
+        range.to_print_string(),
+        DataType::Code.colorize("npmTrustPolicy"),
+        ident.to_print_string(),
+        version.to_print_string(),
+        evidence.to_publication_string(),
+        ident.to_print_string(),
+        earlier_version.to_print_string(),
+        earlier_evidence.to_publication_string(),
+        DataType::Code.colorize("npmPreapprovedPackages"),
+        render_gate_options(false, true),
+    )]
+    NoCandidatesTrustedEnough {
+        range: Range,
+        ident: Ident,
+        version: zpm_semver::Version,
+        evidence: crate::npm::TrustEvidence,
+        earlier_version: zpm_semver::Version,
+        earlier_evidence: crate::npm::TrustEvidence,
     },
 
     #[error("I/O error ({inner})\n\n{}", render_backtrace(backtrace))]

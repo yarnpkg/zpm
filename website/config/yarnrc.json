@@ -886,7 +886,7 @@
     "packageRules": {
       "_package": "@yarnpkg/core",
       "title": "Package-specific configuration rules.",
-      "description": "Rules are applied in order, and later matching rules override earlier ones. Each rule must define at least one of `ecosystemFilter` (`npm` or `pypi`) or `packageFilter` (a package name glob pattern). Besides the filters, a rule accepts `npmRegistryServer`, `npmPublishRegistry`, `npmMinimalAgeGate`, `npmAlwaysAuth`, `npmAuthIdent`, `npmAuthToken`, `pypiRegistryServer`, `pypiMinimalAgeGate`, `pypiAuthIdent`, and `pypiAuthToken`, which override the matching global settings for the packages it matches. Package rules take precedence over `npmScopes`, `npmRegistries`, and `sourceRules`.",
+      "description": "Rules are applied in order, and later matching rules override earlier ones. Each rule must define at least one of `ecosystemFilter` (`npm` or `pypi`) or `packageFilter` (a package name glob pattern). Besides the filters, a rule accepts `npmRegistryServer`, `npmPublishRegistry`, `npmMinimalAgeGate`, `npmTrustPolicy`, `npmAlwaysAuth`, `npmAuthIdent`, `npmAuthToken`, `pypiRegistryServer`, `pypiMinimalAgeGate`, `pypiAuthIdent`, and `pypiAuthToken`, which override the matching global settings for the packages it matches. Package rules take precedence over `npmScopes`, `npmRegistries`, and `sourceRules`.",
       "type": "array",
       "items": {
         "type": "object",
@@ -929,6 +929,10 @@
           "npmMinimalAgeGate": {
             "_hidden": true,
             "anyOf": [{"$ref": "#/properties/npmMinimalAgeGate"}, {"type": "null"}]
+          },
+          "npmTrustPolicy": {
+            "_hidden": true,
+            "anyOf": [{"$ref": "#/properties/npmTrustPolicy"}, {"type": "null"}]
           },
           "npmAlwaysAuth": {
             "_hidden": true,
@@ -997,7 +1001,7 @@
     "sourceRules": {
       "_package": "@yarnpkg/core",
       "title": "Source-specific configuration rules.",
-      "description": "Rules are applied in order, and later matching rules override earlier ones. Each rule must define at least one of `ecosystemFilter` (`npm` or `pypi`) or `registryFilter` (a registry or index URL, compared after normalizing trailing slashes). Besides the filters, a rule accepts `npmMinimalAgeGate`, `npmAlwaysAuth`, `npmAuthIdent`, `npmAuthToken`, `pypiMinimalAgeGate`, `pypiAuthIdent`, and `pypiAuthToken`, which override the matching global settings for the requests sent to the sources it matches. Source rules take precedence over `npmScopes` and `npmRegistries`, and are themselves overridden by `packageRules`.",
+      "description": "Rules are applied in order, and later matching rules override earlier ones. Each rule must define at least one of `ecosystemFilter` (`npm` or `pypi`) or `registryFilter` (a registry or index URL, compared after normalizing trailing slashes). Besides the filters, a rule accepts `npmMinimalAgeGate`, `npmTrustPolicy`, `npmAlwaysAuth`, `npmAuthIdent`, `npmAuthToken`, `pypiMinimalAgeGate`, `pypiAuthIdent`, and `pypiAuthToken`, which override the matching global settings for the requests sent to the sources it matches. Source rules take precedence over `npmScopes` and `npmRegistries`, and are themselves overridden by `packageRules`.",
       "type": "array",
       "items": {
         "type": "object",
@@ -1017,6 +1021,10 @@
           "npmMinimalAgeGate": {
             "_hidden": true,
             "anyOf": [{"$ref": "#/properties/npmMinimalAgeGate"}, {"type": "null"}]
+          },
+          "npmTrustPolicy": {
+            "_hidden": true,
+            "anyOf": [{"$ref": "#/properties/npmTrustPolicy"}, {"type": "null"}]
           },
           "pypiMinimalAgeGate": {
             "_hidden": true,
@@ -1633,8 +1641,8 @@
     },
     "npmPreapprovedPackages": {
       "_package": "@yarnpkg/plugin-npm",
-      "title": "Package descriptors that bypass the minimum age gate.",
-      "description": "Use this list for packages you trust or that must be installed immediately despite `npmMinimalAgeGate`.",
+      "title": "Package descriptors that bypass the minimum age gate and the trust policy.",
+      "description": "Use this list for packages you trust or that must be installed immediately despite `npmMinimalAgeGate`, or despite `npmTrustPolicy` when one of their versions was published with weaker trust evidence than the previous ones.",
       "type": "array",
       "items": {
         "type": "string"
@@ -1647,6 +1655,32 @@
         {
           "description": "Preapprove multiple trusted packages.",
           "value": ["@my-scope/*@*", "eslint@^9.0.0"]
+        }
+      ]
+    },
+    "npmTrustPolicy": {
+      "_package": "@yarnpkg/plugin-npm",
+      "title": "Define whether to reject the package versions whose trust evidence got weaker.",
+      "description": "Packages published to the npm registry can prove how they were published. From the strongest to the weakest evidence:\n\n- a staged publish, approved by a maintainer with 2FA;\n- a trusted publisher, when the version was published from a CI workflow through [trusted publishing](https://docs.npmjs.com/trusted-publishers), with a provenance attestation;\n- a [provenance attestation](https://docs.npmjs.com/generating-provenance-statements), which links the version to the source repository and the workflow that built it;\n- none.\n\nPossible values are:\n\n- If `off` (the default), the trust evidence isn't checked.\n- If `no-downgrade`, a version is rejected if a version published before it (according to the publication dates, not to the version numbers) had stronger evidence, since a package whose new release suddenly lacks the evidence its previous releases had may have been compromised. Prereleases are only taken into account when the rejected version is a prerelease too.\n\nThe rejected versions are skipped like the ones the age gate holds back: Yarn installs the newest version matching the range that isn't a downgrade, and only fails when none is left, with an error naming the newest version it rejected and the earlier version that had stronger evidence. The versions matching `npmPreapprovedPackages` bypass the check, and so do the versions published more than `npmTrustPolicyIgnoreAfter` ago. Like the age gate, the check only runs when resolving a range: the versions already recorded in the lockfile are kept as they are.\n\nThe value can be overridden per registry (`sourceRules`) and per package (`packageRules`), in increasing order of precedence; `--no-trust-gate` on `yarn add` and `yarn up` disables all of them. It follows pnpm's `trustPolicy` setting, and ranks the trust evidence the same way.",
+      "type": "string",
+      "enum": ["off", "no-downgrade"],
+      "default": "off",
+      "_examples": [
+        {
+          "description": "Reject trust downgrades.",
+          "value": "no-downgrade"
+        }
+      ]
+    },
+    "npmTrustPolicyIgnoreAfter": {
+      "_package": "@yarnpkg/plugin-npm",
+      "title": "Age after which a package version bypasses the trust policy.",
+      "description": "The versions published more than this duration ago aren't checked by `npmTrustPolicy`: a downgrade that has been public for that long is unlikely to be an undetected compromise, and older packages often stopped publishing with provenance at some point. Accepts the same units as `npmMinimalAgeGate`; values without unit are in minutes. Unset by default, in which case all versions are checked.",
+      "type": ["string", "null"],
+      "_examples": [
+        {
+          "description": "Only check the versions published in the last 30 days.",
+          "value": "30d"
         }
       ]
     },

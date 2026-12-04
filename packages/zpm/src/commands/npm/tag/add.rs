@@ -3,13 +3,14 @@ use zpm_primitives::IdentVersion;
 use zpm_utils::{DataType, ToFileString, ToHumanString};
 
 use crate::{
+    commands::npm::publish_registry_auth,
     error::Error,
     http_npm::{self, NpmHttpParams},
     project::Project,
     report::{with_report_result, StreamReport, StreamReportConfig},
 };
 
-use super::{dist_tags_path, get_dist_tags, publish_registry_auth};
+use super::{dist_tags_path, get_dist_tags};
 
 /// Add a tag for a specific version of a package
 ///
