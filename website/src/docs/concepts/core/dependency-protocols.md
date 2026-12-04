@@ -33,3 +33,15 @@ Some of these protocols have alternative syntaxes, such as the git protocol whic
 | `workspace:` | Connect a workspace to another workspace in the same monorepo. |
 
 </div>
+
+## Tarball URLs
+
+A dependency can also point to a `.tgz` archive on a web server, without any protocol prefix:
+
+```sh
+yarn add my-pkg@https://example.com/tarballs/my-pkg-1.0.0.tgz
+```
+
+:::caution
+Like [git dependencies](/protocol/git), tarball URL dependencies are only allowed when their URL matches one of the patterns in the `approvedSources` setting (for example `https://example.com/tarballs/*`), wherever they appear in the dependency tree. The default list is empty, so projects must opt in before Yarn will download them. Packages from the npm registry and [local archives](/protocol/file) aren't affected.
+:::

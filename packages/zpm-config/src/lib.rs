@@ -2452,6 +2452,54 @@ mod tests {
         assert!(!load_with(&[("CI", "true"), ("YARN_ENABLE_IMMUTABLE_INSTALLS", "0")], "{}").enable_immutable_installs.value);
     }
 
+    fn approved_sources_from(env: &[(&str, &str)], project_yaml: &str) -> Vec<String> {
+        let context = ConfigurationContext {
+            env: env.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect(),
+            user_cwd: None,
+            project_cwd: None,
+            package_cwd: None,
+        };
+
+        settings_from_yaml(project_yaml)
+            .apply_env_overrides(&context)
+            .unwrap()
+            .approved_sources
+            .into_iter()
+            .map(|setting| setting.value)
+            .collect()
+    }
+
+    #[test]
+    fn approved_sources_should_be_read_from_its_former_name() {
+        assert_eq!(approved_sources_from(&[], "approvedSources:\n  - https://example.com/*\n"), vec!["https://example.com/*"]);
+        assert_eq!(approved_sources_from(&[], "approvedGitRepositories:\n  - https://github.com/yarnpkg/*\n"), vec!["https://github.com/yarnpkg/*"]);
+
+        let settings
+            = settings_from_user_and_project_yaml("approvedGitRepositories: [\"https://github.com/yarnpkg/*\"]\n", "approvedSources: [\"https://example.com/*\"]\n");
+
+        assert_eq!(settings.approved_sources.iter().map(|setting| setting.value.as_str()).collect::<Vec<_>>(), vec!["https://github.com/yarnpkg/*", "https://example.com/*"]);
+    }
+
+    #[test]
+    fn approved_sources_should_be_read_from_the_environment_variable_of_its_former_name() {
+        assert_eq!(approved_sources_from(&[("YARN_APPROVED_SOURCES", "https://a.example/*,https://b.example/*")], "{}"), vec!["https://a.example/*", "https://b.example/*"]);
+        assert_eq!(approved_sources_from(&[("YARN_APPROVED_GIT_REPOSITORIES", "https://a.example/*,https://b.example/*")], "{}"), vec!["https://a.example/*", "https://b.example/*"]);
+        assert_eq!(approved_sources_from(&[("YARN_APPROVED_GIT_REPOSITORIES", "")], "approvedSources: [\"**\"]\n"), Vec::<String>::new());
+
+        // The current name wins when both are set
+        assert_eq!(approved_sources_from(&[("YARN_APPROVED_SOURCES", "https://a.example/*"), ("YARN_APPROVED_GIT_REPOSITORIES", "https://b.example/*")], "{}"), vec!["https://a.example/*"]);
+    }
+
+    #[test]
+    fn approved_sources_should_be_reachable_through_its_former_name() {
+        let settings
+            = settings_from_yaml("approvedSources: [\"https://example.com/*\"]\n");
+
+        // What `yarn config get` and `yarn config set` use
+        assert_eq!(settings.get(&["approvedGitRepositories"]).unwrap().value.export(true), settings.get(&["approvedSources"]).unwrap().value.export(true));
+        assert!(Settings::hydrate(&["approvedGitRepositories"], "[\"**\"]").is_ok());
+    }
+
     #[test]
     fn system_fetch_should_depend_on_the_environment() {
         let load_with = |env: &[(&str, &str)], project_yaml: &str| {

@@ -5,6 +5,7 @@ use zpm_parsers::JsonDocument;
 use zpm_primitives::{Locator, UrlReference};
 
 use crate::{
+    approved_sources,
     error::Error,
     http_npm::{self, AuthorizationMode, GetAuthorizationOptions},
     install::{FetchResult, InstallContext},
@@ -24,6 +25,14 @@ fn get_registry_base_from_url(url: &str) -> Option<String> {
 }
 
 pub async fn fetch_locator<'a>(context: &InstallContext<'a>, locator: &Locator, params: &UrlReference, is_mock_request: bool) -> Result<FetchResult, Error> {
+    let project = context.project
+        .expect("The project is required for fetching URL packages");
+
+    // Checked before anything else: packages locked in the lockfile, already
+    // in the cache, or skipped on this system must come from an approved url
+    // just as much as the ones we're about to download.
+    approved_sources::check_approved_url(&params.url, &project.config.settings.approved_sources)?;
+
     let package_cache
         = context.package_cache
             .expect("The package cache is required for fetching URL packages");
@@ -40,9 +49,6 @@ pub async fn fetch_locator<'a>(context: &InstallContext<'a>, locator: &Locator, 
 
         return Ok(FetchResult::new_mock(archive_path, package_directory));
     }
-
-    let project = context.project
-        .expect("The project is required for fetching URL packages");
 
     let package_subdir
         = locator.ident.nm_subdir();

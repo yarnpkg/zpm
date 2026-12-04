@@ -59,7 +59,7 @@ const baseEnv = (nativePath: string, nativeHomePath: string, registryUrl: string
   // Berry security defaults would otherwise break the existing test suite;
   // dedicated tests for each feature override these via withConfig.
   [`YARN_ENABLE_SCRIPTS`]: `true`,
-  [`YARN_APPROVED_GIT_REPOSITORIES`]: `**`,
+  [`YARN_APPROVED_SOURCES`]: `**`,
   [`YARN_NPM_MINIMAL_AGE_GATE`]: `0`,
   [`YARN_PYTHON_VERSION`]: localPythonVersion,
   [`YARN_PYTHON_PREFERENCE`]: `system`,

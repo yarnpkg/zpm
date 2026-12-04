@@ -204,6 +204,8 @@ function generatePypiMetadata(name: string, version: string, release: PypiFixtur
   for (const requirement of release.requiresDist ?? [])
     lines.push(`Requires-Dist: ${requirement}`);
 
+  lines.push(...release.metadata ?? []);
+
   return `${lines.join(`\n`)}\n`;
 }
 
@@ -752,6 +754,8 @@ export const PYPI_AUTH_TOKEN = `pypi-secret-token`;
 type PypiFixtureRelease = {
   requiresDist?: Array<string>;
   requiresPython?: string;
+  // Extra core metadata fields (`License-Expression: MIT`, ...)
+  metadata?: Array<string>;
   files: Array<PypiFixtureDistribution>;
 };
 
@@ -1024,6 +1028,21 @@ const PYPI_FIXTURES: Record<string, Record<string, PypiFixtureRelease>> = {
         filename: `pypi_sdist_only-1.0.0.tar.gz`,
         packagetype: `sdist`,
         path: `/repositories/pypi/pypi_sdist_only-1.0.0.tar.gz`,
+        uploadTime: `2024-01-01T00:00:00Z`,
+      }],
+    },
+  },
+  [`pypi-sbom-licensed`]: {
+    [`1.0.0`]: {
+      metadata: [
+        `Summary: A PyPI package with the metadata an SBOM reports`,
+        `License-Expression: BSD-3-Clause`,
+        `Project-URL: Homepage, https://example.org/pypi-sbom-licensed`,
+      ],
+      files: [{
+        filename: `pypi_sbom_licensed-1.0.0-py3-none-any.whl`,
+        packagetype: `bdist_wheel`,
+        path: `/repositories/pypi/pypi_sbom_licensed-1.0.0-py3-none-any.whl`,
         uploadTime: `2024-01-01T00:00:00Z`,
       }],
     },

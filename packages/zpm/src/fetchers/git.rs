@@ -3,12 +3,20 @@ use zpm_parsers::JsonDocument;
 use zpm_primitives::{GitReference, Locator};
 
 use crate::{
-    error::Error, git, install::{FetchResult, InstallContext}, manifest::RemoteManifest, npm::NpmEntryExt, prepare, resolvers::Resolution
+    approved_sources, error::Error, git, install::{FetchResult, InstallContext}, manifest::RemoteManifest, npm::NpmEntryExt, prepare, resolvers::Resolution
 };
 
 use super::PackageData;
 
 pub async fn fetch_locator<'a>(context: &InstallContext<'a>, locator: &Locator, params: &GitReference, is_mock_request: bool) -> Result<FetchResult, Error> {
+    let project = context.project
+        .expect("The project is required for fetching git packages");
+
+    // Checked before anything else: packages locked in the lockfile, already
+    // in the cache, or skipped on this system must come from an approved
+    // repository just as much as the ones we're about to clone.
+    approved_sources::check_approved_git_source(&params.git.repo, &project.config.settings.approved_sources)?;
+
     let package_cache
         = context.package_cache
             .expect("The package cache is required for fetching git packages");
