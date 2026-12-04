@@ -180,7 +180,7 @@ pub fn run_selected(siv: &mut Cursive) {
 
         if latest.is_some_and(|run| run.status.is_active()) {
             let hint
-                = if task.is_long_lived {"r restarts it"} else {"s cancels it"};
+                = if task.is_persistent {"r restarts it"} else {"s cancels it"};
 
             model.set_message(Tone::Info, format!("{} is running; {}", task.task_name, hint), now_ms());
             return None;
@@ -196,7 +196,7 @@ pub fn run_selected(siv: &mut Cursive) {
     }
 }
 
-/// The commands that stop what the selected task runs: long-lived tasks are
+/// The commands that stop what the selected task runs: persistent tasks are
 /// stopped by name, regular ones by cancelling the contexts of their active
 /// runs (which, for a run started by `yarn tasks run`, cancels the rest of
 /// what that command runs too).
@@ -220,8 +220,8 @@ fn stop_commands(model: &mut Model) -> Option<Command> {
         return None;
     }
 
-    if task.is_long_lived {
-        Some(Command::StopLongLived {workspace: task.workspace, task_name: task.task_name})
+    if task.is_persistent {
+        Some(Command::StopPersistent {workspace: task.workspace, task_name: task.task_name})
     } else {
         Some(Command::CancelContexts {task_name: task.task_name, context_ids: active})
     }
