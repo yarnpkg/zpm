@@ -50,6 +50,7 @@ pub mod python_interpreter;
 pub mod provenance;
 pub mod resolvers;
 pub mod report;
+pub mod sbom;
 pub mod script;
 pub mod scratchpad;
 pub mod shims;

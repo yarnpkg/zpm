@@ -433,6 +433,12 @@ pub enum Error {
     #[error("Invalid dedupe strategy ({0})")]
     InvalidDedupeStrategy(String),
 
+    #[error("Invalid SBOM format ({0}); expected cyclonedx or spdx")]
+    InvalidSbomFormat(String),
+
+    #[error("Invalid SOURCE_DATE_EPOCH ({0}); expected a number of seconds since the Unix epoch")]
+    InvalidSourceDateEpoch(String),
+
     #[error("Invalid Git specifier")]
     InvalidGitSpecifier,
 
