@@ -37,6 +37,8 @@ Some new features aren't breaking changes, but may replace third-party tools you
 
 - Yarn Classic (1.x) lockfiles can be migrated directly without going through Yarn 4 first; see [Migrating from Yarn Classic](/getting-started/migrating-from-yarn-classic).
 
+- The lockfile records the checksums of the packages restricted to some systems (through their `os`, `cpu`, and `libc` fields), which Yarn 4 left out. It records them as installs download those packages: by default, the packages of the current system and of Linux x64 (glibc), cf `systemSet` and `systemFetch` below. Immutable installs fail when the lockfile lacks the checksum of a package they download; run `yarn install` on a project whose `systemSet` lists every system it's installed on (CI included), and commit the result.
+
 ### Configuration defaults
 
 Some settings now default to stricter values:
@@ -60,6 +62,12 @@ Yarn 4.14 and later releases call this setting `approvedGitRepositories`, and on
 - Support for the `yarnPath` field has been dropped. Use [Yarn Switch](/concepts/switch) to manage Yarn versions in your repository. Use `yarn switch link` when you need to point a repository at a local binary.
 
 - Several Berry configuration settings aren't implemented in Yarn 6 and have been removed from the configuration reference: `cacheMigrationMode`, `changesetIgnorePatterns`, `checksumBehavior`, `constraintsPath`, `defaultLanguageName`, `defaultProtocol`, `enableColors`, `enableHyperlinks`, `enableInlineBuilds`, `enableInlineHunks`, `enableMessageNames`, `enableOfflineMode`, `enableTelemetry`, `ignorePath`, `initFields`, `installStatePath`, `pnpEnableEsmLoader`, `pnpMode`, `progressBarStyle`, `taskPoolConcurrency`, `taskPoolMode`, `telemetryInterval`, `telemetryUserId`, and `yarnPath`.
+
+- The `supportedArchitectures` setting is replaced by `systemSet`, a list of the systems the project is installed on (`{os: darwin, cpu: arm64, libc: glibc}`), along with `systemFetch`, which decides which of their packages installs download (`eager`, `eager-lockfile`, `lazy-lockfile`, or `lazy`). `supportedArchitectures` is still read when `systemSet` isn't set, and turned into the equivalent list of systems.
+
+  - `systemSet` defaults to the current system and Linux x64 (glibc), the system most CI providers run on, where `supportedArchitectures` defaulted to the current system only.
+
+  - The packages of the other systems are only downloaded for the lockfile to record their checksums: installs only link the packages of the system they run on, whereas listing other systems in `supportedArchitectures` used to also install their packages (in `node_modules` for instance).
 
 - Selectors in the `resolutions` field only accept semver ranges, dist-tags, and `npm:` aliases on the overridden package (`pkg@^1.0.0`, `pkg@latest`, `pkg@npm:other@^1.0.0`), and semver ranges on the parent package (`parent@^1.0.0/pkg`, which matches every parent version satisfying the range). Selectors referencing other protocols (`pkg@workspace:^1.0.0`, `pkg@patch:…`, `pkg@file:…`, …) are rejected; use the bare package name (`pkg`) or a `parent/pkg` selector instead. The `npm:` prefix that Yarn 4 added to the keys it generated (`pkg@npm:1.0.0`) is still accepted, but isn't needed anymore.
 

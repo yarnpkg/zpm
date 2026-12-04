@@ -146,7 +146,7 @@
     "enableHardenedMode": {
       "_package": "@yarnpkg/core",
       "title": "Define whether Yarn should attempt to check for malicious changes.",
-      "description": "If true, `yarn install` refreshes the package metadata stored in the lockfile from the remote registries (as with `--refresh-lockfile`) and never takes the \"already up-to-date\" shortcut. Immutable installs are also enabled, unless `enableImmutableInstalls` is set explicitly. These checks make installs slower, so you should only run them on branches managed by users outside your circle of trust.\n\nYarn will automatically enable the hardened mode on GitHub pull requests from public repository. Should you want to disable it, explicitly set it to `false` in your yarnrc file (or set `YARN_ENABLE_HARDENED_MODE=0`).",
+      "description": "If true, `yarn install` refreshes the package metadata stored in the lockfile from the remote registries (as with `--refresh-lockfile`) and never takes the \"already up-to-date\" shortcut. Immutable installs are also enabled, unless `enableImmutableInstalls` is set explicitly, and every package whose checksum the lockfile records is downloaded to check it, unless `systemFetch` is set explicitly. These checks make installs slower, so you should only run them on branches managed by users outside your circle of trust.\n\nYarn will automatically enable the hardened mode on GitHub pull requests from public repository. Should you want to disable it, explicitly set it to `false` in your yarnrc file (or set `YARN_ENABLE_HARDENED_MODE=0`).",
       "type": "boolean"
     },
     "enableImmutableCache": {
@@ -1282,7 +1282,7 @@
     },
     "supportedArchitectures": {
       "_package": "@yarnpkg/core",
-      "title": "Systems for which Yarn should install packages.",
+      "title": "Legacy name of `systemSet`.",
       "type": ["object", "array", "null"],
       "properties": {
         "os": {
@@ -1349,11 +1349,62 @@
           ]
         }
       ],
-      "description": "Accepts a single entry or a list of entries. Fields within each entry form a cross product; list entries are matched independently. An omitted setting, `null`, or an empty list uses the current system. Each field accepts a string, an array of strings, or `null` to cover all values; an empty field array covers none. Omitted fields default to `current`.",
+      "description": "Prefer `systemSet`, which this setting turns into when `systemSet` isn't set.\n\nAccepts a single entry or a list of entries. Fields within each entry form a cross product; list entries are matched independently. Each field accepts a string, an array of strings, or `null` to cover all values; an empty field array covers none. Omitted fields default to `current`.",
       "items": {
         "$ref": "#/properties/supportedArchitectures",
         "type": "object"
       }
+    },
+    "systemFetch": {
+      "_package": "@yarnpkg/core",
+      "title": "Define which of the packages restricted to some systems Yarn should download.",
+      "description": "Packages can restrict the systems they work on through their `os`, `cpu`, and `libc` fields. Yarn always downloads the packages of the system it runs on, and records the checksums of the packages it downloads in the lockfile. This setting decides which packages of the other systems Yarn also downloads:\n\n- `eager`: those of every system listed in `systemSet`.\n- `eager-lockfile`: those whose checksum the lockfile records, whatever their system, so that the install checks them all.\n- `lazy-lockfile`: those of the systems listed in `systemSet` whose checksum is missing from the lockfile.\n- `lazy`: none of them.\n\nThe packages of the other systems are never installed; they're only downloaded for the lockfile to record their checksums, which immutable installs require for the packages they download, or to check them. Defaults to `eager-lockfile` in hardened mode (`enableHardenedMode`), `lazy` on CI, and `lazy-lockfile` otherwise.",
+      "type": "string",
+      "enum": ["eager", "eager-lockfile", "lazy-lockfile", "lazy"],
+      "default": "lazy-lockfile"
+    },
+    "systemSet": {
+      "_package": "@yarnpkg/core",
+      "title": "Systems on which the project is installed.",
+      "description": "The lockfile records the checksums of the packages Yarn downloads for these systems (cf `systemFetch`), so that installs running on them with `--immutable` (as on CI) find the checksums of the packages they download. Each entry describes a system; fields that aren't set match any value, and `current` stands for the system Yarn runs on. Defaults to the current system and Linux x64 (glibc), the system most CI providers run on.",
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "os": {
+            "title": "Operating system of the system.",
+            "description": "Accepts `current` and the values of Node.js' `process.platform` (for example `darwin`, `linux`, or `win32`).",
+            "type": "string",
+            "_exampleItems": ["current", "darwin", "linux", "win32"]
+          },
+          "cpu": {
+            "title": "CPU architecture of the system.",
+            "description": "Accepts `current` and the values of Node.js' `process.arch` (for example `x64` or `arm64`).",
+            "type": "string",
+            "_exampleItems": ["current", "x64", "arm64"]
+          },
+          "libc": {
+            "title": "Standard C library of the system.",
+            "description": "Accepts `current`, `glibc`, and `musl`.",
+            "type": "string",
+            "_exampleItems": ["current", "glibc", "musl"]
+          }
+        }
+      },
+      "default": [
+        {"os": "current", "cpu": "current", "libc": "current"},
+        {"os": "linux", "cpu": "x64", "libc": "glibc"}
+      ],
+      "_examples": [
+        {
+          "description": "Record the checksums of the packages for macOS arm64, Linux x64, and Linux arm64 (any C library).",
+          "value": [
+            {"os": "darwin", "cpu": "arm64"},
+            {"os": "linux", "cpu": "x64"},
+            {"os": "linux", "cpu": "arm64"}
+          ]
+        }
+      ]
     },
     "tsEnableAutoTypes": {
       "_package": "@yarnpkg/plugin-typescript",
