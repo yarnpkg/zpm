@@ -25,7 +25,7 @@ pub enum Command {
         task_name: String,
     },
 
-    StopLongLived {
+    StopPersistent {
         workspace: String,
         task_name: String,
     },
@@ -103,7 +103,7 @@ async fn handle_command(client: &mut DaemonClient, command: Command, cb_sink: &C
             match client.push_tasks(vec![subscription], None, Some(workspace), Some(context_id)).await {
                 Ok(result) => {
                     let attached: Vec<ContextualTaskId>
-                        = result.attached_long_lived.iter().map(|entry| entry.task_id.clone()).collect();
+                        = result.attached_persistent.iter().map(|entry| entry.task_id.clone()).collect();
 
                     let targets
                         = result.task_ids;
@@ -138,7 +138,7 @@ async fn handle_command(client: &mut DaemonClient, command: Command, cb_sink: &C
             }
         },
 
-        Command::StopLongLived { workspace, task_name } => {
+        Command::StopPersistent { workspace, task_name } => {
             match client.stop_task(&task_name, Some(workspace)).await {
                 Ok((true, _)) => message(cb_sink, Tone::Success, format!("Stopped {}", task_name)),
                 Ok((false, error)) => message(cb_sink, Tone::Danger, error.unwrap_or_else(|| format!("Couldn't stop {}", task_name))),
@@ -194,7 +194,7 @@ fn handle_notification(notification: DaemonNotification, cb_sink: &CbSink) {
         },
 
         DaemonNotification::TaskStarted { task_id } => {
-            // Notifications don't carry the pid; the model tells long-lived
+            // Notifications don't carry the pid; the model tells persistent
             // tasks apart from the declared tasks
             post(cb_sink, move |siv| controller::task_started(siv, event(task_id, TaskEventState::Started {pid: 0})));
         },

@@ -167,5 +167,51 @@ describe(`Commands`, () => {
         }
       })),
     );
+
+    test(
+      `it should tell the interfaces which tasks are persistent, and report the ones annotated with @long-lived`,
+      makeTemporaryMonorepoEnv({
+        name: `test-package`,
+        workspaces: [`packages/*`],
+      }, {
+        [`packages/legacy`]: {name: `legacy`},
+      }, cleanupDaemon(async ({path, run, runSwitch}) => {
+        await xfs.writeFilePromise(ppath.join(path, `taskfile`), [
+          `@persistent`,
+          `dev:`,
+          `  sleep 60`,
+          ``,
+          `build:`,
+          `  echo "building"`,
+        ].join(`\n`));
+
+        await xfs.writeFilePromise(ppath.join(path, `packages/legacy/taskfile`), [
+          `@long-lived`,
+          `dev:`,
+          `  sleep 60`,
+        ].join(`\n`));
+
+        await run(`install`);
+
+        const {stdout} = await runSwitch(`switch`, `daemon`, `--open`);
+        const client = await connectToDaemon(stdout.trim().split(`\n`)[0]!);
+
+        try {
+          await expect(client.request({type: `listDeclaredTasks`})).resolves.toEqual({
+            type: `declaredTaskList`,
+            tasks: [
+              {workspace: `legacy`, taskName: `dev`, isPersistent: false},
+              {workspace: `test-package`, taskName: `build`, isPersistent: false},
+              {workspace: `test-package`, taskName: `dev`, isPersistent: true},
+            ],
+            errors: [
+              {workspace: `legacy`, message: `Task 'legacy:dev' is annotated with '@long-lived', which has been renamed to '@persistent'`},
+            ],
+          });
+        } finally {
+          client.close();
+        }
+      })),
+    );
   });
 });

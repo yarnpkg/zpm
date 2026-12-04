@@ -15,7 +15,7 @@ use crate::daemon::{
     TaskEvent,
     TaskEventState,
     TaskfileError,
-    LONG_LIVED_CONTEXT_ID,
+    PERSISTENT_CONTEXT_ID,
 };
 
 /// How many lines of output the UI keeps per task, the same as the daemon.
@@ -55,7 +55,7 @@ impl RunStatus {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Run {
-    /// Unique across runs, including the runs of a long-lived task (whose
+    /// Unique across runs, including the runs of a persistent task (whose
     /// contextual id stays the same from one run to the next).
     pub id: String,
     pub task_id: ContextualTaskId,
@@ -85,12 +85,12 @@ pub fn task_key(workspace: &str, task_name: &str) -> String {
     format!("{}:{}", workspace, task_name)
 }
 
-fn status_from_state(state: &TaskEventState, is_long_lived: bool) -> RunStatus {
+fn status_from_state(state: &TaskEventState, is_persistent: bool) -> RunStatus {
     match state {
         TaskEventState::Scheduled => RunStatus::Queued,
-        // Live notifications don't say whether the task is long-lived, so
+        // Live notifications don't say whether the task is persistent, so
         // the started events they're turned into are fixed up here.
-        TaskEventState::Started { .. } if is_long_lived => RunStatus::WarmingUp,
+        TaskEventState::Started { .. } if is_persistent => RunStatus::WarmingUp,
         TaskEventState::Started { .. } => RunStatus::Running,
         TaskEventState::WarmUp { .. } => RunStatus::WarmingUp,
         TaskEventState::Live { .. } => RunStatus::Live,
@@ -114,7 +114,7 @@ fn pid_from_state(state: &TaskEventState) -> Option<u32> {
 /// task gets scheduled or spawned after its previous run finished.
 ///
 /// Returns the runs from the oldest to the most recent.
-pub fn build_runs(events: &[TaskEvent], long_lived_keys: &BTreeSet<String>) -> Vec<Run> {
+pub fn build_runs(events: &[TaskEvent], persistent_keys: &BTreeSet<String>) -> Vec<Run> {
     let mut sorted: Vec<&TaskEvent>
         = events.iter().collect();
 
@@ -132,11 +132,11 @@ pub fn build_runs(events: &[TaskEvent], long_lived_keys: &BTreeSet<String>) -> V
         let key
             = event.contextual_task_id.task_id.to_file_string();
 
-        let is_long_lived
-            = long_lived_keys.contains(&key) || event.contextual_task_id.context_id == LONG_LIVED_CONTEXT_ID;
+        let is_persistent
+            = persistent_keys.contains(&key) || event.contextual_task_id.context_id == PERSISTENT_CONTEXT_ID;
 
         let status
-            = status_from_state(&event.state, is_long_lived);
+            = status_from_state(&event.state, is_persistent);
 
         let latest
             = latest_by_id.get(&event.contextual_task_id).copied();
@@ -174,7 +174,7 @@ pub fn build_runs(events: &[TaskEvent], long_lived_keys: &BTreeSet<String>) -> V
             let index
                 = latest.unwrap();
 
-            // Pushing a task that's already running (a long-lived one)
+            // Pushing a task that's already running (a persistent one)
             // schedules it again without restarting it; and a finished run
             // doesn't go back to running.
             if matches!(event.state, TaskEventState::Scheduled) || !runs[index].status.is_active() {
@@ -439,9 +439,9 @@ impl Model {
         }
     }
 
-    fn long_lived_keys(&self) -> BTreeSet<String> {
+    fn persistent_keys(&self) -> BTreeSet<String> {
         self.tasks.iter()
-            .filter(|task| task.is_long_lived)
+            .filter(|task| task.is_persistent)
             .map(|task| task_key(&task.workspace, &task.task_name))
             .collect()
     }
@@ -451,7 +451,7 @@ impl Model {
             = self.current_run().map(|run| run.task_id.clone());
 
         let mut runs
-            = build_runs(&self.events, &self.long_lived_keys());
+            = build_runs(&self.events, &self.persistent_keys());
 
         runs.reverse();
 
@@ -841,8 +841,8 @@ pub fn format_clock(ms: u64) -> String {
 }
 
 pub fn short_context_id(context_id: &str) -> &str {
-    if context_id == LONG_LIVED_CONTEXT_ID {
-        return "long-lived";
+    if context_id == PERSISTENT_CONTEXT_ID {
+        return "persistent";
     }
 
     &context_id[..context_id.len().min(8)]
@@ -860,8 +860,8 @@ mod tests {
         TaskEvent {date, contextual_task_id: id(task), state}
     }
 
-    fn task(workspace: &str, name: &str, is_long_lived: bool) -> DeclaredTaskInfo {
-        DeclaredTaskInfo {workspace: workspace.to_string(), task_name: name.to_string(), is_long_lived}
+    fn task(workspace: &str, name: &str, is_persistent: bool) -> DeclaredTaskInfo {
+        DeclaredTaskInfo {workspace: workspace.to_string(), task_name: name.to_string(), is_persistent}
     }
 
     #[test]
@@ -889,9 +889,9 @@ mod tests {
     }
 
     #[test]
-    fn splits_the_runs_of_long_lived_tasks() {
+    fn splits_the_runs_of_persistent_tasks() {
         let ctx
-            = format!("app:dev@{}", LONG_LIVED_CONTEXT_ID);
+            = format!("app:dev@{}", PERSISTENT_CONTEXT_ID);
 
         let events = vec![
             event(1, &ctx, TaskEventState::Scheduled),
@@ -900,7 +900,7 @@ mod tests {
             // Pushing it again while it runs doesn't restart it
             event(4, &ctx, TaskEventState::Scheduled),
             event(5, &ctx, TaskEventState::Failed {exit_code: None, signal: Some(15)}),
-            // The notification of a start doesn't say it's long-lived
+            // The notification of a start doesn't say it's persistent
             event(6, &ctx, TaskEventState::Started {pid: 0}),
         ];
 
