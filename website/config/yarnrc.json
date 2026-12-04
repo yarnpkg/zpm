@@ -1415,8 +1415,17 @@
     },
     "approvedGitRepositories": {
       "_package": "@yarnpkg/plugin-git",
-      "title": "Array of git repository URL patterns that are allowed to be fetched.",
-      "description": "Git dependencies are rejected unless their repository URL matches one of these glob patterns. The default empty list blocks all git dependencies.",
+      "title": "Former name of `approvedSources`.",
+      "description": "Alias for `approvedSources`, which now also applies to tarball URL dependencies. Prefer the canonical setting name for new configurations.",
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "approvedSources": {
+      "_package": "@yarnpkg/core",
+      "title": "Glob patterns of the git repositories and tarball URLs that dependencies can be fetched from.",
+      "description": "Git and tarball URL dependencies are rejected unless their URL matches one of these glob patterns, wherever they appear in the dependency tree, including when they come from the lockfile or the cache. The default empty list blocks all of them. Packages from the npm registry (including the ones the registry stores at unconventional tarball URLs), local paths and archives (`file:`, `portal:`, `link:`), and workspaces aren't affected.\n\nPatterns are matched against the full URL: `*` matches any characters except `/`, `**` matches any characters, and `?` matches a single character other than `/`.\n\n- Tarball URLs are matched as written in the dependency, query string and fragment included: `https://example.com/tarballs/*` approves `https://example.com/tarballs/pkg-1.0.0.tgz`, but not `https://example.com/tarballs/v1/pkg-1.0.0.tgz`.\n- GitHub repositories are matched against both `https://github.com/<owner>/<repo>.git` and `git@github.com:<owner>/<repo>.git`, whichever way the dependency is written (`<owner>/<repo>`, `github:`, `git+ssh:`, ...): a pattern for either form approves them.\n- Other git repositories are matched against their URL as written, without the fragment (`#tag=...`) and the `git+` prefix of `git+https:` URLs. Their ssh and https forms are different URLs, so each form needs its own pattern.\n\nThis setting is also available through the `approvedGitRepositories` alias, its former name.",
       "type": "array",
       "items": {
         "type": "string"
@@ -1428,8 +1437,12 @@
           "value": ["https://github.com/yarnpkg/*"]
         },
         {
-          "description": "Allow a single SSH repository.",
-          "value": ["git@github.com:my-company/internal-package.git"]
+          "description": "Allow a single SSH repository and the tarballs of one host.",
+          "value": ["git@github.com:my-company/internal-package.git", "https://example.com/tarballs/**"]
+        },
+        {
+          "description": "Allow every git repository and tarball URL, as Yarn 4 did.",
+          "value": ["**"]
         }
       ]
     },

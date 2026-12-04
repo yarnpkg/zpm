@@ -1,5 +1,6 @@
 pub mod algolia;
 pub mod algos;
+pub mod approved_sources;
 pub mod build;
 pub mod builtins;
 pub mod cache;
