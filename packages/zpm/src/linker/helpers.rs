@@ -1,8 +1,9 @@
-use std::{collections::{BTreeMap, BTreeSet}, vec};
+use std::{collections::{BTreeMap, BTreeSet}, str::FromStr, vec};
 
 use zpm_formats::iter_ext::IterExt;
 use zpm_parsers::JsonDocument;
 use zpm_primitives::{Descriptor, VersionFilter, Locator, Reference};
+use zpm_sync::{SyncError, SyncItem, SyncTree};
 use zpm_utils::{IoResultExt, Path, PathError, System, ToHumanString};
 use serde::{Deserialize, Serialize};
 use serde_with::serde_as;
@@ -104,7 +105,12 @@ pub fn fs_extract_archive(destination: &Path, package_data: &PackageData) -> Res
 /// Files that can't be hardlinked (see [`CopyFallbackReason`]) are
 /// copied instead and counted in `fallbacks`.
 pub fn fs_extract_archive_with_cas(destination: &Path, package_data: &PackageData, index_root: &Path, skip_node_modules: bool, fallbacks: &CopyFallbacks) -> Result<bool, Error> {
-    fs_extract_archive_impl(destination, package_data, ExtractMode::Cas { index_root, fallbacks }, skip_node_modules)
+    fs_extract_archive_impl(destination, package_data, ExtractMode::Cas { index_root, fallbacks, prune_extra: false }, skip_node_modules)
+}
+
+/// Reuses correct package files while repairing the shared index and pruning stale entries.
+pub fn fs_reconcile_archive_with_cas(destination: &Path, package_data: &PackageData, index_root: &Path, fallbacks: &CopyFallbacks) -> Result<bool, Error> {
+    fs_extract_archive_impl(destination, package_data, ExtractMode::Cas { index_root, fallbacks, prune_extra: true }, false)
 }
 
 /// Project-local dedup with no side-channel index. The first
@@ -166,7 +172,7 @@ fn cas_shard_lock(first_byte: u8) -> &'static std::sync::Mutex<()> {
 
 enum ExtractMode<'a> {
     Classic,
-    Cas { index_root: &'a Path, fallbacks: &'a CopyFallbacks },
+    Cas { index_root: &'a Path, fallbacks: &'a CopyFallbacks, prune_extra: bool },
     LocalDedup { local_index: &'a LocalDedupIndex, fallbacks: &'a CopyFallbacks },
 }
 
@@ -179,7 +185,13 @@ fn fs_extract_archive_impl(destination: &Path, package_data: &PackageData, mode:
     // Classic mode trusts the .ready marker and skips the zip walk.
     // CAS / local-dedup re-walk so out-of-band edits can be repaired.
     let skip_for_classic = matches!(mode, ExtractMode::Classic) && already_extracted;
-    if skip_for_classic || matches!(package_data, &PackageData::MissingZip {..}) {
+    if matches!(package_data, &PackageData::MissingZip {..}) {
+        if matches!(mode, ExtractMode::Cas { prune_extra: true, .. }) {
+            destination.fs_rm().ok_missing()?;
+        }
+        return Ok(false);
+    }
+    if skip_for_classic {
         return Ok(false);
     }
 
@@ -198,6 +210,36 @@ fn fs_extract_archive_impl(destination: &Path, package_data: &PackageData, mode:
             .filter(|entry| !skip_node_modules || entry.name.components().next() != Some("node_modules"))
             .collect::<Vec<_>>();
 
+    if matches!(mode, ExtractMode::Cas { prune_extra: true, .. }) {
+        // Reconcile directories and remove stale files without unlinking archive entries.
+        // The CAS pass below validates those entries and repairs their shared inodes.
+        let mut tree = SyncTree::new();
+        tree.dry_run = false;
+        tree.follow_directory_symlinks = false;
+        tree.skip_invalid_paths = false;
+        for entry in &entries {
+            tree.register_entry(entry.name.clone(), SyncItem::Any)?;
+        }
+        tree.register_entry(Path::from_str(".ready")?, SyncItem::Any)?;
+
+        if destination.fs_symlink_metadata_if_exists()?.is_some_and(|metadata| !metadata.is_dir()) {
+            destination.fs_rm()?;
+        }
+        destination.fs_create_parent()?;
+        // A failed reconciliation must not leave a completion marker behind.
+        if ready_path.fs_symlink_metadata_if_exists()?.is_some() {
+            ready_path.fs_rm()?;
+        }
+        match tree.run(destination.clone()) {
+            Ok(_) => {},
+            // Portable paths cannot name these stale entries; replace only this package.
+            Err(SyncError::PathError(PathError::InvalidUtf8Path)) => {
+                destination.fs_rm()?.fs_create_dir()?;
+            },
+            Err(error) => return Err(error.into()),
+        }
+    }
+
     for entry in entries {
         let target_path = destination
             .with_join(&entry.name);
@@ -205,7 +247,7 @@ fn fs_extract_archive_impl(destination: &Path, package_data: &PackageData, mode:
         target_path.fs_create_parent()?;
 
         match &mode {
-            ExtractMode::Cas { index_root, fallbacks } => {
+            ExtractMode::Cas { index_root, fallbacks, .. } => {
                 fallbacks.record(link_into_cas(&target_path, &entry.data, entry.mode as u32, index_root)?);
             },
             ExtractMode::LocalDedup { local_index, fallbacks } => {
@@ -219,7 +261,7 @@ fn fs_extract_archive_impl(destination: &Path, package_data: &PackageData, mode:
         }
     }
 
-    if !already_extracted {
+    if !already_extracted || matches!(mode, ExtractMode::Cas { prune_extra: true, .. }) {
         ready_path
             .fs_write(vec![])?;
     }
@@ -402,8 +444,8 @@ fn ensure_hardlink_with(target: &Path, source: &Path, data: &[u8], link: FsOp<'_
         return Ok(upgrade_fallback_copy(target, source, link, rename));
     }
 
-    if target.fs_exists() {
-        target.fs_rm_file().ok();
+    if target.fs_symlink_metadata_if_exists()?.is_some() {
+        target.fs_rm()?;
     }
 
     match link(source, target) {
@@ -426,17 +468,29 @@ fn ensure_hardlink_with(target: &Path, source: &Path, data: &[u8], link: FsOp<'_
 }
 
 fn upgrade_fallback_copy(target: &Path, source: &Path, link: FsOp<'_>, rename: FsOp<'_>) -> LinkOutcome {
+    static PROBE_NONCE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
     let probe_path = target.dirname()
         .expect("Expected the target to have a parent")
-        .with_join_str(format!(".{}.link-probe", target.basename().unwrap_or_default()));
+        .with_join_str(format!(
+            ".yarn-{}-{}.link-probe",
+            std::process::id(),
+            PROBE_NONCE.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
+        ));
 
-    // Also clears a probe left behind by an interrupted install
-    let _ = probe_path.fs_rm_file().ok_missing();
+    // Never remove a package file that happens to have the probe's name.
+    if !matches!(probe_path.fs_symlink_metadata_if_exists(), Ok(None)) {
+        return LinkOutcome::Copied(CopyFallbackReason::ReplaceFailed);
+    }
 
     let outcome = match link(source, &probe_path) {
         Ok(()) => match rename(&probe_path, target) {
             Ok(()) => return LinkOutcome::Linked,
             Err(_) => LinkOutcome::Copied(CopyFallbackReason::ReplaceFailed),
+        },
+
+        Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
+            return LinkOutcome::Copied(CopyFallbackReason::ReplaceFailed);
         },
 
         Err(error) => LinkOutcome::Copied(
@@ -1176,8 +1230,9 @@ mod tests {
 
     #[test]
     fn relinks_copies_once_linking_works() {
-        let (_dir, source, target)
+        let (dir, source, _target)
             = setup();
+        let target = dir.with_join_str(format!("pkg/{}", "x".repeat(240)));
 
         ensure_with_link(&target, &source, b"hello", &failing_link(std::io::ErrorKind::CrossesDevices)).unwrap();
 
@@ -1224,22 +1279,20 @@ mod tests {
     }
 
     #[test]
-    fn clears_probes_left_by_interrupted_installs() {
-        let (_dir, source, target)
-            = setup();
+    fn preserves_existing_files_when_a_probe_collides() {
+        let (_dir, source, target) = setup();
+        ensure_with_link(&target, &source, b"hello", &failing_link(std::io::ErrorKind::CrossesDevices)).unwrap();
+        let probe = std::cell::OnceCell::new();
 
-        let cross_device
-            = failing_link(std::io::ErrorKind::CrossesDevices);
+        let outcome = ensure_with_link(&target, &source, b"hello", &|_, path| {
+            path.fs_write("package file").unwrap();
+            probe.set(path.clone()).unwrap();
+            Err(std::io::ErrorKind::AlreadyExists.into())
+        }).unwrap();
 
-        ensure_with_link(&target, &source, b"hello", &cross_device).unwrap();
-
-        let stale_probe = target.dirname().unwrap()
-            .with_join_str(".index.js.link-probe");
-
-        real_link(&source, &stale_probe).unwrap();
-
-        assert_eq!(ensure_with_link(&target, &source, b"hello", &cross_device).unwrap(), LinkOutcome::Copied(CopyFallbackReason::CrossDevice));
-        assert!(probe_files(&target.dirname().unwrap()).is_empty());
+        assert_eq!(outcome, LinkOutcome::Copied(CopyFallbackReason::ReplaceFailed));
+        assert_eq!(target.fs_read_text().unwrap(), "hello");
+        assert_eq!(probe.get().unwrap().fs_read_text().unwrap(), "package file");
     }
 
     #[test]
