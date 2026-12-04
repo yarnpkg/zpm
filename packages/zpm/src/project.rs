@@ -58,6 +58,84 @@ fn colorize_diff_line(line: &str) -> String {
     }
 }
 
+/// The packages whose checksum an install would add to the lockfile, if
+/// that's the only change it would make to it. Lockfiles only record the
+/// checksums of the packages installs download, which for the packages
+/// restricted to some systems depends on `systemSet` and `systemFetch`.
+fn added_checksums_only(current_content: &[u8], lockfile: &Lockfile) -> Result<Option<Vec<Locator>>, Error> {
+    let Ok(current_text) = std::str::from_utf8(current_content) else {
+        return Ok(None);
+    };
+
+    let current_text
+        = current_text.replace("\r\n", "\n");
+
+    let Ok(current_lockfile) = JsonDocument::hydrate_from_str::<Lockfile>(&current_text) else {
+        return Ok(None);
+    };
+
+    let mut stripped_lockfile
+        = lockfile.clone();
+
+    let mut locators
+        = Vec::new();
+
+    for (locator, entry) in stripped_lockfile.entries.iter_mut() {
+        let lacked_checksum = current_lockfile.entries.get(locator)
+            .is_some_and(|current_entry| current_entry.checksum.is_none());
+
+        if lacked_checksum && entry.checksum.is_some() {
+            entry.checksum = None;
+            locators.push(locator.clone());
+        }
+    }
+
+    if locators.is_empty() {
+        return Ok(None);
+    }
+
+    let stripped_content
+        = format!("{}\n", JsonDocument::to_string_pretty(&stripped_lockfile)?);
+
+    Ok((stripped_content == current_text).then_some(locators))
+}
+
+fn describe_locators(locators: &[Locator]) -> String {
+    const MAX_LISTED: usize = 3;
+
+    let mut description = locators.iter()
+        .take(MAX_LISTED)
+        .map(|locator| locator.to_print_string())
+        .collect::<Vec<_>>()
+        .join(", ");
+
+    match locators.len().saturating_sub(MAX_LISTED) {
+        0 => {},
+        1 => description.push_str(", and 1 other"),
+        n => description.push_str(&format!(", and {n} others")),
+    }
+
+    description
+}
+
+fn describe_current_system() -> String {
+    let system
+        = System::current();
+
+    let fields = [
+        system.os.as_ref().map(|os| format!("os: {}", os.to_file_string())),
+        system.arch.as_ref().map(|cpu| format!("cpu: {}", cpu.to_file_string())),
+        system.libc.as_ref().map(|libc| format!("libc: {}", libc.to_file_string())),
+    ];
+
+    let fields = fields.into_iter()
+        .flatten()
+        .collect::<Vec<_>>()
+        .join(", ");
+
+    DataType::Code.colorize(&format!("{{{fields}}}"))
+}
+
 fn render_lockfile_diff(current: Option<Vec<u8>>, expected: Vec<u8>) -> Option<String> {
     let (tx, rx) = mpsc::channel();
 
@@ -798,7 +876,11 @@ impl Project {
                 }
 
                 return Err(match current_content {
-                    Some(_) => Error::ImmutableLockfileModification,
+                    Some(current_content) => match added_checksums_only(&current_content, lockfile)? {
+                        Some(locators) => Error::ImmutableLockfileMissingChecksums {packages: describe_locators(&locators), system: describe_current_system()},
+                        None => Error::ImmutableLockfileModification,
+                    },
+
                     None => Error::ImmutableLockfileCreation,
                 });
             }
@@ -2071,8 +2153,8 @@ impl Project {
             ..StreamReportConfig::from_config(&self.config)
         });
 
-        let systems
-            = self.config.settings.supported_systems();
+        let system_fetch
+            = crate::system_fetch::SystemFetchPolicy::from_config(&self.config);
 
         let background_writes
             = Arc::new(http_npm::BackgroundWrites::new());
@@ -2160,7 +2242,7 @@ impl Project {
                     .set_inline_builds(options.inline_builds)
                     .with_lazy_policy(Some(Arc::new(crate::lazy::LazyPolicy::from_project(self))))
                     .set_fetch_lazy(options.fetch_lazy.clone())
-                    .with_systems(Some(&systems))
+                    .with_system_fetch(Some(&system_fetch))
                     .with_background_writes(Some(background_writes.clone()));
 
             let roots: BTreeSet<_>
