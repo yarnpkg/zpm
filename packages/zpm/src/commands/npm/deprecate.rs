@@ -15,8 +15,8 @@ use super::packument::PackumentEditor;
 /// Deprecate versions of a package
 ///
 /// This command sets the deprecation message of the published versions of a package that match the given range, or of all its
-/// versions if no range is specified. Package managers display this message when they install a deprecated version. An empty
-/// message (`""`) removes the deprecation instead.
+/// versions if no range is specified. The message is given with `-m,--message`, which is required, and package managers display it
+/// when they install a deprecated version. An empty message (`--message ""`) removes the deprecation instead.
 ///
 /// The range applies to prereleases too (`*` matches every version, `1.x` matches `1.2.0-rc.1`), and must match at least one
 /// version. Tags aren't supported.
@@ -29,20 +29,24 @@ use super::packument::PackumentEditor;
 ///
 /// Deprecate every version of package `my-pkg`
 ///
-/// `yarn npm deprecate my-pkg "This package is no longer maintained"`
+/// `yarn npm deprecate my-pkg --message "This package is no longer maintained"`
 ///
 /// Deprecate the 1.x versions of package `my-pkg`
 ///
-/// `yarn npm deprecate my-pkg@1.x "Version 1 is no longer supported, please upgrade"`
+/// `yarn npm deprecate my-pkg@1.x -m "Version 1 is no longer supported, please upgrade"`
 ///
 /// Remove the deprecation of version `1.2.3` of package `my-pkg`
 ///
-/// `yarn npm deprecate my-pkg@1.2.3 ""`
+/// `yarn npm deprecate my-pkg@1.2.3 --message ""`
 ///
 #[cli::command]
 #[cli::path("npm", "deprecate")]
 #[cli::category("Npm-related commands")]
 pub struct Deprecate {
+    /// The deprecation message (an empty message removes the deprecation)
+    #[cli::option("-m,--message")]
+    message: String,
+
     /// One-time password to use when the registry requires two-factor authentication
     #[cli::option("--otp")]
     otp: Option<String>,
@@ -57,9 +61,6 @@ pub struct Deprecate {
 
     /// The package to deprecate, optionally followed by the range of versions to deprecate (`<name>[@<range>]`)
     package: String,
-
-    /// The deprecation message (an empty message removes the deprecation)
-    message: String,
 }
 
 impl Deprecate {
