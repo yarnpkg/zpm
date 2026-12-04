@@ -1,6 +1,6 @@
 Some tasks never exit on their own: a dev server, a test watcher, or a compiler watching for file edits. Run like the one-shot tasks in the previous tutorial, they would tie up your terminal as long as they run.
 
-*Long-lived* tasks run in the background instead—one shared instance per project—until you stop them. This project is a small TypeScript program; let's run its compiler in watch mode.
+*Persistent* tasks run in the background instead—one shared instance per project—until you stop them. This project is a small TypeScript program; let's run its compiler in watch mode.
 
 ## Install the project
 
@@ -14,19 +14,19 @@ TypeScript is installed, while Node.js stays lazy until the first command actual
 
 ## Start the compiler in watch mode
 
-`tsc --watch` compiles the project and then watches for file changes. Declare it as a `@long-lived` task in [taskfile](file:taskfile):
+`tsc --watch` compiles the project and then watches for file changes. Declare it as a `@persistent` task in [taskfile](file:taskfile):
 
 ```diff
  # The tasks of the project
 +
-+@long-lived
++@persistent
 +watch:
 +  yarn tsc --watch --preserveWatchOutput
 ```
 
 <!-- check: watch-task -->
 
-- `@long-lived` lets the task keep running in the background after you detach.
+- `@persistent` lets the task keep running in the background after you detach.
 - `yarn tsc` runs TypeScript using the project's locked Node.js.
 - `--preserveWatchOutput` stops `tsc` from clearing the screen between rebuilds.
 
@@ -36,11 +36,11 @@ Start the task. On this first run Yarn downloads Node.js lazily and runs `tsc`'s
 yarn tasks run watch
 ```
 
-`Ctrl+C` didn't kill `tsc`—it only detached your terminal. Tasks run inside a background daemon that Yarn starts automatically on the first `yarn tasks` call, so `watch` is still running there. Without `@long-lived`, `Ctrl+C` would have stopped it.
+`Ctrl+C` didn't kill `tsc`—it only detached your terminal. Tasks run inside a background daemon that Yarn starts automatically on the first `yarn tasks` call, so `watch` is still running there. Without `@persistent`, `Ctrl+C` would have stopped it.
 
 ## See what's running
 
-`yarn tasks` lists every long-lived task currently running in the project:
+`yarn tasks` lists every persistent task currently running in the project:
 
 ```sh
 yarn tasks
@@ -89,10 +89,10 @@ Quitting the interface leaves `watch` running in the daemon. From `yarn tasks ui
 
 ## Depend on the watcher
 
-A task that depends on a long-lived task doesn't wait for it to exit. Add a `start` task that runs the compiled output:
+A task that depends on a persistent task doesn't wait for it to exit. Add a `start` task that runs the compiled output:
 
 ```diff
- @long-lived
+ @persistent
  watch:
    yarn tsc --watch --preserveWatchOutput
 +
@@ -114,7 +114,7 @@ Had `watch` not been running yet, Yarn would have started it and waited through 
 
 ## Stop the compiler
 
-A long-lived task keeps running until you stop it explicitly:
+A persistent task keeps running until you stop it explicitly:
 
 ```sh
 yarn tasks stop watch
@@ -122,4 +122,4 @@ yarn tasks stop watch
 
 `yarn tasks` no longer lists `watch`, and editing files in `src/` won't trigger any rebuilds.
 
-> See [Task dependencies](/concepts/tasks#long-lived-tasks) for more on long-lived tasks and the daemon UI.
+> See [Task dependencies](/concepts/tasks#persistent-tasks) for more on persistent tasks and the daemon UI.

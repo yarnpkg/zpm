@@ -119,6 +119,18 @@ pub fn is_ci(context: &ConfigurationContext) -> bool {
     zpm_utils::is_ci_with(|key| context.env.get(key)).is_some()
 }
 
+/// Drives the default of `systemFetch`: CI only downloads the packages of the
+/// system it runs on, whereas local installs also record the checksums the
+/// lockfile is missing for the other systems of `systemSet` (hardened mode
+/// then raises the default to `eager-lockfile`, cf `apply_hardened_mode`).
+pub fn default_system_fetch(context: &ConfigurationContext) -> crate::SystemFetch {
+    if is_ci(context) {
+        crate::SystemFetch::Lazy
+    } else {
+        crate::SystemFetch::LazyLockfile
+    }
+}
+
 /// True when running in a public-repo GitHub Actions PR workflow.
 /// Drives the auto-enable of `enableHardenedMode` against fork PRs.
 /// Reads from `context.env` so tests can stub without mutating the

@@ -120,7 +120,7 @@ When using `.node-version`, change the version in `.node-version` and run `yarn 
 - macOS (`x64`, `arm64`)
 - Windows (`x64`, `arm64`)
 
-On mixed-platform teams, Yarn records metadata for every target platform in `yarn.lock` (configurable through [`supportedArchitectures`](/configuration/yarnrc#field-supportedarchitectures)), while each developer only downloads the binary for their own machine.
+On mixed-platform teams, Yarn records metadata for every target platform in `yarn.lock`, along with the checksums of the binaries of the systems listed in [`systemSet`](/configuration/yarnrc#field-systemset), while each developer only installs the binary for their own machine.
 
 ### Alpine and other musl-based systems
 

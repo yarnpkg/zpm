@@ -14,12 +14,12 @@ type TaskKey<'a> = (&'a TaskId, &'a str);
 
 /// Find tasks that are ready to execute.
 /// A task is ready when all its prerequisites are completed: those of its
-/// own context and, if any, those it has in other contexts (the long-lived
+/// own context and, if any, those it has in other contexts (the persistent
 /// tasks it depends on, which live in a context of their own).
-/// For long-lived prerequisites, being "warmed up" counts as ready for dependents.
+/// For persistent prerequisites, being "warmed up" counts as ready for dependents.
 ///
 /// At most `task_concurrency` processes run at once, across all contexts.
-/// Long-lived tasks, script-less tasks, and tasks blocked on a nested run
+/// Persistent tasks, script-less tasks, and tasks blocked on a nested run
 /// (see `TaskGraph::context_callers`) don't count toward the limit.
 ///
 /// This runs after every state-changing coordinator command, so it must stay
@@ -32,7 +32,7 @@ pub fn find_ready_tasks(
 ) -> Vec<ContextualTaskId> {
     let mut ready = Vec::new();
 
-    // Tasks whose dependents may start: completed ones, and long-lived ones
+    // Tasks whose dependents may start: completed ones, and persistent ones
     // once warmed up.
     let mut satisfied: HashSet<TaskKey<'_>>
         = HashSet::new();
@@ -41,7 +41,7 @@ pub fn find_ready_tasks(
         let is_satisfied = match info.state {
             TaskState::Completed => true,
             TaskState::Failed | TaskState::Cancelled => false,
-            _ => info.warm_up_complete && graph.is_long_lived(ctx_task_id),
+            _ => info.warm_up_complete && graph.is_persistent(ctx_task_id),
         };
 
         if is_satisfied {
@@ -54,7 +54,7 @@ pub fn find_ready_tasks(
 
     let running_count
         = running.iter()
-            .filter(|id| !graph.is_long_lived(id) && !blocked_callers.contains(id))
+            .filter(|id| !graph.is_persistent(id) && !blocked_callers.contains(id))
             .count();
 
     let mut available_slots
@@ -71,7 +71,7 @@ pub fn find_ready_tasks(
         }
 
         let takes_slot
-            = !prepared.script.is_empty() && !prepared.is_long_lived;
+            = !prepared.script.is_empty() && !prepared.is_persistent;
 
         if takes_slot && available_slots == 0 {
             continue;
@@ -189,7 +189,7 @@ mod tests {
             env: BTreeMap::new(),
             prefix: String::new(),
             args: vec![],
-            is_long_lived: false,
+            is_persistent: false,
         });
 
         ctx_task_id

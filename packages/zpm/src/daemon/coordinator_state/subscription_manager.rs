@@ -43,7 +43,7 @@ impl SubscriptionFilter {
         let is_explicit_target = self.target_task_ids.contains(task_id);
 
         // Tasks pushed by this subscriber may run in another context (the
-        // dependencies of a long-lived target run in the long-lived context)
+        // dependencies of a persistent target run in the persistent context)
         let is_known_task = self.all_task_ids.contains(task_id);
 
         if let Some(ref ctx) = self.context_id {

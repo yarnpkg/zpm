@@ -105,16 +105,17 @@ The island's resolution is stored in `yarn.lock` along with a hash of its inputs
 
 ## Platforms
 
-Markers and wheels are evaluated for every platform listed in `supportedArchitectures` (plus the current one), with the island's Python version:
+Markers and wheels are evaluated for every system listed in `systemSet` (plus the current one; by default, the current system and Linux x64 with glibc), with the island's Python version:
 
 ```yaml
-supportedArchitectures:
-  - {os: [darwin], cpu: [arm64]}
-  - {os: [linux], cpu: [x64, arm64], libc: [glibc]}
+systemSet:
+  - {os: darwin, cpu: arm64}
+  - {os: linux, cpu: x64, libc: glibc}
+  - {os: linux, cpu: arm64, libc: glibc}
 ```
 
 - Requirements whose markers are false on every platform are dropped; those true on every platform are regular dependencies; the others keep their marker and are only installed where it evaluates to true.
-- Releases shipping platform-specific wheels are locked with one variant per platform (`pkg@pypi:==1.0#platform=linux-x64-glibc`), each pinned to its wheel. Only the variants matching `supportedArchitectures` are downloaded, and the one matching the current machine is installed. A single lockfile therefore works on macOS and Linux.
+- Releases shipping platform-specific wheels are locked with one variant per platform (`pkg@pypi:==1.0#platform=linux-x64-glibc`), each pinned to its wheel. The variant matching the current machine is downloaded and installed; the other variants matching `systemSet` are downloaded according to `systemFetch`, for the lockfile to record their checksums. A single lockfile therefore works on macOS and Linux.
 
 Wheel compatibility follows `packaging.tags`: `cpXY`, `abi3`, `pyX-none-any`, `manylinux_2_N` / `musllinux_1_N` / `macosx_X_Y`. The newest platform versions wheels may require are set by `pypiManylinuxTarget` (default `2.34`) and `pypiMacosTarget` (default `14.0`).
 
@@ -154,4 +155,4 @@ Wheels are unpacked once in the global folder and cloned (copy-on-write, on APFS
 
 ## Limitations
 
-- **Windows:** venv islands aren't supported on Windows yet. The venv linker only creates the Unix layout (`bin/`, `lib/python3.X/site-packages`, a symlinked interpreter, shebang console scripts), and doesn't look for `python.exe` when searching for an interpreter. Resolving `pypi:` dependencies outside of venv islands works on every platform, and a lockfile generated on macOS or Linux can still lock Windows wheels through `supportedArchitectures`.
+- **Windows:** venv islands aren't supported on Windows yet. The venv linker only creates the Unix layout (`bin/`, `lib/python3.X/site-packages`, a symlinked interpreter, shebang console scripts), and doesn't look for `python.exe` when searching for an interpreter. Resolving `pypi:` dependencies outside of venv islands works on every platform, and a lockfile generated on macOS or Linux can still lock Windows wheels through `systemSet`.

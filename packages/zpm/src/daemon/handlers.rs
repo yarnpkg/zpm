@@ -8,7 +8,7 @@ use crate::project::Project;
 use super::{
     coordinator_commands::{CommandSender, CoordinatorCommand},
     coordinator_state::SubscriptionId,
-    ipc::{DaemonRequest, DaemonResponse, LongLivedTaskStatus, SubscriptionScope},
+    ipc::{DaemonRequest, DaemonResponse, PersistentTaskStatus, SubscriptionScope},
 };
 
 async fn send_command<T>(
@@ -67,8 +67,8 @@ pub async fn dispatch_request(
             handle_stop_task(task_name, workspace, command_tx).await
         }
 
-        DaemonRequest::ListLongLivedTasks => {
-            handle_list_long_lived_tasks(command_tx).await
+        DaemonRequest::ListPersistentTasks => {
+            handle_list_persistent_tasks(command_tx).await
         }
 
         DaemonRequest::CancelContext { context_id } => {
@@ -151,7 +151,7 @@ async fn handle_push_tasks(
                 DaemonResponse::TasksEnqueued {
                     task_ids: result.task_ids,
                     dependency_count: result.dependency_ids.len(),
-                    attached_long_lived: result.attached_long_lived,
+                    attached_persistent: result.attached_persistent,
                 }
             }
         }
@@ -193,22 +193,22 @@ async fn handle_stop_task(
     }
 }
 
-async fn handle_list_long_lived_tasks(
+async fn handle_list_persistent_tasks(
     command_tx: &CommandSender,
 ) -> DaemonResponse {
     match send_command(command_tx, |response_tx| {
-        CoordinatorCommand::ListLongLivedTasks { response_tx }
+        CoordinatorCommand::ListPersistentTasks { response_tx }
     }).await {
         Ok(entries) => {
-            let tasks: Vec<super::ipc::LongLivedTaskInfo> = entries
+            let tasks: Vec<super::ipc::PersistentTaskInfo> = entries
                 .into_iter()
                 .map(|info| {
-                    let status = LongLivedTaskStatus::Running {
+                    let status = PersistentTaskStatus::Running {
                         started_at_ms: info.started_at_ms,
                         process_id: info.process_id,
                     };
 
-                    super::ipc::LongLivedTaskInfo {
+                    super::ipc::PersistentTaskInfo {
                         workspace: info.task_id.workspace.to_file_string(),
                         task_name: info.task_id.task_name.to_file_string(),
                         status,
@@ -216,7 +216,7 @@ async fn handle_list_long_lived_tasks(
                 })
                 .collect();
 
-            DaemonResponse::LongLivedTaskList { tasks }
+            DaemonResponse::PersistentTaskList { tasks }
         }
         Err(e) => e,
     }

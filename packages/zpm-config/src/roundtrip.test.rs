@@ -23,6 +23,9 @@ fn sample_value(type_name: &str) -> &'static str {
         "zpm_utils::Path" => "/some/@weird folder",
         "zpm_utils::Secret<String>" => "@secret:token",
         "zpm_utils::Glob" => "*.example.org",
+        "zpm_utils::Cpu" => "arm64",
+        "zpm_utils::Libc" => "musl",
+        "zpm_utils::Os" => "darwin",
         "zpm_primitives::Ident" => "@scope/name",
         "zpm_primitives::IdentGlob" => "@scope/*",
         "zpm_primitives::PeerRange" => "^1.0.0",
@@ -46,6 +49,7 @@ fn sample_value(type_name: &str) -> &'static str {
         "crate::NpmTrustPolicy" => "no-downgrade",
         "crate::PnpFallbackMode" => "all",
         "crate::PythonPreference" => "system",
+        "crate::SystemFetch" => "eager",
         "crate::WinLinkType" => "junctions",
         "crate::types::LogLevel" => "warning",
 

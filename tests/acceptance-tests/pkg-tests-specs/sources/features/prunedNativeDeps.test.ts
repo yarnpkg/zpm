@@ -1,6 +1,6 @@
-import {Filename, ppath, xfs} from '@yarnpkg/fslib';
-import {parseSyml}            from '@yarnpkg/parsers';
-import {tests}                from 'pkg-tests-core';
+import {Filename, PortablePath, ppath, xfs} from '@yarnpkg/fslib';
+import {parseSyml}                          from '@yarnpkg/parsers';
+import {tests}                              from 'pkg-tests-core';
 
 const {RequestType, startRegistryRecording} = tests;
 
@@ -9,7 +9,7 @@ export {};
 describe(`Features`, () => {
   describe(`Pruned native deps`, () => {
     for (const cpu of [`x64`, `x86`]) {
-      it(`should by default only download dependencies for the current system (foo-${cpu})`, makeTemporaryEnv({
+      it(`should only download the dependencies for the current system when systemFetch is lazy (foo-${cpu})`, makeTemporaryEnv({
         dependencies: {
           [`optional-native`]: `1.0.0`,
         },
@@ -20,6 +20,7 @@ describe(`Features`, () => {
               YARN_CPU_OVERRIDE: cpu,
               YARN_OS_OVERRIDE: `foo`,
               YARN_LIBC_OVERRIDE: `none`,
+              YARN_SYSTEM_FETCH: `lazy`,
             },
           });
         });
@@ -56,6 +57,7 @@ describe(`Features`, () => {
               YARN_CPU_OVERRIDE: `x64`,
               YARN_OS_OVERRIDE: `foo`,
               YARN_LIBC_OVERRIDE: libc,
+              YARN_SYSTEM_FETCH: `lazy`,
             },
           });
         });
@@ -155,6 +157,7 @@ describe(`Features`, () => {
               YARN_CPU_OVERRIDE: cpu,
               YARN_OS_OVERRIDE: os,
               YARN_LIBC_OVERRIDE: libc,
+              YARN_SYSTEM_FETCH: `lazy`,
             },
           });
         });
@@ -575,25 +578,33 @@ describe(`Features`, () => {
       },
     }, async ({path, run, source}) => {
       await xfs.writeJsonPromise(ppath.join(path, Filename.rc), {
-        supportedArchitectures: {
-          os: [`foo`],
-          cpu: [`x64`],
-          libc: [`glibc`],
+        systemSet: [
+          {os: `foo`, cpu: `x64`, libc: `glibc`},
+          {os: `bar`, cpu: `x86`, libc: `musl`},
+        ],
+      });
+
+      await run(`install`, {
+        env: {
+          YARN_CPU_OVERRIDE: `x64`,
+          YARN_OS_OVERRIDE: `foo`,
+          YARN_LIBC_OVERRIDE: `glibc`,
         },
       });
 
-      await run(`install`);
       const lockfile64 = await xfs.readFilePromise(ppath.join(path, Filename.lockfile), `utf8`);
 
-      await xfs.writeJsonPromise(ppath.join(path, Filename.rc), {
-        supportedArchitectures: {
-          os: [`bar`],
-          cpu: [`x86`],
-          libc: [`musl`],
+      await xfs.removePromise(ppath.join(path, Filename.lockfile));
+      await xfs.removePromise(ppath.join(path, `.yarn`));
+
+      await run(`install`, {
+        env: {
+          YARN_CPU_OVERRIDE: `x86`,
+          YARN_OS_OVERRIDE: `bar`,
+          YARN_LIBC_OVERRIDE: `musl`,
         },
       });
 
-      await run(`install`);
       const lockfile86 = await xfs.readFilePromise(ppath.join(path, Filename.lockfile), `utf8`);
 
       expect(lockfile86).toEqual(lockfile64);
@@ -773,5 +784,403 @@ describe(`Features`, () => {
         version: `1.0.0`,
       }]);
     }));
+
+    describe(`System set`, () => {
+      const FOO_X64_GLIBC = {
+        YARN_CPU_OVERRIDE: `x64`,
+        YARN_OS_OVERRIDE: `foo`,
+        YARN_LIBC_OVERRIDE: `glibc`,
+      };
+
+      const BAR_X64_MUSL = {
+        YARN_CPU_OVERRIDE: `x64`,
+        YARN_OS_OVERRIDE: `bar`,
+        YARN_LIBC_OVERRIDE: `musl`,
+      };
+
+      const SYSTEM_SET = [
+        {os: `foo`, cpu: `x64`, libc: `glibc`},
+        {os: `bar`, cpu: `x64`, libc: `musl`},
+      ];
+
+      // Which of the native packages have their checksum in the lockfile
+      const getRecordedChecksums = async (path: PortablePath) => {
+        const lockfile = await xfs.readJsonPromise(ppath.join(path, Filename.lockfile));
+
+        return Object.fromEntries(Object.entries(lockfile.entries as Record<string, any>).filter(([locator]) => {
+          return locator.startsWith(`native-`);
+        }).map(([locator, entry]) => {
+          return [locator.replace(/@npm:.*/, ``), typeof entry.checksum === `string`];
+        }));
+      };
+
+      it(`should by default also download the dependencies for Linux x64 (glibc)`, makeTemporaryEnv({
+        dependencies: {
+          [`optional-native`]: `1.0.0`,
+        },
+      }, async ({path, run, source}) => {
+        const recording = await startRegistryRecording(async () => {
+          await run(`install`, {
+            env: {
+              YARN_CPU_OVERRIDE: `x86`,
+              YARN_OS_OVERRIDE: `foo`,
+              YARN_LIBC_OVERRIDE: `none`,
+            },
+          });
+        });
+
+        expect(getTarballRequests(recording)).toEqual([
+          `native-foo-x86`,
+          `native-libc-glibc`,
+          `optional-native`,
+        ]);
+      }));
+
+      it(`should record the checksums of the packages it downloads`, makeTemporaryEnv({
+        dependencies: {
+          [`optional-native`]: `1.0.0`,
+        },
+      }, async ({path, run, source}) => {
+        await xfs.writeJsonPromise(ppath.join(path, Filename.rc), {
+          systemSet: [{os: `foo`, cpu: `x64`, libc: `glibc`}],
+        });
+
+        await run(`install`, {env: FOO_X64_GLIBC});
+
+        await expect(getRecordedChecksums(path)).resolves.toEqual({
+          [`native-bar-x64`]: false,
+          [`native-foo-x64`]: true,
+          [`native-foo-x86`]: false,
+          [`native-libc-glibc`]: true,
+          [`native-libc-musl`]: false,
+        });
+      }));
+
+      it(`should download the packages of the other systems whose checksum is missing from the lockfile when systemFetch is lazy-lockfile`, makeTemporaryEnv({
+        dependencies: {
+          [`optional-native`]: `1.0.0`,
+        },
+      }, async ({path, run, source}) => {
+        await xfs.writeJsonPromise(ppath.join(path, Filename.rc), {
+          systemSet: SYSTEM_SET,
+        });
+
+        const firstRecording = await startRegistryRecording(async () => {
+          await run(`install`, {env: FOO_X64_GLIBC});
+        });
+
+        expect(getTarballRequests(firstRecording)).toEqual([
+          `native-bar-x64`,
+          `native-foo-x64`,
+          `native-libc-glibc`,
+          `native-libc-musl`,
+          `optional-native`,
+        ]);
+
+        await expect(getRecordedChecksums(path)).resolves.toEqual({
+          [`native-bar-x64`]: true,
+          [`native-foo-x64`]: true,
+          [`native-foo-x86`]: false,
+          [`native-libc-glibc`]: true,
+          [`native-libc-musl`]: true,
+        });
+
+        const lockfile = await xfs.readFilePromise(ppath.join(path, Filename.lockfile), `utf8`);
+        await xfs.removePromise(ppath.join(path, `.yarn`));
+
+        const secondRecording = await startRegistryRecording(async () => {
+          await run(`install`, `--immutable`, {env: FOO_X64_GLIBC});
+        });
+
+        expect(getTarballRequests(secondRecording)).toEqual([
+          `native-foo-x64`,
+          `native-libc-glibc`,
+          `optional-native`,
+        ]);
+
+        await expect(xfs.readFilePromise(ppath.join(path, Filename.lockfile), `utf8`)).resolves.toEqual(lockfile);
+      }));
+
+      it(`should only download the packages of the current system when systemFetch is lazy`, makeTemporaryEnv({
+        dependencies: {
+          [`optional-native`]: `1.0.0`,
+        },
+      }, async ({path, run, source}) => {
+        await xfs.writeJsonPromise(ppath.join(path, Filename.rc), {
+          systemSet: SYSTEM_SET,
+          systemFetch: `lazy`,
+        });
+
+        const recording = await startRegistryRecording(async () => {
+          await run(`install`, {env: FOO_X64_GLIBC});
+        });
+
+        expect(getTarballRequests(recording)).toEqual([
+          `native-foo-x64`,
+          `native-libc-glibc`,
+          `optional-native`,
+        ]);
+
+        await expect(getRecordedChecksums(path)).resolves.toEqual({
+          [`native-bar-x64`]: false,
+          [`native-foo-x64`]: true,
+          [`native-foo-x86`]: false,
+          [`native-libc-glibc`]: true,
+          [`native-libc-musl`]: false,
+        });
+      }));
+
+      it(`should download the packages of every system of the system set when systemFetch is eager`, makeTemporaryEnv({
+        dependencies: {
+          [`optional-native`]: `1.0.0`,
+        },
+      }, async ({path, run, source}) => {
+        await xfs.writeJsonPromise(ppath.join(path, Filename.rc), {
+          systemSet: SYSTEM_SET,
+        });
+
+        await run(`install`, {env: FOO_X64_GLIBC});
+        await xfs.removePromise(ppath.join(path, `.yarn`));
+
+        const recording = await startRegistryRecording(async () => {
+          await run(`install`, `--immutable`, {env: {...FOO_X64_GLIBC, YARN_SYSTEM_FETCH: `eager`}});
+        });
+
+        expect(getTarballRequests(recording)).toEqual([
+          `native-bar-x64`,
+          `native-foo-x64`,
+          `native-libc-glibc`,
+          `native-libc-musl`,
+          `optional-native`,
+        ]);
+      }));
+
+      it(`should download the packages whose checksum the lockfile records when systemFetch is eager-lockfile`, makeTemporaryEnv({
+        dependencies: {
+          [`optional-native`]: `1.0.0`,
+        },
+      }, async ({path, run, source}) => {
+        await xfs.writeJsonPromise(ppath.join(path, Filename.rc), {
+          systemSet: SYSTEM_SET,
+        });
+
+        await run(`install`, {env: FOO_X64_GLIBC});
+
+        const lockfile = await xfs.readFilePromise(ppath.join(path, Filename.lockfile), `utf8`);
+        await xfs.removePromise(ppath.join(path, `.yarn`));
+
+        // Even those of the systems the system set doesn't list anymore
+        await xfs.writeJsonPromise(ppath.join(path, Filename.rc), {
+          systemSet: [{os: `foo`, cpu: `x64`, libc: `glibc`}],
+        });
+
+        const recording = await startRegistryRecording(async () => {
+          await run(`install`, `--immutable`, {env: {...FOO_X64_GLIBC, YARN_SYSTEM_FETCH: `eager-lockfile`}});
+        });
+
+        expect(getTarballRequests(recording)).toEqual([
+          `native-bar-x64`,
+          `native-foo-x64`,
+          `native-libc-glibc`,
+          `native-libc-musl`,
+          `optional-native`,
+        ]);
+
+        await expect(xfs.readFilePromise(ppath.join(path, Filename.lockfile), `utf8`)).resolves.toEqual(lockfile);
+      }));
+
+      it(`shouldn't download the packages whose checksum is missing from the lockfile when systemFetch is eager-lockfile`, makeTemporaryEnv({
+        dependencies: {
+          [`optional-native`]: `1.0.0`,
+        },
+      }, async ({path, run, source}) => {
+        await xfs.writeJsonPromise(ppath.join(path, Filename.rc), {
+          systemSet: [{os: `foo`, cpu: `x64`, libc: `glibc`}],
+        });
+
+        await run(`install`, {env: FOO_X64_GLIBC});
+        await xfs.removePromise(ppath.join(path, `.yarn`));
+
+        // The lockfile doesn't record the checksums of the packages of the
+        // system added to the system set
+        await xfs.writeJsonPromise(ppath.join(path, Filename.rc), {
+          systemSet: SYSTEM_SET,
+        });
+
+        const recording = await startRegistryRecording(async () => {
+          await run(`install`, `--immutable`, {env: {...FOO_X64_GLIBC, YARN_SYSTEM_FETCH: `eager-lockfile`}});
+        });
+
+        expect(getTarballRequests(recording)).toEqual([
+          `native-foo-x64`,
+          `native-libc-glibc`,
+          `optional-native`,
+        ]);
+
+        // Whereas eager downloads them, which immutable installs refuse
+        await expect(run(`install`, `--immutable`, {env: {...FOO_X64_GLIBC, YARN_SYSTEM_FETCH: `eager`}})).rejects.toMatchObject({
+          code: 1,
+          stdout: expect.stringContaining(`lacks the checksums of packages restricted to some systems`),
+        });
+      }));
+
+      it(`should run a full install when systemFetch changes`, makeTemporaryEnv({
+        dependencies: {
+          [`optional-native`]: `1.0.0`,
+        },
+      }, async ({path, run, source}) => {
+        await xfs.writeJsonPromise(ppath.join(path, Filename.rc), {
+          systemSet: SYSTEM_SET,
+        });
+
+        // Lazy, as on CI
+        await run(`install`, {env: {...FOO_X64_GLIBC, YARN_SYSTEM_FETCH: `lazy`}});
+
+        await expect(getRecordedChecksums(path)).resolves.toMatchObject({
+          [`native-bar-x64`]: false,
+          [`native-libc-musl`]: false,
+        });
+
+        // Nothing but the setting changes, yet the install mustn't consider
+        // the project up-to-date, or the lockfile would keep lacking the
+        // checksums of the other systems
+        const recording = await startRegistryRecording(async () => {
+          await run(`install`, {env: FOO_X64_GLIBC});
+        });
+
+        expect(getTarballRequests(recording)).toEqual([
+          `native-bar-x64`,
+          `native-libc-musl`,
+        ]);
+
+        await expect(getRecordedChecksums(path)).resolves.toMatchObject({
+          [`native-bar-x64`]: true,
+          [`native-libc-musl`]: true,
+        });
+      }));
+
+      it(`should pick the default of systemFetch depending on the environment`, makeTemporaryEnv({}, async ({path, run, source}) => {
+        await expect(run(`config`, `get`, `systemFetch`)).resolves.toMatchObject({
+          stdout: `lazy-lockfile\n`,
+        });
+
+        await expect(run(`config`, `get`, `systemFetch`, {env: {CI: `true`}})).resolves.toMatchObject({
+          stdout: `lazy\n`,
+        });
+
+        await expect(run(`config`, `get`, `systemFetch`, {env: {YARN_ENABLE_HARDENED_MODE: `1`}})).resolves.toMatchObject({
+          stdout: `eager-lockfile\n`,
+        });
+      }));
+
+      it(`should keep the checksums of the packages it doesn't download`, makeTemporaryEnv({
+        dependencies: {
+          [`optional-native`]: `1.0.0`,
+        },
+      }, async ({path, run, source}) => {
+        await xfs.writeJsonPromise(ppath.join(path, Filename.rc), {
+          systemSet: SYSTEM_SET,
+        });
+
+        await run(`install`, {env: FOO_X64_GLIBC});
+
+        const lockfile = await xfs.readFilePromise(ppath.join(path, Filename.lockfile), `utf8`);
+        await xfs.removePromise(ppath.join(path, `.yarn`));
+
+        await xfs.writeJsonPromise(ppath.join(path, Filename.rc), {
+          systemSet: [{os: `bar`, cpu: `x64`, libc: `musl`}],
+          systemFetch: `lazy`,
+        });
+
+        const recording = await startRegistryRecording(async () => {
+          await run(`install`, `--immutable`, {env: BAR_X64_MUSL});
+        });
+
+        expect(getTarballRequests(recording)).toEqual([
+          `native-bar-x64`,
+          `native-libc-musl`,
+          `optional-native`,
+        ]);
+
+        await expect(xfs.readFilePromise(ppath.join(path, Filename.lockfile), `utf8`)).resolves.toEqual(lockfile);
+      }));
+
+      it(`should refuse immutable installs if the lockfile lacks the checksums of the packages they download`, makeTemporaryEnv({
+        dependencies: {
+          [`optional-native`]: `1.0.0`,
+        },
+      }, async ({path, run, source}) => {
+        await xfs.writeJsonPromise(ppath.join(path, Filename.rc), {
+          systemSet: [{os: `foo`, cpu: `x64`, libc: `glibc`}],
+        });
+
+        await run(`install`, {env: FOO_X64_GLIBC});
+
+        await expect(run(`install`, `--immutable`, {env: {...BAR_X64_MUSL, YARN_SYSTEM_FETCH: `lazy`}})).rejects.toMatchObject({
+          code: 1,
+          stdout: expect.stringMatching(/lacks the checksums of packages restricted to some systems \(native-bar-x64@npm:1\.0\.0, native-libc-musl@npm:1\.0\.0\).*systemSet.*\{os: bar, cpu: x64, libc: musl\}/),
+        });
+
+        // Listing the system in the system set lets local installs record
+        // the checksums that immutable installs require
+        await xfs.writeJsonPromise(ppath.join(path, Filename.rc), {
+          systemSet: SYSTEM_SET,
+        });
+
+        await run(`install`, {env: FOO_X64_GLIBC});
+        await run(`install`, `--immutable`, {env: {...BAR_X64_MUSL, YARN_SYSTEM_FETCH: `lazy`}});
+      }));
+
+      it(`should treat the packages downloaded for other systems like those that aren't`, makeTemporaryEnv({
+        private: true,
+        dependencies: {
+          [`dep`]: `file:./dep`,
+        },
+      }, async ({path, run, source}) => {
+        await xfs.mkdirPromise(ppath.join(path, `dep`));
+        await xfs.writeFilePromise(ppath.join(path, `dep/index.js`), `module.exports = require('./package.json');`);
+        await xfs.writeJsonPromise(ppath.join(path, `dep/package.json`), {
+          name: `dep`,
+          version: `1.0.0`,
+          os: [`!foo`],
+          scripts: {
+            postinstall: `echo 'module.exports = 42;' > index.js`,
+          },
+        });
+
+        // The default system set covers Linux x64, which the package is
+        // meant for, so it gets downloaded; its build script mustn't lead
+        // the PnP linker to extract it, since it's not for this system
+        await run(`install`, {env: FOO_X64_GLIBC});
+
+        await expect(source(`require('dep')`, {env: FOO_X64_GLIBC})).resolves.toMatchObject({
+          name: `dep`,
+          version: `1.0.0`,
+        });
+      }));
+
+      it(`should only link the packages of the current system`, makeTemporaryEnv({
+        dependencies: {
+          [`optional-native`]: `1.0.0`,
+        },
+      }, async ({path, run, source}) => {
+        await xfs.writeJsonPromise(ppath.join(path, Filename.rc), {
+          nodeLinker: `node-modules`,
+          systemSet: SYSTEM_SET,
+        });
+
+        const recording = await startRegistryRecording(async () => {
+          await run(`install`, {env: FOO_X64_GLIBC});
+        });
+
+        // Sanity check
+        expect(getTarballRequests(recording)).toContain(`native-bar-x64`);
+
+        expect(xfs.existsSync(ppath.join(path, Filename.nodeModules, `native-foo-x64`, Filename.manifest))).toEqual(true);
+        expect(xfs.existsSync(ppath.join(path, Filename.nodeModules, `native-libc-glibc`, Filename.manifest))).toEqual(true);
+        expect(xfs.existsSync(ppath.join(path, Filename.nodeModules, `native-bar-x64`, Filename.manifest))).toEqual(false);
+        expect(xfs.existsSync(ppath.join(path, Filename.nodeModules, `native-libc-musl`, Filename.manifest))).toEqual(false);
+      }));
+    });
   });
 });

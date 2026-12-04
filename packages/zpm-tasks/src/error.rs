@@ -2,6 +2,7 @@ use zpm_primitives::Ident;
 use zpm_utils::ToFileString;
 
 use crate::ast::{TaskId, TaskName};
+use crate::attributes::KNOWN_ATTRIBUTES;
 
 #[derive(thiserror::Error, Debug, Clone)]
 pub enum Error {
@@ -52,6 +53,22 @@ pub enum Error {
 
     #[error("Cannot load included taskfile '{}' from workspace '{}'", path, workspace.as_str())]
     IncludeLoadError { workspace: Ident, path: String },
+
+    #[error("Task '{}' is annotated with '@{}', which has been renamed to '@{}'", task.to_file_string(), name, new_name)]
+    RenamedAttribute { task: TaskId, name: String, new_name: String },
+
+    #[error("Task '{}' is annotated with '@{}', which isn't a known attribute (expected {})", task.to_file_string(), name, format_known_attributes())]
+    UnknownAttribute { task: TaskId, name: String },
+}
+
+fn format_known_attributes() -> String {
+    let names: Vec<String>
+        = KNOWN_ATTRIBUTES.iter().map(|name| format!("'@{}'", name)).collect();
+
+    match names.split_last() {
+        Some((last, rest)) if !rest.is_empty() => format!("{} or {}", rest.join(", "), last),
+        _ => names.join(""),
+    }
 }
 
 /// A reason why `task` can only run after `after`: it depends on it, or the

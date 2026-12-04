@@ -5,6 +5,7 @@ use zpm_primitives::{Ident, IdentGlob};
 use zpm_utils::scc_tarjan_pearce;
 
 use crate::ast::{Dependency, Task, TaskFile, TaskId};
+use crate::attributes::check_attributes;
 use crate::error::{Error, OrderConstraint};
 
 #[derive(Debug, Clone, Serialize)]
@@ -138,6 +139,8 @@ where
                 workspace: task_id.workspace.clone(),
                 task_name: task_id.task_name.clone(),
             })?;
+
+        check_attributes(&task_id, task)?;
 
         let dependencies
             = task.dependencies.clone();
@@ -479,6 +482,7 @@ fn build_dependency_phases(deps: Vec<(TaskId, bool, usize)>) -> Vec<Vec<TaskId>>
 mod tests {
     use super::*;
     use crate::ast::{Attribute, Include, Task, TaskName};
+    use crate::attributes::{is_persistent_task, PERSISTENT_ATTRIBUTE};
 
     fn task_name(name: &str) -> TaskName {
         TaskName::new(name).unwrap()
@@ -1215,15 +1219,15 @@ mod tests {
         );
     }
 
-    fn make_detached_task(deps: Vec<&str>) -> Task {
+    fn make_task_with_attribute(name: &str, deps: Vec<&str>) -> Task {
         Task {
-            attributes: vec![Attribute {name: "long-lived".to_string(), value: None}],
+            attributes: vec![Attribute {name: name.to_string(), value: None}],
             ..make_simple_task(deps)
         }
     }
 
-    fn is_detached(task: &Task) -> bool {
-        task.attributes.iter().any(|attribute| attribute.name == "long-lived")
+    fn make_detached_task(deps: Vec<&str>) -> Task {
+        make_task_with_attribute(PERSISTENT_ATTRIBUTE, deps)
     }
 
     fn resolve_detached(ws: &Ident, root: &str, tasks: BTreeMap<TaskName, Task>) -> Result<ResolvedTasks, Error> {
@@ -1232,7 +1236,7 @@ mod tests {
             single_workspace_getter(ws.clone(), make_task_file(tasks)),
             no_external_deps,
             no_includes,
-            is_detached,
+            is_persistent_task,
         )
     }
 
@@ -1309,5 +1313,34 @@ mod tests {
         let result = resolve_detached(&ws, "e2e", tasks);
 
         assert!(matches!(result, Err(Error::CycleDetected(_))));
+    }
+
+    #[test]
+    fn test_reject_renamed_attribute() {
+        // e2e: dev ; dev (@long-lived): build
+        let mut tasks = BTreeMap::new();
+        tasks.insert(task_name("e2e"), make_simple_task(vec!["dev"]));
+        tasks.insert(task_name("dev"), make_task_with_attribute("long-lived", vec!["build"]));
+        tasks.insert(task_name("build"), make_simple_task(vec![]));
+
+        let ws = Ident::new("my-package");
+
+        // Whether the task is the one being run or a dependency of it
+        for root in ["dev", "e2e"] {
+            let result = resolve_detached(&ws, root, tasks.clone());
+
+            assert!(matches!(&result, Err(Error::RenamedAttribute { task, name, new_name }) if *task == task_id(&ws, "dev") && name == "long-lived" && new_name == PERSISTENT_ATTRIBUTE), "{}", root);
+        }
+    }
+
+    #[test]
+    fn test_reject_unknown_attribute() {
+        let mut tasks = BTreeMap::new();
+        tasks.insert(task_name("build"), make_task_with_attribute("parallel", vec![]));
+
+        let ws = Ident::new("my-package");
+        let result = resolve_detached(&ws, "build", tasks);
+
+        assert!(matches!(&result, Err(Error::UnknownAttribute { task, name }) if *task == task_id(&ws, "build") && name == "parallel"));
     }
 }
