@@ -1,6 +1,6 @@
 import {Filename, PortablePath, ppath, xfs} from '@yarnpkg/fslib';
-import {parseSyml}            from '@yarnpkg/parsers';
-import {tests}                from 'pkg-tests-core';
+import {parseSyml}                          from '@yarnpkg/parsers';
+import {tests}                              from 'pkg-tests-core';
 
 const {RequestType, startRegistryRecording} = tests;
 
