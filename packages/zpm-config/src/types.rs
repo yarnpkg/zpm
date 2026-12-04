@@ -170,6 +170,25 @@ pub enum IslandLinker {
     Venv,
 }
 
+/// Which of the packages restricted to some systems get downloaded (cf the
+/// `systemFetch` setting).
+#[zpm_enum(error = ConfigurationError, or_else = |s| Err(ConfigurationError::EnumError(s.to_string())))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SystemFetch {
+    /// The packages of every system of `systemSet`
+    #[literal("eager")]
+    Eager,
+
+    /// The packages of the current system, and those of the other systems
+    /// of `systemSet` whose checksum is missing from the lockfile
+    #[literal("lazy-lockfile")]
+    LazyLockfile,
+
+    /// Only the packages of the current system
+    #[literal("lazy")]
+    Lazy,
+}
+
 #[zpm_enum(error = ConfigurationError, or_else = |s| Err(ConfigurationError::EnumError(s.to_string())))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PythonPreference {

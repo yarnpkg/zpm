@@ -21,7 +21,7 @@ impl CheckRequirements {
             = Project::new(None).await?;
 
         let systems
-            = project.config.settings.supported_systems();
+            = project.config.settings.system_sets();
 
         println!("Systems: {:#?}", systems);
         println!();

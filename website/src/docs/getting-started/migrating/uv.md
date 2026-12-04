@@ -49,9 +49,10 @@ pypiMinimalAgeGate: 2d
 pythonVersion: "3.12"
 
 # Lock wheels for the developers' and CI's platforms
-supportedArchitectures:
-  - {os: [darwin], cpu: [arm64]}
-  - {os: [linux], cpu: [x64, arm64], libc: [glibc]}
+systemSet:
+  - {os: darwin, cpu: arm64}
+  - {os: linux, cpu: x64, libc: glibc}
+  - {os: linux, cpu: arm64, libc: glibc}
 
 packageRules:
   - ecosystemFilter: pypi
@@ -84,7 +85,7 @@ IDEs only need to be pointed at `<project>/.venv/bin/python`.
 
 ## Differences from uv
 
-- Markers are evaluated for the platforms listed in `supportedArchitectures` and the island's Python version, rather than solved for every possible environment: a lockfile generated for macOS and Linux won't contain Windows wheels unless Windows is listed.
+- Markers are evaluated for the systems listed in `systemSet` and the island's Python version, rather than solved for every possible environment: a lockfile generated for macOS and Linux won't contain Windows wheels unless Windows is listed.
 - An island targets a single Python version (`pythonVersion`); uv's lockfiles can fork on `python_version` markers.
 - Git and direct URL sources aren't supported yet; they're reported by the import command.
 - Source distributions are built with pip's build isolation, inside a venv created from the island's interpreter.
