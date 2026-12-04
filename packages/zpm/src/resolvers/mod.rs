@@ -396,6 +396,7 @@ pub async fn resolve_versions(context: &InstallContext<'_>, registry: &Registry)
                     authorization: authorization.as_deref(),
                     global_folder: &project.config.settings.global_folder.value,
                     refresh_lockfile: context.refresh_lockfile,
+                    trust_evidence: http_npm::needs_trust_evidence(&project.config, registry_base, ident),
                     background_writes: context.background_writes.as_deref(),
                 }).await?;
 

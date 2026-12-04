@@ -311,6 +311,19 @@ pub enum NpmPublishAccess {
     Restricted,
 }
 
+/// Whether npm package versions published with weaker trust evidence
+/// (trusted publisher, provenance attestation, ...) than the versions
+/// published before them can be installed. Mirrors pnpm's `trustPolicy`.
+#[zpm_enum(error = ConfigurationError, or_else = |s| Err(ConfigurationError::EnumError(s.to_string())))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NpmTrustPolicy {
+    #[literal("off")]
+    Off,
+
+    #[literal("no-downgrade")]
+    NoDowngrade,
+}
+
 #[zpm_enum(error = ConfigurationError, or_else = |s| Err(ConfigurationError::EnumError(s.to_string())))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum EcosystemFilter {

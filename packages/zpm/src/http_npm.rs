@@ -9,7 +9,7 @@ use serde::Deserialize;
 use sha2::{Sha256, Digest};
 use tokio::sync::OnceCell;
 use tokio::task::JoinHandle;
-use zpm_config::{Configuration, EcosystemFilter, NpmRegistry, NpmScope, PackageRule, SourceRule};
+use zpm_config::{Configuration, EcosystemFilter, NpmRegistry, NpmScope, NpmTrustPolicy, PackageRule, SourceRule};
 use zpm_parsers::JsonDocument;
 use zpm_primitives::Ident;
 use zpm_utils::{DataType, Path};
@@ -329,6 +329,35 @@ pub fn get_minimal_age_gate(config: &Configuration, registry: &str, ident: &Iden
     value
 }
 
+pub fn get_trust_policy(config: &Configuration, registry: &str, ident: &Ident) -> NpmTrustPolicy {
+    let mut value
+        = config.settings.npm_trust_policy.value;
+
+    for rule in &config.settings.source_rules {
+        if source_rule_matches(rule, EcosystemFilter::Npm, registry) {
+            if let Some(next) = rule.npm_trust_policy.value {
+                value = next;
+            }
+        }
+    }
+
+    for rule in &config.settings.package_rules {
+        if package_rule_matches(rule, EcosystemFilter::Npm, Some(ident)) {
+            if let Some(next) = rule.npm_trust_policy.value {
+                value = next;
+            }
+        }
+    }
+
+    value
+}
+
+/// Whether the metadata of the package must include the trust evidence of
+/// its versions (see `GetPackageMetadataParams::trust_evidence`).
+pub fn needs_trust_evidence(config: &Configuration, registry: &str, ident: &Ident) -> bool {
+    get_trust_policy(config, registry, ident) != NpmTrustPolicy::Off
+}
+
 pub struct GetAuthorizationOptions<'a> {
     pub configuration: &'a Configuration,
     pub http_client: &'a HttpClient,
@@ -606,6 +635,15 @@ const CACHED_TOP_LEVEL_FIELDS: &[&str] = &[
     "versions",
 ];
 
+/// The `_npmUser` fields that `npmTrustPolicy` reads (the provenance
+/// attestations are part of `dist`, which is always cached). Only the
+/// packages under a trust policy keep them, in a cache of their own, so that
+/// the cache of the others doesn't grow.
+const CACHED_TRUST_EVIDENCE_FIELDS: &[&str] = &[
+    "approver",
+    "trustedPublisher",
+];
+
 static METADATA_CACHE_KEY: LazyLock<String> = LazyLock::new(|| {
     let mut hasher
         = Sha256::new();
@@ -620,6 +658,26 @@ static METADATA_CACHE_KEY: LazyLock<String> = LazyLock::new(|| {
 
     hex::encode(&hasher.finalize()[..3])
 });
+
+static TRUST_METADATA_CACHE_KEY: LazyLock<String> = LazyLock::new(|| {
+    let mut hasher
+        = Sha256::new();
+
+    hasher.update(METADATA_CACHE_KEY.as_bytes());
+
+    for field in CACHED_TRUST_EVIDENCE_FIELDS {
+        hasher.update(field.as_bytes());
+    }
+
+    hex::encode(&hasher.finalize()[..3])
+});
+
+fn metadata_cache_key(trust_evidence: bool) -> &'static str {
+    match trust_evidence {
+        true => TRUST_METADATA_CACHE_KEY.as_str(),
+        false => METADATA_CACHE_KEY.as_str(),
+    }
+}
 
 static METADATA_CACHE: LazyLock<DashMap<String, Arc<OnceCell<Bytes>>>>
     = LazyLock::new(DashMap::new);
@@ -638,6 +696,10 @@ pub struct GetPackageMetadataParams<'a> {
     pub authorization: Option<&'a str>,
     pub global_folder: &'a Path,
     pub refresh_lockfile: bool,
+    /// Whether the metadata must include the trust evidence of the versions
+    /// (see `CACHED_TRUST_EVIDENCE_FIELDS`); set it with `needs_trust_evidence`
+    /// so that all the requests for a package share the same cache.
+    pub trust_evidence: bool,
     /// Offloads the on-disk metadata cache write to a `spawn_blocking`
     /// task; the owner must `drain` before the runtime exits. `None`
     /// falls back to an inline write (slower under parallel fetches,
@@ -676,8 +738,12 @@ impl BackgroundWrites {
 }
 
 pub async fn get_package_metadata(params: &GetPackageMetadataParams<'_>) -> Result<Bytes, Error> {
-    let cache_key
-        = params.ident.to_string();
+    // The metadata read from the disk caches only has the fields they keep,
+    // so the trust evidence must be requested from the right one
+    let cache_key = match params.trust_evidence {
+        true => format!("{}#trust-evidence", params.ident),
+        false => params.ident.to_string(),
+    };
 
     let cell
         = METADATA_CACHE
@@ -700,18 +766,18 @@ pub fn ensure_metadata_cache_dir(global_folder: &Path) {
     let _ = cache_dir.fs_create_dir_all();
 }
 
-fn get_cache_file_path(global_folder: &Path, url: &str) -> Path {
+fn get_cache_file_path(global_folder: &Path, url: &str, trust_evidence: bool) -> Path {
     let mut hasher = Sha256::new();
     hasher.update(url.as_bytes());
     let url_hash = hex::encode(hasher.finalize());
 
     global_folder
         .with_join_str("metadata/npm")
-        .with_join_str(&*METADATA_CACHE_KEY)
+        .with_join_str(metadata_cache_key(trust_evidence))
         .with_join_str(&format!("{}.bin", url_hash))
 }
 
-fn trim_metadata(raw: &[u8]) -> Vec<u8> {
+fn trim_metadata(raw: &[u8], trust_evidence: bool) -> Vec<u8> {
     let Ok(mut metadata) = serde_json::from_slice::<serde_json::Value>(raw) else {
         return raw.to_vec();
     };
@@ -733,7 +799,16 @@ fn trim_metadata(raw: &[u8]) -> Vec<u8> {
     if let Some(versions) = metadata.get_mut("versions").and_then(|v| v.as_object_mut()) {
         for version_data in versions.values_mut() {
             if let Some(obj) = version_data.as_object_mut() {
+                let npm_user = match trust_evidence {
+                    true => obj.remove("_npmUser").and_then(trim_npm_user),
+                    false => None,
+                };
+
                 obj.retain(|k, _| version_fields.contains(k.as_str()));
+
+                if let Some(npm_user) = npm_user {
+                    obj.insert("_npmUser".to_string(), npm_user);
+                }
             }
         }
     }
@@ -741,9 +816,24 @@ fn trim_metadata(raw: &[u8]) -> Vec<u8> {
     serde_json::to_vec(&metadata).unwrap_or_else(|_| raw.to_vec())
 }
 
-fn write_cache_to_disk(cache_file: &Path, metadata: &[u8], etag: Option<String>, last_modified: Option<String>) {
+/// Only keeps the trust evidence of the publisher of a version, or nothing
+/// if it doesn't have any (as is the case of most versions)
+fn trim_npm_user(mut npm_user: serde_json::Value) -> Option<serde_json::Value> {
+    let obj
+        = npm_user.as_object_mut()?;
+
+    obj.retain(|k, _| CACHED_TRUST_EVIDENCE_FIELDS.contains(&k.as_str()));
+
+    if obj.is_empty() {
+        return None;
+    }
+
+    Some(npm_user)
+}
+
+fn write_cache_to_disk(cache_file: &Path, metadata: &[u8], trust_evidence: bool, etag: Option<String>, last_modified: Option<String>) {
     let entry = CachedMetadataDisk {
-        metadata: trim_metadata(metadata),
+        metadata: trim_metadata(metadata, trust_evidence),
         etag,
         last_modified,
     };
@@ -767,7 +857,7 @@ async fn fetch_metadata_with_disk_cache(params: &GetPackageMetadataParams<'_>) -
         = format!("{}{}", params.registry, registry_path);
 
     let cache_file
-        = get_cache_file_path(params.global_folder, &url);
+        = get_cache_file_path(params.global_folder, &url, params.trust_evidence);
 
     // Not going through `fs_read_prealloc`: the errors are discarded, and
     // the file is missing for every package of a cold install
@@ -849,16 +939,18 @@ async fn fetch_metadata_with_disk_cache(params: &GetPackageMetadataParams<'_>) -
         = merged_body.clone();
     let cache_file_for_disk
         = cache_file.clone();
+    let trust_evidence
+        = params.trust_evidence;
 
     // Offload the trim/encode/write when the caller passes a tracker;
     // otherwise fall back to an inline write (safe for one-shot
     // subcommands with no drain point).
     if let Some(background_writes) = params.background_writes {
         background_writes.track(move || {
-            write_cache_to_disk(&cache_file_for_disk, &body_for_disk, etag, last_modified);
+            write_cache_to_disk(&cache_file_for_disk, &body_for_disk, trust_evidence, etag, last_modified);
         });
     } else {
-        write_cache_to_disk(&cache_file_for_disk, &body_for_disk, etag, last_modified);
+        write_cache_to_disk(&cache_file_for_disk, &body_for_disk, trust_evidence, etag, last_modified);
     }
 
     Ok(merged_body)
@@ -1186,6 +1278,83 @@ mod tests {
             .map(|k| (k.to_string(), serde_json::json!({"dist": {"tarball": "https://example/x.tgz"}})))
             .collect();
         serde_json::to_vec(&serde_json::json!({"name": "pkg", "versions": serde_json::Value::Object(map)})).unwrap()
+    }
+
+    fn packument_with_trust_evidence() -> Vec<u8> {
+        serde_json::to_vec(&serde_json::json!({
+            "name": "pkg",
+            "readme": "Some long readme",
+            "time": {"1.0.0": "2025-01-01T00:00:00.000Z", "1.1.0": "2025-02-01T00:00:00.000Z"},
+            "versions": {
+                "1.0.0": {
+                    "name": "pkg",
+                    "version": "1.0.0",
+                    "description": "Not cached",
+                    "_npmUser": {
+                        "name": "GitHub Actions",
+                        "email": "npm-oidc-no-reply@github.com",
+                        "trustedPublisher": {"id": "github", "oidcConfigId": "oidc:1234"},
+                        "approver": {"name": "maintainer", "email": "maintainer@example.org"},
+                    },
+                    "dist": {
+                        "tarball": "https://example/pkg-1.0.0.tgz",
+                        "attestations": {"url": "https://example/attestations/pkg@1.0.0", "provenance": {"predicateType": "https://slsa.dev/provenance/v1"}},
+                    },
+                },
+                "1.1.0": {
+                    "name": "pkg",
+                    "version": "1.1.0",
+                    "_npmUser": {"name": "maintainer", "email": "maintainer@example.org"},
+                    "dist": {"tarball": "https://example/pkg-1.1.0.tgz"},
+                },
+            },
+        })).unwrap()
+    }
+
+    #[test]
+    fn trimming_drops_the_publishers_by_default() {
+        let trimmed: serde_json::Value
+            = serde_json::from_slice(&trim_metadata(&packument_with_trust_evidence(), false)).unwrap();
+
+        assert_eq!(trimmed["versions"]["1.0.0"], serde_json::json!({
+            "name": "pkg",
+            "version": "1.0.0",
+            "dist": {
+                "tarball": "https://example/pkg-1.0.0.tgz",
+                "attestations": {"url": "https://example/attestations/pkg@1.0.0", "provenance": {"predicateType": "https://slsa.dev/provenance/v1"}},
+            },
+        }));
+
+        assert_eq!(trimmed["versions"]["1.1.0"].get("_npmUser"), None);
+        assert_eq!(trimmed.get("readme"), None);
+    }
+
+    #[test]
+    fn trimming_keeps_the_trust_evidence_when_asked_to() {
+        let trimmed: serde_json::Value
+            = serde_json::from_slice(&trim_metadata(&packument_with_trust_evidence(), true)).unwrap();
+
+        assert_eq!(trimmed["versions"]["1.0.0"]["_npmUser"], serde_json::json!({
+            "trustedPublisher": {"id": "github", "oidcConfigId": "oidc:1234"},
+            "approver": {"name": "maintainer", "email": "maintainer@example.org"},
+        }));
+
+        assert_eq!(trimmed["versions"]["1.0.0"]["dist"]["attestations"]["provenance"]["predicateType"], "https://slsa.dev/provenance/v1");
+        assert_eq!(trimmed["versions"]["1.0.0"].get("description"), None);
+
+        // Publishers without trust evidence aren't worth caching
+        assert_eq!(trimmed["versions"]["1.1.0"].get("_npmUser"), None);
+    }
+
+    #[test]
+    fn packages_with_trust_evidence_use_their_own_cache() {
+        let global_folder
+            = Path::try_from("/global").unwrap();
+
+        assert_ne!(
+            get_cache_file_path(&global_folder, "https://registry.npmjs.org/pkg", false),
+            get_cache_file_path(&global_folder, "https://registry.npmjs.org/pkg", true),
+        );
     }
 
     #[test]

@@ -58,6 +58,12 @@ use crate::{
 /// The `-C,--caret`, `-E,--exact`, and `-T,--tilde` options have the same meaning as in `yarn add`: they choose the range modifier used when the
 /// requested descriptor has no explicit range or uses a tag.
 ///
+/// The `--no-time-gate` and `--no-trust-gate` options also have the same meaning as in `yarn add`: they respectively disable `npmMinimalAgeGate`
+/// (which holds back the versions published too recently) and `npmTrustPolicy` (which rejects the versions published with weaker trust evidence
+/// than earlier versions), including the overrides set in `npmScopes`, `sourceRules`, and `packageRules`, for all the ranges the command
+/// resolves. They don't change the configuration: later commands apply the checks again when they resolve ranges, and keep the versions recorded
+/// in the lockfile as usual.
+///
 /// If the `--mode=<mode>` option is set, Yarn will change which artifacts are generated. The modes currently supported are:
 ///
 /// - `skip-build` will not run the build scripts at all. Note that this is different from setting `enableScripts` to false because the latter will
@@ -136,6 +142,10 @@ pub struct Up {
     #[cli::option("--no-time-gate", default = false)]
     no_time_gate: bool,
 
+    /// Disable the trust downgrade check (`npmTrustPolicy`) for this command
+    #[cli::option("--no-trust-gate", default = false)]
+    no_trust_gate: bool,
+
     /// Select which install artifacts Yarn should generate
     #[cli::option("--mode")]
     mode: Option<InstallMode>,
@@ -167,6 +177,10 @@ impl Up {
 
         if self.no_time_gate {
             project.config.settings.disable_age_gate();
+        }
+
+        if self.no_trust_gate {
+            project.config.settings.disable_trust_gate();
         }
 
         if let Some(catalog) = catalog && !project.config.settings.catalogs.contains_key(catalog) {
@@ -282,6 +296,10 @@ impl Up {
 
         if self.no_time_gate {
             project.config.settings.disable_age_gate();
+        }
+
+        if self.no_trust_gate {
+            project.config.settings.disable_trust_gate();
         }
 
         let lockfile
@@ -474,6 +492,10 @@ impl Up {
 
         if self.no_time_gate {
             project.config.settings.disable_age_gate();
+        }
+
+        if self.no_trust_gate {
+            project.config.settings.disable_trust_gate();
         }
 
         let lockfile = project.lockfile()?;

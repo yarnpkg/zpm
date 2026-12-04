@@ -46,6 +46,7 @@ fn sample_value(type_name: &str) -> &'static str {
         "crate::NodeLinker" => "node-modules",
         "crate::NodePackageMapType" => "loose",
         "crate::NpmPublishAccess" => "restricted",
+        "crate::NpmTrustPolicy" => "no-downgrade",
         "crate::PnpFallbackMode" => "all",
         "crate::PythonPreference" => "system",
         "crate::SystemFetch" => "eager",
@@ -404,7 +405,7 @@ fn durations_should_be_written_with_an_explicit_unit() {
     let settings
         = load(&document);
 
-    assert_eq!(settings.get(&["packageRules"]).unwrap().value.export(true), r#"[{"ecosystemFilter":null,"npmAlwaysAuth":null,"npmAuthIdent":null,"npmAuthToken":null,"npmMinimalAgeGate":"1d","npmPublishRegistry":null,"npmRegistryServer":null,"packageFilter":"lodash","pypiAuthIdent":null,"pypiAuthToken":null,"pypiMinimalAgeGate":null,"pypiRegistryServer":null}]"#);
+    assert_eq!(settings.get(&["packageRules"]).unwrap().value.export(true), r#"[{"ecosystemFilter":null,"npmAlwaysAuth":null,"npmAuthIdent":null,"npmAuthToken":null,"npmMinimalAgeGate":"1d","npmPublishRegistry":null,"npmRegistryServer":null,"npmTrustPolicy":null,"packageFilter":"lodash","pypiAuthIdent":null,"pypiAuthToken":null,"pypiMinimalAgeGate":null,"pypiRegistryServer":null}]"#);
 }
 
 #[test]
