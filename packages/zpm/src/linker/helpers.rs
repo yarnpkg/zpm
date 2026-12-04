@@ -89,6 +89,14 @@ pub fn fs_remove_nm(nm_path: Path) -> Result<(), Error> {
     }
 }
 
+/// Whether [`fs_extract_archive`] already extracted an archive at this
+/// destination (it'd then return `false` without doing anything).
+pub fn is_extracted(destination: &Path) -> bool {
+    destination
+        .with_join_str(".ready")
+        .fs_exists()
+}
+
 pub fn fs_extract_archive(destination: &Path, package_data: &PackageData) -> Result<bool, Error> {
     fs_extract_archive_impl(destination, package_data, ExtractMode::Classic, false)
 }
