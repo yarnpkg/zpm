@@ -1131,6 +1131,34 @@ describe(`Features`, () => {
         await run(`install`, `--immutable`, {env: {...BAR_X64_MUSL, YARN_SYSTEM_FETCH: `lazy`}});
       }));
 
+      it(`should treat the packages downloaded for other systems like those that aren't`, makeTemporaryEnv({
+        private: true,
+        dependencies: {
+          [`dep`]: `file:./dep`,
+        },
+      }, async ({path, run, source}) => {
+        await xfs.mkdirPromise(ppath.join(path, `dep`));
+        await xfs.writeFilePromise(ppath.join(path, `dep/index.js`), `module.exports = require('./package.json');`);
+        await xfs.writeJsonPromise(ppath.join(path, `dep/package.json`), {
+          name: `dep`,
+          version: `1.0.0`,
+          os: [`!foo`],
+          scripts: {
+            postinstall: `echo 'module.exports = 42;' > index.js`,
+          },
+        });
+
+        // The default system set covers Linux x64, which the package is
+        // meant for, so it gets downloaded; its build script mustn't lead
+        // the PnP linker to extract it, since it's not for this system
+        await run(`install`, {env: FOO_X64_GLIBC});
+
+        await expect(source(`require('dep')`, {env: FOO_X64_GLIBC})).resolves.toMatchObject({
+          name: `dep`,
+          version: `1.0.0`,
+        });
+      }));
+
       it(`should only link the packages of the current system`, makeTemporaryEnv({
         dependencies: {
           [`optional-native`]: `1.0.0`,

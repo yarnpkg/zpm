@@ -2025,6 +2025,11 @@ impl<'a> InstallManager<'a> {
                 continue;
             }
 
+            // They're then treated just like the packages that weren't
+            // downloaded: their content flags would otherwise lead the
+            // linkers to extract them (because of their build scripts, for
+            // instance), and the next install mustn't trust them, in case
+            // it runs on the system they're meant for
             if let Some(package_data) = self.result.package_data.get_mut(locator) {
                 if let PackageData::Zip {archive_path, context_directory, package_directory, ..} = package_data {
                     *package_data = PackageData::MissingZip {
@@ -2032,6 +2037,9 @@ impl<'a> InstallManager<'a> {
                         context_directory: context_directory.clone(),
                         package_directory: package_directory.clone(),
                     };
+
+                    self.result.install_state.content_flags.insert(locator.clone(), ContentFlags::default());
+                    self.result.install_state.disabled_locators.insert(locator.clone());
                 }
             }
 
