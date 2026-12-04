@@ -3,13 +3,12 @@
 //! The dependency tree is first turned into an [`Sbom`], which lists the
 //! packages (one per package version, virtual instances being collapsed into
 //! the package they come from) and the dependencies between them; the
-//! [`cyclonedx`] and [`spdx`] modules then write it in their own format.
+//! [`cyclonedx`] and [`spdx`] modules then write it in their own format,
+//! through the `cyclonedx-bom` and `serde-spdx` libraries.
 
 use std::{collections::BTreeMap, str::FromStr};
 
 use chrono::{DateTime, Utc};
-use sha1::Digest;
-use zpm_parsers::JsonDocument;
 use zpm_primitives::{Ident, Locator};
 use zpm_utils::ToFileString;
 
@@ -19,11 +18,15 @@ pub mod collect;
 pub mod cyclonedx;
 pub mod license;
 pub mod metadata;
-pub mod purl;
 pub mod spdx;
 
 pub use license::License;
 pub use metadata::PackageMetadata;
+
+/// The namespace of the name-based UUIDs of reproducible documents, so that
+/// they don't collide with those other tools would derive from the same
+/// content.
+const REPRODUCIBLE_UUID_NAMESPACE: uuid::Uuid = uuid::uuid!("5d0d2d4e-7f9e-4a5c-9b8e-7a7e5c1f3b21");
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum SbomFormat {
@@ -80,7 +83,7 @@ pub enum Source {
     Url(String),
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Component {
     pub kind: ComponentKind,
 
@@ -122,7 +125,7 @@ impl Component {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Sbom {
     /// The version of Yarn generating the document
     pub tool_version: String,
@@ -150,24 +153,21 @@ impl Sbom {
     }
 
     pub fn render(&self, format: SbomFormat) -> Result<String, Error> {
-        let build = |uuid: &uuid::Uuid| match format {
-            SbomFormat::CycloneDx => cyclonedx::document(self, uuid),
-            SbomFormat::Spdx => spdx::document(self, uuid),
+        let render = |uuid: &uuid::Uuid| match format {
+            SbomFormat::CycloneDx => cyclonedx::render(self, uuid),
+            SbomFormat::Spdx => spdx::render(self, uuid),
         };
 
         // A reproducible document can't get a random identifier; it gets
         // one derived from everything else it contains instead
         let uuid = if self.reproducible {
-            let draft
-                = JsonDocument::to_string(&build(&uuid::Uuid::nil()))?;
-
-            derive_uuid(draft.as_bytes())
+            uuid::Uuid::new_v5(&REPRODUCIBLE_UUID_NAMESPACE, render(&uuid::Uuid::nil())?.as_bytes())
         } else {
             uuid::Uuid::new_v4()
         };
 
         let mut output
-            = JsonDocument::to_string_pretty(&build(&uuid))?;
+            = render(&uuid)?;
 
         output.push('\n');
 
@@ -211,26 +211,6 @@ pub fn format_timestamp(timestamp: &DateTime<Utc>) -> String {
     timestamp.format("%Y-%m-%dT%H:%M:%SZ").to_string()
 }
 
-/// A name-based (version 5) UUID for the given content.
-fn derive_uuid(content: &[u8]) -> uuid::Uuid {
-    let mut hasher
-        = sha1::Sha1::new();
-
-    // Arbitrary namespace, so that the UUIDs don't collide with those other
-    // tools would derive from the same content
-    hasher.update(uuid::uuid!("5d0d2d4e-7f9e-4a5c-9b8e-7a7e5c1f3b21").as_bytes());
-    hasher.update(content);
-
-    let digest
-        = hasher.finalize();
-
-    let mut bytes
-        = [0u8; 16];
-
-    bytes.copy_from_slice(&digest[..16]);
-
-    uuid::Builder::from_sha1_bytes(bytes).into_uuid()
-}
 
 #[cfg(test)]
 pub(crate) mod tests {

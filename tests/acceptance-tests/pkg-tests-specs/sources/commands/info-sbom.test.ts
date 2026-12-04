@@ -156,11 +156,12 @@ describe(`Commands`, () => {
           ],
         }]);
 
+        // Components without dependencies are listed too, without any
         expect(sbom.dependencies).toEqual([
-          {ref: `@scoped/sbom-dual-licensed@npm:1.0.0`, dependsOn: []},
+          {ref: `@scoped/sbom-dual-licensed@npm:1.0.0`},
           {ref: `my-app@workspace:my-app`, dependsOn: [`no-deps@npm:1.0.0`, `sbom-custom-license@npm:1.0.0`, `sbom-licensed@npm:1.0.0`]},
-          {ref: `no-deps@npm:1.0.0`, dependsOn: []},
-          {ref: `sbom-custom-license@npm:1.0.0`, dependsOn: []},
+          {ref: `no-deps@npm:1.0.0`},
+          {ref: `sbom-custom-license@npm:1.0.0`},
           {ref: `sbom-licensed@npm:1.0.0`, dependsOn: [`@scoped/sbom-dual-licensed@npm:1.0.0`]},
         ]);
       }),

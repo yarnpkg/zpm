@@ -14,6 +14,7 @@ dashmap = { workspace = true }
 clipanion = { workspace = true, features = ["serde", "tokens"] }
 colored = { workspace = true }
 cursive = { workspace = true }
+cyclonedx-bom = { workspace = true }
 dialoguer = { workspace = true }
 futures = { workspace = true }
 git-url-parse = { workspace = true }
@@ -28,6 +29,7 @@ open = { workspace = true }
 opentelemetry = { workspace = true }
 opentelemetry-otlp = { workspace = true }
 opentelemetry_sdk = { workspace = true }
+packageurl = { workspace = true }
 pubgrub = { workspace = true }
 version-ranges = { workspace = true }
 rayon = { workspace = true }
@@ -38,6 +40,7 @@ toml_edit = "0.25"
 reqwest = { workspace = true, default-features = false, features = ["gzip", "http2", "hickory-dns", "rustls"] }
 regex = { workspace = true }
 rust-ini = { workspace = true }
+serde-spdx = { workspace = true }
 serde_with = { workspace = true }
 serde_yaml = { workspace = true }
 similar = { workspace = true }
@@ -78,7 +81,7 @@ ring = { workspace = true }
 tokio-tungstenite = { workspace = true }
 url = { workspace = true }
 rand = { workspace = true }
-uuid = { version = "1.21.0", features = ["v4"] }
+uuid = { version = "1.21.0", features = ["v4", "v5"] }
 async-trait = "0.1.89"
 
 [target.'cfg(unix)'.dependencies]

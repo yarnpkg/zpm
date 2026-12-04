@@ -1,10 +1,17 @@
-//! SPDX 2.3 (https://spdx.github.io/spdx-spec/v2.3/)
+//! SPDX 2.3 (https://spdx.github.io/spdx-spec/v2.3/), written with the types
+//! `serde-spdx` generates from the JSON schema of the specification.
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use serde_json::{json, Map, Value};
+use serde_spdx::spdx::v_2_3::{
+    Spdx, SpdxBuilder, SpdxCreationInfo, SpdxItemHasExtractedLicensingInfos, SpdxItemPackages, SpdxItemPackagesBuilder,
+    SpdxItemPackagesItemChecksums, SpdxItemPackagesItemExternalRefs, SpdxItemRelationships,
+};
+use zpm_parsers::JsonDocument;
 use zpm_primitives::Locator;
 use zpm_utils::{Hash64, ToFileString};
+
+use crate::error::Error;
 
 use super::{format_timestamp, Component, ComponentKind, DependencyKind, License, Sbom, Source};
 
@@ -85,9 +92,9 @@ impl ExtractedLicenses {
 
         for license in licenses {
             match license {
-                License::Spdx {license_refs, ..} => {
-                    for license_ref in license_refs {
-                        declarations.insert(license_ref.clone(), license_ref.clone());
+                License::Spdx(_) => {
+                    for license_ref in license.license_refs() {
+                        declarations.insert(license_ref.clone(), license_ref);
                     }
                 },
 
@@ -129,80 +136,91 @@ impl ExtractedLicenses {
 
     fn license_declared(&self, license: Option<&License>) -> String {
         match license {
-            Some(License::Spdx {expression, ..}) => expression.clone(),
+            Some(License::Spdx(expression)) => expression.as_ref().to_string(),
             Some(License::Name(name)) => self.names[name].clone(),
             None => NOASSERTION.to_string(),
         }
     }
 
-    fn to_json(&self) -> Vec<Value> {
+    fn declarations(&self) -> Vec<SpdxItemHasExtractedLicensingInfos> {
         self.declarations.iter()
-            .map(|(id, text)| json!({
-                "licenseId": id,
-                "name": id.strip_prefix("LicenseRef-").filter(|_| id == text).unwrap_or(text),
-                "extractedText": text,
-            }))
+            .map(|(id, text)| SpdxItemHasExtractedLicensingInfos {
+                license_id: id.clone(),
+                name: Some(id.strip_prefix("LicenseRef-").filter(|_| id == text).unwrap_or(text).to_string()),
+                extracted_text: text.clone(),
+                comment: None,
+                cross_refs: None,
+                see_alsos: None,
+            })
             .collect()
     }
 }
 
-fn package(id: &str, component: &Component, is_subject: bool, licenses: &ExtractedLicenses) -> Value {
-    let mut object
-        = Map::new();
+fn build_error(error: impl std::fmt::Display) -> Error {
+    Error::SerializationError(error.to_string())
+}
 
-    object.insert("name".to_string(), json!(component.ident.as_str()));
-    object.insert("SPDXID".to_string(), json!(id));
-
-    if let Some(version) = &component.version {
-        object.insert("versionInfo".to_string(), json!(version));
-    }
-
+fn package(id: &str, component: &Component, is_subject: bool, licenses: &ExtractedLicenses) -> Result<SpdxItemPackages, Error> {
     let purpose = match component.kind {
         _ if is_subject => "APPLICATION",
         ComponentKind::Builtin => "APPLICATION",
         ComponentKind::Workspace | ComponentKind::Package => "LIBRARY",
     };
 
-    object.insert("primaryPackagePurpose".to_string(), json!(purpose));
-    object.insert("downloadLocation".to_string(), json!(download_location(component.source.as_ref())));
-    object.insert("filesAnalyzed".to_string(), json!(false));
+    let mut package
+        = SpdxItemPackagesBuilder::default();
+
+    package
+        .name(component.ident.as_str())
+        .spdxid(id)
+        .primary_package_purpose(purpose)
+        .download_location(download_location(component.source.as_ref()))
+        .files_analyzed(false)
+        .license_concluded(NOASSERTION)
+        .license_declared(licenses.license_declared(component.metadata.license.as_ref()))
+        .copyright_text(NOASSERTION);
+
+    if let Some(version) = &component.version {
+        package.version_info(version);
+    }
 
     if let Some(homepage) = &component.metadata.homepage {
-        object.insert("homepage".to_string(), json!(homepage));
+        package.homepage(homepage);
     }
 
     if let Some(description) = &component.metadata.description {
-        object.insert("description".to_string(), json!(description));
+        package.description(description);
     }
 
     if let Some(sha256) = &component.sha256 {
-        object.insert("checksums".to_string(), json!([{"algorithm": "SHA256", "checksumValue": sha256}]));
+        package.checksums(vec![SpdxItemPackagesItemChecksums {
+            algorithm: "SHA256".to_string(),
+            checksum_value: sha256.clone(),
+        }]);
     }
-
-    object.insert("licenseConcluded".to_string(), json!(NOASSERTION));
-    object.insert("licenseDeclared".to_string(), json!(licenses.license_declared(component.metadata.license.as_ref())));
-    object.insert("copyrightText".to_string(), json!(NOASSERTION));
 
     if let Some(purl) = &component.purl {
-        object.insert("externalRefs".to_string(), json!([{
-            "referenceCategory": "PACKAGE-MANAGER",
-            "referenceType": "purl",
-            "referenceLocator": purl,
-        }]));
+        package.external_refs(vec![SpdxItemPackagesItemExternalRefs {
+            reference_category: "PACKAGE-MANAGER".to_string(),
+            reference_type: "purl".to_string(),
+            reference_locator: purl.clone(),
+            comment: None,
+        }]);
     }
 
-    Value::Object(object)
+    package.build().map_err(build_error)
 }
 
-fn relationship(element: &str, relationship_type: &str, related_element: &str) -> Value {
-    json!({
-        "spdxElementId": element,
-        "relationshipType": relationship_type,
-        "relatedSpdxElement": related_element,
-    })
+fn relationship(element: &str, relationship_type: &str, related_element: &str) -> SpdxItemRelationships {
+    SpdxItemRelationships {
+        spdx_element_id: element.to_string(),
+        relationship_type: relationship_type.to_string(),
+        related_spdx_element: related_element.to_string(),
+        comment: None,
+    }
 }
 
-pub fn document(sbom: &Sbom, uuid: &uuid::Uuid) -> Value {
+pub fn document(sbom: &Sbom, uuid: &uuid::Uuid) -> Result<Spdx, Error> {
     let ids
         = sbom.components.iter()
             .map(|(locator, component)| (locator, package_id(locator, component)))
@@ -219,7 +237,7 @@ pub fn document(sbom: &Sbom, uuid: &uuid::Uuid) -> Value {
     let packages
         = sbom.components.iter()
             .map(|(locator, component)| package(&ids[locator], component, *locator == sbom.subject, &licenses))
-            .collect::<Vec<_>>();
+            .collect::<Result<Vec<_>, _>>()?;
 
     let mut relationships
         = vec![relationship("SPDXRef-DOCUMENT", "DESCRIBES", subject_id)];
@@ -241,35 +259,45 @@ pub fn document(sbom: &Sbom, uuid: &uuid::Uuid) -> Value {
     let license_list_version
         = spdx::license_version().split('.').take(2).collect::<Vec<_>>().join(".");
 
-    let mut document = json!({
-        "spdxVersion": SPEC_VERSION,
-        "dataLicense": "CC0-1.0",
-        "SPDXID": "SPDXRef-DOCUMENT",
-        "name": name,
-        "documentNamespace": format!("https://spdx.org/spdxdocs/{}-{}", namespace_name, uuid),
-        "creationInfo": {
-            "created": format_timestamp(&sbom.timestamp),
-            "creators": [format!("Tool: yarn-{}", sbom.tool_version)],
-            "licenseListVersion": license_list_version,
-        },
-        "documentDescribes": [subject_id],
-        "packages": packages,
-        "relationships": relationships,
-    });
+    let creation_info = SpdxCreationInfo {
+        created: format_timestamp(&sbom.timestamp),
+        creators: vec![format!("Tool: yarn-{}", sbom.tool_version)],
+        license_list_version: Some(license_list_version),
+        comment: None,
+    };
 
-    let extracted_licenses
-        = licenses.to_json();
-
-    if !extracted_licenses.is_empty() {
-        document["hasExtractedLicensingInfos"] = Value::Array(extracted_licenses);
-    }
+    let mut document
+        = SpdxBuilder::default();
 
     document
+        .spdx_version(SPEC_VERSION)
+        .data_license("CC0-1.0")
+        .spdxid("SPDXRef-DOCUMENT")
+        .name(name)
+        .document_namespace(format!("https://spdx.org/spdxdocs/{}-{}", namespace_name, uuid))
+        .creation_info(creation_info)
+        .document_describes(vec![subject_id.clone()])
+        .packages(packages)
+        .relationships(relationships);
+
+    let extracted_licenses
+        = licenses.declarations();
+
+    if !extracted_licenses.is_empty() {
+        document.has_extracted_licensing_infos(extracted_licenses);
+    }
+
+    document.build().map_err(build_error)
+}
+
+pub fn render(sbom: &Sbom, uuid: &uuid::Uuid) -> Result<String, Error> {
+    Ok(JsonDocument::to_string_pretty(&document(sbom, uuid)?)?)
 }
 
 #[cfg(test)]
 mod tests {
     use serde_json::json;
+    use serde_spdx::spdx::v_2_3::Spdx;
 
     use crate::sbom::{tests::sample_sbom, License};
 
@@ -303,12 +331,12 @@ mod tests {
         assert_eq!(extracted.license_declared(Some(&licenses[4])), "LicenseRef-Unknown");
         assert_eq!(extracted.license_declared(None), "NOASSERTION");
 
-        assert_eq!(extracted.to_json(), vec![
-            json!({"licenseId": "LicenseRef-Custom", "name": "Custom", "extractedText": "LicenseRef-Custom"}),
-            json!({"licenseId": "LicenseRef-Custom-2", "name": "Custom", "extractedText": "Custom"}),
-            json!({"licenseId": "LicenseRef-Custom-3", "name": "Custom!", "extractedText": "Custom!"}),
-            json!({"licenseId": "LicenseRef-Unknown", "name": "???", "extractedText": "???"}),
-        ]);
+        assert_eq!(serde_json::to_value(extracted.declarations()).unwrap(), json!([
+            {"licenseId": "LicenseRef-Custom", "name": "Custom", "extractedText": "LicenseRef-Custom"},
+            {"licenseId": "LicenseRef-Custom-2", "name": "Custom", "extractedText": "Custom"},
+            {"licenseId": "LicenseRef-Custom-3", "name": "Custom!", "extractedText": "Custom!"},
+            {"licenseId": "LicenseRef-Unknown", "name": "???", "extractedText": "???"},
+        ]));
     }
 
     #[test]
@@ -316,8 +344,17 @@ mod tests {
         let sbom
             = sample_sbom(true);
 
-        let document
-            = super::document(&sbom, &uuid::Uuid::nil());
+        let rendered
+            = super::render(&sbom, &uuid::Uuid::nil()).unwrap();
+
+        // The document reads back with the types generated from the schema
+        let parsed: Spdx
+            = serde_json::from_str(&rendered).unwrap();
+
+        assert_eq!(parsed, super::document(&sbom, &uuid::Uuid::nil()).unwrap());
+
+        let document: serde_json::Value
+            = serde_json::from_str(&rendered).unwrap();
 
         assert_eq!(document["spdxVersion"], "SPDX-2.3");
         assert_eq!(document["dataLicense"], "CC0-1.0");

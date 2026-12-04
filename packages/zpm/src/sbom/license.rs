@@ -1,19 +1,11 @@
-use serde_json::Value;
-use spdx::{AdditionItem, Expression, LicenseItem, ParseMode};
+use spdx::{expression::ExpressionReq, AdditionItem, Expression, LicenseItem, LicenseReq, ParseMode};
 
 /// The license of a package, as its manifest declares it.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum License {
-    /// A valid SPDX license expression
-    Spdx {
-        expression: String,
-
-        /// The license identifier, when the expression is nothing more
-        id: Option<String>,
-
-        /// The `LicenseRef-` identifiers the expression mentions
-        license_refs: Vec<String>,
-    },
+    /// A valid SPDX license expression, which keeps the expression as
+    /// written (`as_ref`)
+    Spdx(Expression),
 
     /// Anything else (`UNLICENSED`, `SEE LICENSE IN LICENSE.md`, ...), as
     /// written
@@ -29,181 +21,189 @@ const PARSE_MODE: ParseMode = ParseMode {
     ..ParseMode::STRICT
 };
 
+/// Whether the document we generate can reference the license.
+fn is_resolvable(requirement: &LicenseReq) -> bool {
+    // `AdditionRef-` identifiers only exist since SPDX 3
+    if matches!(requirement.addition, Some(AdditionItem::Other(_))) {
+        return false;
+    }
+
+    // A reference to a license defined in another document can't be
+    // resolved in ours
+    !matches!(&requirement.license, LicenseItem::Other(license_ref) if license_ref.doc_ref.is_some())
+}
+
 impl License {
     pub fn parse(value: &str) -> License {
         let value
             = value.trim();
 
-        let Ok(expression) = Expression::parse_mode(value, PARSE_MODE) else {
-            return License::Name(value.to_string());
+        match Expression::parse_mode(value, PARSE_MODE) {
+            Ok(expression) if expression.requirements().all(|requirement| is_resolvable(&requirement.req)) => {
+                License::Spdx(expression)
+            },
+
+            _ => {
+                License::Name(value.to_string())
+            },
+        }
+    }
+
+    /// The license identifier, when the expression is a single license
+    /// (without `+` or exception). The parser reads the `+` suffix on GNU
+    /// licenses as their `-or-later` variant.
+    pub fn spdx_id(&self) -> Option<&'static str> {
+        let License::Spdx(expression) = self else {
+            return None;
+        };
+
+        let mut requirements
+            = expression.requirements();
+
+        match (requirements.next(), requirements.next()) {
+            (Some(ExpressionReq {req: LicenseReq {license: LicenseItem::Spdx {id, or_later: false}, addition: None}, ..}), None) => Some(id.name),
+            _ => None,
+        }
+    }
+
+    /// The `LicenseRef-` identifiers the expression mentions, sorted.
+    pub fn license_refs(&self) -> Vec<String> {
+        let License::Spdx(expression) = self else {
+            return vec![];
         };
 
         let mut license_refs
-            = vec![];
-
-        for requirement in expression.requirements() {
-            // `AdditionRef-` identifiers only exist since SPDX 3
-            if matches!(requirement.req.addition, Some(AdditionItem::Other(_))) {
-                return License::Name(value.to_string());
-            }
-
-            if let LicenseItem::Other(license_ref) = &requirement.req.license {
-                // A reference to a license defined in another document can't
-                // be resolved in ours
-                if license_ref.doc_ref.is_some() {
-                    return License::Name(value.to_string());
-                }
-
-                license_refs.push(format!("LicenseRef-{}", license_ref.lic_ref));
-            }
-        }
-
-        let is_single_id
-            = license_refs.is_empty()
-                && expression.requirements().count() == 1
-                && value.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'-' || c == b'.');
+            = expression.requirements()
+                .filter_map(|requirement| match &requirement.req.license {
+                    LicenseItem::Other(license_ref) => Some(format!("LicenseRef-{}", license_ref.lic_ref)),
+                    LicenseItem::Spdx {..} => None,
+                })
+                .collect::<Vec<_>>();
 
         license_refs.sort();
         license_refs.dedup();
 
-        License::Spdx {
-            expression: value.to_string(),
-            id: is_single_id.then(|| value.to_string()),
-            license_refs,
-        }
+        license_refs
     }
 
-    /// Reads the license declared by a package manifest: the `license`
-    /// field, or the deprecated `licenses` array. Each of them can be a
-    /// string or an object (`{"type": "MIT"}`).
-    pub fn from_manifest(license: Option<&Value>, licenses: Option<&Value>) -> Option<License> {
-        fn license_string(value: &Value) -> Option<String> {
-            let value = match value {
-                Value::String(value) => value.as_str(),
-                Value::Object(object) => object.get("type")?.as_str()?,
-                _ => return None,
-            };
-
-            let value
-                = value.trim();
-
-            (!value.is_empty()).then(|| value.to_string())
-        }
-
-        let mut values = match (license.and_then(license_string), licenses) {
-            (Some(value), _)
-                => vec![value],
-
-            (None, Some(Value::Array(licenses)))
-                => licenses.iter().filter_map(license_string).collect(),
-
-            (None, _)
-                => vec![],
+    /// Reads the license declared by a package manifest: its `license`
+    /// field or, when it has none, its deprecated `licenses` array.
+    pub fn from_manifest(license: Option<&str>, licenses: &[&str]) -> Option<License> {
+        let mut values = match license.map(str::trim).filter(|value| !value.is_empty()) {
+            Some(value) => vec![value],
+            None => licenses.iter().map(|value| value.trim()).filter(|value| !value.is_empty()).collect(),
         };
 
         values.dedup();
 
-        let value = match values.len() {
-            0 => return None,
-            1 => values.pop()?,
+        let license = match values.as_slice() {
+            [] => return None,
+
+            // Not a license, but the absence of any statement about it
+            ["NOASSERTION"] => return None,
+
+            [value] => License::parse(value),
 
             // The packages listing several licenses let their users pick
             // one, which the npm documentation writes as an `OR` expression
             _ => {
-                let expressions
+                let licenses
                     = values.iter()
                         .map(|value| License::parse(value))
                         .collect::<Vec<_>>();
 
-                if !expressions.iter().all(|license| matches!(license, License::Spdx {..})) {
+                if licenses.iter().any(|license| matches!(license, License::Name(_))) {
                     return Some(License::Name(values.join(" OR ")));
                 }
 
-                values.iter()
-                    .zip(expressions)
-                    .map(|(value, license)| match license {
-                        License::Spdx {id: Some(_), ..} => value.clone(),
-                        _ => format!("({})", value),
-                    })
-                    .collect::<Vec<_>>()
-                    .join(" OR ")
+                let expression
+                    = values.iter()
+                        .zip(&licenses)
+                        .map(|(value, license)| match license.spdx_id() {
+                            Some(_) => value.to_string(),
+                            None => format!("({})", value),
+                        })
+                        .collect::<Vec<_>>()
+                        .join(" OR ");
+
+                License::parse(&expression)
             },
         };
 
-        // Not a license, but the absence of any statement about it
-        if value == "NOASSERTION" {
-            return None;
-        }
-
-        Some(License::parse(&value))
+        Some(license)
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use serde_json::json;
-
     use super::License;
 
-    fn spdx(expression: &str, id: Option<&str>, license_refs: &[&str]) -> License {
-        License::Spdx {
-            expression: expression.to_string(),
-            id: id.map(|id| id.to_string()),
-            license_refs: license_refs.iter().map(|s| s.to_string()).collect(),
-        }
-    }
+    /// The license as written, whether it's an SPDX expression, its license
+    /// identifier (when a single one), and its `LicenseRef-` identifiers.
+    fn describe(license: &License) -> (String, bool, Option<&'static str>, Vec<String>) {
+        let value = match license {
+            License::Spdx(expression) => expression.as_ref(),
+            License::Name(name) => name.as_str(),
+        };
 
-    fn name(value: &str) -> License {
-        License::Name(value.to_string())
+        (value.to_string(), matches!(license, License::Spdx(_)), license.spdx_id(), license.license_refs())
     }
 
     #[test]
     fn test_parse() {
-        let cases = [
-            ("MIT", spdx("MIT", Some("MIT"), &[])),
-            (" Apache-2.0 ", spdx("Apache-2.0", Some("Apache-2.0"), &[])),
-            ("GPL-2.0", spdx("GPL-2.0", Some("GPL-2.0"), &[])),
-            ("GPL-2.0+", spdx("GPL-2.0+", None, &[])),
-            ("GPL-3.0-or-later", spdx("GPL-3.0-or-later", Some("GPL-3.0-or-later"), &[])),
-            ("(MIT OR Apache-2.0)", spdx("(MIT OR Apache-2.0)", None, &[])),
-            ("MIT AND BSD-3-Clause", spdx("MIT AND BSD-3-Clause", None, &[])),
-            ("Apache-2.0 WITH LLVM-exception", spdx("Apache-2.0 WITH LLVM-exception", None, &[])),
-            ("MIT OR LicenseRef-Custom", spdx("MIT OR LicenseRef-Custom", None, &["LicenseRef-Custom"])),
-            ("UNLICENSED", name("UNLICENSED")),
-            ("SEE LICENSE IN LICENSE.md", name("SEE LICENSE IN LICENSE.md")),
-            ("mit", name("mit")),
-            ("MIT/X11", name("MIT/X11")),
-            ("DocumentRef-other:LicenseRef-Custom", name("DocumentRef-other:LicenseRef-Custom")),
-            ("MIT WITH AdditionRef-Custom", name("MIT WITH AdditionRef-Custom")),
+        let cases: &[(&str, &str, Option<&str>, &[&str])] = &[
+            ("MIT", "MIT", Some("MIT"), &[]),
+            (" Apache-2.0 ", "Apache-2.0", Some("Apache-2.0"), &[]),
+            ("GPL-2.0", "GPL-2.0", Some("GPL-2.0"), &[]),
+            ("GPL-2.0+", "GPL-2.0+", Some("GPL-2.0-or-later"), &[]),
+            ("GPL-3.0-or-later", "GPL-3.0-or-later", Some("GPL-3.0-or-later"), &[]),
+            ("Apache-2.0+", "Apache-2.0+", None, &[]),
+            ("(MIT)", "(MIT)", Some("MIT"), &[]),
+            ("(MIT OR Apache-2.0)", "(MIT OR Apache-2.0)", None, &[]),
+            ("MIT AND BSD-3-Clause", "MIT AND BSD-3-Clause", None, &[]),
+            ("Apache-2.0 WITH LLVM-exception", "Apache-2.0 WITH LLVM-exception", None, &[]),
+            ("MIT OR LicenseRef-Custom", "MIT OR LicenseRef-Custom", None, &["LicenseRef-Custom"]),
+            ("LicenseRef-B AND (LicenseRef-A OR LicenseRef-B)", "LicenseRef-B AND (LicenseRef-A OR LicenseRef-B)", None, &["LicenseRef-A", "LicenseRef-B"]),
         ];
 
-        for (value, expected) in cases {
-            assert_eq!(License::parse(value), expected, "{}", value);
+        for (value, expression, id, license_refs) in cases {
+            let expected
+                = (expression.to_string(), true, *id, license_refs.iter().map(|s| s.to_string()).collect::<Vec<_>>());
+
+            assert_eq!(describe(&License::parse(value)), expected, "{}", value);
+        }
+
+        let names = [
+            "UNLICENSED",
+            "SEE LICENSE IN LICENSE.md",
+            "mit",
+            "MIT/X11",
+            "DocumentRef-other:LicenseRef-Custom",
+            "MIT WITH AdditionRef-Custom",
+        ];
+
+        for value in names {
+            assert_eq!(License::parse(value), License::Name(value.to_string()), "{}", value);
         }
     }
 
     #[test]
     fn test_from_manifest() {
-        assert_eq!(License::from_manifest(Some(&json!("MIT")), None), Some(spdx("MIT", Some("MIT"), &[])));
-        assert_eq!(License::from_manifest(Some(&json!({"type": "ISC", "url": "https://example.org"})), None), Some(spdx("ISC", Some("ISC"), &[])));
-        assert_eq!(License::from_manifest(Some(&json!("")), None), None);
-        assert_eq!(License::from_manifest(Some(&json!(42)), None), None);
-        assert_eq!(License::from_manifest(Some(&json!("NOASSERTION")), None), None);
-        assert_eq!(License::from_manifest(None, None), None);
+        let read = |license: Option<&str>, licenses: &[&str]| {
+            License::from_manifest(license, licenses).map(|license| {
+                let (value, is_spdx, ..) = describe(&license);
+                (value, is_spdx)
+            })
+        };
 
-        assert_eq!(
-            License::from_manifest(None, Some(&json!([{"type": "MIT"}, {"type": "Apache-2.0 AND ISC"}]))),
-            Some(spdx("MIT OR (Apache-2.0 AND ISC)", None, &[])),
-        );
+        assert_eq!(read(Some("MIT"), &[]), Some(("MIT".to_string(), true)));
+        assert_eq!(read(Some(" "), &[]), None);
+        assert_eq!(read(Some("NOASSERTION"), &[]), None);
+        assert_eq!(read(None, &[]), None);
 
-        assert_eq!(
-            License::from_manifest(None, Some(&json!(["MIT", "Custom license"]))),
-            Some(name("MIT OR Custom license")),
-        );
-
-        assert_eq!(
-            License::from_manifest(Some(&json!("BSD-2-Clause")), Some(&json!(["MIT"]))),
-            Some(spdx("BSD-2-Clause", Some("BSD-2-Clause"), &[])),
-        );
+        assert_eq!(read(None, &["MIT", "Apache-2.0 AND ISC"]), Some(("MIT OR (Apache-2.0 AND ISC)".to_string(), true)));
+        assert_eq!(read(None, &["MIT", "MIT"]), Some(("MIT".to_string(), true)));
+        assert_eq!(read(None, &["MIT", "Custom license"]), Some(("MIT OR Custom license".to_string(), false)));
+        assert_eq!(read(Some("BSD-2-Clause"), &["MIT"]), Some(("BSD-2-Clause".to_string(), true)));
     }
 }

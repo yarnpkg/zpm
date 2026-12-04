@@ -581,11 +581,19 @@ pub struct CoreMetadata {
     pub requires_dist: Vec<String>,
     pub requires_python: Option<String>,
     pub provides_extra: Vec<String>,
+
+    // The fields below describe the package, for SBOMs; the resolution
+    // doesn't need them, so `serialize_core_metadata` doesn't persist them
+    pub summary: Option<String>,
+    pub home_page: Option<String>,
+    pub license: Option<String>,
+    pub license_expression: Option<String>,
+
+    /// The labels and URLs of the `Project-URL` fields
+    pub project_urls: Vec<(String, String)>,
 }
 
-/// The headers of a core metadata file (`METADATA`, `PKG-INFO`), as
-/// lowercased names and their values, in the order they're listed in.
-pub fn parse_core_metadata_headers(text: &str) -> Vec<(String, String)> {
+pub fn parse_core_metadata(text: &str) -> CoreMetadata {
     let mut headers
         = Vec::<String>::new();
 
@@ -607,25 +615,32 @@ pub fn parse_core_metadata_headers(text: &str) -> Vec<(String, String)> {
         }
     }
 
-    headers.into_iter()
-        .filter_map(|header| {
-            let (key, value) = header.split_once(':')?;
-            Some((key.trim().to_ascii_lowercase(), value.trim().to_string()))
-        })
-        .collect()
-}
-
-pub fn parse_core_metadata(text: &str) -> CoreMetadata {
     let mut metadata
         = CoreMetadata::default();
 
-    for (key, value) in parse_core_metadata_headers(text) {
-        match key.as_str() {
+    for header in headers {
+        let Some((key, value)) = header.split_once(':') else {
+            continue;
+        };
+
+        let value
+            = value.trim().to_string();
+
+        match key.trim().to_ascii_lowercase().as_str() {
             "name" => metadata.name = Some(value),
             "version" => metadata.version = Some(value),
             "requires-dist" => metadata.requires_dist.push(value),
             "requires-python" => metadata.requires_python = Some(value),
             "provides-extra" => metadata.provides_extra.push(value),
+            "summary" => metadata.summary = Some(value),
+            "home-page" => metadata.home_page = Some(value),
+            "license" => metadata.license = Some(value),
+            "license-expression" => metadata.license_expression = Some(value),
+
+            "project-url" => if let Some((label, url)) = value.split_once(',') {
+                metadata.project_urls.push((label.trim().to_string(), url.trim().to_string()));
+            },
+
             _ => {},
         }
     }
@@ -879,6 +894,17 @@ mod tests {
 
         assert_eq!(metadata.name.as_deref(), Some("foo"));
         assert_eq!(metadata.requires_dist, vec!["bar>=1; extra == 'x'", "baz"]);
+    }
+
+    #[test]
+    fn metadata_parsing_descriptive_fields() {
+        let metadata = parse_core_metadata("Metadata-Version: 2.4\nName: foo\nSummary: A package\nLicense-Expression: MIT\nLicense: MIT License\nHome-page: https://example.org\nProject-URL: Source Code, https://example.org/src\nProject-URL: no label\n");
+
+        assert_eq!(metadata.summary.as_deref(), Some("A package"));
+        assert_eq!(metadata.license_expression.as_deref(), Some("MIT"));
+        assert_eq!(metadata.license.as_deref(), Some("MIT License"));
+        assert_eq!(metadata.home_page.as_deref(), Some("https://example.org"));
+        assert_eq!(metadata.project_urls, vec![("Source Code".to_string(), "https://example.org/src".to_string())]);
     }
 
     #[test]

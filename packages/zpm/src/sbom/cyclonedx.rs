@@ -1,113 +1,117 @@
-//! CycloneDX 1.6 (https://cyclonedx.org/docs/1.6/json/)
+//! CycloneDX 1.6 (https://cyclonedx.org/docs/1.6/json/), written with the
+//! library of the CycloneDX project.
 
-use serde_json::{json, Map, Value};
+use cyclonedx_bom::{
+    external_models::{date_time::DateTime, normalized_string::NormalizedString, spdx::SpdxExpression, uri::{Purl, Uri}},
+    models::{
+        bom::{Bom, SpecVersion, UrnUuid},
+        code::{Patch, PatchClassification, Patches},
+        component::{self, Classification, Components, Pedigree, Scope},
+        dependency::{Dependencies, Dependency},
+        external_reference::{ExternalReference, ExternalReferenceType, ExternalReferences},
+        hash::{Hash, HashAlgorithm, HashValue, Hashes},
+        license::{self, LicenseChoice, Licenses},
+        metadata::Metadata,
+        tool::Tools,
+    },
+};
+
+use crate::error::Error;
 
 use super::{component_ref, format_timestamp, Component, ComponentKind, License, Sbom, Source};
 
-pub const SPEC_VERSION: &str = "1.6";
+pub const SPEC_VERSION: SpecVersion = SpecVersion::V1_6;
 
-fn licenses(license: &License) -> Value {
-    match license {
-        License::Spdx {id: Some(id), ..} => json!([{"license": {"id": id}}]),
-        License::Spdx {expression, ..} => json!([{"expression": expression}]),
-        License::Name(name) => json!([{"license": {"name": name}}]),
+fn license_choice(license: &License) -> LicenseChoice {
+    match (license, license.spdx_id()) {
+        (_, Some(id)) => LicenseChoice::License(license::License::license_id(id)),
+        (License::Spdx(expression), None) => LicenseChoice::Expression(SpdxExpression::new(expression.as_ref())),
+        (License::Name(name), None) => LicenseChoice::License(license::License::named_license(name)),
     }
 }
 
-fn external_references(component: &Component) -> Vec<Value> {
+fn external_references(component: &Component) -> Vec<ExternalReference> {
     let mut references
         = vec![];
 
     if let Some(homepage) = &component.metadata.homepage {
-        references.push(json!({"type": "website", "url": homepage}));
+        references.push(ExternalReference::new(ExternalReferenceType::Website, Uri::new(homepage)));
     }
 
     match &component.source {
         Some(Source::Git {url, commit}) => {
-            references.push(json!({"type": "vcs", "url": format!("{}#{}", url, commit)}));
+            references.push(ExternalReference::new(ExternalReferenceType::Vcs, Uri::new(&format!("{}#{}", url, commit))));
         },
 
         Some(Source::Registry(url) | Source::Url(url)) => {
-            references.push(json!({"type": "distribution", "url": url}));
+            references.push(ExternalReference::new(ExternalReferenceType::Distribution, Uri::new(url)));
         },
 
         None => {},
     }
 
     if let Some(repository) = &component.metadata.repository {
-        references.push(json!({"type": "vcs", "url": repository}));
+        references.push(ExternalReference::new(ExternalReferenceType::Vcs, Uri::new(repository)));
     }
 
     if let Some(bugs) = &component.metadata.bugs {
-        references.push(json!({"type": "issue-tracker", "url": bugs}));
+        references.push(ExternalReference::new(ExternalReferenceType::IssueTracker, Uri::new(bugs)));
     }
 
     references
 }
 
-fn component(locator_ref: String, component: &Component, is_subject: bool) -> Value {
-    let mut object
-        = Map::new();
-
-    let component_type = match component.kind {
-        _ if is_subject => "application",
-        ComponentKind::Builtin => "platform",
-        ComponentKind::Workspace | ComponentKind::Package => "library",
+fn component(bom_ref: String, component: &Component, is_subject: bool) -> component::Component {
+    let classification = match component.kind {
+        _ if is_subject => Classification::Application,
+        ComponentKind::Builtin => Classification::Platform,
+        ComponentKind::Workspace | ComponentKind::Package => Classification::Library,
     };
 
-    object.insert("type".to_string(), json!(component_type));
-    object.insert("bom-ref".to_string(), json!(locator_ref));
+    let mut result
+        = component::Component::new(classification, component.ident.name(), "", Some(bom_ref));
 
-    match component.ident.scope() {
-        Some(scope) => {
-            object.insert("group".to_string(), json!(scope));
-            object.insert("name".to_string(), json!(component.ident.name()));
-        },
-
-        None => {
-            object.insert("name".to_string(), json!(component.ident.as_str()));
-        },
-    }
-
-    if let Some(version) = &component.version {
-        object.insert("version".to_string(), json!(version));
-    }
-
-    if let Some(description) = &component.metadata.description {
-        object.insert("description".to_string(), json!(description));
-    }
+    result.group = component.ident.scope().map(NormalizedString::new);
+    result.version = component.version.as_deref().map(NormalizedString::new);
+    result.description = component.metadata.description.as_deref().map(NormalizedString::new);
 
     if !is_subject {
-        object.insert("scope".to_string(), json!(if component.dev_only {"excluded"} else {"required"}));
+        result.scope = Some(if component.dev_only {Scope::Excluded} else {Scope::Required});
     }
 
-    if let Some(sha256) = &component.sha256 {
-        object.insert("hashes".to_string(), json!([{"alg": "SHA-256", "content": sha256}]));
-    }
+    result.hashes = component.sha256.as_ref().map(|sha256| {
+        Hashes(vec![Hash {alg: HashAlgorithm::SHA_256, content: HashValue(sha256.clone())}])
+    });
 
-    if let Some(license) = &component.metadata.license {
-        object.insert("licenses".to_string(), licenses(license));
-    }
+    result.licenses = component.metadata.license.as_ref().map(|license| {
+        Licenses(vec![license_choice(license)])
+    });
 
-    if let Some(purl) = &component.purl {
-        object.insert("purl".to_string(), json!(purl));
-    }
+    result.purl = component.purl.as_deref()
+        .and_then(|purl| purl.parse::<Purl>().ok());
 
     if component.patched {
-        object.insert("pedigree".to_string(), json!({"patches": [{"type": "unofficial"}]}));
+        result.pedigree = Some(Pedigree {
+            ancestors: None,
+            descendants: None,
+            variants: None,
+            commits: None,
+            patches: Some(Patches(vec![Patch {patch_type: PatchClassification::Unofficial, diff: None, resolves: None}])),
+            notes: None,
+        });
     }
 
     let external_references
         = external_references(component);
 
     if !external_references.is_empty() {
-        object.insert("externalReferences".to_string(), Value::Array(external_references));
+        result.external_references = Some(ExternalReferences(external_references));
     }
 
-    Value::Object(object)
+    result
 }
 
-pub fn document(sbom: &Sbom, uuid: &uuid::Uuid) -> Value {
+pub fn document(sbom: &Sbom, uuid: &uuid::Uuid) -> Result<Bom, Error> {
     let subject
         = component(component_ref(&sbom.subject), sbom.subject_component(), true);
 
@@ -121,55 +125,80 @@ pub fn document(sbom: &Sbom, uuid: &uuid::Uuid) -> Value {
     // explicitly known not to have any
     let dependencies
         = sbom.components.keys()
-            .map(|locator| {
-                let depends_on
-                    = sbom.dependencies.get(locator)
-                        .map(|dependencies| dependencies.keys().map(component_ref).collect::<Vec<_>>())
-                        .unwrap_or_default();
-
-                json!({"ref": component_ref(locator), "dependsOn": depends_on})
+            .map(|locator| Dependency {
+                dependency_ref: component_ref(locator),
+                dependencies: sbom.dependencies.get(locator)
+                    .map(|dependencies| dependencies.keys().map(component_ref).collect())
+                    .unwrap_or_default(),
+                provides: vec![],
             })
             .collect::<Vec<_>>();
 
-    json!({
-        "$schema": "http://cyclonedx.org/schema/bom-1.6.schema.json",
-        "bomFormat": "CycloneDX",
-        "specVersion": SPEC_VERSION,
-        "serialNumber": format!("urn:uuid:{}", uuid),
-        "version": 1,
-        "metadata": {
-            "timestamp": format_timestamp(&sbom.timestamp),
-            "tools": {
-                "components": [{
-                    "type": "application",
-                    "name": "yarn",
-                    "version": sbom.tool_version,
-                }],
-            },
-            "component": subject,
-        },
-        "components": components,
-        "dependencies": dependencies,
+    let tool
+        = component::Component::new(Classification::Application, "yarn", &sbom.tool_version, None);
+
+    let timestamp
+        = DateTime::try_from(format_timestamp(&sbom.timestamp))
+            .map_err(|error| Error::SerializationError(error.to_string()))?;
+
+    let metadata = Metadata {
+        timestamp: Some(timestamp),
+        tools: Some(Tools::Object {services: None, components: Some(Components(vec![tool]))}),
+        component: Some(subject),
+        ..Metadata::default()
+    };
+
+    Ok(Bom {
+        spec_version: SPEC_VERSION,
+        serial_number: Some(UrnUuid::from(*uuid)),
+        metadata: Some(metadata),
+        components: Some(Components(components)),
+        dependencies: Some(Dependencies(dependencies)),
+        ..Bom::default()
     })
+}
+
+pub fn render(sbom: &Sbom, uuid: &uuid::Uuid) -> Result<String, Error> {
+    let mut output
+        = vec![];
+
+    document(sbom, uuid)?
+        .output_as_json(&mut output, SPEC_VERSION)
+        .map_err(|error| Error::SerializationError(error.to_string()))?;
+
+    Ok(String::from_utf8(output)?)
 }
 
 #[cfg(test)]
 mod tests {
+    use cyclonedx_bom::prelude::Validate;
     use serde_json::json;
 
-    use crate::sbom::tests::sample_sbom;
+    use crate::sbom::{tests::sample_sbom, License};
+
+    use super::SPEC_VERSION;
 
     #[test]
     fn test_document() {
-        let document
-            = super::document(&sample_sbom(true), &uuid::Uuid::nil());
+        let sbom
+            = sample_sbom(true);
+
+        let bom
+            = super::document(&sbom, &uuid::Uuid::nil()).unwrap();
+
+        let validation
+            = bom.validate_version(SPEC_VERSION);
+
+        assert!(validation.passed(), "{:?}", validation);
+
+        let document: serde_json::Value
+            = serde_json::from_str(&super::render(&sbom, &uuid::Uuid::nil()).unwrap()).unwrap();
 
         assert_eq!(document["bomFormat"], "CycloneDX");
         assert_eq!(document["specVersion"], "1.6");
         assert_eq!(document["serialNumber"], "urn:uuid:00000000-0000-0000-0000-000000000000");
         assert_eq!(document["metadata"]["timestamp"], "2023-11-14T22:13:20Z");
-        assert_eq!(document["metadata"]["tools"]["components"][0]["name"], "yarn");
-        assert_eq!(document["metadata"]["tools"]["components"][0]["version"], "6.0.0");
+        assert_eq!(document["metadata"]["tools"], json!({"components": [{"type": "application", "name": "yarn", "version": "6.0.0"}]}));
 
         assert_eq!(document["metadata"]["component"], json!({
             "type": "application",
@@ -211,11 +240,42 @@ mod tests {
             "purl": "pkg:npm/tool@1.0.0",
         }]));
 
+        // Components without dependencies are listed without any
         assert_eq!(document["dependencies"], json!([
             {"ref": "@scope/lib@npm:1.2.3", "dependsOn": ["dep@npm:2.0.0-rc.1"]},
-            {"ref": "dep@npm:2.0.0-rc.1", "dependsOn": []},
+            {"ref": "dep@npm:2.0.0-rc.1"},
             {"ref": "my-app@workspace:my-app", "dependsOn": ["@scope/lib@npm:1.2.3", "tool@npm:1.0.0"]},
-            {"ref": "tool@npm:1.0.0", "dependsOn": []},
+            {"ref": "tool@npm:1.0.0"},
         ]));
+    }
+
+    #[test]
+    fn test_validation() {
+        // The other cases the document has to handle: patched packages,
+        // hashes, licenses that are a single identifier with a `+`, and
+        // license names which aren't valid SPDX
+        let mut sbom
+            = sample_sbom(false);
+
+        for component in sbom.components.values_mut() {
+            component.patched = true;
+            component.sha256 = Some("0".repeat(64));
+            component.metadata.license = Some(License::parse("GPL-2.0+"));
+        }
+
+        let bom
+            = super::document(&sbom, &uuid::Uuid::nil()).unwrap();
+
+        let validation
+            = bom.validate_version(SPEC_VERSION);
+
+        assert!(validation.passed(), "{:?}", validation);
+
+        let document: serde_json::Value
+            = serde_json::from_str(&super::render(&sbom, &uuid::Uuid::nil()).unwrap()).unwrap();
+
+        assert_eq!(document["components"][0]["pedigree"], json!({"patches": [{"type": "unofficial"}]}));
+        assert_eq!(document["components"][0]["hashes"], json!([{"alg": "SHA-256", "content": "0".repeat(64)}]));
+        assert_eq!(document["components"][0]["licenses"], json!([{"license": {"id": "GPL-2.0-or-later"}}]));
     }
 }

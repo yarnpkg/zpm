@@ -3,6 +3,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use chrono::{DateTime, Utc};
+use packageurl::PackageUrl;
 use sha2::Digest;
 use zpm_git::GitSource;
 use zpm_primitives::{Ident, Locator, Reference};
@@ -19,7 +20,7 @@ use crate::{
     resolvers::Resolution,
 };
 
-use super::{metadata::strip_credentials, purl, Component, ComponentKind, DependencyKind, PackageMetadata, Sbom, Source};
+use super::{metadata::strip_credentials, Component, ComponentKind, DependencyKind, PackageMetadata, Sbom, Source};
 
 pub struct CollectOptions {
     /// Whether to describe every workspace rather than the active one
@@ -264,7 +265,7 @@ fn describe_workspace(workspace: &Workspace) -> Component {
     // name and version their manifest lists
     if workspace.manifest.private != Some(true) {
         component.purl = component.version.as_ref()
-            .map(|version| purl::npm(&workspace.name, version));
+            .and_then(|version| npm_purl(&workspace.name, version));
     }
 
     if let Ok(bytes) = workspace.manifest_path().fs_read() {
@@ -318,16 +319,38 @@ fn npm_archive_url(project: &Project, ident: &Ident, version: &zpm_semver::Versi
     sanitize_url(&format!("{}/{}/-/{}-{}.tgz", registry.trim_end_matches('/'), ident.as_str(), ident.name(), version.to_file_string()))
 }
 
+/// A package URL (https://github.com/package-url/purl-spec), the identifier
+/// vulnerability databases and license scanners look packages up with. The
+/// library applies the rules of each type (lowercased npm and PyPI names,
+/// ...) and encodes each part.
+fn purl(package_type: &str, namespace: Option<&str>, name: &str, version: &str) -> Option<String> {
+    let mut purl
+        = PackageUrl::new(package_type, name).ok()?;
+
+    if let Some(namespace) = namespace {
+        purl.with_namespace(namespace).ok()?;
+    }
+
+    purl.with_version(version).ok()?;
+
+    Some(purl.to_string())
+}
+
+/// `pkg:npm/%40scope/name@1.2.3`
+fn npm_purl(ident: &Ident, version: &str) -> Option<String> {
+    purl("npm", ident.scope(), ident.name(), version)
+}
+
 /// The package URL of a package, and where it gets downloaded from.
 fn identify_package(project: &Project, locator: &Locator) -> (Option<String>, Option<Source>) {
     match &locator.reference {
         Reference::Shorthand(params) => (
-            Some(purl::npm(&locator.ident, &params.version.to_file_string())),
+            npm_purl(&locator.ident, &params.version.to_file_string()),
             npm_archive_url(project, &locator.ident, &params.version).map(Source::Registry),
         ),
 
         Reference::Registry(params) => (
-            Some(purl::npm(&params.ident, &params.version.to_file_string())),
+            npm_purl(&params.ident, &params.version.to_file_string()),
             match &params.url {
                 Some(url) => sanitize_url(&url.0),
                 None => npm_archive_url(project, &params.ident, &params.version),
@@ -335,18 +358,18 @@ fn identify_package(project: &Project, locator: &Locator) -> (Option<String>, Op
         ),
 
         Reference::PypiShorthand(params) => (
-            Some(purl::pypi(&locator.ident, &params.version.to_file_string())),
+            purl("pypi", None, locator.ident.as_str(), &params.version.to_file_string()),
             params.url.as_ref().and_then(|url| sanitize_url(url.0.split('#').next()?)).map(Source::Registry),
         ),
 
         Reference::PypiRegistry(params) => (
-            Some(purl::pypi(&params.ident, &params.version.to_file_string())),
+            purl("pypi", None, params.ident.as_str(), &params.version.to_file_string()),
             params.url.as_ref().and_then(|url| sanitize_url(url.0.split('#').next()?)).map(Source::Registry),
         ),
 
         Reference::Git(params) => match &params.git.repo {
             GitSource::GitHub {owner, repository} => (
-                Some(purl::github(owner, repository, &params.git.commit)),
+                purl("github", Some(owner), repository.strip_suffix(".git").unwrap_or(repository), &params.git.commit),
                 Some(Source::Git {url: format!("https://github.com/{}/{}.git", owner, repository), commit: params.git.commit.clone()}),
             ),
 
@@ -480,5 +503,26 @@ fn read_manifest(package_data: &PackageData) -> Option<Vec<u8>> {
         PackageData::Abstract | PackageData::MissingZip {..} => {
             None
         },
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use zpm_primitives::Ident;
+
+    use super::{npm_purl, purl};
+
+    #[test]
+    fn test_purls() {
+        assert_eq!(npm_purl(&Ident::new("lodash"), "4.17.21").as_deref(), Some("pkg:npm/lodash@4.17.21"));
+        assert_eq!(npm_purl(&Ident::new("@babel/core"), "7.0.0").as_deref(), Some("pkg:npm/%40babel/core@7.0.0"));
+        assert_eq!(npm_purl(&Ident::new("JSONStream"), "1.3.5").as_deref(), Some("pkg:npm/jsonstream@1.3.5"));
+        assert_eq!(npm_purl(&Ident::new("pkg"), "1.0.0-rc.1+build.5").as_deref(), Some("pkg:npm/pkg@1.0.0-rc.1%2Bbuild.5"));
+
+        assert_eq!(purl("pypi", None, "requests", "2.31.0").as_deref(), Some("pkg:pypi/requests@2.31.0"));
+        assert_eq!(purl("pypi", None, "Typing_Extensions", "4.0.0").as_deref(), Some("pkg:pypi/typing-extensions@4.0.0"));
+        assert_eq!(purl("pypi", None, "torch", "2.1.0+cpu").as_deref(), Some("pkg:pypi/torch@2.1.0%2Bcpu"));
+
+        assert_eq!(purl("github", Some("Owner"), "Repo", "0123abcd").as_deref(), Some("pkg:github/owner/repo@0123abcd"));
     }
 }
