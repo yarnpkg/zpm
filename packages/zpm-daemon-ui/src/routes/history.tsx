@@ -6,7 +6,7 @@ import {StatusDot, StatusPill}                                                  
 import {Card, EmptyState, SegmentedControl, Spinner}                                                                          from '../components/ui';
 import {fuzzyMatch}                                                                                                           from '../lib/fuzzy-match';
 import {useNow}                                                                                                               from '../lib/hooks';
-import {formatClock, formatDay, formatDuration, isActiveStatus, LONG_LIVED_CONTEXT_ID, runDuration, shortContextId, type Run} from '../lib/runs';
+import {formatClock, formatDay, formatDuration, isActiveStatus, PERSISTENT_CONTEXT_ID, runDuration, shortContextId, type Run} from '../lib/runs';
 import {useAppSelector}                                                                                                       from '../store/hooks';
 import {selectIsConnected}                                                                                                    from '../store/slices/connectionSlice';
 import {selectHistoryLoaded, selectRuns}                                                                                      from '../store/slices/historySlice';
@@ -168,11 +168,11 @@ export function HistoryRoute() {
                             <span className={`text-fg-mute`}>{run.workspace}:</span>
                             <span className={`text-fg`}>{run.taskName}</span>
                           </span>
-                          {run.contextId === LONG_LIVED_CONTEXT_ID && <InfinityIcon size={13} className={`shrink-0 text-fg-mute`} />}
+                          {run.contextId === PERSISTENT_CONTEXT_ID && <InfinityIcon size={13} className={`shrink-0 text-fg-mute`} />}
                         </span>
                         <span className={`hidden font-mono text-[11.5px] text-fg-mute md:block`} title={run.contextId}>
                           {shortContextId(run.contextId)}
-                          {(contextSizes.get(run.contextId) ?? 0) > 1 && run.contextId !== LONG_LIVED_CONTEXT_ID && (
+                          {(contextSizes.get(run.contextId) ?? 0) > 1 && run.contextId !== PERSISTENT_CONTEXT_ID && (
                             <span className={`ml-1.5 text-fg-mute/70`}>+{(contextSizes.get(run.contextId) ?? 1) - 1}</span>
                           )}
                         </span>

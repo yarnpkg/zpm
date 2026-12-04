@@ -302,11 +302,11 @@ describe(`Commands`, () => {
     );
 
     test(
-      `long-lived tasks shouldn't count toward taskConcurrency`,
+      `persistent tasks shouldn't count toward taskConcurrency`,
       monorepo()(async ({path, run, runSwitch}) => {
         await setup(path, run);
         await xfs.writeFilePromise(ppath.join(path, `packages/pkg-b/taskfile` as PortablePath), [
-          `@long-lived`,
+          `@persistent`,
           `server:`,
           `  sleep 30`,
           ``,
@@ -391,13 +391,13 @@ describe(`Commands`, () => {
     );
 
     test(
-      `--only should apply to long-lived targets`,
+      `--only should apply to persistent targets`,
       monorepo({
         [`packages/pkg-a`]: {name: `pkg-a`, scripts: {build: `touch ../../built-a`}},
       })(async ({path, run, runSwitch}) => {
         await setup(path, run);
         await xfs.writeFilePromise(ppath.join(path, `packages/pkg-b/taskfile` as PortablePath), [
-          `@long-lived`,
+          `@persistent`,
           `dev: *:build`,
           `  echo dev-b`,
         ].join(`\n`));

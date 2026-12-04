@@ -155,7 +155,7 @@ export function bindDaemonToStore(daemon: DaemonConnection, {dispatch, getState}
         if (!getState().history.events.some(event => event.contextualTaskId.endsWith(`@${contextId}`)))
           refreshHistory();
 
-        // Notifications don't carry the pid; the runs tell long-lived tasks
+        // Notifications don't carry the pid; the runs tell persistent tasks
         // apart from the declared tasks.
         pushEvent(notification.taskId, {type: `started`, pid: 0});
       } break;

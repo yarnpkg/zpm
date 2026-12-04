@@ -6,24 +6,24 @@ use zpm_tasks::TaskId;
 use super::super::scheduler::ContextualTaskId;
 
 #[derive(Debug, Clone)]
-pub struct LongLivedEntry {
+pub struct PersistentEntry {
     pub task_id: TaskId,
     pub contextual_task_id: ContextualTaskId,
     pub warm_up_complete: bool,
     pub started_at: SystemTime,
 }
 
-/// Owns long-lived task entries.
+/// Owns persistent task entries.
 /// Only modified by the coordinator event loop — no locks needed.
-pub struct LongLivedRegistry {
-    entries: HashMap<TaskId, LongLivedEntry>,
+pub struct PersistentRegistry {
+    entries: HashMap<TaskId, PersistentEntry>,
     /// Abort handles for pending warm-up timers, keyed by TaskId.
     /// When a task is stopped, the handle is aborted so the stale
     /// timer never fires.
     warmup_handles: HashMap<TaskId, AbortHandle>,
 }
 
-impl LongLivedRegistry {
+impl PersistentRegistry {
     pub fn new() -> Self {
         Self {
             entries: HashMap::new(),
@@ -31,14 +31,14 @@ impl LongLivedRegistry {
         }
     }
 
-    pub fn get(&self, task_id: &TaskId) -> Option<&LongLivedEntry> {
+    pub fn get(&self, task_id: &TaskId) -> Option<&PersistentEntry> {
         self.entries.get(task_id)
     }
 
     pub fn register(&mut self, task_id: TaskId, contextual_task_id: ContextualTaskId) {
         self.entries.insert(
             task_id.clone(),
-            LongLivedEntry {
+            PersistentEntry {
                 task_id,
                 contextual_task_id,
                 warm_up_complete: false,
@@ -47,7 +47,7 @@ impl LongLivedRegistry {
         );
     }
 
-    pub fn remove(&mut self, task_id: &TaskId) -> Option<LongLivedEntry> {
+    pub fn remove(&mut self, task_id: &TaskId) -> Option<PersistentEntry> {
         self.cancel_warmup(task_id);
         self.entries.remove(task_id)
     }
@@ -73,7 +73,7 @@ impl LongLivedRegistry {
         }
     }
 
-    pub fn list(&self) -> Vec<LongLivedEntry> {
+    pub fn list(&self) -> Vec<PersistentEntry> {
         self.entries.values().cloned().collect()
     }
 }

@@ -131,10 +131,28 @@ test-ci: build
 
 This explicit command runs in every workspace inheriting the default, so each must provide the `test:ci` script. Alternatively, rename the package scripts to `test-ci` and omit the command body to use the automatic script lookup.
 
+## Translate persistent tasks
+
+Turbo's `"persistent": true` translates to the `@persistent` annotation, which marks the tasks that don't exit on their own, like development servers and watchers:
+
+```text
+@defaultTask
+@persistent
+dev:
+```
+
+The name is the same, but the semantics differ:
+
+- Turbo starts persistent tasks for the duration of a `turbo run`, and stops them along with it. A `@persistent` task is a single instance shared by the whole project, running in the background daemon: `yarn tasks run dev` starts it, or attaches to it when it's already running, and it keeps running after the command exits or is interrupted, until `yarn tasks stop dev`. Only standalone runs (`--standalone`, the default on CI) stop their persistent tasks when they exit.
+- Turbo doesn't let other tasks depend on a persistent task. Yarn does: the tasks depending on a `@persistent` task start once it has been running for a warm-up period (the [`daemonDefaultWarmupPeriod`](/configuration/yarnrc#field-daemondefaultwarmupperiod) setting, one second by default), without waiting for it to exit. The warm-up is a fixed delay, not a readiness check: make sure that what depends on the task can cope with it not being ready yet.
+- `@persistent` tasks don't count toward `taskConcurrency`.
+
+See [Persistent tasks](/concepts/tasks#persistent-tasks) for more details.
+
 ## Review features beyond task ordering
 
 Yarn's task runner currently has no equivalent for Turbo's task artifact cache, remote cache, or `inputs` / `outputs` hashing. Yarn's package download cache serves a different purpose. Keep Turbo for workflows that require its task caching until you have a replacement for that behavior.
 
-Other Turbo configuration and flags, such as environment filtering, `with`, and `persistent`, aren't automatically translated by these examples. Review them separately before removing Turbo. In particular, Yarn's `@long-lived` tasks have their own daemon lifecycle and aren't a direct translation of `persistent: true`.
+Other Turbo configuration and flags, such as environment filtering and `with`, aren't automatically translated by these examples. Review them separately before removing Turbo.
 
 Update CI and root scripts that invoke `turbo run`, then verify dependency order and generated files with the new commands. Once all required workflows have migrated, remove the unused Turbo configuration and dependency.
