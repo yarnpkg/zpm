@@ -4,9 +4,9 @@ use zpm_utils::Requirements;
 
 use crate::{error::Error, project::Project};
 
-/// Validate package requirements against supported architectures
+/// Validate package requirements against the systems of the project
 ///
-/// This debug command prints the configured supported systems, the parsed requirements, and whether any supported system satisfies them.
+/// This debug command prints the systems of `systemSet`, the parsed requirements, and whether any of these systems satisfies them.
 ///
 #[cli::command]
 #[cli::path("debug", "check-requirements")]
@@ -21,7 +21,7 @@ impl CheckRequirements {
             = Project::new(None).await?;
 
         let systems
-            = project.config.settings.supported_systems();
+            = project.config.settings.system_sets();
 
         println!("Systems: {:#?}", systems);
         println!();
