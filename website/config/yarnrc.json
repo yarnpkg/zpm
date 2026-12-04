@@ -146,7 +146,7 @@
     "enableHardenedMode": {
       "_package": "@yarnpkg/core",
       "title": "Define whether Yarn should attempt to check for malicious changes.",
-      "description": "If true, `yarn install` refreshes the package metadata stored in the lockfile from the remote registries (as with `--refresh-lockfile`) and never takes the \"already up-to-date\" shortcut. Immutable installs are also enabled, unless `enableImmutableInstalls` is set explicitly, and the packages of every system listed in `systemSet` are downloaded to check their checksums, unless `systemFetch` is set explicitly. These checks make installs slower, so you should only run them on branches managed by users outside your circle of trust.\n\nYarn will automatically enable the hardened mode on GitHub pull requests from public repository. Should you want to disable it, explicitly set it to `false` in your yarnrc file (or set `YARN_ENABLE_HARDENED_MODE=0`).",
+      "description": "If true, `yarn install` refreshes the package metadata stored in the lockfile from the remote registries (as with `--refresh-lockfile`) and never takes the \"already up-to-date\" shortcut. Immutable installs are also enabled, unless `enableImmutableInstalls` is set explicitly, and every package whose checksum the lockfile records is downloaded to check it, unless `systemFetch` is set explicitly. These checks make installs slower, so you should only run them on branches managed by users outside your circle of trust.\n\nYarn will automatically enable the hardened mode on GitHub pull requests from public repository. Should you want to disable it, explicitly set it to `false` in your yarnrc file (or set `YARN_ENABLE_HARDENED_MODE=0`).",
       "type": "boolean"
     },
     "enableImmutableCache": {
@@ -1358,9 +1358,9 @@
     "systemFetch": {
       "_package": "@yarnpkg/core",
       "title": "Define which of the packages restricted to some systems Yarn should download.",
-      "description": "Packages can restrict the systems they work on through their `os`, `cpu`, and `libc` fields. Yarn always downloads the packages of the system it runs on, and records the checksums of the packages it downloads in the lockfile. This setting decides which packages of the other systems listed in `systemSet` Yarn also downloads:\n\n- `eager`: all of them.\n- `lazy-lockfile`: those whose checksum is missing from the lockfile.\n- `lazy`: none of them.\n\nThe packages of the other systems are never installed; they're only downloaded for the lockfile to record their checksums, which immutable installs require for the packages they download. Defaults to `eager` in hardened mode (`enableHardenedMode`), `lazy` on CI, and `lazy-lockfile` otherwise.",
+      "description": "Packages can restrict the systems they work on through their `os`, `cpu`, and `libc` fields. Yarn always downloads the packages of the system it runs on, and records the checksums of the packages it downloads in the lockfile. This setting decides which packages of the other systems Yarn also downloads:\n\n- `eager`: those of every system listed in `systemSet`.\n- `eager-lockfile`: those whose checksum the lockfile records, whatever their system, so that the install checks them all.\n- `lazy-lockfile`: those of the systems listed in `systemSet` whose checksum is missing from the lockfile.\n- `lazy`: none of them.\n\nThe packages of the other systems are never installed; they're only downloaded for the lockfile to record their checksums, which immutable installs require for the packages they download, or to check them. Defaults to `eager-lockfile` in hardened mode (`enableHardenedMode`), `lazy` on CI, and `lazy-lockfile` otherwise.",
       "type": "string",
-      "enum": ["eager", "lazy-lockfile", "lazy"],
+      "enum": ["eager", "eager-lockfile", "lazy-lockfile", "lazy"],
       "default": "lazy-lockfile"
     },
     "systemSet": {

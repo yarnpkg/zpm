@@ -35,8 +35,9 @@ impl SystemFetchPolicy {
     }
 
     /// Whether the install downloads the package. `has_lockfile_checksum`
-    /// tells whether the lockfile already records its checksum, in which case
-    /// `lazy-lockfile` doesn't download the packages of other systems.
+    /// tells whether the lockfile already records its checksum, which
+    /// `eager-lockfile` downloads the package to check, and which
+    /// `lazy-lockfile` doesn't need to download the package for.
     pub fn should_fetch(&self, requirements: &Requirements, has_lockfile_checksum: bool) -> bool {
         if self.is_for_current_system(requirements) {
             return true;
@@ -45,6 +46,9 @@ impl SystemFetchPolicy {
         match self.mode {
             SystemFetch::Eager
                 => requirements.validate_any(&self.supported),
+
+            SystemFetch::EagerLockfile
+                => has_lockfile_checksum,
 
             SystemFetch::LazyLockfile
                 => !has_lockfile_checksum && requirements.validate_any(&self.supported),
@@ -83,7 +87,7 @@ mod tests {
         let current
             = System::current().to_requirements();
 
-        for mode in [SystemFetch::Eager, SystemFetch::LazyLockfile, SystemFetch::Lazy] {
+        for mode in [SystemFetch::Eager, SystemFetch::EagerLockfile, SystemFetch::LazyLockfile, SystemFetch::Lazy] {
             let policy
                 = SystemFetchPolicy::new(mode, vec![]);
 
@@ -102,6 +106,9 @@ mod tests {
         assert!(policy(SystemFetch::Eager).should_fetch(&other, true));
         assert!(policy(SystemFetch::Eager).should_fetch(&other, false));
 
+        assert!(policy(SystemFetch::EagerLockfile).should_fetch(&other, true));
+        assert!(!policy(SystemFetch::EagerLockfile).should_fetch(&other, false));
+
         assert!(!policy(SystemFetch::LazyLockfile).should_fetch(&other, true));
         assert!(policy(SystemFetch::LazyLockfile).should_fetch(&other, false));
 
@@ -110,15 +117,18 @@ mod tests {
     }
 
     #[test]
-    fn it_should_never_fetch_the_packages_of_systems_outside_of_the_project() {
+    fn it_should_only_fetch_the_packages_of_systems_outside_of_the_project_to_check_their_checksum() {
         let unsupported
             = unsupported_system().to_requirements();
 
-        for mode in [SystemFetch::Eager, SystemFetch::LazyLockfile, SystemFetch::Lazy] {
-            let policy
-                = SystemFetchPolicy::new(mode, vec![other_system_set()]);
+        let policy = |mode| SystemFetchPolicy::new(mode, vec![other_system_set()]);
 
-            assert!(!policy.should_fetch(&unsupported, false), "{mode:?}");
+        assert!(policy(SystemFetch::EagerLockfile).should_fetch(&unsupported, true));
+        assert!(!policy(SystemFetch::EagerLockfile).should_fetch(&unsupported, false));
+
+        for mode in [SystemFetch::Eager, SystemFetch::LazyLockfile, SystemFetch::Lazy] {
+            assert!(!policy(mode).should_fetch(&unsupported, true), "{mode:?}");
+            assert!(!policy(mode).should_fetch(&unsupported, false), "{mode:?}");
         }
     }
 }

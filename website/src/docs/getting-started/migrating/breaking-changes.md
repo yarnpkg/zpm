@@ -61,7 +61,7 @@ This only happens once, since the lockfile is then rewritten in the new format: 
 
 - Several Berry configuration settings aren't implemented in Yarn 6 and have been removed from the configuration reference: `cacheMigrationMode`, `changesetIgnorePatterns`, `checksumBehavior`, `constraintsPath`, `defaultLanguageName`, `defaultProtocol`, `enableColors`, `enableHyperlinks`, `enableInlineBuilds`, `enableInlineHunks`, `enableMessageNames`, `enableOfflineMode`, `enableTelemetry`, `ignorePath`, `initFields`, `installStatePath`, `pnpEnableEsmLoader`, `pnpMode`, `progressBarStyle`, `taskPoolConcurrency`, `taskPoolMode`, `telemetryInterval`, `telemetryUserId`, and `yarnPath`.
 
-- The `supportedArchitectures` setting is replaced by `systemSet`, a list of the systems the project is installed on (`{os: darwin, cpu: arm64, libc: glibc}`), along with `systemFetch`, which decides which of their packages installs download (`eager`, `lazy-lockfile`, or `lazy`). `supportedArchitectures` is still read when `systemSet` isn't set, and turned into the equivalent list of systems.
+- The `supportedArchitectures` setting is replaced by `systemSet`, a list of the systems the project is installed on (`{os: darwin, cpu: arm64, libc: glibc}`), along with `systemFetch`, which decides which of their packages installs download (`eager`, `eager-lockfile`, `lazy-lockfile`, or `lazy`). `supportedArchitectures` is still read when `systemSet` isn't set, and turned into the equivalent list of systems.
 
   - `systemSet` defaults to the current system and Linux x64 (glibc), the system most CI providers run on, where `supportedArchitectures` defaulted to the current system only.
 

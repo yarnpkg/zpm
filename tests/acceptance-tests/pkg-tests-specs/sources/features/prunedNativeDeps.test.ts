@@ -955,6 +955,77 @@ describe(`Features`, () => {
         ]);
       }));
 
+      it(`should download the packages whose checksum the lockfile records when systemFetch is eager-lockfile`, makeTemporaryEnv({
+        dependencies: {
+          [`optional-native`]: `1.0.0`,
+        },
+      }, async ({path, run, source}) => {
+        await xfs.writeJsonPromise(ppath.join(path, Filename.rc), {
+          systemSet: SYSTEM_SET,
+        });
+
+        await run(`install`, {env: FOO_X64_GLIBC});
+
+        const lockfile = await xfs.readFilePromise(ppath.join(path, Filename.lockfile), `utf8`);
+        await xfs.removePromise(ppath.join(path, `.yarn`));
+
+        // Even those of the systems the system set doesn't list anymore
+        await xfs.writeJsonPromise(ppath.join(path, Filename.rc), {
+          systemSet: [{os: `foo`, cpu: `x64`, libc: `glibc`}],
+        });
+
+        const recording = await startRegistryRecording(async () => {
+          await run(`install`, `--immutable`, {env: {...FOO_X64_GLIBC, YARN_SYSTEM_FETCH: `eager-lockfile`}});
+        });
+
+        expect(getTarballRequests(recording)).toEqual([
+          `native-bar-x64`,
+          `native-foo-x64`,
+          `native-libc-glibc`,
+          `native-libc-musl`,
+          `optional-native`,
+        ]);
+
+        await expect(xfs.readFilePromise(ppath.join(path, Filename.lockfile), `utf8`)).resolves.toEqual(lockfile);
+      }));
+
+      it(`shouldn't download the packages whose checksum is missing from the lockfile when systemFetch is eager-lockfile`, makeTemporaryEnv({
+        dependencies: {
+          [`optional-native`]: `1.0.0`,
+        },
+      }, async ({path, run, source}) => {
+        await xfs.writeJsonPromise(ppath.join(path, Filename.rc), {
+          systemSet: [{os: `foo`, cpu: `x64`, libc: `glibc`}],
+        });
+
+        await run(`install`, {env: FOO_X64_GLIBC});
+        await xfs.removePromise(ppath.join(path, `.yarn`));
+
+        // The lockfile doesn't record the checksums of the packages of the
+        // system added to the system set
+        await xfs.writeJsonPromise(ppath.join(path, Filename.rc), {
+          systemSet: SYSTEM_SET,
+        });
+
+        const recording = await startRegistryRecording(async () => {
+          await run(`install`, `--immutable`, {env: {...FOO_X64_GLIBC, YARN_SYSTEM_FETCH: `eager-lockfile`}});
+        });
+
+        expect(getTarballRequests(recording)).toEqual([
+          `native-foo-x64`,
+          `native-libc-glibc`,
+          `optional-native`,
+        ]);
+
+        // Whereas eager downloads them, which immutable installs refuse
+        await xfs.removePromise(ppath.join(path, `.yarn`));
+
+        await expect(run(`install`, `--immutable`, {env: {...FOO_X64_GLIBC, YARN_SYSTEM_FETCH: `eager`}})).rejects.toMatchObject({
+          code: 1,
+          stdout: expect.stringContaining(`lacks the checksums of packages restricted to some systems`),
+        });
+      }));
+
       it(`should pick the default of systemFetch depending on the environment`, makeTemporaryEnv({}, async ({path, run, source}) => {
         await expect(run(`config`, `get`, `systemFetch`)).resolves.toMatchObject({
           stdout: `lazy-lockfile\n`,
@@ -965,7 +1036,7 @@ describe(`Features`, () => {
         });
 
         await expect(run(`config`, `get`, `systemFetch`, {env: {YARN_ENABLE_HARDENED_MODE: `1`}})).resolves.toMatchObject({
-          stdout: `eager\n`,
+          stdout: `eager-lockfile\n`,
         });
       }));
 

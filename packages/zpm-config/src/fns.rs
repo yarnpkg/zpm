@@ -122,7 +122,7 @@ pub fn is_ci(context: &ConfigurationContext) -> bool {
 /// Drives the default of `systemFetch`: CI only downloads the packages of the
 /// system it runs on, whereas local installs also record the checksums the
 /// lockfile is missing for the other systems of `systemSet` (hardened mode
-/// then raises the default to `eager`, cf `apply_hardened_mode`).
+/// then raises the default to `eager-lockfile`, cf `apply_hardened_mode`).
 pub fn default_system_fetch(context: &ConfigurationContext) -> crate::SystemFetch {
     if is_ci(context) {
         crate::SystemFetch::Lazy

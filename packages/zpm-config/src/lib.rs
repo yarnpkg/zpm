@@ -1877,10 +1877,12 @@ fn apply_hardened_mode(settings: &mut Settings) {
         settings.enable_immutable_installs.force(true, Source::Hardened);
     }
 
-    // Downloading the packages of every supported system lets the install
-    // check all the checksums the lockfile records for them
+    // Downloading every package whose checksum the lockfile records lets
+    // the install check them all, without requiring the lockfile to record
+    // the checksums of every system of the system set (which immutable
+    // installs would otherwise refuse to add)
     if matches!(settings.system_fetch.source, Source::Default) {
-        settings.system_fetch.force(SystemFetch::Eager, Source::Hardened);
+        settings.system_fetch.force(SystemFetch::EagerLockfile, Source::Hardened);
     }
 }
 
@@ -2466,8 +2468,8 @@ mod tests {
 
         assert_eq!(load_with(&[], "{}"), SystemFetch::LazyLockfile);
         assert_eq!(load_with(&[("CI", "true")], "{}"), SystemFetch::Lazy);
-        assert_eq!(load_with(&[("YARN_ENABLE_HARDENED_MODE", "1")], "{}"), SystemFetch::Eager);
-        assert_eq!(load_with(&[("CI", "true"), ("YARN_ENABLE_HARDENED_MODE", "1")], "{}"), SystemFetch::Eager);
+        assert_eq!(load_with(&[("YARN_ENABLE_HARDENED_MODE", "1")], "{}"), SystemFetch::EagerLockfile);
+        assert_eq!(load_with(&[("CI", "true"), ("YARN_ENABLE_HARDENED_MODE", "1")], "{}"), SystemFetch::EagerLockfile);
 
         // Explicit values win over the hardened mode default
         assert_eq!(load_with(&[("YARN_ENABLE_HARDENED_MODE", "1")], "systemFetch: lazy\n"), SystemFetch::Lazy);

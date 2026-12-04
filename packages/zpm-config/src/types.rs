@@ -179,6 +179,11 @@ pub enum SystemFetch {
     #[literal("eager")]
     Eager,
 
+    /// The packages of the current system, and those whose checksum the
+    /// lockfile records, whatever their system
+    #[literal("eager-lockfile")]
+    EagerLockfile,
+
     /// The packages of the current system, and those of the other systems
     /// of `systemSet` whose checksum is missing from the lockfile
     #[literal("lazy-lockfile")]
