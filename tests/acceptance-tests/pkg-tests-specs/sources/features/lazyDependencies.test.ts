@@ -59,7 +59,7 @@ describe(`Features`, () => {
     );
 
     test(
-      `it shouldn't download the platform-specific lazy packages when they're added to the project`,
+      `it should download the platform-specific lazy packages when they're added to the project`,
       makeTemporaryEnv({
         dependencies: {
           [`@yarnpkg/node`]: `builtin:^21.0.0`,
@@ -68,9 +68,9 @@ describe(`Features`, () => {
       }, async ({path, run}) => {
         await run(`install`, {env: linuxSystem});
 
-        // The lockfile doesn't record the checksums of the per-platform
-        // builds, so there's nothing to download them for
-        await expect(isCached(path, `@yarnpkg-node-linux-x64-builtin-21.0.0`)).resolves.toEqual(false);
+        // Like any other package, the lockfile records the checksums of the
+        // per-platform builds, which they have to be downloaded for
+        await expect(isCached(path, `@yarnpkg-node-linux-x64-builtin-21.0.0`)).resolves.toEqual(true);
 
         await expect(run(`node`, `--version`, {env: linuxSystem})).resolves.toMatchObject({
           stdout: `node-v21.0.0-linux-x64\n`,
