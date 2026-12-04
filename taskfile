@@ -1,4 +1,4 @@
-@long-lived
+@persistent
 doc:
   yarn ./website dev
 

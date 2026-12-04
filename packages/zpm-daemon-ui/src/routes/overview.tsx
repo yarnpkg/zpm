@@ -52,7 +52,7 @@ function RunRow({run, now}: {run: Run, now: number}) {
   );
 }
 
-function LongLivedRow({task, latest}: {task: DeclaredTaskInfo, latest: Run | undefined}) {
+function PersistentRow({task, latest}: {task: DeclaredTaskInfo, latest: Run | undefined}) {
   const {run, stop} = useTaskActions();
   const status = latest?.status ?? `idle`;
   const active = latest ? isActiveStatus(latest.status) : false;
@@ -98,7 +98,7 @@ export function OverviewRoute() {
   const now = useNow(1000, activeRuns.length > 0);
 
   const workspaceCount = useMemo(() => new Set(tasks.map(task => task.workspace)).size, [tasks]);
-  const longLivedTasks = useMemo(() => tasks.filter(task => task.isLongLived), [tasks]);
+  const persistentTasks = useMemo(() => tasks.filter(task => task.isPersistent), [tasks]);
 
   const finished = runs.filter(run => !isActiveStatus(run.status));
   const failedCount = finished.filter(run => run.status === `failed`).length;
@@ -169,15 +169,15 @@ export function OverviewRoute() {
 
         <div className={`flex flex-col gap-6`}>
           <Card className={`overflow-hidden`}>
-            <CardHeader label={`Services`} title={`Long-lived tasks`} />
-            {longLivedTasks.length === 0 ? (
-              <EmptyState icon={<InfinityIcon />} title={`No long-lived task`}>
-                Tasks marked with <code className={`font-mono text-fg`}>@long-lived</code> in a taskfile (dev servers, watchers) can be started and stopped from here.
+            <CardHeader label={`Services`} title={`Persistent tasks`} />
+            {persistentTasks.length === 0 ? (
+              <EmptyState icon={<InfinityIcon />} title={`No persistent task`}>
+                Tasks marked with <code className={`font-mono text-fg`}>@persistent</code> in a taskfile (dev servers, watchers) can be started and stopped from here.
               </EmptyState>
             ) : (
               <div className={`divide-y divide-line py-1`}>
-                {longLivedTasks.map(task => (
-                  <LongLivedRow key={taskKey(task.workspace, task.taskName)} task={task} latest={runsByTask.get(taskKey(task.workspace, task.taskName))?.[0]} />
+                {persistentTasks.map(task => (
+                  <PersistentRow key={taskKey(task.workspace, task.taskName)} task={task} latest={runsByTask.get(taskKey(task.workspace, task.taskName))?.[0]} />
                 ))}
               </div>
             )}

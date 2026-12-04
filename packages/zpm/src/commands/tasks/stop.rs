@@ -7,9 +7,9 @@ use crate::daemon::DaemonClient;
 use crate::error::Error;
 use crate::project::Project;
 
-/// Stop a running long-lived task
+/// Stop a running persistent task
 ///
-/// This command stops a long-lived task that is currently running in the
+/// This command stops a persistent task that is currently running in the
 /// background. The task will be terminated and its status will be set to
 /// "stopped".
 ///
@@ -19,7 +19,7 @@ use crate::project::Project;
 ///
 /// ## Examples
 ///
-/// Stop the `server` long-lived task
+/// Stop the `server` persistent task
 ///
 /// `yarn tasks stop server`
 ///

@@ -1,12 +1,12 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use zpm_primitives::Ident;
-use zpm_tasks::{ResolvedTasks, Task, TaskId, TaskName};
+use zpm_tasks::{is_persistent_task, ResolvedTasks, TaskId, TaskName};
 use zpm_utils::{DataType, FromFileString, ToFileString};
 
 use super::{
     super::{
-        ipc::LONG_LIVED_CONTEXT_ID,
+        ipc::PERSISTENT_CONTEXT_ID,
         presentation::prefix_colors,
         scheduler::{ContextualTaskId, PreparedTask},
     },
@@ -18,26 +18,20 @@ use crate::{
     project::Project,
 };
 
-pub const LONG_LIVED_ATTRIBUTE: &str = "long-lived";
-
-pub fn is_long_lived_task(task: &Task) -> bool {
-    task.attributes.iter().any(|attr| attr.name == LONG_LIVED_ATTRIBUTE)
-}
-
-/// A long-lived task that the tasks of a push depend on. There's a single
-/// instance of it for the project, in the long-lived context, whatever
+/// A persistent task that the tasks of a push depend on. There's a single
+/// instance of it for the project, in the persistent context, whatever
 /// needs it; the push doesn't schedule it in its own context.
 #[derive(Debug)]
-pub struct LongLivedDependency {
+pub struct PersistentDependency {
     pub task_id: TaskId,
-    /// The tasks that the dependency lists naming the long-lived task order
+    /// The tasks that the dependency lists naming the persistent task order
     /// before it. It waits for them when the push is what starts it.
     pub after: Vec<ContextualTaskId>,
 }
 
-impl LongLivedDependency {
+impl PersistentDependency {
     /// `prerequisites` are those the resolution of a push into `context_id`
-    /// gave to the long-lived task: the tasks ordered before it.
+    /// gave to the persistent task: the tasks ordered before it.
     fn new(task_id: TaskId, prerequisites: Vec<TaskId>, mut after: Vec<ContextualTaskId>, context_id: &str) -> Self {
         after.extend(prerequisites.into_iter().map(|prerequisite| {
             ContextualTaskId::new(prerequisite, context_id.to_string())
@@ -82,7 +76,7 @@ pub struct TaskInfo {
     pub state: TaskState,
     /// Whether this task was explicitly requested (vs. being a dependency)
     pub is_target: bool,
-    /// For long-lived tasks: has the warm-up period completed?
+    /// For persistent tasks: has the warm-up period completed?
     pub warm_up_complete: bool,
     /// Exit code of the first subtask that failed while this task's script
     /// was still running; the task fails with it once its script exits.
@@ -123,8 +117,8 @@ pub struct TaskGraph {
     /// the runs of the task that declares it.
     pub context_prerequisites: HashMap<String, BTreeMap<TaskId, Vec<TaskId>>>,
     /// Prerequisites located in another context than the task waiting for
-    /// them, on top of those of its own context: the long-lived tasks it
-    /// depends on and, for a long-lived task started by a run, the tasks
+    /// them, on top of those of its own context: the persistent tasks it
+    /// depends on and, for a persistent task started by a run, the tasks
     /// of that run ordered before it.
     pub cross_context_prerequisites: HashMap<ContextualTaskId, Vec<ContextualTaskId>>,
 }
@@ -158,7 +152,7 @@ impl TaskGraph {
         context_id: Option<&str>,
         only: Option<&BTreeSet<Ident>>,
         context_registry: &mut ContextRegistry,
-    ) -> Result<(ContextualTaskId, Vec<ContextualTaskId>, Vec<LongLivedDependency>), Error> {
+    ) -> Result<(ContextualTaskId, Vec<ContextualTaskId>, Vec<PersistentDependency>), Error> {
         let task_name = TaskName::new(task_name)
             .map_err(|_| Error::TaskNameParseError(task_name.to_string()))?;
 
@@ -190,8 +184,8 @@ impl TaskGraph {
         // including terminal), skip re-adding. This prevents duplicate
         // pushes of already-completed tasks within the same context.
         //
-        // For long-lived task restarts, the coordinator must remove the
-        // stale entry before add_task (see `prepare_long_lived_restart`).
+        // For persistent task restarts, the coordinator must remove the
+        // stale entry before add_task (see `prepare_persistent_restart`).
         if self.tasks.contains_key(&ctx_task_id) {
             // Still register the parent-child link even for duplicate pushes
             if let Some(parent_str) = parent_task_id {
@@ -210,23 +204,23 @@ impl TaskGraph {
         }
 
         let resolve_result
-            = project.resolve_tasks_detached(std::slice::from_ref(&task_id), only, is_long_lived_task)?;
+            = project.resolve_tasks_detached(std::slice::from_ref(&task_id), only, is_persistent_task)?;
 
-        let long_lived
-            = Self::find_long_lived_dependencies(&resolve_result.resolved, std::slice::from_ref(&task_id));
+        let persistent
+            = Self::find_persistent_dependencies(&resolve_result.resolved, std::slice::from_ref(&task_id));
 
         let resolved_tasks
             = self.prepare_tasks(project, resolve_result.resolved)?;
 
-        let mut long_lived_dependencies: Vec<LongLivedDependency> = Vec::new();
+        let mut persistent_dependencies: Vec<PersistentDependency> = Vec::new();
         let mut resolved_ctx_task_ids: Vec<ContextualTaskId> = Vec::new();
 
         for (tid, prereqs, prepared) in resolved_tasks {
             let (prereqs, cross_context_prereqs)
-                = Self::split_prerequisites(prereqs, &long_lived);
+                = Self::split_prerequisites(prereqs, &persistent);
 
-            if long_lived.contains(&tid) {
-                long_lived_dependencies.push(LongLivedDependency::new(tid, prereqs, cross_context_prereqs, &ctx_id));
+            if persistent.contains(&tid) {
+                persistent_dependencies.push(PersistentDependency::new(tid, prereqs, cross_context_prereqs, &ctx_id));
                 continue;
             }
 
@@ -272,12 +266,12 @@ impl TaskGraph {
             }
         }
 
-        Ok((ctx_task_id, resolved_ctx_task_ids, long_lived_dependencies))
+        Ok((ctx_task_id, resolved_ctx_task_ids, persistent_dependencies))
     }
 
     /// Add a batch of tasks (typically the same task across many workspaces)
     /// in a single context, resolved as one deduplicated graph. Unlike
-    /// `add_task`, the targets aren't long-lived-aware and never attach to
+    /// `add_task`, the targets aren't persistent-aware and never attach to
     /// running instances; callers handle these cases before batching.
     pub fn add_tasks_batch(
         &mut self,
@@ -286,7 +280,7 @@ impl TaskGraph {
         context_id: &str,
         only: bool,
         context_registry: &mut ContextRegistry,
-    ) -> Result<(Vec<ContextualTaskId>, Vec<ContextualTaskId>, Vec<LongLivedDependency>), Error> {
+    ) -> Result<(Vec<ContextualTaskId>, Vec<ContextualTaskId>, Vec<PersistentDependency>), Error> {
         let root_tasks: Vec<TaskId>
             = targets.iter()
                 .map(|(task_id, _)| task_id.clone())
@@ -296,15 +290,15 @@ impl TaskGraph {
             = only.then(|| root_tasks.iter().map(|task_id| task_id.workspace.clone()).collect());
 
         let resolve_result
-            = project.resolve_tasks_detached(&root_tasks, workspace_filter.as_ref(), is_long_lived_task)?;
+            = project.resolve_tasks_detached(&root_tasks, workspace_filter.as_ref(), is_persistent_task)?;
 
-        let long_lived
-            = Self::find_long_lived_dependencies(&resolve_result.resolved, &root_tasks);
+        let persistent
+            = Self::find_persistent_dependencies(&resolve_result.resolved, &root_tasks);
 
         let resolved_tasks
             = self.prepare_tasks(project, resolve_result.resolved)?;
 
-        let mut long_lived_dependencies: Vec<LongLivedDependency>
+        let mut persistent_dependencies: Vec<PersistentDependency>
             = Vec::new();
 
         let mut resolved_ctx_task_ids: Vec<ContextualTaskId>
@@ -312,10 +306,10 @@ impl TaskGraph {
 
         for (tid, prereqs, prepared) in resolved_tasks {
             let (prereqs, cross_context_prereqs)
-                = Self::split_prerequisites(prereqs, &long_lived);
+                = Self::split_prerequisites(prereqs, &persistent);
 
-            if long_lived.contains(&tid) {
-                long_lived_dependencies.push(LongLivedDependency::new(tid, prereqs, cross_context_prereqs, context_id));
+            if persistent.contains(&tid) {
+                persistent_dependencies.push(PersistentDependency::new(tid, prereqs, cross_context_prereqs, context_id));
                 continue;
             }
 
@@ -355,17 +349,17 @@ impl TaskGraph {
             }
         }
 
-        Ok((target_ctx_ids, resolved_ctx_task_ids, long_lived_dependencies))
+        Ok((target_ctx_ids, resolved_ctx_task_ids, persistent_dependencies))
     }
 
-    /// The long-lived tasks that a resolution lists as dependencies. The
-    /// roots are what the push schedules itself, long-lived or not.
-    fn find_long_lived_dependencies(resolved: &ResolvedTasks, root_tasks: &[TaskId]) -> BTreeSet<TaskId> {
+    /// The persistent tasks that a resolution lists as dependencies. The
+    /// roots are what the push schedules itself, persistent or not.
+    fn find_persistent_dependencies(resolved: &ResolvedTasks, root_tasks: &[TaskId]) -> BTreeSet<TaskId> {
         resolved.tasks.keys()
             .filter(|task_id| {
                 resolved.task_files.get(&task_id.workspace)
                     .and_then(|task_file| task_file.tasks.get(task_id.task_name.as_str()))
-                    .is_some_and(is_long_lived_task)
+                    .is_some_and(is_persistent_task)
             })
             .filter(|task_id| !root_tasks.contains(task_id))
             .cloned()
@@ -373,16 +367,16 @@ impl TaskGraph {
     }
 
     /// Split the prerequisites of a task between the ones scheduled along
-    /// with it, in its own context, and the long-lived ones, which are
+    /// with it, in its own context, and the persistent ones, which are
     /// waited for in theirs.
-    fn split_prerequisites(prerequisites: Vec<TaskId>, long_lived: &BTreeSet<TaskId>) -> (Vec<TaskId>, Vec<ContextualTaskId>) {
+    fn split_prerequisites(prerequisites: Vec<TaskId>, persistent: &BTreeSet<TaskId>) -> (Vec<TaskId>, Vec<ContextualTaskId>) {
         let (cross_context, same_context): (Vec<TaskId>, Vec<TaskId>)
             = prerequisites.into_iter()
-                .partition(|task_id| long_lived.contains(task_id));
+                .partition(|task_id| persistent.contains(task_id));
 
         let cross_context
             = cross_context.into_iter()
-                .map(|task_id| ContextualTaskId::new(task_id, LONG_LIVED_CONTEXT_ID.to_string()))
+                .map(|task_id| ContextualTaskId::new(task_id, PERSISTENT_CONTEXT_ID.to_string()))
                 .collect();
 
         (same_context, cross_context)
@@ -457,7 +451,7 @@ impl TaskGraph {
                 task_id.task_name.as_str()
             ));
 
-            let is_long_lived = task.attributes.iter().any(|attr| attr.name == LONG_LIVED_ATTRIBUTE);
+            let is_persistent = is_persistent_task(task);
 
             let prepared = PreparedTask {
                 script,
@@ -465,7 +459,7 @@ impl TaskGraph {
                 env,
                 prefix,
                 args: vec![],
-                is_long_lived,
+                is_persistent,
             };
 
             resolved_tasks.push((task_id, prerequisites, prepared));
@@ -577,10 +571,10 @@ impl TaskGraph {
         }
     }
 
-    pub fn is_long_lived(&self, task_id: &ContextualTaskId) -> bool {
+    pub fn is_persistent(&self, task_id: &ContextualTaskId) -> bool {
         self.prepared
             .get(task_id)
-            .map(|p| p.is_long_lived)
+            .map(|p| p.is_persistent)
             .unwrap_or(false)
     }
 

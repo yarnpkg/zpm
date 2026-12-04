@@ -2,7 +2,7 @@ import {createSlice, type PayloadAction} from '@reduxjs/toolkit';
 
 import type {RootState}                  from '../index';
 
-export type TaskListView = `all` | `active` | `long-lived`;
+export type TaskListView = `all` | `active` | `persistent`;
 
 export interface Toast {
   id: number;

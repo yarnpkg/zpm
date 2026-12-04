@@ -284,7 +284,7 @@ describe(`Commands`, () => {
     );
 
     test(
-      `it should restart a long-lived task with the definitions and dependencies of the current taskfile`,
+      `it should restart a persistent task with the definitions and dependencies of the current taskfile`,
       makeTemporaryEnv({
         name: `test-package`,
       }, cleanupDaemon(async ({path, run, runSwitch}) => {
@@ -292,7 +292,7 @@ describe(`Commands`, () => {
           `build:`,
           `  echo build-v1 >> log`,
           ``,
-          `@long-lived`,
+          `@persistent`,
           `dev: build`,
           `  echo dev-v1 >> log`,
           `  sleep 60`,
@@ -319,7 +319,7 @@ describe(`Commands`, () => {
           `  sleep 0.3`,
           `  echo lint-v2 >> log`,
           ``,
-          `@long-lived`,
+          `@persistent`,
           `dev: lint build`,
           `  echo dev-v2 >> log`,
           `  sleep 60`,

@@ -1420,8 +1420,8 @@
     },
     "daemonDefaultWarmupPeriod": {
       "_package": "@yarnpkg/core",
-      "title": "Default warm-up period for long-lived daemon tasks.",
-      "description": "After a long-lived task starts, dependents are unblocked once this duration elapses. Values without unit are in seconds.",
+      "title": "Default warm-up period for persistent daemon tasks.",
+      "description": "After a persistent task starts, dependents are unblocked once this duration elapses. Values without unit are in seconds.",
       "type": "string",
       "default": "1s",
       "_examples": [
@@ -1438,7 +1438,7 @@
     "taskConcurrency": {
       "_package": "@yarnpkg/core",
       "title": "Maximum number of task processes running at the same time.",
-      "description": "The daemon shares this limit between all the `yarn tasks run` invocations it serves. Long-lived tasks and tasks without a script don't count toward it, nor do tasks waiting on a nested `yarn tasks run`. The background daemon reads it when it starts, so it must be restarted for changes to apply. Defaults to the number of CPUs.",
+      "description": "The daemon shares this limit between all the `yarn tasks run` invocations it serves. Persistent tasks and tasks without a script don't count toward it, nor do tasks waiting on a nested `yarn tasks run`. The background daemon reads it when it starts, so it must be restarted for changes to apply. Defaults to the number of CPUs.",
       "type": "integer",
       "_examples": [
         {

@@ -44,7 +44,7 @@ function useTaskList() {
 
       if (view === `active` && !(latest && isActiveStatus(latest.status)))
         continue;
-      if (view === `long-lived` && !task.isLongLived)
+      if (view === `persistent` && !task.isPersistent)
         continue;
 
       if (needle === ``) {
@@ -76,7 +76,7 @@ function useTaskList() {
         const latest = runsByTask.get(taskKey(task.workspace, task.taskName))?.[0];
         return latest && isActiveStatus(latest.status);
       }).length,
-      longLived: tasks.filter(task => task.isLongLived).length,
+      persistent: tasks.filter(task => task.isPersistent).length,
     };
 
     return {entries, groups, counts};
@@ -104,7 +104,7 @@ function TaskRow({entry, selected, now, onSelect}: {entry: ListEntry, selected: 
           <HighlightedText text={entry.task.taskName} ranges={ranges.task} />
         </span>
 
-        {entry.task.isLongLived && <InfinityIcon size={13} className={`shrink-0 text-fg-mute`} />}
+        {entry.task.isPersistent && <InfinityIcon size={13} className={`shrink-0 text-fg-mute`} />}
 
         <span className={`font-mono text-[10.5px] text-fg-mute tabular-nums group-hover:hidden`}>
           {entry.latest && (active ? formatDuration(runDuration(entry.latest, now)) : formatRelative(entry.latest.endedAt ?? entry.latest.createdAt, now))}
@@ -239,7 +239,7 @@ function TaskRail({selectedKey, onSelect, filterRef}: {selectedKey: string | nul
           options={[
             {value: `all`, label: `All`, count: counts.all},
             {value: `active`, label: `Running`, count: counts.active},
-            {value: `long-lived`, label: <InfinityIcon size={14} />, count: counts.longLived},
+            {value: `persistent`, label: <InfinityIcon size={14} />, count: counts.persistent},
           ]}
         />
       </div>
@@ -480,7 +480,7 @@ function TaskDetail({task, runs, current, following, onSelectRun}: {
   const latestActive = runs[0] ? isActiveStatus(runs[0].status) : false;
   const now = useNow(1000, active);
 
-  const ref = task ?? (current ? {workspace: current.workspace, taskName: current.taskName, isLongLived: false} : null);
+  const ref = task ?? (current ? {workspace: current.workspace, taskName: current.taskName, isPersistent: false} : null);
   if (!ref)
     return null;
 
@@ -492,9 +492,9 @@ function TaskDetail({task, runs, current, following, onSelectRun}: {
         <div className={`min-w-0 flex-1`}>
           <div className={`eyebrow flex items-center gap-2 normal-case`}>
             <span className={`truncate`}>{ref.workspace}</span>
-            {ref.isLongLived && (
+            {ref.isPersistent && (
               <span className={`inline-flex shrink-0 items-center gap-1 rounded-full border border-line px-1.5 py-px text-[9.5px] tracking-[0.1em] whitespace-nowrap uppercase`}>
-                <InfinityIcon size={11} /> long-lived
+                <InfinityIcon size={11} /> persistent
               </span>
             )}
           </div>
@@ -519,13 +519,13 @@ function TaskDetail({task, runs, current, following, onSelectRun}: {
         <div className={`flex items-center gap-2`}>
           {latestActive ? (
             <>
-              {ref.isLongLived && (
+              {ref.isPersistent && (
                 <Button onClick={() => void restart(ref)} disabled={!isConnected || !declared}>
                   <RestartIcon size={14} /> Restart
                 </Button>
               )}
               <Button variant={`danger`} onClick={() => void stop(ref, runs)} disabled={!isConnected}>
-                <StopIcon size={13} /> {ref.isLongLived ? `Stop` : `Cancel`}
+                <StopIcon size={13} /> {ref.isPersistent ? `Stop` : `Cancel`}
               </Button>
             </>
           ) : (
@@ -611,7 +611,7 @@ export function TasksRoute() {
 
         case `r`: {
           if (ref) {
-            void (latestActive && ref.isLongLived ? restart(ref) : latestActive ? Promise.resolve() : run(ref));
+            void (latestActive && ref.isPersistent ? restart(ref) : latestActive ? Promise.resolve() : run(ref));
           }
         } break;
 
