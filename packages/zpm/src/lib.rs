@@ -30,7 +30,6 @@ pub mod island_types;
 pub mod lazy;
 pub mod linker;
 pub mod lockfile;
-pub mod lockfile_classic;
 pub mod lockfile_migration;
 pub mod lockfile_tree;
 pub mod manifest;

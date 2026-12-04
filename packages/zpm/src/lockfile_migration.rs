@@ -1,13 +1,13 @@
 use std::{io::Read, sync::Arc, time::UNIX_EPOCH};
 
 use zpm_config::{Configuration, NodeLinker, Setting, Settings, Source};
+use zpm_import::is_classic_lockfile;
 use zpm_parsers::{DataDocument, Value};
 use zpm_utils::{DataType, IoResultExt, Path};
 
 use crate::{
     error::Error,
     lockfile::legacy_berry_lockfile_version,
-    lockfile_classic::is_classic_lockfile,
     project::{LOCKFILE_NAME, Project},
     report,
 };

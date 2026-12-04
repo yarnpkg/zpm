@@ -5,6 +5,7 @@ members = [
     "packages/zpm-config",
     "packages/zpm-formats",
     "packages/zpm-git",
+    "packages/zpm-import",
     "packages/zpm-macro-enum",
     "packages/zpm-macro-helpers",
     "packages/zpm-parsers",
@@ -23,6 +24,7 @@ zpm-allocator = { path = "packages/zpm-allocator" }
 zpm-config = { path = "packages/zpm-config" }
 zpm-formats = { path = "packages/zpm-formats" }
 zpm-git = { path = "packages/zpm-git" }
+zpm-import = { path = "packages/zpm-import" }
 zpm-macro-enum = { path = "packages/zpm-macro-enum" }
 zpm-macro-helpers = { path = "packages/zpm-macro-helpers" }
 zpm-parsers = { path = "packages/zpm-parsers" }

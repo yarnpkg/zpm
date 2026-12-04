@@ -6,7 +6,7 @@ use futures::future::{BoxFuture, FutureExt};
 use futures::stream::{FuturesUnordered, StreamExt};
 use rayon::iter::{IntoParallelIterator, IntoParallelRefIterator, ParallelIterator};
 use zpm_config::PackageExtension;
-use zpm_primitives::{Descriptor, GitRange, Ident, Locator, PatchRange, PeerRange, Range, Reference, RegistrySemverRange, RegistryTagRange, SemverDescriptor, SemverPeerRange, WorkspaceIdentRange};
+use zpm_primitives::{Descriptor, GitRange, Ident, Locator, PatchRange, PeerRange, Range, Reference, RegistrySemverRange, RegistryTagRange, SemverDescriptor, SemverPeerRange, ShorthandReference, WorkspaceIdentRange};
 use zpm_utils::{DataType, Hash64, IoResultExt, Path, ToHumanString, UrlEncoded};
 use rkyv::Archive;
 use serde::{Deserialize, Serialize};
@@ -956,7 +956,40 @@ fn check_resolution_cache(ctx: &InstallContext<'_>, lockfile: &Lockfile, descrip
         return Ok(Some(CacheHit::Pinned(locator.clone())));
     }
 
+    if enforced_resolution.is_none() {
+        if let Some(locator) = preferred_resolution(ctx, lockfile, descriptor) {
+            return Ok(Some(CacheHit::Pinned(locator)));
+        }
+    }
+
     Ok(None)
+}
+
+/// Lockfiles imported from other package managers don't always record the
+/// ranges each version was locked for; the npm descriptors they don't pin
+/// resolve to the highest version they list that satisfies them, if any.
+fn preferred_resolution(ctx: &InstallContext<'_>, lockfile: &Lockfile, descriptor: &Descriptor) -> Option<Locator> {
+    // Aliases are resolved through their inner descriptor
+    let Range::RegistrySemver(params) = &descriptor.range else {
+        return None;
+    };
+
+    if params.ident.is_some() {
+        return None;
+    }
+
+    let versions
+        = lockfile.preferred_versions.get(&descriptor.ident)?;
+
+    // Workspaces are resolved from the project, whatever the range
+    if ctx.project.is_some_and(|project| project.workspace_by_ident(&descriptor.ident).is_ok()) {
+        return None;
+    }
+
+    let version = versions.iter().rev()
+        .find(|version| params.range.check(version))?;
+
+    Some(Locator::new(descriptor.ident.clone(), ShorthandReference {version: version.clone()}.into()))
 }
 
 // Legacy types kept for compatibility with resolver/fetcher function signatures.
