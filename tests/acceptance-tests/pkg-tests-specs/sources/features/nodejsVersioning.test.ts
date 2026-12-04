@@ -101,9 +101,11 @@ describe(`Features`, () => {
         }, async ({path, run, source}) => {
           // By default, the glibc build would also be downloaded so that the
           // lockfile records its checksum (cf systemSet)
-          await run(`install`, {env: {...muslSystem, YARN_SYSTEM_FETCH: `lazy`}});
+          const env = {...muslSystem, YARN_SYSTEM_FETCH: `lazy`};
 
-          const {stdout} = await run(`node`, `--version`, {env: muslSystem});
+          await run(`install`, {env});
+
+          const {stdout} = await run(`node`, `--version`, {env});
           expect(stdout.trim()).toEqual(`node-v21.0.0-linux-x64-musl`);
 
           const allCachedFiles = await xfs.readdirPromise(ppath.join(path, `.yarn/cache`));

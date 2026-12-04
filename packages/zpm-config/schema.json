@@ -768,7 +768,6 @@
     },
     "systemFetch": {
       "type": "crate::SystemFetch",
-      "affectsInstall": false,
       "description": "Which of the packages restricted to some systems (os, cpu, libc) get downloaded, on top of those of the current system: those of every system in systemSet ('eager'), those whose checksum the lockfile records, whatever their system ('eager-lockfile'), those of the systems in systemSet whose checksum is missing from the lockfile ('lazy-lockfile'), or none ('lazy'). Defaults to 'eager-lockfile' in hardened mode, 'lazy' on CI, and 'lazy-lockfile' otherwise.",
       "default": "crate::default_system_fetch(context)"
     },

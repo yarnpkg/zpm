@@ -1018,11 +1018,44 @@ describe(`Features`, () => {
         ]);
 
         // Whereas eager downloads them, which immutable installs refuse
-        await xfs.removePromise(ppath.join(path, `.yarn`));
-
         await expect(run(`install`, `--immutable`, {env: {...FOO_X64_GLIBC, YARN_SYSTEM_FETCH: `eager`}})).rejects.toMatchObject({
           code: 1,
           stdout: expect.stringContaining(`lacks the checksums of packages restricted to some systems`),
+        });
+      }));
+
+      it(`should run a full install when systemFetch changes`, makeTemporaryEnv({
+        dependencies: {
+          [`optional-native`]: `1.0.0`,
+        },
+      }, async ({path, run, source}) => {
+        await xfs.writeJsonPromise(ppath.join(path, Filename.rc), {
+          systemSet: SYSTEM_SET,
+        });
+
+        // Lazy, as on CI
+        await run(`install`, {env: {...FOO_X64_GLIBC, YARN_SYSTEM_FETCH: `lazy`}});
+
+        await expect(getRecordedChecksums(path)).resolves.toMatchObject({
+          [`native-bar-x64`]: false,
+          [`native-libc-musl`]: false,
+        });
+
+        // Nothing but the setting changes, yet the install mustn't consider
+        // the project up-to-date, or the lockfile would keep lacking the
+        // checksums of the other systems
+        const recording = await startRegistryRecording(async () => {
+          await run(`install`, {env: FOO_X64_GLIBC});
+        });
+
+        expect(getTarballRequests(recording)).toEqual([
+          `native-bar-x64`,
+          `native-libc-musl`,
+        ]);
+
+        await expect(getRecordedChecksums(path)).resolves.toMatchObject({
+          [`native-bar-x64`]: true,
+          [`native-libc-musl`]: true,
         });
       }));
 
