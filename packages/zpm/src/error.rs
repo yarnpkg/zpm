@@ -615,6 +615,12 @@ pub enum Error {
     #[error("The task interface failed: {0}")]
     TasksUiFailed(String),
 
+    #[error("The upgrade interface requires an interactive terminal; use {} to upgrade dependencies without it", DataType::Code.colorize("yarn up"))]
+    UpgradeInteractiveRequiresTerminal,
+
+    #[error("The upgrade interface failed: {0}")]
+    UpgradeInteractiveFailed(String),
+
     #[error("Task execution failed: {0}")]
     TaskExecutionFailed(String),
 
