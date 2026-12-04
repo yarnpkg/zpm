@@ -112,11 +112,11 @@ const ENTER = `\r`;
  * Runs `yarn upgrade-interactive` in a pseudo-terminal, through `yarn exec`
  * so that it gets the environment of the tests.
  */
-async function runInTerminal(run: Run, path: PortablePath, yarnBinary: string, steps: Array<[string, string]>) {
+async function runInTerminal(run: Run, path: PortablePath, yarnBinary: string, steps: Array<[string, string]>, args: Array<string> = []) {
   const driverPath = ppath.join(ppath.dirname(path), `pty-driver.py`);
   await xfs.writeFilePromise(driverPath, PTY_DRIVER);
 
-  return await run(`exec`, `python3`, npath.fromPortablePath(driverPath), JSON.stringify(steps), yarnBinary, `upgrade-interactive`);
+  return await run(`exec`, `python3`, npath.fromPortablePath(driverPath), JSON.stringify(steps), yarnBinary, `upgrade-interactive`, ...args);
 }
 
 // Pseudo-terminals are a POSIX thing
@@ -288,6 +288,60 @@ describe(`Commands`, () => {
           dependencies: {
             [`release-date`]: `^1.1.1`,
           },
+        });
+      }),
+    );
+
+    testIf(hasPty,
+      `it should only offer the versions that npmTrustPolicy accepts`,
+      makeTemporaryEnv({
+        dependencies: {
+          [`trust-downgrade`]: `^1.0.0`,
+        },
+      }, {
+        npmTrustPolicy: `no-downgrade`,
+      }, async ({path, run, yarnBinary}) => {
+        await run(`install`);
+
+        // 1.1.0 and 1.2.0 were published with weaker trust evidence than 1.0.0
+        await runInTerminal(run, path, yarnBinary, [
+          [`No upgrades found.`, ENTER],
+        ]);
+
+        await expect(xfs.readJsonPromise(ppath.join(path, Filename.manifest))).resolves.toEqual({
+          dependencies: {
+            [`trust-downgrade`]: `^1.0.0`,
+          },
+        });
+      }),
+    );
+
+    testIf(hasPty,
+      `it should offer the versions that npmTrustPolicy rejects with --no-trust-gate`,
+      makeTemporaryEnv({
+        dependencies: {
+          [`trust-downgrade`]: `^1.0.0`,
+        },
+      }, {
+        npmTrustPolicy: `no-downgrade`,
+      }, async ({path, run, yarnBinary}) => {
+        await run(`install`);
+
+        await runInTerminal(run, path, yarnBinary, [
+          [`1 dependency to upgrade`, RIGHT],
+          [`1 upgrade selected`, ENTER],
+        ], [`--no-trust-gate`]);
+
+        await expect(xfs.readJsonPromise(ppath.join(path, Filename.manifest))).resolves.toEqual({
+          dependencies: {
+            [`trust-downgrade`]: `^1.2.0`,
+          },
+        });
+
+        const lockfile = await xfs.readJsonPromise(ppath.join(path, Filename.lockfile));
+
+        expect(lockfile.entries).toMatchObject({
+          [`trust-downgrade@npm:^1.2.0`]: {resolution: {resolution: `trust-downgrade@npm:1.2.0`}},
         });
       }),
     );

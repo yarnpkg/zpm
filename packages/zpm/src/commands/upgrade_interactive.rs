@@ -36,8 +36,9 @@ use crate::{
 /// selected upgrades and run the install, or ctrl-c (or escape) to leave without changing anything.
 ///
 /// The versions are resolved while the interface is open, like `yarn up` resolves them: they come from the same registries, and follow
-/// `npmMinimalAgeGate` and `npmPreapprovedPackages` (`--no-time-gate` disables the minimal age gate for the command). Once picked, the upgrades
-/// are applied the same way `yarn up` applies them:
+/// `npmMinimalAgeGate`, `npmTrustPolicy`, and `npmPreapprovedPackages` (`--no-time-gate` and `--no-trust-gate` respectively disable the
+/// minimal age gate and the trust policy for the command, as in `yarn up`). Once picked, the upgrades are applied the same way `yarn up`
+/// applies them:
 ///
 /// - The `dependencies`, `devDependencies`, and `optionalDependencies` of the workspaces are listed, and so are the entries of the workspace
 ///   profiles (`workspaceProfiles`), which upgrade along with the workspaces that declare the same range. `peerDependencies` are left out.
@@ -74,6 +75,10 @@ pub struct UpgradeInteractive {
     #[cli::option("--no-time-gate", default = false)]
     no_time_gate: bool,
 
+    /// Disable the trust downgrade check (`npmTrustPolicy`) for this command
+    #[cli::option("--no-trust-gate", default = false)]
+    no_trust_gate: bool,
+
     /// Select which install artifacts Yarn should generate
     #[cli::option("--mode")]
     mode: Option<InstallMode>,
@@ -90,6 +95,10 @@ impl UpgradeInteractive {
 
         if self.no_time_gate {
             project.config.settings.disable_age_gate();
+        }
+
+        if self.no_trust_gate {
+            project.config.settings.disable_trust_gate();
         }
 
         let rows
@@ -167,7 +176,7 @@ impl UpgradeInteractive {
             .map(|(_, suggestion)| suggestion.resolution.clone())
             .collect::<Vec<_>>();
 
-        super::up::install_upgrades(&changes, resolutions, self.mode, self.no_time_gate).await?;
+        super::up::install_upgrades(&changes, resolutions, self.mode, self.no_time_gate, self.no_trust_gate).await?;
 
         Ok(exit_status_from_code(0))
     }
