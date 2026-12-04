@@ -11,6 +11,7 @@ use zpm_tasks::{apply_workspace_defaults, extract_workspace_defaults, parse as p
 use zpm_utils::{DataType, Glob, Hash64, Hash64Writer, IoResultExt, LastModifiedAt, Path, System, ToFileString, ToHumanString, is_terminal};
 use serde::Deserialize;
 use zpm_formats::zip::ZipSupport;
+use zpm_import::{find_foreign_lockfile, import_classic_lockfile, import_foreign_lockfile, is_classic_lockfile, ForeignLockfile, ForeignLockfileImport, ImportContext};
 
 use crate::{
     cache::{CompositeCache, DiskCache},
@@ -21,9 +22,7 @@ use crate::{
     http::HttpClient,
     http_npm,
     install::{InstallContext, InstallManager, InstallResult, InstallState},
-    lockfile::{Lockfile, LockfileMetadata, LockfileProject, from_legacy_berry_lockfile},
-    lockfile_classic::{from_classic_lockfile, is_classic_lockfile},
-    lockfile_import::{find_foreign_lockfile, import_foreign_lockfile, normalize_workspace_path, ForeignLockfile, ForeignLockfileContext, ForeignLockfileImport},
+    lockfile::{Lockfile, LockfileMetadata, LockfileProject, from_legacy_berry_lockfile, from_lockfile_import},
     lockfile_migration::{LockfileMigration, migrate_legacy_lockfile_settings},
     manifest::{Manifest, helpers::read_manifest_with_size},
     manifest_finder::CachedManifestFinder,
@@ -576,17 +575,17 @@ impl Project {
             }
 
             let import
-                = from_classic_lockfile(&src, config)?;
+                = import_classic_lockfile(&src, &|ident| http_npm::get_registry_for_ident(config, Some(ident), false))?;
 
             crate::report::if_active(|report| {
-                report.info(format!("Migrating from a Yarn Classic lockfile; {} descriptors will keep the version they were locked to", import.pinned_count));
+                report.info(format!("Migrating from a Yarn Classic lockfile; {} descriptors will keep the version they were locked to", import.pins.len()));
 
-                for warning in import.warnings {
-                    report.warn(warning);
+                for warning in &import.warnings {
+                    report.warn(warning.clone());
                 }
             });
 
-            return Ok(import.lockfile);
+            return Ok(from_lockfile_import(import));
         }
 
         if src.starts_with('#') {
@@ -617,19 +616,20 @@ impl Project {
             .with_join_str(foreign_lockfile.rel_path)
             .fs_read_text()?;
 
-        let context = ForeignLockfileContext {
-            config: &self.config,
-            workspace_paths: self.workspaces.iter()
-                .map(|workspace| normalize_workspace_path(&workspace.rel_path.to_file_string()))
-                .collect(),
-        };
+        let registry_for
+            = |ident: &Ident| http_npm::get_registry_for_ident(&self.config, Some(ident), false);
+
+        let context = ImportContext::new(
+            self.workspaces.iter().map(|workspace| workspace.rel_path.to_file_string()),
+            &registry_for,
+        );
 
         let import = match import_foreign_lockfile(foreign_lockfile, &src, &context)? {
             ForeignLockfileImport::Imported(import) => import,
 
-            ForeignLockfileImport::Unreadable(reason) => {
+            ForeignLockfileImport::Unreadable(error) => {
                 crate::report::if_active(|report| {
-                    report.warn(format!("Can't import {} ({}); the dependencies will be resolved again", lockfile_name, reason));
+                    report.warn(format!("Can't import {} ({}); the dependencies will be resolved again", lockfile_name, error));
                 });
 
                 return Ok(Lockfile::new());
@@ -637,7 +637,7 @@ impl Project {
         };
 
         crate::report::if_active(|report| {
-            let preferred_count = import.lockfile.preferred_versions.values()
+            let preferred_count = import.preferred_versions.values()
                 .map(|versions| versions.len())
                 .sum::<usize>();
 
@@ -645,7 +645,7 @@ impl Project {
                 "Migrating from {} ({}); {} descriptors will keep the version they were locked to, and the others will prefer the {} versions it lists",
                 tool_name,
                 lockfile_name,
-                import.pinned_count,
+                import.pins.len(),
                 preferred_count,
             ));
 
@@ -657,8 +657,8 @@ impl Project {
                 ));
             }
 
-            for warning in import.warnings {
-                report.warn(warning);
+            for warning in &import.warnings {
+                report.warn(warning.clone());
             }
 
             report.info(format!(
@@ -668,7 +668,7 @@ impl Project {
             ));
         });
 
-        Ok(import.lockfile)
+        Ok(from_lockfile_import(import))
     }
 
     pub fn import_install_state(&mut self) -> Result<&mut Self, Error> {

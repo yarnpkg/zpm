@@ -1,27 +1,8 @@
-//! Shared logic of the imports of lockfiles written by other package managers
-//! (Yarn Classic, npm, pnpm).
-//!
-//! Those lockfiles can't be reused as-is, but they tell us which version each
-//! package was locked to. We record them as pinned resolutions (the lockfile
-//! we build has an outdated version, so the install resolves each pinned
-//! locator again instead of trusting its entry), so that the first install
-//! keeps the versions the project was locked to instead of resolving
-//! everything to the latest versions available.
-
 use std::{collections::{BTreeMap, BTreeSet}, sync::LazyLock};
 
 use regex::Regex;
-use zpm_config::Configuration;
 use zpm_primitives::{Descriptor, Ident, Locator, Range, RegistrySemverRange, RegistryTagRange, ShorthandReference};
-use zpm_utils::{DataType, FromFileString, Path, ToHumanString};
-
-use crate::{
-    error::Error,
-    http_npm,
-    lockfile::{Lockfile, LockfileEntry},
-    lockfile_npm, lockfile_pnpm,
-    resolvers::Resolution,
-};
+use zpm_utils::{DataType, FromFileString, ToHumanString};
 
 /// Hosts serving the public npm registry; tarballs resolved from one of them
 /// are equivalent to tarballs resolved from the other.
@@ -47,7 +28,7 @@ static NPM_TARBALL_PATTERNS: LazyLock<Vec<Regex>> = LazyLock::new(|| vec![
 /// Whether the url an entry was resolved from points to the tarball of the
 /// given package on an npm registry (as opposed to a git repository or an
 /// arbitrary tarball, for instance because of an override).
-pub fn is_npm_tarball_url(resolved: &str, ident: &Ident) -> bool {
+pub(crate) fn is_npm_tarball_url(resolved: &str, ident: &Ident) -> bool {
     NPM_TARBALL_PATTERNS.iter().any(|pattern| {
         let Some(captures) = pattern.captures(resolved) else {
             return false;
@@ -82,7 +63,7 @@ fn is_same_registry_host(a: &str, b: &str) -> bool {
 /// Turns a range found in a foreign lockfile (or the manifests it copies the
 /// ranges from) into the range Yarn uses for npm dependencies, or `None` if
 /// it doesn't refer to the npm registry.
-pub fn normalize_registry_range(selector: &str) -> Option<Range> {
+pub(crate) fn normalize_registry_range(selector: &str) -> Option<Range> {
     match Range::from_file_string(selector).ok()? {
         Range::AnonymousSemver(params) => Some(RegistrySemverRange {
             ident: None,
@@ -107,7 +88,7 @@ pub fn normalize_registry_range(selector: &str) -> Option<Range> {
 
 /// The package a registry descriptor resolves to: its own, or the one its
 /// alias points to (`foo@npm:bar@^1.0.0`).
-pub fn registry_package_ident(descriptor: &Descriptor) -> Option<&Ident> {
+pub(crate) fn registry_package_ident(descriptor: &Descriptor) -> Option<&Ident> {
     match &descriptor.range {
         Range::RegistrySemver(params) => Some(params.ident.as_ref().unwrap_or(&descriptor.ident)),
         Range::RegistryTag(params) => Some(params.ident.as_ref().unwrap_or(&descriptor.ident)),
@@ -115,20 +96,76 @@ pub fn registry_package_ident(descriptor: &Descriptor) -> Option<&Ident> {
     }
 }
 
+pub(crate) fn normalize_workspace_path(rel_path: &str) -> String {
+    let rel_path = rel_path.trim_start_matches("./")
+        .trim_end_matches('/');
+
+    match rel_path {
+        "." => String::new(),
+        rel_path => rel_path.to_string(),
+    }
+}
+
+/// What a lockfile written by another package manager tells about the
+/// packages it locked.
+#[derive(Debug, Default)]
 pub struct LockfileImport {
-    pub lockfile: Lockfile,
+    /// The descriptors that keep the version they were locked to, along with
+    /// the locator of that version.
+    pub pins: BTreeMap<Descriptor, Locator>,
 
-    /// Number of descriptors that will keep the version they were locked to.
-    pub pinned_count: usize,
+    /// The versions the lockfile lists for each package. Some lockfiles don't
+    /// record the ranges the transitive dependencies were requested with
+    /// (pnpm), so the descriptors that aren't pinned resolve to the highest
+    /// of those versions that satisfies them.
+    pub preferred_versions: BTreeMap<Ident, BTreeSet<zpm_semver::Version>>,
 
-    /// Messages to report to the user about the entries we couldn't import.
+    /// Messages to report to the user about the entries that couldn't be
+    /// imported, and the registries they were locked from.
     pub warnings: Vec<String>,
 }
 
+/// What the import of a lockfile needs to know about the project.
+pub struct ImportContext<'a, E> {
+    /// The paths of the workspaces, relative to the project root (the root
+    /// workspace being the empty string).
+    workspace_paths: BTreeSet<String>,
+
+    pub(crate) registry_for: &'a dyn Fn(&Ident) -> Result<&'a str, E>,
+}
+
+impl<'a, E> ImportContext<'a, E> {
+    /// Takes the paths of the workspaces, relative to the project root, and a
+    /// function returning the url of the registry Yarn fetches a package from.
+    pub fn new<P: AsRef<str>>(workspace_paths: impl IntoIterator<Item = P>, registry_for: &'a dyn Fn(&Ident) -> Result<&'a str, E>) -> Self {
+        Self {
+            workspace_paths: workspace_paths.into_iter()
+                .map(|rel_path| normalize_workspace_path(rel_path.as_ref()))
+                .collect(),
+            registry_for,
+        }
+    }
+
+    /// Foreign lockfiles list their workspaces by path; we warn about those
+    /// Yarn doesn't know about, since their dependencies won't be installed.
+    pub(crate) fn check_workspace(&self, importer: &mut LockfileImporter<'_, E>, lockfile_name: &str, rel_path: &str) {
+        let rel_path
+            = normalize_workspace_path(rel_path);
+
+        if !self.workspace_paths.contains(&rel_path) {
+            importer.warn(format!(
+                "{} lists the {} workspace, which isn't part of the project; Yarn reads the workspaces from the workspaces field of package.json",
+                DataType::Path.colorize(lockfile_name),
+                DataType::Path.colorize(&rel_path),
+            ));
+        }
+    }
+}
+
 /// Collects what a foreign lockfile says about the packages it locked, then
-/// builds the lockfile the install will use to keep them.
-pub struct LockfileImporter<'a> {
-    config: &'a Configuration,
+/// builds the import.
+pub(crate) struct LockfileImporter<'a, E> {
+    registry_for: &'a dyn Fn(&Ident) -> Result<&'a str, E>,
 
     pinned: BTreeMap<Descriptor, zpm_semver::Version>,
 
@@ -144,10 +181,10 @@ pub struct LockfileImporter<'a> {
     reported_warnings: BTreeSet<String>,
 }
 
-impl<'a> LockfileImporter<'a> {
-    pub fn new(config: &'a Configuration) -> Self {
+impl<'a, E> LockfileImporter<'a, E> {
+    pub(crate) fn new(registry_for: &'a dyn Fn(&Ident) -> Result<&'a str, E>) -> Self {
         Self {
-            config,
+            registry_for,
             pinned: BTreeMap::new(),
             pinned_by_alias: BTreeMap::new(),
             preferred_versions: BTreeMap::new(),
@@ -158,7 +195,7 @@ impl<'a> LockfileImporter<'a> {
     }
 
     /// Queues a message for the user; the same message is only reported once.
-    pub fn warn(&mut self, message: String) {
+    pub(crate) fn warn(&mut self, message: String) {
         if self.reported_warnings.insert(message.clone()) {
             self.warnings.push(message);
         }
@@ -173,7 +210,7 @@ impl<'a> LockfileImporter<'a> {
     /// the range, which happens when the other package manager was told to
     /// override it. When a descriptor is pinned more than once, the highest
     /// version wins.
-    pub fn pin(&mut self, descriptor: &Descriptor, version: &zpm_semver::Version) -> bool {
+    pub(crate) fn pin(&mut self, descriptor: &Descriptor, version: &zpm_semver::Version) -> bool {
         let (package_ident, inner_range, is_alias): (Ident, Range, bool) = match &descriptor.range {
             Range::RegistrySemver(params) => {
                 // The npm resolver lets a `*` range fall back on prereleases
@@ -220,7 +257,7 @@ impl<'a> LockfileImporter<'a> {
     /// used for the descriptors that aren't pinned (pnpm doesn't record the
     /// ranges the transitive dependencies were requested with): they then
     /// resolve to the highest of those versions that satisfies them.
-    pub fn prefer(&mut self, ident: Ident, version: zpm_semver::Version) {
+    pub(crate) fn prefer(&mut self, ident: Ident, version: zpm_semver::Version) {
         self.preferred_versions.entry(ident)
             .or_default()
             .insert(version);
@@ -229,13 +266,13 @@ impl<'a> LockfileImporter<'a> {
     /// Other package managers store the tarball urls in their lockfiles,
     /// whereas we always fetch the packages from the configured registry;
     /// we remember the hosts that don't match to warn about them.
-    pub fn check_registry(&mut self, package_ident: &Ident, resolved: &str) -> Result<(), Error> {
+    pub(crate) fn check_registry(&mut self, package_ident: &Ident, resolved: &str) -> Result<(), E> {
         let Some(resolved_host) = url_host(resolved) else {
             return Ok(());
         };
 
         let registry
-            = http_npm::get_registry_for_ident(self.config, Some(package_ident), false)?;
+            = (self.registry_for)(package_ident)?;
 
         if url_host(registry).map_or(true, |registry_host| !is_same_registry_host(&resolved_host, &registry_host)) {
             self.foreign_registries.entry(resolved_host)
@@ -245,7 +282,7 @@ impl<'a> LockfileImporter<'a> {
         Ok(())
     }
 
-    pub fn finish(self) -> LockfileImport {
+    pub(crate) fn finish(self) -> LockfileImport {
         let LockfileImporter {mut pinned, pinned_by_alias, preferred_versions, foreign_registries, mut warnings, ..} = self;
 
         for (descriptor, version) in pinned_by_alias {
@@ -261,160 +298,27 @@ impl<'a> LockfileImporter<'a> {
             ));
         }
 
-        let mut lockfile
-            = Lockfile::new();
+        let pins = pinned.into_iter()
+            .map(|(descriptor, version)| {
+                let locator
+                    = Locator::new(descriptor.ident.clone(), ShorthandReference {version}.into());
 
-        lockfile.metadata.version = 1;
-
-        let pinned_count
-            = pinned.len();
-
-        for (descriptor, version) in pinned {
-            let locator
-                = Locator::new(descriptor.ident.clone(), ShorthandReference {version}.into());
-
-            lockfile.entries.insert(locator.clone(), LockfileEntry {
-                checksum: None,
-                resolution: Resolution::new_empty(locator.clone(), Default::default()),
-            });
-
-            lockfile.resolutions.insert(descriptor, locator);
-        }
-
-        lockfile.preferred_versions
-            = preferred_versions;
+                (descriptor, locator)
+            })
+            .collect();
 
         LockfileImport {
-            lockfile,
-            pinned_count,
+            pins,
+            preferred_versions,
             warnings,
         }
     }
 }
 
-/// The package managers whose lockfiles we can import when the project
-/// doesn't have a Yarn lockfile yet.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum ForeignLockfileFormat {
-    Npm,
-    Pnpm,
-}
-
-impl ForeignLockfileFormat {
-    pub fn tool_name(&self) -> &'static str {
-        match self {
-            ForeignLockfileFormat::Npm => "npm",
-            ForeignLockfileFormat::Pnpm => "pnpm",
-        }
-    }
-}
-
-pub struct ForeignLockfile {
-    pub format: ForeignLockfileFormat,
-
-    /// Location of the lockfile, relative to the project root.
-    pub rel_path: &'static str,
-
-    /// Whether the file is only a copy of the lockfile that the package
-    /// manager keeps for itself; it's only used when no other lockfile is
-    /// around.
-    pub is_fallback: bool,
-}
-
-/// The lockfiles we can import, in order of precedence. A shrinkwrap takes
-/// precedence over a `package-lock.json` (as it does for npm); a project
-/// that has both a pnpm and an npm lockfile most likely moved from the
-/// latter to the former (`pnpm import`), leaving it behind.
-pub const FOREIGN_LOCKFILES: &[ForeignLockfile] = &[
-    ForeignLockfile {format: ForeignLockfileFormat::Pnpm, rel_path: "pnpm-lock.yaml", is_fallback: false},
-    ForeignLockfile {format: ForeignLockfileFormat::Npm, rel_path: "npm-shrinkwrap.json", is_fallback: false},
-    ForeignLockfile {format: ForeignLockfileFormat::Npm, rel_path: "package-lock.json", is_fallback: false},
-
-    // pnpm keeps a copy of the lockfile of the last install in its virtual
-    // store, which is all we have when the project doesn't commit its own
-    ForeignLockfile {format: ForeignLockfileFormat::Pnpm, rel_path: "node_modules/.pnpm/lock.yaml", is_fallback: true},
-];
-
-/// Returns the foreign lockfile to import from the given folder, along with
-/// the other lockfiles that are ignored because of it.
-pub fn find_foreign_lockfile(project_cwd: &Path) -> Option<(&'static ForeignLockfile, Vec<&'static ForeignLockfile>)> {
-    let mut found = FOREIGN_LOCKFILES.iter()
-        .filter(|candidate| project_cwd.with_join_str(candidate.rel_path).fs_is_file());
-
-    let selected
-        = found.next()?;
-
-    let ignored = found
-        .filter(|candidate| !candidate.is_fallback)
-        .collect();
-
-    Some((selected, ignored))
-}
-
-/// What the import of a foreign lockfile needs to know about the project.
-pub struct ForeignLockfileContext<'a> {
-    pub config: &'a Configuration,
-
-    /// The paths of the workspaces, relative to the project root (the root
-    /// workspace being the empty string).
-    pub workspace_paths: BTreeSet<String>,
-}
-
-impl ForeignLockfileContext<'_> {
-    /// Foreign lockfiles list their workspaces by path; we warn about those
-    /// Yarn doesn't know about, since their dependencies won't be installed.
-    pub fn check_workspace(&self, importer: &mut LockfileImporter, lockfile_name: &str, rel_path: &str) {
-        let rel_path
-            = normalize_workspace_path(rel_path);
-
-        if !self.workspace_paths.contains(&rel_path) {
-            importer.warn(format!(
-                "{} lists the {} workspace, which isn't part of the project; Yarn reads the workspaces from the workspaces field of package.json",
-                DataType::Path.colorize(lockfile_name),
-                DataType::Path.colorize(&rel_path),
-            ));
-        }
-    }
-}
-
-pub fn normalize_workspace_path(rel_path: &str) -> String {
-    let rel_path = rel_path.trim_start_matches("./")
-        .trim_end_matches('/');
-
-    match rel_path {
-        "." => String::new(),
-        rel_path => rel_path.to_string(),
-    }
-}
-
-/// The outcome of reading a foreign lockfile.
-pub enum ForeignLockfileImport {
-    Imported(LockfileImport),
-
-    /// The lockfile couldn't be read (syntax error, unsupported version,
-    /// ...); dependencies will be resolved again.
-    Unreadable(String),
-}
-
-pub fn import_foreign_lockfile(lockfile: &ForeignLockfile, data: &str, context: &ForeignLockfileContext) -> Result<ForeignLockfileImport, Error> {
-    match lockfile.format {
-        ForeignLockfileFormat::Npm => lockfile_npm::from_npm_lockfile(data, lockfile.rel_path, context),
-        ForeignLockfileFormat::Pnpm => lockfile_pnpm::from_pnpm_lockfile(data, lockfile.rel_path, context),
-    }
-}
-
+/// The registry the tests fetch every package from (the default one).
 #[cfg(test)]
-pub(crate) fn test_config() -> Configuration {
-    use zpm_utils::ToFileString;
-
-    let context = zpm_config::ConfigurationContext {
-        env: [("YARN_GLOBAL_FOLDER".to_string(), Path::temp_root_dir().unwrap().with_join_str("zpm-test").to_file_string())].into(),
-        user_cwd: None,
-        project_cwd: None,
-        package_cwd: None,
-    };
-
-    Configuration::load(&context, &mut zpm_utils::LastModifiedAt::new()).unwrap()
+pub(crate) fn test_registry_for(_: &Ident) -> Result<&'static str, std::convert::Infallible> {
+    Ok("https://registry.npmjs.org")
 }
 
 #[cfg(test)]

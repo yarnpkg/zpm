@@ -7,14 +7,10 @@
 //! the first install keeps the versions the project was locked to instead of
 //! resolving everything to the latest versions available.
 
-use zpm_config::Configuration;
 use zpm_primitives::{split_ident_and_selector, Descriptor, Ident};
 use zpm_utils::{FromFileString, ToHumanString};
 
-use crate::{
-    error::Error,
-    lockfile_import::{is_npm_tarball_url, normalize_registry_range, registry_package_ident, LockfileImport, LockfileImporter},
-};
+use crate::importer::{is_npm_tarball_url, normalize_registry_range, registry_package_ident, LockfileImport, LockfileImporter};
 
 const CLASSIC_LOCKFILE_MARKER: &str = "# yarn lockfile v1";
 
@@ -125,13 +121,15 @@ fn parse_classic_lockfile(data: &str) -> Vec<ClassicLockfileEntry> {
     entries
 }
 
-/// Builds a lockfile that pins every npm descriptor of a Yarn Classic
-/// lockfile to the version it was locked to. Other entries (git
-/// dependencies, arbitrary tarballs, ...) aren't recorded and will be
-/// resolved again by the install.
-pub fn from_classic_lockfile(data: &str, config: &Configuration) -> Result<LockfileImport, Error> {
+/// Pins every npm descriptor of a Yarn Classic lockfile to the version it
+/// was locked to. Other entries (git dependencies, arbitrary tarballs, ...)
+/// aren't recorded and will be resolved again by the install.
+///
+/// `registry_for` returns the url of the registry Yarn fetches a package
+/// from; its errors are returned as-is.
+pub fn import_classic_lockfile<'a, E>(data: &str, registry_for: &'a dyn Fn(&Ident) -> Result<&'a str, E>) -> Result<LockfileImport, E> {
     let mut importer
-        = LockfileImporter::new(config);
+        = LockfileImporter::new(registry_for);
 
     for entry in parse_classic_lockfile(data) {
         for key in &entry.keys {
@@ -193,7 +191,7 @@ mod tests {
     use zpm_primitives::{Descriptor, Locator};
     use zpm_utils::{FromFileString, ToFileString};
 
-    use crate::lockfile_import::{test_config, LockfileImport};
+    use crate::importer::{test_registry_for, LockfileImport};
 
     use super::{is_classic_lockfile, parse_classic_lockfile, ClassicLockfileEntry};
 
@@ -222,7 +220,7 @@ chalk@^2.0.0, chalk@^2.4.2:
 "#;
 
     fn import(data: &str) -> LockfileImport {
-        super::from_classic_lockfile(data, &test_config()).unwrap()
+        super::import_classic_lockfile(data, &test_registry_for).unwrap()
     }
 
     #[test]
@@ -255,7 +253,7 @@ chalk@^2.0.0, chalk@^2.4.2:
         let result
             = import(LOCKFILE);
 
-        let resolutions = result.lockfile.resolutions.iter()
+        let resolutions = result.pins.iter()
             .map(|(descriptor, locator)| (descriptor.to_file_string(), locator.to_file_string()))
             .collect::<Vec<_>>();
 
@@ -266,7 +264,7 @@ chalk@^2.0.0, chalk@^2.4.2:
             ("debug@npm:^3.1.0".to_string(), "debug@npm:3.1.0".to_string()),
         ]);
 
-        assert_eq!(result.pinned_count, 4);
+        assert_eq!(result.pins.len(), 4);
 
         // The git dependency is reported (the registry host doesn't match the
         // default one, but both serve the public npm registry)
@@ -287,7 +285,7 @@ debug@^3.1.0:
   resolved "https://registry.yarnpkg.com/debug/-/debug-3.2.7.tgz"
 "#);
 
-        assert_eq!(result.lockfile.resolutions.get(&Descriptor::from_file_string("debug@npm:^3.1.0").unwrap()), Some(&Locator::from_file_string("debug@npm:3.2.7").unwrap()));
+        assert_eq!(result.pins.get(&Descriptor::from_file_string("debug@npm:^3.1.0").unwrap()), Some(&Locator::from_file_string("debug@npm:3.2.7").unwrap()));
     }
 
     #[test]
@@ -303,8 +301,8 @@ foo@latest:
   resolved "https://registry.yarnpkg.com/foo/-/foo-2.0.0-rc.1.tgz"
 "#);
 
-        assert_eq!(result.lockfile.resolutions.get(&Descriptor::from_file_string("foo@npm:latest").unwrap()), Some(&Locator::from_file_string("foo@npm:1.2.0").unwrap()));
-        assert_eq!(result.lockfile.resolutions.get(&Descriptor::from_file_string("foo@npm:next").unwrap()), Some(&Locator::from_file_string("foo@npm:2.0.0-rc.1").unwrap()));
+        assert_eq!(result.pins.get(&Descriptor::from_file_string("foo@npm:latest").unwrap()), Some(&Locator::from_file_string("foo@npm:1.2.0").unwrap()));
+        assert_eq!(result.pins.get(&Descriptor::from_file_string("foo@npm:next").unwrap()), Some(&Locator::from_file_string("foo@npm:2.0.0-rc.1").unwrap()));
     }
 
     #[test]
@@ -317,7 +315,7 @@ foo@^1.0.0:
   resolved "https://registry.yarnpkg.com/foo/-/foo-2.0.0.tgz"
 "#);
 
-        assert!(result.lockfile.resolutions.is_empty());
+        assert!(result.pins.is_empty());
         assert_eq!(result.warnings.len(), 1);
     }
 
@@ -334,7 +332,7 @@ bar@^1.0.0:
   resolved "https://npm.example.com/bar/-/bar-1.0.0.tgz"
 "#);
 
-        assert_eq!(result.pinned_count, 2);
+        assert_eq!(result.pins.len(), 2);
         assert_eq!(result.warnings.len(), 1);
         assert!(result.warnings[0].contains("npm.example.com"));
     }

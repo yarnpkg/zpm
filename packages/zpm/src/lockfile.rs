@@ -725,6 +725,30 @@ pub fn from_legacy_berry_lockfile(data: &str) -> Result<Lockfile, Error> {
     Ok(lockfile)
 }
 
+/// Builds the lockfile that keeps the versions locked by another package
+/// manager. Its outdated version makes the install resolve each pinned
+/// locator again instead of trusting its entry.
+pub fn from_lockfile_import(import: zpm_import::LockfileImport) -> Lockfile {
+    let mut lockfile
+        = Lockfile::new();
+
+    lockfile.metadata.version = 1;
+
+    for (descriptor, locator) in import.pins {
+        lockfile.entries.insert(locator.clone(), LockfileEntry {
+            checksum: None,
+            resolution: Resolution::new_empty(locator.clone(), Default::default()),
+        });
+
+        lockfile.resolutions.insert(descriptor, locator);
+    }
+
+    lockfile.preferred_versions
+        = import.preferred_versions;
+
+    lockfile
+}
+
 /// Returns the `__metadata.version` of a Berry (Yarn 2+) YAML lockfile, or
 /// `None` if the content isn't one. Berry always writes the `__metadata`
 /// block right after the header comments, so we only look at the first

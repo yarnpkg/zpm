@@ -54,6 +54,7 @@ zpm-allocator = { workspace = true }
 zpm-config = { workspace = true }
 zpm-formats = { workspace = true }
 zpm-git = { workspace = true }
+zpm-import = { workspace = true }
 zpm-macro-enum = { workspace = true }
 zpm-parsers = { workspace = true }
 zpm-primitives = { workspace = true }

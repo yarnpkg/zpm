@@ -19,7 +19,8 @@ use zpm_utils::{DataType, FromFileString, ToHumanString};
 
 use crate::{
     error::Error,
-    lockfile_import::{is_npm_tarball_url, normalize_registry_range, registry_package_ident, ForeignLockfileContext, ForeignLockfileImport, LockfileImporter},
+    foreign::ForeignLockfileImport,
+    importer::{is_npm_tarball_url, normalize_registry_range, registry_package_ident, ImportContext, LockfileImporter},
 };
 
 /// The highest lockfile version we know about; npm 11 writes version 4 when
@@ -166,15 +167,15 @@ fn flatten_v1_dependencies(parent: &str, dependencies: BTreeMap<String, PackageL
     }
 }
 
-fn parse_package_lock(data: &str) -> Result<BTreeMap<String, PackageLockEntry>, String> {
+fn parse_package_lock(data: &str) -> Result<BTreeMap<String, PackageLockEntry>, Error> {
     let package_lock: PackageLock
         = JsonDocument::hydrate_from_str(data)
-            .map_err(|error| error.to_string())?;
+            .map_err(|error| Error::SyntaxError(error.to_string()))?;
 
     match package_lock.lockfile_version {
         Some(version) if (1..=MAX_LOCKFILE_VERSION).contains(&version) => {},
-        Some(version) => return Err(format!("lockfile version {} isn't supported", version)),
-        None => return Err("the lockfile version is missing".to_string()),
+        Some(version) => return Err(Error::UnsupportedLockfileVersion(version.to_string())),
+        None => return Err(Error::MissingLockfileVersion),
     }
 
     if let Some(packages) = package_lock.packages {
@@ -284,17 +285,17 @@ fn package_source(location: &str, entry: &PackageLockEntry) -> PackageSource {
     }
 }
 
-/// Builds a lockfile that pins the npm descriptors of an npm lockfile to the
-/// versions they were locked to. Other entries (git dependencies, arbitrary
-/// tarballs, ...) aren't recorded and will be resolved again by the install.
-pub fn from_npm_lockfile(data: &str, lockfile_name: &str, context: &ForeignLockfileContext) -> Result<ForeignLockfileImport, Error> {
+/// Pins the npm descriptors of an npm lockfile to the versions they were
+/// locked to. Other entries (git dependencies, arbitrary tarballs, ...)
+/// aren't recorded and will be resolved again by the install.
+pub(crate) fn import_npm_lockfile<E>(data: &str, lockfile_name: &str, context: &ImportContext<'_, E>) -> Result<ForeignLockfileImport, E> {
     let packages = match parse_package_lock(data) {
         Ok(packages) => packages,
-        Err(reason) => return Ok(ForeignLockfileImport::Unreadable(reason)),
+        Err(error) => return Ok(ForeignLockfileImport::Unreadable(error)),
     };
 
     let mut importer
-        = LockfileImporter::new(context.config);
+        = LockfileImporter::new(context.registry_for);
 
     let sources = packages.iter()
         .map(|(location, entry)| (location.as_str(), package_source(location, entry)))
@@ -421,24 +422,22 @@ mod tests {
     use zpm_primitives::{Descriptor, Ident, Locator};
     use zpm_utils::{FromFileString, ToFileString};
 
-    use crate::lockfile_import::{test_config, ForeignLockfileContext, ForeignLockfileImport, LockfileImport};
+    use crate::{foreign::ForeignLockfileImport, importer::{test_registry_for, ImportContext, LockfileImport}};
 
-    use super::{package_source, parse_package_lock, resolve_dependency, PackageLockEntry, PackageSource};
+    use super::{package_source, parse_package_lock, resolve_dependency, Error, PackageLockEntry, PackageSource};
 
     fn import(data: &str) -> LockfileImport {
-        let context = ForeignLockfileContext {
-            config: &test_config(),
-            workspace_paths: Default::default(),
-        };
+        let context
+            = ImportContext::new(std::iter::empty::<&str>(), &test_registry_for);
 
-        match super::from_npm_lockfile(data, "package-lock.json", &context).unwrap() {
+        match super::import_npm_lockfile(data, "package-lock.json", &context).unwrap() {
             ForeignLockfileImport::Imported(import) => import,
-            ForeignLockfileImport::Unreadable(reason) => panic!("Unexpected unreadable lockfile: {reason}"),
+            ForeignLockfileImport::Unreadable(error) => panic!("Unexpected unreadable lockfile: {error}"),
         }
     }
 
     fn resolutions(import: &LockfileImport) -> Vec<(String, String)> {
-        import.lockfile.resolutions.iter()
+        import.pins.iter()
             .map(|(descriptor, locator)| (descriptor.to_file_string(), locator.to_file_string()))
             .collect()
     }
@@ -567,16 +566,16 @@ mod tests {
             pair("one-range-dep@npm:^1.0.0", "one-range-dep@npm:1.0.0"),
         ]);
 
-        assert_eq!(result.pinned_count, 6);
+        assert_eq!(result.pins.len(), 6);
 
-        let no_deps_versions = result.lockfile.preferred_versions[&Ident::new("no-deps")].iter()
+        let no_deps_versions = result.preferred_versions[&Ident::new("no-deps")].iter()
             .map(|version| version.to_file_string())
             .collect::<Vec<_>>();
 
         assert_eq!(no_deps_versions, vec!["1.0.0", "2.0.0"]);
 
         // The project and the folders it links to aren't packages to import
-        assert_eq!(result.lockfile.preferred_versions.keys().map(|ident| ident.as_str()).collect::<Vec<_>>(), vec![
+        assert_eq!(result.preferred_versions.keys().map(|ident| ident.as_str()).collect::<Vec<_>>(), vec![
             "@scoped/no-deps",
             "no-deps",
             "one-fixed-dep",
@@ -594,7 +593,7 @@ mod tests {
         let result
             = import(LOCKFILE);
 
-        assert!(!result.lockfile.resolutions.keys().any(|descriptor| descriptor.ident.as_str() == "b"));
+        assert!(!result.pins.keys().any(|descriptor| descriptor.ident.as_str() == "b"));
     }
 
     #[test]
@@ -609,7 +608,7 @@ mod tests {
             }
         }"#);
 
-        assert_eq!(result.lockfile.resolutions.get(&Descriptor::from_file_string("no-deps@npm:^1.0.0").unwrap()), Some(&Locator::from_file_string("no-deps@npm:1.1.0").unwrap()));
+        assert_eq!(result.pins.get(&Descriptor::from_file_string("no-deps@npm:^1.0.0").unwrap()), Some(&Locator::from_file_string("no-deps@npm:1.1.0").unwrap()));
     }
 
     #[test]
@@ -642,7 +641,7 @@ mod tests {
             }
         }"#);
 
-        assert!(result.lockfile.resolutions.is_empty());
+        assert!(result.pins.is_empty());
         assert_eq!(result.warnings.len(), 1, "{:?}", result.warnings);
     }
 
@@ -693,7 +692,7 @@ mod tests {
             pair("one-range-dep@npm:^1.0.0", "one-range-dep@npm:1.0.0"),
         ]);
 
-        assert!(!result.lockfile.preferred_versions.contains_key(&Ident::new("no-deps")));
+        assert!(!result.preferred_versions.contains_key(&Ident::new("no-deps")));
     }
 
     #[test]
@@ -708,7 +707,7 @@ mod tests {
             "dependencies": {}
         }"#);
 
-        assert_eq!(result.pinned_count, 2);
+        assert_eq!(result.pins.len(), 2);
         assert_eq!(result.warnings.len(), 1, "{:?}", result.warnings);
         assert!(result.warnings[0].contains("npm.example.com"));
     }
@@ -753,12 +752,12 @@ mod tests {
             pair("no-deps@npm:^1.0.0", "no-deps@npm:1.1.0"),
         ]);
 
-        let no_deps_versions = result.lockfile.preferred_versions[&Ident::new("no-deps")].iter()
+        let no_deps_versions = result.preferred_versions[&Ident::new("no-deps")].iter()
             .map(|version| version.to_file_string())
             .collect::<Vec<_>>();
 
         assert_eq!(no_deps_versions, vec!["1.0.0", "1.1.0", "2.0.0"]);
-        assert!(result.lockfile.preferred_versions.contains_key(&Ident::new("one-range-dep")));
+        assert!(result.preferred_versions.contains_key(&Ident::new("one-range-dep")));
 
         assert_eq!(result.warnings.len(), 1, "{:?}", result.warnings);
         assert!(result.warnings[0].contains("left-pad"));
@@ -766,9 +765,9 @@ mod tests {
 
     #[test]
     fn rejects_unsupported_lockfiles() {
-        assert!(parse_package_lock("{").is_err());
-        assert!(parse_package_lock(r#"{"lockfileVersion": 42, "packages": {}}"#).is_err());
-        assert!(parse_package_lock(r#"{"name": "foo"}"#).is_err());
+        assert!(matches!(parse_package_lock("{"), Err(Error::SyntaxError(_))));
+        assert_eq!(parse_package_lock(r#"{"lockfileVersion": 42, "packages": {}}"#).unwrap_err().to_string(), "lockfile version 42 isn't supported");
+        assert_eq!(parse_package_lock(r#"{"name": "foo"}"#).unwrap_err().to_string(), "the lockfile version is missing");
         assert!(parse_package_lock(r#"{"lockfileVersion": 3, "packages": {"": {"dependencies": 42}}}"#).is_ok());
     }
 

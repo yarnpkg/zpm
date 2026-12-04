@@ -17,7 +17,8 @@ use zpm_utils::{DataType, FromFileString, ToHumanString};
 
 use crate::{
     error::Error,
-    lockfile_import::{normalize_registry_range, registry_package_ident, ForeignLockfileContext, ForeignLockfileImport, LockfileImporter},
+    foreign::ForeignLockfileImport,
+    importer::{normalize_registry_range, registry_package_ident, ImportContext, LockfileImporter},
 };
 
 #[derive(Debug, Deserialize)]
@@ -142,21 +143,21 @@ fn lockfile_major_version(value: &serde_yaml::Value) -> Option<u64> {
     version.split(['.', '-']).next()?.parse().ok()
 }
 
-fn parse_pnpm_lockfile(data: &str) -> Result<PnpmLockfile, String> {
+fn parse_pnpm_lockfile(data: &str) -> Result<PnpmLockfile, Error> {
     let document: serde_yaml::Value
         = serde_yaml::from_str(extract_main_document(data))
-            .map_err(|error| error.to_string())?;
+            .map_err(|error| Error::SyntaxError(error.to_string()))?;
 
     let version = document.get("lockfileVersion")
-        .ok_or_else(|| "the lockfile version is missing".to_string())?;
+        .ok_or(Error::MissingLockfileVersion)?;
 
     match lockfile_major_version(version) {
         Some(6 | 9) => {},
-        _ => return Err(format!("lockfile version {} isn't supported", serde_yaml::to_string(version).unwrap_or_default().trim())),
+        _ => return Err(Error::UnsupportedLockfileVersion(serde_yaml::to_string(version).unwrap_or_default().trim().to_string())),
     }
 
     serde_yaml::from_value(document)
-        .map_err(|error| error.to_string())
+        .map_err(|error| Error::SyntaxError(error.to_string()))
 }
 
 /// Removes the suffix of a package path (the peer dependencies the package
@@ -226,18 +227,18 @@ fn parse_importer_version<'a>(name: &'a str, version: &'a str) -> (&'a str, &'a 
     (name, reference)
 }
 
-/// Builds a lockfile that pins the direct npm dependencies of a pnpm lockfile
-/// to the versions they were locked to, and that prefers the versions it
-/// lists for the other ones. Other entries (git dependencies, arbitrary
-/// tarballs, ...) aren't recorded and will be resolved again by the install.
-pub fn from_pnpm_lockfile(data: &str, lockfile_name: &str, context: &ForeignLockfileContext) -> Result<ForeignLockfileImport, Error> {
+/// Pins the direct npm dependencies of a pnpm lockfile to the versions they
+/// were locked to, and prefers the versions it lists for the other ones.
+/// Other entries (git dependencies, arbitrary tarballs, ...) aren't recorded
+/// and will be resolved again by the install.
+pub(crate) fn import_pnpm_lockfile<E>(data: &str, lockfile_name: &str, context: &ImportContext<'_, E>) -> Result<ForeignLockfileImport, E> {
     let mut lockfile = match parse_pnpm_lockfile(data) {
         Ok(lockfile) => lockfile,
-        Err(reason) => return Ok(ForeignLockfileImport::Unreadable(reason)),
+        Err(error) => return Ok(ForeignLockfileImport::Unreadable(error)),
     };
 
     let mut importer
-        = LockfileImporter::new(context.config);
+        = LockfileImporter::new(context.registry_for);
 
     let importers = lockfile.importers.take().unwrap_or_else(|| BTreeMap::from([(".".to_string(), PnpmImporter {
         dependencies: std::mem::take(&mut lockfile.dependencies),
@@ -374,19 +375,17 @@ mod tests {
     use zpm_primitives::{Descriptor, Locator};
     use zpm_utils::{FromFileString, ToFileString};
 
-    use crate::lockfile_import::{test_config, ForeignLockfileContext, ForeignLockfileImport, LockfileImport};
+    use crate::{foreign::ForeignLockfileImport, importer::{test_registry_for, ImportContext, LockfileImport}};
 
-    use super::{extract_main_document, parse_dep_path, parse_importer_version, parse_pnpm_lockfile, remove_suffix};
+    use super::{extract_main_document, parse_dep_path, parse_importer_version, parse_pnpm_lockfile, remove_suffix, Error};
 
     fn import_with_workspaces(data: &str, workspace_paths: &[&str]) -> LockfileImport {
-        let context = ForeignLockfileContext {
-            config: &test_config(),
-            workspace_paths: workspace_paths.iter().map(|path| path.to_string()).collect(),
-        };
+        let context
+            = ImportContext::new(workspace_paths, &test_registry_for);
 
-        match super::from_pnpm_lockfile(data, "pnpm-lock.yaml", &context).unwrap() {
+        match super::import_pnpm_lockfile(data, "pnpm-lock.yaml", &context).unwrap() {
             ForeignLockfileImport::Imported(import) => import,
-            ForeignLockfileImport::Unreadable(reason) => panic!("Unexpected unreadable lockfile: {reason}"),
+            ForeignLockfileImport::Unreadable(error) => panic!("Unexpected unreadable lockfile: {error}"),
         }
     }
 
@@ -395,13 +394,13 @@ mod tests {
     }
 
     fn resolutions(import: &LockfileImport) -> Vec<(String, String)> {
-        import.lockfile.resolutions.iter()
+        import.pins.iter()
             .map(|(descriptor, locator)| (descriptor.to_file_string(), locator.to_file_string()))
             .collect()
     }
 
     fn preferred_versions(import: &LockfileImport) -> Vec<String> {
-        import.lockfile.preferred_versions.iter()
+        import.preferred_versions.iter()
             .flat_map(|(ident, versions)| versions.iter().map(move |version| format!("{}@{}", ident.to_file_string(), version.to_file_string())))
             .collect()
     }
@@ -562,7 +561,7 @@ snapshots:
             pair("peer-deps@npm:1.0.0", "peer-deps@npm:1.0.0"),
         ]);
 
-        assert_eq!(result.pinned_count, 6);
+        assert_eq!(result.pins.len(), 6);
 
         assert_eq!(preferred_versions(&result), vec![
             "@scoped/no-deps@1.0.0",
@@ -664,7 +663,7 @@ packages:
     resolution: {integrity: sha1-Ktc2y/z7NTTxNB6xcpGjnfFaKso=, tarball: https://npm.example.com/unconventional-tarball/tralala/unconventional-tarball-1.0.0.tgz}
 "#);
 
-        assert_eq!(result.lockfile.resolutions.get(&Descriptor::from_file_string("unconventional-tarball@npm:*").unwrap()), Some(&Locator::from_file_string("unconventional-tarball@npm:1.0.0").unwrap()));
+        assert_eq!(result.pins.get(&Descriptor::from_file_string("unconventional-tarball@npm:*").unwrap()), Some(&Locator::from_file_string("unconventional-tarball@npm:1.0.0").unwrap()));
         assert_eq!(result.warnings.len(), 1, "{:?}", result.warnings);
         assert!(result.warnings[0].contains("npm.example.com"));
     }
@@ -688,7 +687,7 @@ packages:
     resolution: {integrity: sha1-i5CZOxezH+pVNbTpayfOIptL/VM=}
 "#);
 
-        assert!(result.lockfile.resolutions.is_empty());
+        assert!(result.pins.is_empty());
         assert_eq!(result.warnings.len(), 2, "{:?}", result.warnings);
         assert!(result.warnings[0].contains("doesn't satisfy the range"));
         assert!(result.warnings[1].contains("overrides"));
@@ -696,10 +695,10 @@ packages:
 
     #[test]
     fn rejects_unsupported_lockfiles() {
-        assert!(parse_pnpm_lockfile("lockfileVersion: 5.4\n").is_err());
-        assert!(parse_pnpm_lockfile("lockfileVersion: '5.4-inlineSpecifiers'\n").is_err());
-        assert!(parse_pnpm_lockfile("importers: {}\n").is_err());
-        assert!(parse_pnpm_lockfile("lockfileVersion: '9.0'\nimporters: [\n").is_err());
+        assert_eq!(parse_pnpm_lockfile("lockfileVersion: 5.4\n").unwrap_err().to_string(), "lockfile version 5.4 isn't supported");
+        assert_eq!(parse_pnpm_lockfile("lockfileVersion: '5.4-inlineSpecifiers'\n").unwrap_err().to_string(), "lockfile version 5.4-inlineSpecifiers isn't supported");
+        assert_eq!(parse_pnpm_lockfile("importers: {}\n").unwrap_err().to_string(), "the lockfile version is missing");
+        assert!(matches!(parse_pnpm_lockfile("lockfileVersion: '9.0'\nimporters: [\n"), Err(Error::SyntaxError(_))));
         assert!(parse_pnpm_lockfile("lockfileVersion: '9.0'\n").is_ok());
         assert!(parse_pnpm_lockfile("lockfileVersion: '6.1'\n").is_ok());
     }
