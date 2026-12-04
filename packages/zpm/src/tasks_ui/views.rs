@@ -279,7 +279,7 @@ impl TaskListView {
                     text.append_styled(character.to_string(), style_on(style));
                 }
 
-                if task.is_long_lived {
+                if task.is_persistent {
                     text.append_styled(" ∞", style_on(c.text(c.mute)));
                 }
 
@@ -632,8 +632,8 @@ impl View for DetailView {
             }
         }
 
-        if task.is_some_and(|task| task.is_long_lived) {
-            title.append_styled("  ∞ long-lived", c.text(c.mute));
+        if task.is_some_and(|task| task.is_persistent) {
+            title.append_styled("  ∞ persistent", c.text(c.mute));
         }
 
         if task.is_none() {

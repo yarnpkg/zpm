@@ -51,6 +51,14 @@ const ECHO_PID = process.platform === `win32`
   : `echo $$`;
 
 /**
+ * The shell creates the file of a redirection before the command writing into
+ * it runs, and `cat` takes a while to start on Windows; the pid is written
+ * under another name and moved in place, so that the file is complete as soon
+ * as it exists.
+ */
+const writePid = (file: string) => `${ECHO_PID} > ${file}.tmp && mv ${file}.tmp ${file}`;
+
+/**
  * Run tasks through the background daemon, which outlives the command. A run
  * that never completes is reported as an error rather than left to time the
  * test out, so that the daemon (and the stuck run with it) gets stopped.
@@ -231,14 +239,14 @@ describe(`Commands`, () => {
     );
 
     test(
-      `it should keep a long-lived task running, listed and stoppable when it is removed from the taskfile`,
+      `it should keep a persistent task running, listed and stoppable when it is removed from the taskfile`,
       makeTemporaryEnv({
         name: `test-package`,
       }, cleanupDaemon(async ({path, run, runSwitch}) => {
         await writeTaskfile(path, `taskfile`, [
-          `@long-lived`,
+          `@persistent`,
           `dev:`,
-          `  ${ECHO_PID} > dev.pid`,
+          `  ${writePid(`dev.pid`)}`,
           `  sleep 60`,
         ]);
 

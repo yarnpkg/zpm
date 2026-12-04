@@ -3,19 +3,19 @@ use std::{collections::{BTreeMap, BTreeSet, HashSet}, io::Write, sync::Arc, time
 use base64::Engine;
 use tokio::sync::{mpsc, oneshot};
 use zpm_primitives::Ident;
-use zpm_tasks::{parse as parse_taskfile, Task, TaskFile, TaskId, TaskName};
+use zpm_tasks::{check_attributes, is_persistent_task, parse as parse_taskfile, Task, TaskFile, TaskId, TaskName};
 use zpm_utils::{FromFileString, Path, ToFileString};
 
 use super::{
     coordinator_commands::{
-        CancelContextResult, CommandSender, CoordinatorCommand, LongLivedTaskInfo,
+        CancelContextResult, CommandSender, CoordinatorCommand, PersistentTaskInfo,
         PushTasksResult, StatsResult, StopTaskResult, TaskCompletionResult,
     },
     coordinator_state::{
-        now_ms, ContextualTaskId, CoordinatorState, LongLivedDependency, TaskfileWatcher, TransitionEffects, LONG_LIVED_ATTRIBUTE,
+        now_ms, ContextualTaskId, CoordinatorState, PersistentDependency, TaskfileWatcher, TransitionEffects,
     },
     executor::ExecutorPool,
-    ipc::{daemon_url, AttachedLongLivedTask, DaemonNotification, DeclaredTaskInfo, TaskEvent, TaskEventState, TaskSubscription, LONG_LIVED_CONTEXT_ID},
+    ipc::{daemon_url, AttachedPersistentTask, DaemonNotification, DeclaredTaskInfo, TaskEvent, TaskEventState, TaskSubscription, PERSISTENT_CONTEXT_ID},
     platform,
     scheduler::dependencies,
     server::{bind_to_available_port, bind_to_port, connection::{run_accept_loop, ConnectionContext}},
@@ -223,7 +223,7 @@ async fn run_coordinator_loop(
             CoordinatorCommand::TaskOutput { .. }
             | CoordinatorCommand::GetTaskOutput { .. }
             | CoordinatorCommand::RegisterPid { .. }
-            | CoordinatorCommand::ListLongLivedTasks { .. }
+            | CoordinatorCommand::ListPersistentTasks { .. }
             | CoordinatorCommand::GetStats { .. }
             | CoordinatorCommand::GetTaskHistory { .. }
             | CoordinatorCommand::CreateSubscription { .. }
@@ -426,10 +426,10 @@ async fn handle_command(
                 task_id: task_id.clone(),
             });
 
-            let is_long_lived
-                = state.graph.is_long_lived(&task_id);
+            let is_persistent
+                = state.graph.is_persistent(&task_id);
 
-            // Record event: long-lived tasks enter WarmUp, regular tasks are Started
+            // Record event: persistent tasks enter WarmUp, regular tasks are Started
             // Use pid 0 as fallback when PID is unavailable (shouldn't happen in practice)
             let event_pid
                 = pid.unwrap_or(0);
@@ -437,15 +437,15 @@ async fn handle_command(
             state.event_history.push(TaskEvent {
                 date: now_ms(),
                 contextual_task_id: task_id.clone(),
-                state: if is_long_lived {
+                state: if is_persistent {
                     TaskEventState::WarmUp { pid: event_pid }
                 } else {
                     TaskEventState::Started { pid: event_pid }
                 },
             });
 
-            // Spawn delayed warm-up command for long-lived tasks
-            if is_long_lived {
+            // Spawn delayed warm-up command for persistent tasks
+            if is_persistent {
                 let base_task_id
                     = task_id.task_id.clone();
                 let base_task_id_for_timer
@@ -461,7 +461,7 @@ async fn handle_command(
                     });
                 });
 
-                state.long_lived.set_warmup_handle(base_task_id, handle.abort_handle());
+                state.persistent.set_warmup_handle(base_task_id, handle.abort_handle());
             }
         }
 
@@ -525,17 +525,17 @@ async fn handle_command(
             let _ = response_tx.send(lines);
         }
 
-        CoordinatorCommand::ListLongLivedTasks { response_tx } => {
+        CoordinatorCommand::ListPersistentTasks { response_tx } => {
             let entries
-                = state.long_lived.list();
+                = state.persistent.list();
 
-            let infos: Vec<LongLivedTaskInfo> = entries
+            let infos: Vec<PersistentTaskInfo> = entries
                 .into_iter()
                 .map(|e| {
                     let process_id
                         = state.processes.get_pid_for_task(&e.contextual_task_id);
 
-                    LongLivedTaskInfo {
+                    PersistentTaskInfo {
                         task_id: e.task_id.clone(),
                         contextual_task_id: e.contextual_task_id.clone(),
                         warm_up_complete: e.warm_up_complete,
@@ -728,9 +728,9 @@ fn execute_push_tasks(
 ) -> PushTasksResult {
     let mut task_ids = vec![];
     let mut dependency_ids = vec![];
-    let mut attached_long_lived = vec![];
+    let mut attached_persistent = vec![];
 
-    // Regular (non long-lived) top-level targets are resolved together as a
+    // Regular (non-persistent) top-level targets are resolved together as a
     // single graph so that a task shared by many targets (e.g. a common
     // `*:build`) is only scheduled once and resolution happens only once.
     let mut batch: Vec<(TaskId, Vec<String>)>
@@ -743,7 +743,7 @@ fn execute_push_tasks(
         = project.workspace_task_defaults();
 
     // With `--only`, dependencies outside of the workspaces of the pushed
-    // targets are ignored, including for long-lived targets (which don't go
+    // targets are ignored, including for persistent targets (which don't go
     // through the batch)
     let only_workspaces: Option<BTreeSet<Ident>> = only.then(|| {
         tasks.iter()
@@ -763,43 +763,43 @@ fn execute_push_tasks(
             return PushTasksResult {
                 task_ids: vec![],
                 dependency_ids: vec![],
-                attached_long_lived: vec![],
+                attached_persistent: vec![],
                 error: Some(format!("Could not resolve task: {}", task_sub.name)),
             };
         }
 
-        // Check if this is a long-lived task, as currently declared on disk
-        let is_long_lived = task_id
+        // Check if this is a persistent task, as currently declared on disk
+        let is_persistent = task_id
             .as_ref()
-            .map(|tid| resolve_is_long_lived(project, tid, &defaults))
+            .map(|tid| resolve_is_persistent(project, tid, &defaults))
             .unwrap_or(false);
 
-        // For long-lived tasks, try to attach to an already-running instance
-        if is_long_lived {
-            if let Some(attached) = try_attach_long_lived(&task_id, state) {
+        // For persistent tasks, try to attach to an already-running instance
+        if is_persistent {
+            if let Some(attached) = try_attach_persistent(&task_id, state) {
                 task_ids.push(attached.task_id.clone());
-                attached_long_lived.push(attached);
+                attached_persistent.push(attached);
                 continue;
             }
         }
 
-        if can_batch && !is_long_lived {
+        if can_batch && !is_persistent {
             if let Some(tid) = task_id {
                 batch.push((tid, task_sub.args.clone()));
                 continue;
             }
         }
 
-        let effective_context_id = if is_long_lived {
-            Some(LONG_LIVED_CONTEXT_ID)
+        let effective_context_id = if is_persistent {
+            Some(PERSISTENT_CONTEXT_ID)
         } else {
             context_id
         };
 
-        // For long-lived task restarts, clear stale graph state so
+        // For persistent task restarts, clear stale graph state so
         // add_task's dedup check allows the re-add.
-        if is_long_lived {
-            prepare_long_lived_restart(&task_id, state);
+        if is_persistent {
+            prepare_persistent_restart(&task_id, state);
         }
 
         match state.graph.add_task(
@@ -812,14 +812,14 @@ fn execute_push_tasks(
             only_workspaces.as_ref(),
             &mut state.contexts,
         ) {
-            Ok((ctx_task_id, resolved_ctx_task_ids, long_lived_dependencies)) => {
+            Ok((ctx_task_id, resolved_ctx_task_ids, persistent_dependencies)) => {
                 record_scheduled_events(&resolved_ctx_task_ids, &mut state.event_history);
 
-                // After add_task, check is_long_lived from the prepared task
+                // After add_task, check is_persistent from the prepared task
                 // (which was populated by prepare_specific_tasks without extra I/O)
-                if is_long_lived || state.graph.is_long_lived(&ctx_task_id) {
+                if is_persistent || state.graph.is_persistent(&ctx_task_id) {
                     if let Some(ref tid) = task_id {
-                        state.long_lived.register(tid.clone(), ctx_task_id.clone());
+                        state.persistent.register(tid.clone(), ctx_task_id.clone());
                     }
                 }
 
@@ -831,11 +831,11 @@ fn execute_push_tasks(
 
                 task_ids.push(ctx_task_id);
 
-                if let Err(e) = start_long_lived_dependencies(long_lived_dependencies, only_workspaces.as_ref(), state, project, &mut dependency_ids) {
+                if let Err(e) = start_persistent_dependencies(persistent_dependencies, only_workspaces.as_ref(), state, project, &mut dependency_ids) {
                     return PushTasksResult {
                         task_ids: vec![],
                         dependency_ids: vec![],
-                        attached_long_lived: vec![],
+                        attached_persistent: vec![],
                         error: Some(e.to_string()),
                     };
                 }
@@ -844,7 +844,7 @@ fn execute_push_tasks(
                 return PushTasksResult {
                     task_ids: vec![],
                     dependency_ids: vec![],
-                    attached_long_lived: vec![],
+                    attached_persistent: vec![],
                     error: Some(e.to_string()),
                 };
             }
@@ -856,7 +856,7 @@ fn execute_push_tasks(
             = context_id.expect("Batching requires a context id");
 
         match state.graph.add_tasks_batch(project, &batch, context_id, only, &mut state.contexts) {
-            Ok((target_ids, resolved_ctx_task_ids, long_lived_dependencies)) => {
+            Ok((target_ids, resolved_ctx_task_ids, persistent_dependencies)) => {
                 record_scheduled_events(&resolved_ctx_task_ids, &mut state.event_history);
 
                 let target_set: HashSet<&ContextualTaskId>
@@ -870,11 +870,11 @@ fn execute_push_tasks(
 
                 task_ids.extend(target_ids);
 
-                if let Err(e) = start_long_lived_dependencies(long_lived_dependencies, only_workspaces.as_ref(), state, project, &mut dependency_ids) {
+                if let Err(e) = start_persistent_dependencies(persistent_dependencies, only_workspaces.as_ref(), state, project, &mut dependency_ids) {
                     return PushTasksResult {
                         task_ids: vec![],
                         dependency_ids: vec![],
-                        attached_long_lived: vec![],
+                        attached_persistent: vec![],
                         error: Some(e.to_string()),
                     };
                 }
@@ -883,7 +883,7 @@ fn execute_push_tasks(
                 return PushTasksResult {
                     task_ids: vec![],
                     dependency_ids: vec![],
-                    attached_long_lived: vec![],
+                    attached_persistent: vec![],
                     error: Some(e.to_string()),
                 };
             }
@@ -893,23 +893,23 @@ fn execute_push_tasks(
     PushTasksResult {
         task_ids,
         dependency_ids,
-        attached_long_lived,
+        attached_persistent,
         error: None,
     }
 }
 
-/// Make sure that the long-lived tasks a push depends on are running, or
-/// about to be. A long-lived task is one instance shared by the whole
+/// Make sure that the persistent tasks a push depends on are running, or
+/// about to be. A persistent task is one instance shared by the whole
 /// project, whatever needs it: the one already registered is used as is;
 /// otherwise the task is started the way running it directly would, in the
-/// long-lived context, with its own dependencies, and registered so that it
+/// persistent context, with its own dependencies, and registered so that it
 /// can be listed, attached to and stopped. It isn't tied to the run that
 /// happened to start it, which it outlives.
 ///
 /// The ids of these tasks, and of what gets scheduled to start them, are
 /// added to `dependency_ids` so that the client pushing the tasks sees them.
-fn start_long_lived_dependencies(
-    dependencies: Vec<LongLivedDependency>,
+fn start_persistent_dependencies(
+    dependencies: Vec<PersistentDependency>,
     only_workspaces: Option<&BTreeSet<Ident>>,
     state: &mut CoordinatorState,
     project: &Project,
@@ -919,7 +919,7 @@ fn start_long_lived_dependencies(
         = dependencies;
 
     while let Some(dependency) = pending.pop() {
-        if let Some(existing) = state.long_lived.get(&dependency.task_id) {
+        if let Some(existing) = state.persistent.get(&dependency.task_id) {
             if !dependency_ids.contains(&existing.contextual_task_id) {
                 dependency_ids.push(existing.contextual_task_id.clone());
             }
@@ -930,17 +930,17 @@ fn start_long_lived_dependencies(
         let task_id
             = dependency.task_id;
 
-        prepare_long_lived_restart(&Some(task_id.clone()), state);
+        prepare_persistent_restart(&Some(task_id.clone()), state);
 
-        // The long-lived tasks it depends on itself come back from its own
+        // The persistent tasks it depends on itself come back from its own
         // resolution, and are started the same way
-        let (ctx_task_id, resolved_ctx_task_ids, long_lived_dependencies) = state.graph.add_task(
+        let (ctx_task_id, resolved_ctx_task_ids, persistent_dependencies) = state.graph.add_task(
             project,
             task_id.task_name.as_str(),
             None,
             vec![],
             Some(&task_id.workspace.to_file_string()),
-            Some(LONG_LIVED_CONTEXT_ID),
+            Some(PERSISTENT_CONTEXT_ID),
             only_workspaces,
             &mut state.contexts,
         )?;
@@ -949,7 +949,7 @@ fn start_long_lived_dependencies(
 
         record_scheduled_events(&resolved_ctx_task_ids, &mut state.event_history);
 
-        state.long_lived.register(task_id, ctx_task_id);
+        state.persistent.register(task_id, ctx_task_id);
 
         for resolved_id in resolved_ctx_task_ids {
             if !dependency_ids.contains(&resolved_id) {
@@ -957,22 +957,22 @@ fn start_long_lived_dependencies(
             }
         }
 
-        pending.extend(long_lived_dependencies);
+        pending.extend(persistent_dependencies);
     }
 
     Ok(())
 }
 
-/// Try to attach to an already-running long-lived task.
+/// Try to attach to an already-running persistent task.
 /// Returns the attachment info if the task is currently running.
-fn try_attach_long_lived(
+fn try_attach_persistent(
     task_id: &Option<TaskId>,
     state: &CoordinatorState,
-) -> Option<AttachedLongLivedTask> {
+) -> Option<AttachedPersistentTask> {
     let tid
         = task_id.as_ref()?;
     let existing
-        = state.long_lived.get(tid)?;
+        = state.persistent.get(tid)?;
     let existing_ctx_id
         = existing.contextual_task_id.clone();
 
@@ -982,20 +982,20 @@ fn try_attach_long_lived(
         .map(|d| d.as_millis() as u64)
         .unwrap_or(0);
 
-    Some(AttachedLongLivedTask {
+    Some(AttachedPersistentTask {
         task_id: existing_ctx_id,
         started_at_ms,
     })
 }
 
-/// Clear stale graph state for a long-lived task restart. An instance that
+/// Clear stale graph state for a persistent task restart. An instance that
 /// finished is forgotten altogether, so that the task gets scheduled anew
 /// with what the push resolves rather than with what it last ran with.
-fn prepare_long_lived_restart(task_id: &Option<TaskId>, state: &mut CoordinatorState) {
+fn prepare_persistent_restart(task_id: &Option<TaskId>, state: &mut CoordinatorState) {
     if let Some(tid) = task_id {
         let ctx_tid = ContextualTaskId::new(
             tid.clone(),
-            LONG_LIVED_CONTEXT_ID.to_string(),
+            PERSISTENT_CONTEXT_ID.to_string(),
         );
 
         if state.graph.is_terminal(&ctx_tid) {
@@ -1039,18 +1039,18 @@ fn handle_stop_task(
         }
     };
 
-    let contextual_task_id = match state.long_lived.get(&task_id) {
+    let contextual_task_id = match state.persistent.get(&task_id) {
         Some(e) => e.contextual_task_id.clone(),
         None => {
             return StopTaskResult {
                 success: false,
-                error: Some(format!("No running long-lived task found: {}", task_name)),
+                error: Some(format!("No running persistent task found: {}", task_name)),
             };
         }
     };
 
     let effects
-        = state.stop_long_lived(&task_id, &contextual_task_id);
+        = state.stop_persistent(&task_id, &contextual_task_id);
     dispatch_effects(effects, state);
 
     StopTaskResult {
@@ -1074,16 +1074,15 @@ fn build_task_id(task_name: &str, workspace: Option<&str>, project: &Project) ->
     Some(TaskId { workspace, task_name })
 }
 
-/// Check if a task is long-lived, reading its definition from disk like the
+/// Check if a task is persistent, reading its definition from disk like the
 /// push that follows will. No need to resolve the whole dependency graph here.
-fn resolve_is_long_lived(project: &Project, task_id: &TaskId, defaults: &BTreeMap<TaskName, Task>) -> bool {
+fn resolve_is_persistent(project: &Project, task_id: &TaskId, defaults: &BTreeMap<TaskName, Task>) -> bool {
     let Ok(workspace) = project.workspace_by_ident(&task_id.workspace) else {
         return false;
     };
 
     project.find_workspace_task(workspace, &task_id.task_name, defaults)
-        .map(|task| task.attributes.iter().any(|a| a.name == LONG_LIVED_ATTRIBUTE))
-        .unwrap_or(false)
+        .is_some_and(|task| is_persistent_task(&task))
 }
 
 /// Initialize the taskfile watcher with all workspace taskfiles at daemon startup.
@@ -1233,6 +1232,19 @@ fn build_declared_tasks_list(project: &Project) -> (Vec<DeclaredTaskInfo>, Vec<s
             continue;
         };
 
+        // So are the attributes that running the tasks would reject
+        let attribute_error = task_file.tasks.iter().find_map(|(task_name, task)| {
+            let task_id = TaskId {workspace: workspace.name.clone(), task_name: task_name.clone()};
+            check_attributes(&task_id, task).err()
+        });
+
+        if let Some(e) = attribute_error {
+            errors.push(super::ipc::TaskfileError {
+                workspace: workspace.name.to_file_string(),
+                message: e.to_string(),
+            });
+        }
+
         for (task_name, task) in &task_file.tasks {
             // Root defaults that resolve to a no-op in this workspace (no
             // matching package.json script) aren't worth listing.
@@ -1240,12 +1252,10 @@ fn build_declared_tasks_list(project: &Project) -> (Vec<DeclaredTaskInfo>, Vec<s
                 continue;
             }
 
-            let is_long_lived = task.attributes.iter()
-                .any(|attr| attr.name == LONG_LIVED_ATTRIBUTE);
             tasks.push(DeclaredTaskInfo {
                 workspace: workspace.name.to_file_string(),
                 task_name: task_name.to_file_string(),
-                is_long_lived,
+                is_persistent: is_persistent_task(task),
             });
         }
     }

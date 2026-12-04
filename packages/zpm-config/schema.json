@@ -56,13 +56,13 @@
     "daemonDefaultWarmupPeriod": {
       "type": "std::time::Duration",
       "unit": "s",
-      "description": "Default warm-up period for long-lived tasks in the daemon. After a long-lived task starts, dependents are unblocked once this period elapses. Values without unit are in seconds.",
+      "description": "Default warm-up period for persistent tasks in the daemon. After a persistent task starts, dependents are unblocked once this period elapses. Values without unit are in seconds.",
       "affectsInstall": false,
       "default": "1s"
     },
     "taskConcurrency": {
       "type": "usize",
-      "description": "Maximum number of task processes the daemon runs at the same time, across all `yarn tasks run` invocations. Long-lived tasks don't count toward the limit. Defaults to the number of CPUs.",
+      "description": "Maximum number of task processes the daemon runs at the same time, across all `yarn tasks run` invocations. Persistent tasks don't count toward the limit. Defaults to the number of CPUs.",
       "default": "crate::default_task_concurrency()"
     },
     "defaultSemverRangePrefix": {

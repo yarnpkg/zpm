@@ -1,5 +1,5 @@
 {
-  "title": "Long-lived tasks",
+  "title": "Persistent tasks",
   "description": "Keep a TypeScript compiler watching in the background, and follow it from the terminal.",
   "open": [
     "taskfile",
@@ -8,10 +8,10 @@
   "checks": [
     {
       "id": "watch-task",
-      "label": "Declare a long-lived watch task",
+      "label": "Declare a persistent watch task",
       "add": {
         "path": "taskfile",
-        "text": "@long-lived\nwatch:\n  yarn tsc --watch --preserveWatchOutput"
+        "text": "@persistent\nwatch:\n  yarn tsc --watch --preserveWatchOutput"
       }
     },
     {
