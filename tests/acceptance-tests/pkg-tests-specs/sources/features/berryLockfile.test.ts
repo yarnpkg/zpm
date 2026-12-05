@@ -79,7 +79,12 @@ describe(`Features`, () => {
           const lockfile = makeBerryLockfile(8);
           await xfs.writeFilePromise(ppath.join(path, Filename.lockfile), lockfile);
 
-          await run(`dedupe`, `--check`, WITH_YARN6_DEFAULTS);
+          await run(`dedupe`, `--check`, {
+            env: {
+              ...WITH_YARN6_DEFAULTS.env,
+              CI: `true`,
+            },
+          });
 
           await expect(xfs.existsPromise(ppath.join(path, Filename.rc))).resolves.toBeFalsy();
           await expect(xfs.existsPromise(ppath.join(path, `.pnp.cjs`))).resolves.toBeFalsy();

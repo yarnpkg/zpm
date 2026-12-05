@@ -255,7 +255,12 @@ describe(`Features`, () => {
         }, async ({path, run}) => {
           await xfs.writeFilePromise(ppath.join(path, Filename.lockfile), V1_HEADER);
 
-          await run(`dedupe`, `--check`, WITH_YARN6_DEFAULTS);
+          await run(`dedupe`, `--check`, {
+            env: {
+              ...WITH_YARN6_DEFAULTS.env,
+              CI: `true`,
+            },
+          });
 
           await expect(xfs.existsPromise(ppath.join(path, Filename.rc))).resolves.toEqual(false);
           await expect(xfs.existsPromise(ppath.join(path, Filename.nodeModules))).resolves.toEqual(false);

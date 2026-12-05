@@ -243,6 +243,83 @@ describe(`Commands`, () => {
           expect(await xfs.existsPromise(ppath.join(path, `.yarn/ignore/install`))).toBe(false);
         }),
       );
+
+      it(
+        `should disable immutable installs when using --mode=update-lockfile`,
+        makeTemporaryEnv({}, async ({path, run}) => {
+          await setPackageWhitelist(new Map([[`no-deps`, new Set([`1.0.0`])]]), async () => {
+            await run(`add`, `one-range-dep`, `--mode=update-lockfile`);
+          });
+          await run(`add`, `no-deps@1.1.0`, `--mode=update-lockfile`);
+
+          await run(`dedupe`, `--mode=update-lockfile`, {
+            enableImmutableInstalls: true,
+            env: {CI: `true`},
+          });
+
+          const lockfile = await xfs.readJsonPromise(ppath.join(path, Filename.lockfile));
+          expect(lockfile.entries[`no-deps@npm:1.1.0, no-deps@npm:^1.0.0`].resolution.version).toEqual(`1.1.0`);
+        }),
+      );
+
+      it(
+        `should allow --check on foreign lockfiles when immutable installs are enabled`,
+        makeTemporaryEnv({
+          dependencies: {
+            [`one-range-dep`]: `^1.0.0`,
+            [`no-deps`]: `1.1.0`,
+          },
+        }, async ({path, run}) => {
+          const registryUrl = await tests.startPackageServer();
+          const packageLockPath = ppath.join(path, `package-lock.json` as Filename);
+          const packageLock = JSON.stringify({
+            name: `my-project`,
+            version: `1.0.0`,
+            lockfileVersion: 3,
+            requires: true,
+            packages: {
+              [``]: {
+                name: `my-project`,
+                dependencies: {
+                  [`one-range-dep`]: `^1.0.0`,
+                  [`no-deps`]: `1.1.0`,
+                },
+              },
+              [`node_modules/no-deps`]: {
+                version: `1.1.0`,
+                resolved: `${registryUrl}/no-deps/-/no-deps-1.1.0.tgz`,
+                integrity: `sha512-AAAA`,
+              },
+              [`node_modules/one-range-dep`]: {
+                version: `1.0.0`,
+                resolved: `${registryUrl}/one-range-dep/-/one-range-dep-1.0.0.tgz`,
+                integrity: `sha512-AAAA`,
+                dependencies: {
+                  [`no-deps`]: `^1.0.0`,
+                },
+              },
+              [`node_modules/one-range-dep/node_modules/no-deps`]: {
+                version: `1.0.0`,
+                resolved: `${registryUrl}/no-deps/-/no-deps-1.0.0.tgz`,
+                integrity: `sha512-AAAA`,
+              },
+            },
+          }, null, 2);
+
+          await xfs.writeFilePromise(packageLockPath, packageLock);
+
+          await expect(run(`dedupe`, `--check`, {
+            enableImmutableInstalls: true,
+            env: {CI: `true`},
+          })).rejects.toMatchObject({
+            code: 1,
+            stdout: expect.stringContaining(`1 package can be deduped using the highest strategy`),
+          });
+
+          expect(await xfs.existsPromise(ppath.join(path, Filename.lockfile))).toBe(false);
+          expect(await xfs.readFilePromise(packageLockPath, `utf8`)).toEqual(packageLock);
+        }),
+      );
     });
 
     describe(`strategies`, () => {

@@ -2,6 +2,7 @@ use std::{collections::BTreeMap, process::ExitCode, str::FromStr};
 
 use clipanion::cli;
 use indexmap::IndexMap;
+use zpm_config::Source;
 use zpm_primitives::{Descriptor, IdentGlob, Locator};
 use zpm_utils::{tree, AbstractValue, ToFileString};
 
@@ -108,6 +109,12 @@ impl Dedupe {
     pub async fn execute(&self) -> Result<ExitCode, Error> {
         let mut project
             = Project::new(None).await?;
+
+        // Checks never write project files, and `--mode=update-lockfile` explicitly
+        // opts into updating the lockfile (matching `yarn install --mode=update-lockfile`).
+        if self.check || self.mode == Some(InstallMode::UpdateLockfile) {
+            project.config.settings.enable_immutable_installs.force(false, Source::Cli);
+        }
 
         let mut options = RunInstallOptions {
             mode: self.mode,
