@@ -25,7 +25,9 @@ import type {PlaygroundCheck, PlaygroundFile, PlaygroundStep, PlaygroundTutorial
 //     that types it into the terminal. There can only be one: the text before
 //     it tells what to do, and the text after it what the command showed,
 //     which is only displayed once it has been run (successfully, unless the
-//     block is tagged `sh fails`). A command that keeps running until it's
+//     block is tagged `sh fails`). Tag a shell block `snippet` (e.g.
+//     `bash snippet`) to render it as a static code block instead of a
+//     runnable command. A command that keeps running until it's
 //     stopped (a watcher, an interactive interface) is tagged
 //     `sh interactive`: the text before it tells how to stop it, and the step
 //     completes once it exits. When the reader has to wait for something to
@@ -48,7 +50,7 @@ const manifestName = `_tutorial.json`;
 const contentName = `_tutorial.md`;
 
 const shellLanguages = new Set([`bash`, `sh`, `shell`]);
-const highlightLanguages = [`javascript`, `json`, `typescript`, `yaml`];
+const highlightLanguages = [`bash`, `javascript`, `json`, `powershell`, `typescript`, `yaml`];
 
 const cssVarsTheme = createCssVariablesTheme({
   name: `css-variables`,
@@ -159,6 +161,9 @@ function assertManifest(folder: string, value: unknown): asserts value is Playgr
       throw new Error(`${folder}/${manifestName} must define a non-empty "${field}"`);
     }
   }
+
+  if (manifest.init !== undefined && typeof manifest.init !== `boolean`)
+    throw new Error(`${folder}/${manifestName} "init" must be a boolean when set`);
 
   if (manifest.open !== undefined && !(Array.isArray(manifest.open) && manifest.open.every(isRelativePath)))
     throw new Error(`${folder}/${manifestName} "open" must be a list of relative paths when set`);
@@ -276,25 +281,31 @@ function rehypePlayground(highlighter: Awaited<ReturnType<typeof createHighlight
       const language = classNames.find(name => name.startsWith(`language-`))?.slice(`language-`.length);
       const source = textOf(code).replace(/\n$/, ``);
 
-      if (language && shellLanguages.has(language)) {
-        const meta = code.data?.meta ?? ``;
+      const meta = code.data?.meta ?? ``;
+      const isSnippet = meta.split(/\s+/).includes(`snippet`);
+
+      if (language && shellLanguages.has(language) && !isSnippet) {
         const interactive = meta.match(/(?:^|\s)interactive(?:="([^"]*)")?(?=\s|$)/);
         const mayFail = meta.replace(interactive?.[0] ?? ``, ``).split(/\s+/).includes(`fails`);
 
         // Only a marker: commands are displayed by the tutorial pane.
         parent.children![index] = element(`div`, {className: [`pg-command`], dataInteractive: interactive ? interactive[1] ?? `` : undefined, dataMayFail: mayFail ? `` : undefined, dataLine: source}, []);
       } else if (language === `diff`) {
-        parent.children![index] = renderDiff(highlighter, source, (code.data?.meta ?? ``).trim());
-      } else if (language && highlightLanguages.includes(language)) {
-        const highlighted = highlighter.codeToHast(source, {lang: language, theme: `css-variables`}) as unknown as HastNode;
-        const pre = highlighted.children?.find(child => child.tagName === `pre`);
-
-        if (pre) {
-          pre.properties = {className: [`pg-snippet`]};
-          parent.children![index] = pre;
-        }
+        parent.children![index] = renderDiff(highlighter, source, meta.trim());
       } else {
-        node.properties = {className: [`pg-snippet`]};
+        const highlightLang = language && shellLanguages.has(language) ? `bash` : language;
+
+        if (highlightLang && highlightLanguages.includes(highlightLang)) {
+          const highlighted = highlighter.codeToHast(source, {lang: highlightLang, theme: `css-variables`}) as unknown as HastNode;
+          const pre = highlighted.children?.find(child => child.tagName === `pre`);
+
+          if (pre) {
+            pre.properties = {className: [`pg-snippet`]};
+            parent.children![index] = pre;
+          }
+        } else {
+          node.properties = {className: [`pg-snippet`]};
+        }
       }
     });
   };
@@ -448,6 +459,7 @@ async function loadTutorial(tutorialsPath: string, folder: string, options: Load
     description: manifest.description,
     files,
     id: folder.replace(/^\d+-/, ``),
+    init: manifest.init ?? true,
     intro,
     open: manifest.open ?? [],
     steps,
@@ -461,6 +473,7 @@ function createBrokenTutorial(folder: string, error: unknown): PlaygroundTutoria
     description: `This tutorial failed to load.`,
     files: [{content: `{\n  "name": "broken"\n}\n`, path: `package.json`}],
     id: folder.replace(/^\d+-/, ``),
+    init: true,
     intro: ``,
     open: [],
     steps: [],
