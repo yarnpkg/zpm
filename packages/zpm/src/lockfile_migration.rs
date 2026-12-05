@@ -232,6 +232,20 @@ impl LockfileMigration {
     }
 }
 
+/// Applies the lockfile migration rules in memory without modifying project
+/// files or reporting them, for read-only commands such as `yarn dedupe --check`.
+pub fn apply_legacy_lockfile_settings(project: &mut Project) -> Result<(), Error> {
+    if project.config.settings.enable_migration_mode.value {
+        return Ok(());
+    }
+
+    if let Some(migration) = LockfileMigration::detect(&project.config, &project.project_cwd)? {
+        migration.apply(&mut project.config.settings, Source::Project);
+    }
+
+    Ok(())
+}
+
 /// Applies the lockfile migration rules to the install about to run. Outside
 /// of migration mode and immutable installs the settings are also persisted
 /// into the project rc file; the legacy lockfile is then replaced by the new
