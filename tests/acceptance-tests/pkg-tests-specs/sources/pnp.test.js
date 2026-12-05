@@ -8,6 +8,26 @@ const {
 
 describe(`Plug'n'Play`, () => {
   test(
+    `it should read the large files of the packages from their archives`,
+    makeTemporaryEnv(
+      {
+        dependencies: {[`large-files`]: `1.0.0`},
+      },
+      async ({path, run, source}) => {
+        await run(`install`);
+
+        // The data of the files of 4 KiB or more is aligned in the archives,
+        // past an extra field padding their local header
+        await expect(source(`require('large-files')`)).resolves.toEqual(70000);
+
+        await expect(run(`large-files`)).resolves.toMatchObject({
+          stdout: `70000\n`,
+        });
+      },
+    ),
+  );
+
+  test(
     `it should not touch the .pnp.cjs file when it already exists and is up-to-date`,
     makeTemporaryEnv(
       {},

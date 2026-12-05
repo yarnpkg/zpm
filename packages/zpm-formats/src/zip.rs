@@ -325,6 +325,36 @@ fn read_file_entry(file: &mut std::fs::File, file_len: usize, central_directory_
     Ok(entry)
 }
 
+/// The data of the stored (uncompressed) entries of at least this size
+/// starts on a multiple of it in the archives we write, so that it's
+/// block-aligned. The filesystems that can (Btrfs, XFS) then make the files
+/// copied out of the archive with `copy_file_range` share their blocks with
+/// it, rather than copying their data.
+pub const ZIP_DATA_ALIGNMENT: usize = 4096;
+
+/// The extra field that pads the local header of an aligned entry: the one
+/// Android's `zipalign` writes, whose data is the alignment (as a u16)
+/// followed by zeros. Readers skip the extra fields they don't know.
+const ALIGNMENT_EXTRA_FIELD_ID: u16 = 0xd935;
+const ALIGNMENT_EXTRA_FIELD_MIN_LENGTH: usize = 6;
+
+/// The length of the extra field of the local header of an entry starting
+/// at `local_header_offset`: enough to align its data if it needs to be,
+/// and zero otherwise.
+fn local_extra_field_length(local_header_offset: usize, entry: &Entry) -> usize {
+    if entry.compression.is_some() || entry.data.len() < ZIP_DATA_ALIGNMENT {
+        return 0;
+    }
+
+    let unpadded_data_offset
+        = local_header_offset
+            + std::mem::size_of::<GeneralRecord>()
+            + entry.name.as_str().len()
+            + ALIGNMENT_EXTRA_FIELD_MIN_LENGTH;
+
+    ALIGNMENT_EXTRA_FIELD_MIN_LENGTH + (ZIP_DATA_ALIGNMENT - unpadded_data_offset % ZIP_DATA_ALIGNMENT) % ZIP_DATA_ALIGNMENT
+}
+
 pub trait ToZip {
     fn to_zip(&self) -> Vec<u8>;
 }
@@ -342,8 +372,12 @@ impl<'a> ToZip for Vec<Entry<'a>> {
             let name_bytes
                 = entry.name.as_str().as_bytes();
 
+            // The capacity so far is the offset of the local header
+            let extra_field_length
+                = local_extra_field_length(local_headers_capacity, entry);
+
             local_headers_capacity
-                += std::mem::size_of::<GeneralRecord>() + name_bytes.len() + compressed_data.len();
+                += std::mem::size_of::<GeneralRecord>() + name_bytes.len() + extra_field_length + compressed_data.len();
 
             central_directory_capacity
                 += std::mem::size_of::<CentralDirectoryRecord>() + name_bytes.len();
@@ -374,7 +408,10 @@ impl<'a> ToZip for Vec<Entry<'a>> {
             let offset = buffer.len();
             entry_metadata.push((offset, crc));
 
-            inject_general_record(&mut buffer, entry, compressed_data, compression, crc);
+            let extra_field_length
+                = local_extra_field_length(offset, entry);
+
+            inject_general_record(&mut buffer, entry, compressed_data, compression, crc, extra_field_length);
         }
 
         assert_eq!(buffer.len(), local_headers_capacity);
@@ -419,7 +456,7 @@ impl<'a> ToZip for Vec<Entry<'a>> {
     }
 }
 
-fn inject_general_record(target: &mut Vec<u8>, entry: &Entry, compressed_data: &[u8], compression: Option<CompressionAlgorithm>, crc: u32) {
+fn inject_general_record(target: &mut Vec<u8>, entry: &Entry, compressed_data: &[u8], compression: Option<CompressionAlgorithm>, crc: u32, extra_field_length: usize) {
     let compression_method: u16 = match compression {
         Some(CompressionAlgorithm::Deflate(_)) => 0x08, // Deflate compression
         None => 0x00, // No compression
@@ -441,13 +478,21 @@ fn inject_general_record(target: &mut Vec<u8>, entry: &Entry, compressed_data: &
                 compressed_size: U32::new(compressed_data.len() as u32),
                 uncompressed_size: U32::new(entry.data.len() as u32),
                 file_name_length: U16::new(name_bytes.len() as u16),
-                extra_field_length: U16::new(0x00),
+                extra_field_length: U16::new(extra_field_length as u16),
             },
         }.as_bytes(),
     );
 
     // File name
     target.extend_from_slice(name_bytes);
+
+    // Padding, so that the data is aligned
+    if extra_field_length > 0 {
+        target.extend_from_slice(&ALIGNMENT_EXTRA_FIELD_ID.to_le_bytes());
+        target.extend_from_slice(&((extra_field_length - 4) as u16).to_le_bytes());
+        target.extend_from_slice(&(ZIP_DATA_ALIGNMENT as u16).to_le_bytes());
+        target.resize(target.len() + extra_field_length - ALIGNMENT_EXTRA_FIELD_MIN_LENGTH, 0);
+    }
 
     // File data (compressed or uncompressed)
     target.extend_from_slice(compressed_data);
@@ -547,7 +592,7 @@ mod tests {
 
     use zpm_utils::Path;
 
-    use crate::{zip::{entries_from_zip, read_zip_entry_locations, read_zip_index, ToZip}, CompressionAlgorithm, Entry};
+    use crate::{zip::{entries_from_zip, read_zip_entry_locations, read_zip_index, ToZip, ZIP_DATA_ALIGNMENT}, CompressionAlgorithm, Entry};
 
     fn sample_entries() -> Vec<Entry<'static>> {
         vec![
@@ -672,6 +717,121 @@ mod tests {
 
         for entry in &mut entries {
             entry.compress_in_place(CompressionAlgorithm::Deflate(6));
+        }
+
+        assert_locations_match_full_parse(entries);
+    }
+
+    fn large_entries() -> Vec<Entry<'static>> {
+        let data = |size: usize| -> Cow<'static, [u8]> {
+            Cow::Owned((0..size).map(|index| (index % 251) as u8).collect())
+        };
+
+        vec![
+            Entry::new_file(Path::try_from("node_modules/pkg/package.json").unwrap(), Cow::Borrowed(br#"{"name": "pkg"}"#)),
+            Entry::new_file(Path::try_from("node_modules/pkg/exactly-one-block.bin").unwrap(), data(4096)),
+            Entry::new_file(Path::try_from("node_modules/pkg/just-below-a-block.bin").unwrap(), data(4095)),
+            Entry::new_file(Path::try_from("node_modules/pkg/a/b/large.bin").unwrap(), data(70_000)),
+            Entry::new_file(Path::try_from("node_modules/pkg/x.bin").unwrap(), data(10_000)),
+        ]
+    }
+
+    #[test]
+    fn test_aligns_the_data_of_large_stored_entries() {
+        let entries
+            = large_entries();
+
+        let zip_data
+            = entries.to_zip();
+
+        let temp_dir
+            = Path::temp_dir().unwrap();
+
+        let archive_path = temp_dir
+            .with_join_str("archive.zip");
+
+        archive_path.fs_write(&zip_data).unwrap();
+
+        let locations
+            = read_zip_entry_locations(&archive_path).unwrap();
+
+        temp_dir.fs_rm().unwrap();
+
+        for location in &locations {
+            let is_aligned
+                = location.data_offset as usize % ZIP_DATA_ALIGNMENT == 0;
+
+            assert_eq!(is_aligned, location.uncompressed_size as usize >= ZIP_DATA_ALIGNMENT, "{}", location.name.as_str());
+
+            // Only the entries that need it are padded
+            if location.uncompressed_size < ZIP_DATA_ALIGNMENT as u64 {
+                let header_offset
+                    = location.data_offset as usize - location.name.as_str().len() - 30;
+
+                assert_eq!(&zip_data[header_offset..header_offset + 4], &[0x50, 0x4b, 0x03, 0x04]);
+                assert_eq!(&zip_data[header_offset + 28..header_offset + 30], &[0, 0]);
+            }
+        }
+
+        let full_entries
+            = entries_from_zip(&zip_data).unwrap();
+
+        assert_eq!(full_entries.len(), entries.len());
+
+        for (read, written) in full_entries.iter().zip(&entries) {
+            assert_eq!(read.name, written.name);
+            assert_eq!(read.data, written.data);
+        }
+
+        assert_locations_match_full_parse(entries);
+    }
+
+    #[test]
+    fn test_pads_with_a_zipalign_extra_field() {
+        let entries
+            = vec![Entry::new_file(Path::try_from("large.bin").unwrap(), Cow::Owned(vec![42; 5000]))];
+
+        let zip_data
+            = entries.to_zip();
+
+        let extra_field_length
+            = u16::from_le_bytes([zip_data[28], zip_data[29]]) as usize;
+
+        let extra_field
+            = &zip_data[30 + "large.bin".len()..30 + "large.bin".len() + extra_field_length];
+
+        assert_eq!(30 + "large.bin".len() + extra_field_length, ZIP_DATA_ALIGNMENT);
+
+        // Header id, data size, alignment, then zeros
+        assert_eq!(u16::from_le_bytes([extra_field[0], extra_field[1]]), 0xd935);
+        assert_eq!(u16::from_le_bytes([extra_field[2], extra_field[3]]) as usize, extra_field_length - 4);
+        assert_eq!(u16::from_le_bytes([extra_field[4], extra_field[5]]) as usize, ZIP_DATA_ALIGNMENT);
+        assert!(extra_field[6..].iter().all(|byte| *byte == 0));
+    }
+
+    #[test]
+    fn test_does_not_align_compressed_entries() {
+        let mut entries
+            = large_entries();
+
+        for entry in &mut entries {
+            entry.compress_in_place(CompressionAlgorithm::Deflate(6));
+        }
+
+        let zip_data
+            = entries.to_zip();
+
+        for entry in entries_from_zip(&zip_data).unwrap() {
+            assert!(entry.compression.is_some());
+        }
+
+        // No local header has an extra field
+        let mut offset
+            = 0;
+
+        for entry in &entries {
+            assert_eq!(&zip_data[offset + 28..offset + 30], &[0, 0]);
+            offset += 30 + entry.name.as_str().len() + entry.compression.as_ref().unwrap().data.len();
         }
 
         assert_locations_match_full_parse(entries);
