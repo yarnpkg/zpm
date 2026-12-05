@@ -96,8 +96,10 @@ pub fn copy_range(source: &File, offset: u64, target: &File, len: u64) -> io::Re
             = len;
 
         while remaining > 0 {
+            // Not `libc::copy_file_range`: with fat LTO, rustc may keep std's weak declaration of the
+            // function, which static musl builds resolve to null (https://github.com/rust-lang/rust/issues/154439)
             let copied = unsafe {
-                libc::copy_file_range(source.as_raw_fd(), &mut source_offset, target.as_raw_fd(), std::ptr::null_mut(), remaining as usize, 0)
+                libc::syscall(libc::SYS_copy_file_range, source.as_raw_fd(), &mut source_offset as *mut libc::loff_t, target.as_raw_fd(), std::ptr::null_mut::<libc::loff_t>(), remaining as libc::size_t, 0 as libc::c_uint)
             };
 
             if copied < 0 {
