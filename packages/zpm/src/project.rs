@@ -1785,11 +1785,9 @@ impl Project {
             return Ok(false);
         }
 
-        // The nm linker guarantees every workspace a node_modules
-        // folder, so a missing one means the tree was wiped and needs
-        // relinking. (Deletions *inside* a package folder are on
-        // --force, like any other manual damage.)
-        if self.config.settings.node_linker.value == zpm_config::NodeLinker::NodeModules {
+        // Both node_modules linkers create this folder for every workspace.
+        // A missing one needs relinking; damage inside it still needs --force.
+        if matches!(self.config.settings.node_linker.value, zpm_config::NodeLinker::NodeModules | zpm_config::NodeLinker::Pnpm) {
             let all_workspace_trees_present = self.workspaces.iter()
                 .all(|workspace| workspace.path.with_join_str("node_modules").fs_exists());
 
