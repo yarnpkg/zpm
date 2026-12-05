@@ -1,0 +1,5 @@
+{
+  "title": "Setup Yarn",
+  "description": "Install Yarn Switch, enable shell completion, create your first project, and manage Yarn versions.",
+  "init": false
+}
