@@ -91,6 +91,31 @@ describe(`Features`, () => {
       );
 
       test(
+        `it should keep applying npmTrustPolicy to the metadata cache`,
+        makeTemporaryEnv({
+          dependencies: {[`trust-downgrade`]: `^1.0.0`},
+        }, {
+          npmMinimalAgeGate: `1d`,
+          npmTrustPolicy: `no-downgrade`,
+        }, async ({path, run, source}) => {
+          await run(`install`);
+
+          await xfs.removePromise(ppath.join(path, Filename.lockfile));
+
+          // The cached metadata must have kept the trust evidence: without
+          // the trusted publisher of 1.0.0, 1.1.0 wouldn't be a downgrade
+          await expect(getMetadataRequests(async () => {
+            await run(`install`);
+          })).resolves.toEqual([]);
+
+          await expect(source(`require('trust-downgrade/package.json')`)).resolves.toMatchObject({
+            name: `trust-downgrade`,
+            version: `1.0.0`,
+          });
+        }),
+      );
+
+      test(
         `it should ask the registry when the cached metadata has no version matching the range`,
         makeTemporaryEnv({}, {
           npmMinimalAgeGate: `1d`,
