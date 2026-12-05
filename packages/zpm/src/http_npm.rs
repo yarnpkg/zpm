@@ -777,7 +777,154 @@ fn get_cache_file_path(global_folder: &Path, url: &str, trust_evidence: bool) ->
         .with_join_str(&format!("{}.bin", url_hash))
 }
 
+/// Captures a field as-is, `null` included, so that the trimmed document
+/// keeps the same keys as the original one.
+fn deserialize_raw_field<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Option<zpm_parsers::RawJsonValue<'de>>, D::Error> {
+    zpm_parsers::RawJsonValue::deserialize(deserializer).map(Some)
+}
+
+/// Serde lets derived structs be deserialized from arrays (positionally);
+/// this wrapper only accepts objects, as the trimming expects.
+struct ObjectOnly<T>(T);
+
+impl<'de, T: Deserialize<'de>> Deserialize<'de> for ObjectOnly<T> {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct ObjectVisitor<T>(std::marker::PhantomData<T>);
+
+        impl<'de, T: Deserialize<'de>> serde::de::Visitor<'de> for ObjectVisitor<T> {
+            type Value = T;
+
+            fn expecting(&self, formatter: &mut std::fmt::Formatter) -> std::fmt::Result {
+                formatter.write_str("an object")
+            }
+
+            fn visit_map<A: serde::de::MapAccess<'de>>(self, map: A) -> Result<T, A::Error> {
+                T::deserialize(serde::de::value::MapAccessDeserializer::new(map))
+            }
+        }
+
+        deserializer.deserialize_map(ObjectVisitor(std::marker::PhantomData)).map(ObjectOnly)
+    }
+}
+
+impl<T: serde::Serialize> serde::Serialize for ObjectOnly<T> {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        self.0.serialize(serializer)
+    }
+}
+
+/// The fields of `CACHED_VERSION_FIELDS`, borrowed from the packument
+/// rather than parsed. Unknown fields are skipped without being allocated.
+#[derive(Deserialize, serde::Serialize)]
+struct TrimmedVersion<'a> {
+    #[serde(borrow, default, deserialize_with = "deserialize_raw_field", skip_serializing_if = "Option::is_none")]
+    bin: Option<zpm_parsers::RawJsonValue<'a>>,
+    #[serde(borrow, default, deserialize_with = "deserialize_raw_field", skip_serializing_if = "Option::is_none")]
+    cpu: Option<zpm_parsers::RawJsonValue<'a>>,
+    #[serde(rename = "dependenciesMeta", borrow, default, deserialize_with = "deserialize_raw_field", skip_serializing_if = "Option::is_none")]
+    dependencies_meta: Option<zpm_parsers::RawJsonValue<'a>>,
+    #[serde(borrow, default, deserialize_with = "deserialize_raw_field", skip_serializing_if = "Option::is_none")]
+    dependencies: Option<zpm_parsers::RawJsonValue<'a>>,
+    #[serde(borrow, default, deserialize_with = "deserialize_raw_field", skip_serializing_if = "Option::is_none")]
+    dist: Option<zpm_parsers::RawJsonValue<'a>>,
+    #[serde(borrow, default, deserialize_with = "deserialize_raw_field", skip_serializing_if = "Option::is_none")]
+    libc: Option<zpm_parsers::RawJsonValue<'a>>,
+    #[serde(borrow, default, deserialize_with = "deserialize_raw_field", skip_serializing_if = "Option::is_none")]
+    name: Option<zpm_parsers::RawJsonValue<'a>>,
+    #[serde(rename = "optionalDependencies", borrow, default, deserialize_with = "deserialize_raw_field", skip_serializing_if = "Option::is_none")]
+    optional_dependencies: Option<zpm_parsers::RawJsonValue<'a>>,
+    #[serde(borrow, default, deserialize_with = "deserialize_raw_field", skip_serializing_if = "Option::is_none")]
+    os: Option<zpm_parsers::RawJsonValue<'a>>,
+    #[serde(rename = "peerDependenciesMeta", borrow, default, deserialize_with = "deserialize_raw_field", skip_serializing_if = "Option::is_none")]
+    peer_dependencies_meta: Option<zpm_parsers::RawJsonValue<'a>>,
+    #[serde(rename = "peerDependencies", borrow, default, deserialize_with = "deserialize_raw_field", skip_serializing_if = "Option::is_none")]
+    peer_dependencies: Option<zpm_parsers::RawJsonValue<'a>>,
+    #[serde(borrow, default, deserialize_with = "deserialize_raw_field", skip_serializing_if = "Option::is_none")]
+    scripts: Option<zpm_parsers::RawJsonValue<'a>>,
+    #[serde(borrow, default, deserialize_with = "deserialize_raw_field", skip_serializing_if = "Option::is_none")]
+    version: Option<zpm_parsers::RawJsonValue<'a>>,
+    /// Dropped by `trim_metadata` unless the trust evidence is requested
+    #[serde(rename = "_npmUser", borrow, default, deserialize_with = "deserialize_npm_user", skip_serializing_if = "Option::is_none")]
+    npm_user: Option<TrimmedNpmUser<'a>>,
+}
+
+/// The fields of `CACHED_TRUST_EVIDENCE_FIELDS`
+#[derive(Deserialize, serde::Serialize)]
+struct TrimmedNpmUser<'a> {
+    #[serde(borrow, default, deserialize_with = "deserialize_raw_field", skip_serializing_if = "Option::is_none")]
+    approver: Option<zpm_parsers::RawJsonValue<'a>>,
+    #[serde(rename = "trustedPublisher", borrow, default, deserialize_with = "deserialize_raw_field", skip_serializing_if = "Option::is_none")]
+    trusted_publisher: Option<zpm_parsers::RawJsonValue<'a>>,
+}
+
+/// Like `trim_npm_user`: a publisher without trust evidence (or that isn't
+/// an object) isn't kept.
+fn deserialize_npm_user<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Option<TrimmedNpmUser<'de>>, D::Error> {
+    struct NpmUserVisitor;
+
+    impl<'de> serde::de::Visitor<'de> for NpmUserVisitor {
+        type Value = Option<TrimmedNpmUser<'de>>;
+
+        fn expecting(&self, formatter: &mut std::fmt::Formatter) -> std::fmt::Result {
+            formatter.write_str("any value")
+        }
+
+        fn visit_map<A: serde::de::MapAccess<'de>>(self, map: A) -> Result<Self::Value, A::Error> {
+            let npm_user
+                = TrimmedNpmUser::deserialize(serde::de::value::MapAccessDeserializer::new(map))?;
+
+            Ok((npm_user.approver.is_some() || npm_user.trusted_publisher.is_some()).then_some(npm_user))
+        }
+
+        fn visit_seq<A: serde::de::SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
+            while seq.next_element::<serde::de::IgnoredAny>()?.is_some() {}
+            Ok(None)
+        }
+
+        fn visit_bool<E: serde::de::Error>(self, _: bool) -> Result<Self::Value, E> { Ok(None) }
+        fn visit_i64<E: serde::de::Error>(self, _: i64) -> Result<Self::Value, E> { Ok(None) }
+        fn visit_u64<E: serde::de::Error>(self, _: u64) -> Result<Self::Value, E> { Ok(None) }
+        fn visit_f64<E: serde::de::Error>(self, _: f64) -> Result<Self::Value, E> { Ok(None) }
+        fn visit_str<E: serde::de::Error>(self, _: &str) -> Result<Self::Value, E> { Ok(None) }
+        fn visit_unit<E: serde::de::Error>(self) -> Result<Self::Value, E> { Ok(None) }
+        fn visit_none<E: serde::de::Error>(self) -> Result<Self::Value, E> { Ok(None) }
+    }
+
+    deserializer.deserialize_any(NpmUserVisitor)
+}
+
+#[derive(Deserialize, serde::Serialize)]
+struct TrimmedMetadata<'a> {
+    #[serde(rename = "dist-tags", borrow, default, deserialize_with = "deserialize_raw_field", skip_serializing_if = "Option::is_none")]
+    dist_tags: Option<zpm_parsers::RawJsonValue<'a>>,
+    #[serde(borrow, default, deserialize_with = "deserialize_raw_field", skip_serializing_if = "Option::is_none")]
+    time: Option<zpm_parsers::RawJsonValue<'a>>,
+    #[serde(borrow, default, skip_serializing_if = "Option::is_none")]
+    versions: Option<indexmap::IndexMap<std::borrow::Cow<'a, str>, ObjectOnly<TrimmedVersion<'a>>>>,
+}
+
 fn trim_metadata(raw: &[u8], trust_evidence: bool) -> Vec<u8> {
+    // Building a DOM of the whole packument (and dropping it) used to be
+    // the most expensive part of a cold install; the fields we keep are
+    // instead copied verbatim from the input
+    if let Ok(ObjectOnly(mut trimmed)) = JsonDocument::hydrate_from_slice::<ObjectOnly<TrimmedMetadata>>(raw) {
+        if !trust_evidence {
+            for version in trimmed.versions.iter_mut().flat_map(|versions| versions.values_mut()) {
+                version.0.npm_user = None;
+            }
+        }
+
+        if let Ok(serialized) = JsonDocument::to_string(&trimmed) {
+            return serialized.into_bytes();
+        }
+    }
+
+    // Documents that don't have the expected shape keep going through the
+    // generic path, which preserves what it doesn't understand
+    trim_metadata_dom(raw, trust_evidence)
+}
+
+fn trim_metadata_dom(raw: &[u8], trust_evidence: bool) -> Vec<u8> {
     let Ok(mut metadata) = serde_json::from_slice::<serde_json::Value>(raw) else {
         return raw.to_vec();
     };
@@ -1272,6 +1419,91 @@ async fn ask_for_otp(params: &NpmHttpParams<'_>, response: &Response) -> Result<
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn trim_metadata_matches_the_dom_trim() {
+        let mut version = serde_json::Map::new();
+        for field in CACHED_VERSION_FIELDS {
+            version.insert(field.to_string(), serde_json::json!({"kept": field}));
+        }
+        version.insert("bin".to_string(), serde_json::Value::Null);
+        version.insert("readme".to_string(), serde_json::json!("a \"long\" readme \u{2603}"));
+        version.insert("_npmUser".to_string(), serde_json::json!({"name": "someone"}));
+
+        let packument = serde_json::json!({
+            "_id": "pkg",
+            "name": "pkg",
+            "readme": "dropped",
+            "dist-tags": {"latest": "2.0.0"},
+            "time": {"created": "2020-01-01T00:00:00.000Z", "1.0.0": "2020-01-01T00:00:00.000Z"},
+            "versions": {"1.0.0": version.clone(), "2.0.0-rc.1+build": version},
+        });
+
+        let raw
+            = serde_json::to_vec(&packument).unwrap();
+
+        for trust_evidence in [false, true] {
+            let fast: serde_json::Value
+                = serde_json::from_slice(&trim_metadata(&raw, trust_evidence)).unwrap();
+            let dom: serde_json::Value
+                = serde_json::from_slice(&trim_metadata_dom(&raw, trust_evidence)).unwrap();
+
+            assert_eq!(fast, dom);
+            assert_eq!(fast["versions"]["1.0.0"].as_object().unwrap().len(), CACHED_VERSION_FIELDS.len());
+        }
+    }
+
+    #[test]
+    fn trim_metadata_matches_the_dom_trim_for_publishers() {
+        let npm_users = [
+            serde_json::json!({"name": "someone", "trustedPublisher": {"id": "github"}, "approver": {"name": "maintainer"}}),
+            serde_json::json!({"name": "someone", "approver": null}),
+            serde_json::json!({"name": "someone"}),
+            serde_json::json!({}),
+            serde_json::json!("someone"),
+            serde_json::json!(["someone"]),
+            serde_json::json!(42),
+            serde_json::Value::Null,
+        ];
+
+        let versions: serde_json::Map<String, serde_json::Value> = npm_users.iter().enumerate()
+            .map(|(index, npm_user)| (format!("1.0.{}", index), serde_json::json!({"version": format!("1.0.{}", index), "_npmUser": npm_user})))
+            .collect();
+
+        let raw
+            = serde_json::to_vec(&serde_json::json!({"name": "pkg", "versions": versions})).unwrap();
+
+        for trust_evidence in [false, true] {
+            let fast: serde_json::Value
+                = serde_json::from_slice(&trim_metadata(&raw, trust_evidence)).unwrap();
+            let dom: serde_json::Value
+                = serde_json::from_slice(&trim_metadata_dom(&raw, trust_evidence)).unwrap();
+
+            assert_eq!(fast, dom);
+        }
+    }
+
+    #[test]
+    fn trim_metadata_keeps_unexpected_documents() {
+        let documents: [&[u8]; 5] = [
+            b"not json",
+            br#"[1, 2]"#,
+            br#"{"versions": {"1.0.0": "not an object"}}"#,
+            br#"{"versions": {"1.0.0": ["a", "b"]}}"#,
+            br#"{"versions": {"1.0.0": {"dist": 1, "dist": 2}}}"#,
+        ];
+
+        for raw in documents {
+            for trust_evidence in [false, true] {
+                let fast: Option<serde_json::Value>
+                    = serde_json::from_slice(&trim_metadata(raw, trust_evidence)).ok();
+                let dom: Option<serde_json::Value>
+                    = serde_json::from_slice(&trim_metadata_dom(raw, trust_evidence)).ok();
+
+                assert_eq!(fast, dom);
+            }
+        }
+    }
 
     fn body_with_versions(keys: &[&str]) -> Vec<u8> {
         let map: serde_json::Map<String, serde_json::Value> = keys.iter()
