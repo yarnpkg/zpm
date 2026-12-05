@@ -247,6 +247,50 @@ describe(`Features`, () => {
     );
 
     test(
+      `it should download the lazy packages whose checksum was computed on older archives`,
+      makeTemporaryEnv({
+        dependencies: {
+          [`has-bin-entries`]: `1.0.0`,
+        },
+        dependenciesMeta: {
+          [`has-bin-entries`]: {
+            lazy: true,
+          },
+        },
+      }, async ({path, run}) => {
+        await run(`install`);
+
+        const lockfile = await xfs.readJsonPromise(ppath.join(path, Filename.lockfile));
+        const {checksum} = lockfile.entries[`has-bin-entries@npm:1.0.0`];
+
+        // A lockfile written before the archives were last changed (version
+        // 11 predates the alignment of their files), whose checksums don't
+        // match the archives we build anymore
+        await xfs.writeJsonPromise(ppath.join(path, Filename.lockfile), {
+          ...lockfile,
+          __metadata: {version: 11},
+          entries: {
+            ...lockfile.entries,
+            [`has-bin-entries@npm:1.0.0`]: {
+              ...lockfile.entries[`has-bin-entries@npm:1.0.0`],
+              checksum: checksum.replace(/./g, `0`),
+            },
+          },
+        });
+
+        await simulateFreshClone(path);
+        await run(`install`);
+
+        await expect(run(`has-bin-entries`, `foo`, `bar`)).resolves.toMatchObject({
+          stdout: `foo\nbar\n`,
+        });
+
+        const newLockfile = await xfs.readJsonPromise(ppath.join(path, Filename.lockfile));
+        expect(newLockfile.entries[`has-bin-entries@npm:1.0.0`].checksum).toEqual(checksum);
+      }),
+    );
+
+    test(
       `it should support lazy npm packages with the node-modules linker`,
       makeTemporaryEnv({
         dependencies: {
