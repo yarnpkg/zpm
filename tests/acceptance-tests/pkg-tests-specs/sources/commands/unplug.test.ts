@@ -1,7 +1,7 @@
 import {xfs, ppath, npath, Filename, PortablePath} from '@yarnpkg/fslib';
-import {tests, yarn}                                from 'pkg-tests-core';
+import {tests, yarn}                               from 'pkg-tests-core';
 
-import {setPackageWhitelist}  from '../../../pkg-tests-core/sources/utils/tests';
+import {setPackageWhitelist}                       from '../../../pkg-tests-core/sources/utils/tests';
 
 const {readManifest} = yarn;
 
@@ -41,7 +41,7 @@ const expectUnpluggedFiles = async (path: PortablePath, name: string, version: s
 
   const fixtureFolder = npath.toPortablePath(await tests.getPackageDirectoryPath(name, version));
 
-  await expect(readPackageFiles(ppath.join(path, `.yarn/unplugged`, unpluggedFolder, `node_modules`, name))).resolves.toEqual(await readPackageFiles(fixtureFolder));
+  await expect(readPackageFiles(ppath.join(path, `.yarn/unplugged/${unpluggedFolder}/node_modules/${name}` as PortablePath))).resolves.toEqual(await readPackageFiles(fixtureFolder));
 };
 
 describe(`Commands`, () => {
