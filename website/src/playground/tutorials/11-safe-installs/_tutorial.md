@@ -139,3 +139,37 @@ yarn add lodash@4.18.1
 That release installs cleanly while every other package still waits out the gate. Entries can also be version ranges or patterns such as `@my-company/*` for internal packages you publish yourself.
 
 The age gate only runs during version resolution. Once a version is recorded in [yarn.lock](file:yarn.lock), Yarn installs it without re-checking its age—so teammates and CI get `4.18.1` straight from the lockfile.
+
+## Reject trust downgrades
+
+How a release was published says something too. Many packages now publish from their CI with a [provenance attestation](https://docs.npmjs.com/generating-provenance-statements), which links each release to the source commit and workflow that built it, or through [trusted publishing](https://docs.npmjs.com/trusted-publishers), which doesn't involve a long-lived token that could leak. Someone who stole a maintainer's token can publish from their own machine, but can't produce that evidence—so a release lacking the evidence its predecessors had deserves suspicion.
+
+Yarn doesn't check this by default. Turn on [`npmTrustPolicy`](/configuration/yarnrc#field-npmtrustpolicy) in [.yarnrc.yml](file:.yarnrc.yml):
+
+```diff yaml
+ npmPreapprovedPackages:
+   - lodash@4.18.1
++npmTrustPolicy: no-downgrade
+```
+
+<!-- check: trust-policy -->
+
+`chokidar` 4.0.1 was published with a provenance attestation, but the next two releases, 4.0.2 and 4.0.3, weren't. Ask for 4.0.3, with `--no-time-gate` since all of them are younger than the 2000-day gate:
+
+```sh fails
+yarn add chokidar@4.0.3 --no-time-gate
+```
+
+Yarn refuses it: `chokidar@4.0.3, was published without trust evidence, whereas chokidar@4.0.1 was published with a provenance attestation before it`. Nothing says that this release is malicious—a maintainer publishing from their own machine looks the same—but a stolen token would look exactly like this.
+
+## Install a trusted release
+
+Like the age gate, the trust policy only filters which versions are eligible. Ask for any 4.x release instead:
+
+```sh
+yarn add chokidar@^4.0.0 --no-time-gate
+```
+
+This time the install succeeds: Yarn skipped 4.0.3 and 4.0.2, and installed 4.0.1, the newest release that didn't lose the evidence of the ones before it (run `yarn why chokidar` to check).
+
+The trust policy follows the same rules as the age gate: [`npmPreapprovedPackages`](/configuration/yarnrc#field-npmpreapprovedpackages) lets the releases you vetted through, `yarn add` and `yarn up` accept `--no-trust-gate` for a one-off install, and the versions already recorded in [yarn.lock](file:yarn.lock) aren't checked again.

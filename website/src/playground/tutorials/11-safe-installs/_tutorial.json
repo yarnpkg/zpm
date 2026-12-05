@@ -54,6 +54,17 @@
           "lodash@4.18.1"
         ]
       }
+    },
+    {
+      "id": "trust-policy",
+      "label": "Reject trust downgrades",
+      "set": {
+        "path": ".yarnrc.yml",
+        "key": [
+          "npmTrustPolicy"
+        ],
+        "value": "no-downgrade"
+      }
     }
   ]
 }

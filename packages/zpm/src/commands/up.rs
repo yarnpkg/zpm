@@ -58,6 +58,12 @@ use crate::{
 /// The `-C,--caret`, `-E,--exact`, and `-T,--tilde` options have the same meaning as in `yarn add`: they choose the range modifier used when the
 /// requested descriptor has no explicit range or uses a tag.
 ///
+/// The `--no-time-gate` and `--no-trust-gate` options also have the same meaning as in `yarn add`: they respectively disable `npmMinimalAgeGate`
+/// (which holds back the versions published too recently) and `npmTrustPolicy` (which rejects the versions published with weaker trust evidence
+/// than earlier versions), including the overrides set in `npmScopes`, `sourceRules`, and `packageRules`, for all the ranges the command
+/// resolves. They don't change the configuration: later commands apply the checks again when they resolve ranges, and keep the versions recorded
+/// in the lockfile as usual.
+///
 /// If the `--mode=<mode>` option is set, Yarn will change which artifacts are generated. The modes currently supported are:
 ///
 /// - `skip-build` will not run the build scripts at all. Note that this is different from setting `enableScripts` to false because the latter will
@@ -136,6 +142,10 @@ pub struct Up {
     #[cli::option("--no-time-gate", default = false)]
     no_time_gate: bool,
 
+    /// Disable the trust downgrade check (`npmTrustPolicy`) for this command
+    #[cli::option("--no-trust-gate", default = false)]
+    no_trust_gate: bool,
+
     /// Select which install artifacts Yarn should generate
     #[cli::option("--mode")]
     mode: Option<InstallMode>,
@@ -167,6 +177,10 @@ impl Up {
 
         if self.no_time_gate {
             project.config.settings.disable_age_gate();
+        }
+
+        if self.no_trust_gate {
+            project.config.settings.disable_trust_gate();
         }
 
         if let Some(catalog) = catalog && !project.config.settings.catalogs.contains_key(catalog) {
@@ -270,59 +284,7 @@ impl Up {
             }
         }
 
-        // The files are restored if the install shows that the new ranges
-        // can't be used
-        let mut manifest_update
-            = ManifestUpdate::new();
-
-        Declaration::write_ranges(&mut manifest_update, &changes)?;
-
-        let mut project
-            = Project::new(None).await?;
-
-        if self.no_time_gate {
-            project.config.settings.disable_age_gate();
-        }
-
-        let lockfile
-            = project.lockfile()?;
-
-        let mut enforced_resolutions
-            = BTreeMap::new();
-
-        for LooseResolution {descriptor, locator} in resolutions_by_upgrade.into_values() {
-            // The lockfile records the package an alias points to rather
-            // than the alias itself
-            let aliased_descriptor
-                = descriptor.range.inner_descriptor();
-
-            if let (Some(locator), None) = (&locator, &aliased_descriptor) {
-                enforced_resolutions.insert(descriptor, Some(locator.clone()));
-                continue;
-            }
-
-            // Ranges that weren't resolved upfront are left to the install,
-            // which must resolve them again rather than reuse what the
-            // lockfile recorded for them (once per dependent for the ranges
-            // that are relative to the package declaring them).
-            let recorded_descriptor
-                = aliased_descriptor.unwrap_or(descriptor);
-
-            let locked_descriptors = lockfile.resolutions.keys()
-                .filter(|locked| locked.ident == recorded_descriptor.ident && locked.range == recorded_descriptor.range);
-
-            for locked_descriptor in locked_descriptors {
-                enforced_resolutions.insert(locked_descriptor.clone(), None);
-            }
-        }
-
-        manifest_update.install(&mut project, RunInstallOptions {
-            mode: self.mode,
-            enforced_resolutions,
-            ..Default::default()
-        }).await?;
-
-        Ok(())
+        install_upgrades(&changes, resolutions_by_upgrade.into_values(), self.mode, self.no_time_gate, self.no_trust_gate).await
     }
 
     /**
@@ -476,6 +438,10 @@ impl Up {
             project.config.settings.disable_age_gate();
         }
 
+        if self.no_trust_gate {
+            project.config.settings.disable_trust_gate();
+        }
+
         let lockfile = project.lockfile()?;
 
         let enforced_resolutions = lockfile.resolutions.keys()
@@ -493,4 +459,72 @@ impl Up {
 
         Ok(())
     }
+}
+
+/**
+ * Write the new ranges of upgraded declarations, then run the install that
+ * applies them. The resolutions computed for the new ranges are enforced,
+ * so that the lockfile ends up on the versions they were resolved to (the
+ * ones the user was told about) rather than on whatever it recorded for
+ * them before; this is also true for ranges that didn't change.
+ *
+ * The files are restored if the install shows that the new ranges can't be
+ * used.
+ */
+pub(super) async fn install_upgrades(changes: &[(&Declaration, Range)], resolutions: impl IntoIterator<Item = LooseResolution>, mode: Option<InstallMode>, no_time_gate: bool, no_trust_gate: bool) -> Result<(), Error> {
+    let mut manifest_update
+        = ManifestUpdate::new();
+
+    Declaration::write_ranges(&mut manifest_update, changes)?;
+
+    let mut project
+        = Project::new(None).await?;
+
+    if no_time_gate {
+        project.config.settings.disable_age_gate();
+    }
+
+    if no_trust_gate {
+        project.config.settings.disable_trust_gate();
+    }
+
+    let lockfile
+        = project.lockfile()?;
+
+    let mut enforced_resolutions
+        = BTreeMap::new();
+
+    for LooseResolution {descriptor, locator} in resolutions {
+        // The lockfile records the package an alias points to rather
+        // than the alias itself
+        let aliased_descriptor
+            = descriptor.range.inner_descriptor();
+
+        if let (Some(locator), None) = (&locator, &aliased_descriptor) {
+            enforced_resolutions.insert(descriptor, Some(locator.clone()));
+            continue;
+        }
+
+        // Ranges that weren't resolved upfront are left to the install,
+        // which must resolve them again rather than reuse what the
+        // lockfile recorded for them (once per dependent for the ranges
+        // that are relative to the package declaring them).
+        let recorded_descriptor
+            = aliased_descriptor.unwrap_or(descriptor);
+
+        let locked_descriptors = lockfile.resolutions.keys()
+            .filter(|locked| locked.ident == recorded_descriptor.ident && locked.range == recorded_descriptor.range);
+
+        for locked_descriptor in locked_descriptors {
+            enforced_resolutions.insert(locked_descriptor.clone(), None);
+        }
+    }
+
+    manifest_update.install(&mut project, RunInstallOptions {
+        mode,
+        enforced_resolutions,
+        ..Default::default()
+    }).await?;
+
+    Ok(())
 }

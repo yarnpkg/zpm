@@ -11,7 +11,6 @@ mod theme;
 mod views;
 
 use std::sync::{Arc, Mutex};
-use std::time::{SystemTime, UNIX_EPOCH};
 
 use tokio::sync::mpsc;
 
@@ -22,12 +21,7 @@ use self::bridge::Command;
 use self::model::Model;
 use self::theme::Colors;
 
-pub(crate) fn now_ms() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|duration| duration.as_millis() as u64)
-        .unwrap_or_default()
-}
+pub(crate) use crate::tui::now_ms;
 
 pub struct InitialState {
     pub meta: DaemonMeta,
