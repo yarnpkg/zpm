@@ -655,6 +655,85 @@ const RELEASE_DATE_PACKAGES: Record<string, Record<string, number | string>> = {
     "1.0.0": new Date(new Date().getTime() - /* 2 days */ 1000 * 60 * 60 * 24 * 2).toISOString(),
     "1.1.0": new Date(new Date().getTime() - /* 2 hours */ 1000 * 60 * 60 * 2).toISOString(),
   },
+  // The packages of TRUST_EVIDENCE_PACKAGES
+  "trust-downgrade": {
+    "1.0.0": new Date(new Date().getTime() - /* 10 days */ 1000 * 60 * 60 * 24 * 10).toISOString(),
+    "1.1.0": new Date(new Date().getTime() - /* 8 days */ 1000 * 60 * 60 * 24 * 8).toISOString(),
+    "1.2.0": new Date(new Date().getTime() - /* 6 days */ 1000 * 60 * 60 * 24 * 6).toISOString(),
+  },
+  "trust-provenance": {
+    "1.0.0": new Date(new Date().getTime() - /* 10 days */ 1000 * 60 * 60 * 24 * 10).toISOString(),
+    "1.1.0": new Date(new Date().getTime() - /* 8 days */ 1000 * 60 * 60 * 24 * 8).toISOString(),
+    "1.2.0": new Date(new Date().getTime() - /* 6 days */ 1000 * 60 * 60 * 24 * 6).toISOString(),
+  },
+  "trust-prerelease": {
+    "1.0.0": new Date(new Date().getTime() - /* 10 days */ 1000 * 60 * 60 * 24 * 10).toISOString(),
+    "2.0.0-beta.1": new Date(new Date().getTime() - /* 8 days */ 1000 * 60 * 60 * 24 * 8).toISOString(),
+    "1.1.0": new Date(new Date().getTime() - /* 6 days */ 1000 * 60 * 60 * 24 * 6).toISOString(),
+    "2.0.0-beta.2": new Date(new Date().getTime() - /* 4 days */ 1000 * 60 * 60 * 24 * 4).toISOString(),
+  },
+  "trust-staged": {
+    "1.0.0": new Date(new Date().getTime() - /* 10 days */ 1000 * 60 * 60 * 24 * 10).toISOString(),
+    "1.1.0": new Date(new Date().getTime() - /* 8 days */ 1000 * 60 * 60 * 24 * 8).toISOString(),
+  },
+};
+
+type TrustEvidence = `provenance` | `trustedPublisher` | `stagedPublish`;
+
+// The trust evidence of the versions of some packages (see npmTrustPolicy),
+// which the registry exposes as npm does; their other versions don't have any.
+const TRUST_EVIDENCE_PACKAGES: Record<string, Record<string, TrustEvidence>> = {
+  // Trusted publisher, then provenance only, then nothing
+  "trust-downgrade": {
+    "1.0.0": `trustedPublisher`,
+    "1.1.0": `provenance`,
+  },
+  // Provenance, then nothing, then a trusted publisher
+  "trust-provenance": {
+    "1.0.0": `provenance`,
+    "1.2.0": `trustedPublisher`,
+  },
+  // Only a prerelease has trust evidence
+  "trust-prerelease": {
+    "2.0.0-beta.1": `trustedPublisher`,
+  },
+  // A staged publish, then a trusted publisher
+  "trust-staged": {
+    "1.0.0": `stagedPublish`,
+    "1.1.0": `trustedPublisher`,
+  },
+};
+
+const getTrustEvidenceFields = (name: string, version: string) => {
+  const packageEvidence = TRUST_EVIDENCE_PACKAGES[name];
+  if (typeof packageEvidence === `undefined`)
+    return {npmUser: undefined, attestations: undefined};
+
+  const evidence = packageEvidence[version];
+
+  const maintainer = {
+    name: `maintainer`,
+    email: `maintainer@example.org`,
+  };
+
+  const trustedPublisher = {
+    name: `GitHub Actions`,
+    email: `npm-oidc-no-reply@github.com`,
+    trustedPublisher: {id: `github`, oidcConfigId: `oidc:00000000-0000-0000-0000-000000000000`},
+  };
+
+  const npmUser = evidence === `stagedPublish`
+    ? {...trustedPublisher, approver: maintainer}
+    : evidence === `trustedPublisher`
+      ? trustedPublisher
+      : maintainer;
+
+  const attestations = typeof evidence !== `undefined` ? {
+    url: `https://registry.example.org/-/npm/v1/attestations/${name}@${version}`,
+    provenance: {predicateType: `https://slsa.dev/provenance/v1`},
+  } : undefined;
+
+  return {npmUser, attestations};
 };
 
 const DEFAULT_PACKAGE_TIME = `1984-01-01T00:00:00.000Z`;
@@ -1223,13 +1302,16 @@ const getPublishedVersions = async (registry: string | undefined, name: string):
 // The manifest of a package version, as listed in its packument
 const getRegistryVersionManifest = async (name: string, version: string, packageJson: Record<string, any>) => {
   const localName = name.replace(/^@[^/]+\//, ``);
+  const {npmUser, attestations} = getTrustEvidenceFields(name, version);
 
   return Object.assign({}, packageJson, {
+    ...npmUser && {_npmUser: npmUser},
     dist: {
       shasum: await getPackageArchiveHash(name, version),
       tarball: (localName === `unconventional-tarball` || localName === `private-unconventional-tarball`)
         ? (await getPackageHttpArchivePath(name, version)).replace(`/-/`, `/tralala/`)
         : await getPackageHttpArchivePath(name, version),
+      ...attestations && {attestations},
     },
   });
 };
