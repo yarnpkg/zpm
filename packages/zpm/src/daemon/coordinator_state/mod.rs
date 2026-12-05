@@ -1,7 +1,7 @@
 mod context_registry;
 mod event_history;
 mod file_watcher;
-mod long_lived_registry;
+mod persistent_registry;
 mod output_buffer;
 mod process_registry;
 mod subscription_manager;
@@ -11,11 +11,11 @@ mod taskfile_watcher;
 pub use context_registry::ContextRegistry;
 pub use event_history::{EventHistory, now_ms};
 pub use file_watcher::FileWatcher;
-pub use long_lived_registry::LongLivedRegistry;
+pub use persistent_registry::PersistentRegistry;
 pub use output_buffer::OutputBuffer;
 pub use process_registry::ProcessRegistry;
 pub use subscription_manager::{SubscriptionId, SubscriptionManager};
-pub use task_graph::{LongLivedDependency, TaskGraph, TaskState, LONG_LIVED_ATTRIBUTE};
+pub use task_graph::{PersistentDependency, TaskGraph, TaskState};
 pub use taskfile_watcher::TaskfileWatcher;
 
 // Re-export scheduler types that are used across the coordinator
@@ -50,7 +50,7 @@ pub struct CoordinatorState {
     pub graph: TaskGraph,
     pub contexts: ContextRegistry,
     pub processes: ProcessRegistry,
-    pub long_lived: LongLivedRegistry,
+    pub persistent: PersistentRegistry,
     pub subscriptions: SubscriptionManager,
     pub output: OutputBuffer,
     pub event_history: EventHistory,
@@ -74,7 +74,7 @@ impl CoordinatorState {
             graph: TaskGraph::new(),
             contexts: ContextRegistry::new(),
             processes: ProcessRegistry::new(),
-            long_lived: LongLivedRegistry::new(),
+            persistent: PersistentRegistry::new(),
             subscriptions: SubscriptionManager::new(),
             output: OutputBuffer::new(output_buffer_max_lines, max_closed_tasks),
             event_history: EventHistory::new(),
@@ -107,8 +107,8 @@ impl CoordinatorState {
             }
         }
 
-        // 3. Long-lived registry (no-op if not long-lived)
-        self.long_lived.remove(&task_id.task_id);
+        // 3. Persistent registry (no-op if not persistent)
+        self.persistent.remove(&task_id.task_id);
 
         // 4. Process registry: take PID if still registered
         let pid = self.processes.take_pid_for_task(task_id);
@@ -302,13 +302,13 @@ impl CoordinatorState {
         effects
     }
 
-    /// Handle warm-up completion for a long-lived task.
+    /// Handle warm-up completion for a persistent task.
     /// Returns empty effects if the task is already terminal (guards against
     /// the timer firing after task failure).
     ///
     /// Stale timers from a previous run are prevented by aborting the timer's
-    /// tokio task when the long-lived task is stopped (see `stop_long_lived`
-    /// and `LongLivedRegistry::remove`).
+    /// tokio task when the persistent task is stopped (see `stop_persistent`
+    /// and `PersistentRegistry::remove`).
     pub fn warm_up_complete(
         &mut self,
         task_id: &ContextualTaskId,
@@ -322,7 +322,7 @@ impl CoordinatorState {
         }
 
         self.graph.mark_warm_up_complete(task_id);
-        self.long_lived.mark_warm_up_complete(base_task_id);
+        self.persistent.mark_warm_up_complete(base_task_id);
 
         effects.notifications.push(DaemonNotification::TaskWarmUpComplete {
             task_id: task_id.clone(),
@@ -331,7 +331,7 @@ impl CoordinatorState {
         effects
     }
 
-    /// Stop a long-lived task by task ID. Removes the long-lived registry
+    /// Stop a persistent task by task ID. Removes the persistent registry
     /// entry and returns the PID to kill.
     ///
     /// Does NOT call close_task — the process is still alive after we send
@@ -339,16 +339,16 @@ impl CoordinatorState {
     /// normal task_script_finished → fail_task → close_task path handles
     /// the full cleanup. This avoids double-eviction of output buffers
     /// and lets add_task re-register the task cleanly on restart.
-    pub fn stop_long_lived(
+    pub fn stop_persistent(
         &mut self,
         task_id: &zpm_tasks::TaskId,
         contextual_task_id: &ContextualTaskId,
     ) -> TransitionEffects {
         let mut effects = TransitionEffects::default();
 
-        // Remove from long-lived registry first so that a subsequent
+        // Remove from persistent registry first so that a subsequent
         // PushTasks for the same task doesn't attach to the dying instance.
-        self.long_lived.remove(task_id);
+        self.persistent.remove(task_id);
 
         // Check if spawning (between spawn and PID registration)
         if self.processes.mark_spawning_pending_cancel(contextual_task_id) {
@@ -455,7 +455,7 @@ mod tests {
     use zpm_primitives::Ident;
     use zpm_tasks::TaskName;
 
-    use super::super::{ipc::LONG_LIVED_CONTEXT_ID, scheduler::dependencies};
+    use super::super::{ipc::PERSISTENT_CONTEXT_ID, scheduler::dependencies};
 
     fn task(name: &str) -> ContextualTaskId {
         ContextualTaskId::new(TaskId {
@@ -542,8 +542,8 @@ mod tests {
         assert_eq!(completed_exit_code(&effects, &parent), Some(66));
     }
     /// A state where `client`, in the context of a run, depends on the
-    /// long-lived `server`, which lives in the long-lived context.
-    fn state_with_long_lived_dependency() -> (CoordinatorState, ContextualTaskId, ContextualTaskId) {
+    /// persistent `server`, which lives in the persistent context.
+    fn state_with_persistent_dependency() -> (CoordinatorState, ContextualTaskId, ContextualTaskId) {
         let (file_tx, _)
             = mpsc::unbounded_channel();
         let (taskfile_tx, _)
@@ -555,9 +555,9 @@ mod tests {
         let client
             = task("client");
         let server
-            = ContextualTaskId::new(task("server").task_id, LONG_LIVED_CONTEXT_ID.to_string());
+            = ContextualTaskId::new(task("server").task_id, PERSISTENT_CONTEXT_ID.to_string());
 
-        for (task_id, is_long_lived) in [(&client, false), (&server, true)] {
+        for (task_id, is_persistent) in [(&client, false), (&server, true)] {
             state.graph.context_prerequisites
                 .entry(task_id.context_id.clone())
                 .or_default()
@@ -568,7 +568,7 @@ mod tests {
                 env: Default::default(),
                 prefix: String::new(),
                 args: vec![],
-                is_long_lived,
+                is_persistent,
             });
 
             state.contexts.increment(&task_id.context_id);
@@ -580,9 +580,9 @@ mod tests {
     }
 
     #[test]
-    fn task_waits_for_the_warm_up_of_a_long_lived_dependency_living_in_another_context() {
+    fn task_waits_for_the_warm_up_of_a_persistent_dependency_living_in_another_context() {
         let (mut state, client, server)
-            = state_with_long_lived_dependency();
+            = state_with_persistent_dependency();
 
         let no_running_task
             = std::collections::HashSet::new();
@@ -600,9 +600,9 @@ mod tests {
     }
 
     #[test]
-    fn task_is_cancelled_when_a_long_lived_dependency_fails_before_it_started() {
+    fn task_is_cancelled_when_a_persistent_dependency_fails_before_it_started() {
         let (mut state, client, server)
-            = state_with_long_lived_dependency();
+            = state_with_persistent_dependency();
 
         state.task_script_finished(&server, 1, None);
 

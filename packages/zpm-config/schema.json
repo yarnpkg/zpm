@@ -3,12 +3,13 @@
   "type": "object",
   "title": "Settings",
   "propertyAliases": {
+    "approvedSources": ["approvedGitRepositories"],
     "enableAutoTypes": ["tsEnableAutoTypes"]
   },
   "properties": {
-    "approvedGitRepositories": {
+    "approvedSources": {
       "type": "array",
-      "description": "Array of glob patterns for git repository URLs that are allowed to be fetched. An empty list blocks all git dependencies.",
+      "description": "Glob patterns of the git repositories and tarball URLs that dependencies can be fetched from, wherever they appear in the dependency tree (lockfile entries and cached packages included). The default empty list blocks every git and tarball URL dependency; npm registry packages, local paths (`file:`, `portal:`, `link:`), and workspaces aren't affected. Patterns are matched against the full URL (`*` doesn't match `/`, `**` matches anything): tarball URLs as written in the dependency (`https://example.com/tarballs/*`), GitHub repositories as both `https://github.com/<owner>/<repo>.git` and `git@github.com:<owner>/<repo>.git` whichever way the dependency is written, and other git repositories as written minus their fragment and the `git+` prefix of `git+https:` URLs, so that their ssh and https forms need separate patterns. Formerly `approvedGitRepositories`, which still works as an alias.",
       "items": {
         "type": "string"
       },
@@ -55,13 +56,13 @@
     "daemonDefaultWarmupPeriod": {
       "type": "std::time::Duration",
       "unit": "s",
-      "description": "Default warm-up period for long-lived tasks in the daemon. After a long-lived task starts, dependents are unblocked once this period elapses. Values without unit are in seconds.",
+      "description": "Default warm-up period for persistent tasks in the daemon. After a persistent task starts, dependents are unblocked once this period elapses. Values without unit are in seconds.",
       "affectsInstall": false,
       "default": "1s"
     },
     "taskConcurrency": {
       "type": "usize",
-      "description": "Maximum number of task processes the daemon runs at the same time, across all `yarn tasks run` invocations. Long-lived tasks don't count toward the limit. Defaults to the number of CPUs.",
+      "description": "Maximum number of task processes the daemon runs at the same time, across all `yarn tasks run` invocations. Persistent tasks don't count toward the limit. Defaults to the number of CPUs.",
       "default": "crate::default_task_concurrency()"
     },
     "defaultSemverRangePrefix": {
@@ -367,10 +368,20 @@
     },
     "npmPreapprovedPackages": {
       "type": "array",
-      "description": "List of package descriptors (package@range) that bypass the minimum age check. Use this for packages that you trust or that need to be installed immediately.",
+      "description": "List of package descriptors (package@range) that bypass the minimum age check and the trust policy. Use this for packages that you trust or that need to be installed immediately.",
       "items": {
         "type": "zpm_primitives::VersionFilter"
       }
+    },
+    "npmTrustPolicy": {
+      "type": "crate::NpmTrustPolicy",
+      "description": "Whether npm package versions published with weaker trust evidence than the versions published before them can be installed. With `no-downgrade`, a version is rejected if a version published before it had stronger evidence (from strongest to weakest: a staged publish, a trusted publisher, a provenance attestation, none); prereleases only count when the rejected version is a prerelease itself. Such a downgrade can be the sign of a compromised package. Versions matching `npmPreapprovedPackages` bypass the check, and `--no-trust-gate` disables it (along with its `packageRules` and `sourceRules` overrides) for a `yarn add` or `yarn up` command.",
+      "default": "off"
+    },
+    "npmTrustPolicyIgnoreAfter": {
+      "type": ["std::time::Duration", "null"],
+      "unit": "m",
+      "description": "Skips the `npmTrustPolicy` check for the versions published more than this duration ago, since a downgrade that has been public for that long is unlikely to be an undetected compromise. Values without unit are in minutes, like for `npmMinimalAgeGate`."
     },
     "npmAuthIdent": {
       "type": ["string", "null"],
@@ -549,6 +560,10 @@
             "unit": "m",
             "description": "Minimum age of an npm package version to be considered for matching packages (values without unit are in minutes)"
           },
+          "npmTrustPolicy": {
+            "type": ["crate::NpmTrustPolicy", "null"],
+            "description": "Whether to reject the versions of matching packages published with weaker trust evidence than the versions published before them (`no-downgrade`) or not (`off`)"
+          },
           "npmAlwaysAuth": {
             "type": ["boolean", "null"],
             "description": "Whether to always send authentication headers when querying npm registries for matching packages"
@@ -583,6 +598,10 @@
             "type": ["std::time::Duration", "null"],
             "unit": "m",
             "description": "Minimum age of an npm package version to be considered from matching sources (values without unit are in minutes)"
+          },
+          "npmTrustPolicy": {
+            "type": ["crate::NpmTrustPolicy", "null"],
+            "description": "Whether to reject the package versions from matching sources published with weaker trust evidence than the versions published before them (`no-downgrade`) or not (`off`)"
           },
           "pypiMinimalAgeGate": {
             "type": ["std::time::Duration", "null"],
@@ -743,7 +762,7 @@
     "supportedArchitectures": {
       "type": "array",
       "oneOrMany": true,
-      "description": "The list of architectures we need to download in the cache. Can either be a single entry (whose fields are combined together as a cross product) or a list of entries (each entry being matched independently).",
+      "description": "Legacy name of systemSet, used when systemSet isn't set. Can either be a single entry (whose fields are combined together as a cross product) or a list of entries (each entry being matched independently).",
       "items": {
         "type": "object",
         "title": "SupportedArchitectures",
@@ -762,6 +781,33 @@
             "type": "crate::ArchitectureFilter<zpm_utils::Os>",
             "description": "The operating system (or list of systems) to cover, or null to cover them all.",
             "default": "current"
+          }
+        }
+      }
+    },
+    "systemFetch": {
+      "type": "crate::SystemFetch",
+      "description": "Which of the packages restricted to some systems (os, cpu, libc) get downloaded, on top of those of the current system: those of every system in systemSet ('eager'), those whose checksum the lockfile records, whatever their system ('eager-lockfile'), those of the systems in systemSet whose checksum is missing from the lockfile ('lazy-lockfile'), or none ('lazy'). Defaults to 'eager-lockfile' in hardened mode, 'lazy' on CI, and 'lazy-lockfile' otherwise.",
+      "default": "crate::default_system_fetch(context)"
+    },
+    "systemSet": {
+      "type": "array",
+      "description": "The systems the project is installed on. The lockfile records the checksums of the packages Yarn downloads for them (cf systemFetch), which immutable installs require. Fields that aren't set match any value, and 'current' stands for the system Yarn runs on. Defaults to the current system and Linux x64 (glibc).",
+      "items": {
+        "type": "object",
+        "title": "SystemSetEntry",
+        "properties": {
+          "cpu": {
+            "type": ["zpm_utils::Cpu", "null"],
+            "description": "The CPU architecture of the system (for example 'x64' or 'arm64'), or null to match them all."
+          },
+          "libc": {
+            "type": ["zpm_utils::Libc", "null"],
+            "description": "The standard C library of the system ('glibc' or 'musl'), or null to match them all."
+          },
+          "os": {
+            "type": ["zpm_utils::Os", "null"],
+            "description": "The operating system of the system (for example 'darwin', 'linux', or 'win32'), or null to match them all."
           }
         }
       }

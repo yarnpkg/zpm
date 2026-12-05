@@ -11,6 +11,7 @@ use zpm_tasks::{apply_workspace_defaults, extract_workspace_defaults, parse as p
 use zpm_utils::{DataType, Glob, Hash64, Hash64Writer, IoResultExt, LastModifiedAt, Path, System, ToFileString, ToHumanString, is_terminal};
 use serde::Deserialize;
 use zpm_formats::zip::ZipSupport;
+use zpm_import::{find_foreign_lockfile, import_classic_lockfile, import_foreign_lockfile, is_classic_lockfile, ForeignLockfile, ForeignLockfileImport, ImportContext};
 
 use crate::{
     cache::{CompositeCache, DiskCache},
@@ -21,8 +22,7 @@ use crate::{
     http::HttpClient,
     http_npm,
     install::{InstallContext, InstallManager, InstallResult, InstallState},
-    lockfile::{Lockfile, LockfileMetadata, LockfileProject, from_legacy_berry_lockfile, from_pnpm_node_modules},
-    lockfile_classic::{from_classic_lockfile, is_classic_lockfile},
+    lockfile::{Lockfile, LockfileMetadata, LockfileProject, from_legacy_berry_lockfile, from_lockfile_import},
     lockfile_migration::{LockfileMigration, migrate_legacy_lockfile_settings},
     manifest::{Manifest, helpers::read_manifest_with_size},
     manifest_finder::CachedManifestFinder,
@@ -56,6 +56,84 @@ fn colorize_diff_line(line: &str) -> String {
     } else {
         line.to_string()
     }
+}
+
+/// The packages whose checksum an install would add to the lockfile, if
+/// that's the only change it would make to it. Lockfiles only record the
+/// checksums of the packages installs download, which for the packages
+/// restricted to some systems depends on `systemSet` and `systemFetch`.
+fn added_checksums_only(current_content: &[u8], lockfile: &Lockfile) -> Result<Option<Vec<Locator>>, Error> {
+    let Ok(current_text) = std::str::from_utf8(current_content) else {
+        return Ok(None);
+    };
+
+    let current_text
+        = current_text.replace("\r\n", "\n");
+
+    let Ok(current_lockfile) = JsonDocument::hydrate_from_str::<Lockfile>(&current_text) else {
+        return Ok(None);
+    };
+
+    let mut stripped_lockfile
+        = lockfile.clone();
+
+    let mut locators
+        = Vec::new();
+
+    for (locator, entry) in stripped_lockfile.entries.iter_mut() {
+        let lacked_checksum = current_lockfile.entries.get(locator)
+            .is_some_and(|current_entry| current_entry.checksum.is_none());
+
+        if lacked_checksum && entry.checksum.is_some() {
+            entry.checksum = None;
+            locators.push(locator.clone());
+        }
+    }
+
+    if locators.is_empty() {
+        return Ok(None);
+    }
+
+    let stripped_content
+        = format!("{}\n", JsonDocument::to_string_pretty(&stripped_lockfile)?);
+
+    Ok((stripped_content == current_text).then_some(locators))
+}
+
+fn describe_locators(locators: &[Locator]) -> String {
+    const MAX_LISTED: usize = 3;
+
+    let mut description = locators.iter()
+        .take(MAX_LISTED)
+        .map(|locator| locator.to_print_string())
+        .collect::<Vec<_>>()
+        .join(", ");
+
+    match locators.len().saturating_sub(MAX_LISTED) {
+        0 => {},
+        1 => description.push_str(", and 1 other"),
+        n => description.push_str(&format!(", and {n} others")),
+    }
+
+    description
+}
+
+fn describe_current_system() -> String {
+    let system
+        = System::current();
+
+    let fields = [
+        system.os.as_ref().map(|os| format!("os: {}", os.to_file_string())),
+        system.arch.as_ref().map(|cpu| format!("cpu: {}", cpu.to_file_string())),
+        system.libc.as_ref().map(|libc| format!("libc: {}", libc.to_file_string())),
+    ];
+
+    let fields = fields.into_iter()
+        .flatten()
+        .collect::<Vec<_>>()
+        .join(", ");
+
+    DataType::Code.colorize(&format!("{{{fields}}}"))
 }
 
 fn render_lockfile_diff(current: Option<Vec<u8>>, expected: Vec<u8>) -> Option<String> {
@@ -491,14 +569,22 @@ impl Project {
             = self.lockfile_path();
 
         let mut lockfile
-            = Project::lockfile_from(&lockfile_path, &self.config)?;
+            = self.lockfile_from(&lockfile_path)?;
 
         if self.config.settings.enable_migration_mode.value {
             let source_lockfile_path
                 = self.project_cwd.with_join_str(LOCKFILE_NAME);
 
             let source_lockfile
-                = Project::lockfile_from(&source_lockfile_path, &self.config)?;
+                = self.lockfile_from(&source_lockfile_path)?;
+
+            // Only set when the source is the lockfile of another package
+            // manager; they fill the gaps of its resolutions
+            for (ident, versions) in source_lockfile.preferred_versions {
+                lockfile.preferred_versions.entry(ident)
+                    .or_default()
+                    .extend(versions);
+            }
 
             // The resolutions from the main lockfile take precedence so that
             // migrated installs follow the changes made by the other
@@ -536,15 +622,16 @@ impl Project {
         Ok(lockfile)
     }
 
-    fn lockfile_from(lockfile_path: &Path, config: &Configuration) -> Result<Lockfile, Error> {
-        if !lockfile_path.fs_exists() {
-            // Check for pnpm node_modules in the same directory
-            if let Some(project_cwd) = lockfile_path.dirname() {
-                let pnpm_dir
-                    = project_cwd.with_join_str("node_modules/.pnpm");
+    fn lockfile_from(&self, lockfile_path: &Path) -> Result<Lockfile, Error> {
+        let config
+            = &self.config;
 
-                if pnpm_dir.fs_exists() {
-                    return from_pnpm_node_modules(&project_cwd, config);
+        if !lockfile_path.fs_exists() {
+            // Projects migrating from another package manager keep the
+            // versions it locked
+            if let Some(project_cwd) = lockfile_path.dirname() {
+                if let Some((foreign_lockfile, ignored_lockfiles)) = find_foreign_lockfile(&project_cwd) {
+                    return self.lockfile_from_foreign(&project_cwd, foreign_lockfile, ignored_lockfiles);
                 }
             }
 
@@ -566,17 +653,17 @@ impl Project {
             }
 
             let import
-                = from_classic_lockfile(&src, config)?;
+                = import_classic_lockfile(&src, &|ident| http_npm::get_registry_for_ident(config, Some(ident), false))?;
 
             crate::report::if_active(|report| {
-                report.info(format!("Migrating from a Yarn Classic lockfile; {} descriptors will keep the version they were locked to", import.pinned_count));
+                report.info(format!("Migrating from a Yarn Classic lockfile; {} descriptors will keep the version they were locked to", import.pins.len()));
 
-                for warning in import.warnings {
-                    report.warn(warning);
+                for warning in &import.warnings {
+                    report.warn(warning.clone());
                 }
             });
 
-            return Ok(import.lockfile);
+            return Ok(from_lockfile_import(import));
         }
 
         if src.starts_with('#') {
@@ -588,6 +675,78 @@ impl Project {
                 .map_err(|e| Error::LockfileParseError(e))?;
 
         Ok(lockfile)
+    }
+
+    fn lockfile_from_foreign(&self, project_cwd: &Path, foreign_lockfile: &ForeignLockfile, ignored_lockfiles: Vec<&ForeignLockfile>) -> Result<Lockfile, Error> {
+        // Same as for Yarn Classic lockfiles: importing the lockfile is a
+        // modification like any other, but we prefer to explain why it
+        // happens rather than show a diff
+        if self.config.settings.enable_immutable_installs.value {
+            return Err(Error::ForeignLockfileImmutableMigration(foreign_lockfile.rel_path.to_string()));
+        }
+
+        let lockfile_name
+            = DataType::Path.colorize(foreign_lockfile.rel_path);
+        let tool_name
+            = foreign_lockfile.format.tool_name();
+
+        let src = project_cwd
+            .with_join_str(foreign_lockfile.rel_path)
+            .fs_read_text()?;
+
+        let registry_for
+            = |ident: &Ident| http_npm::get_registry_for_ident(&self.config, Some(ident), false);
+
+        let context = ImportContext::new(
+            self.workspaces.iter().map(|workspace| workspace.rel_path.to_file_string()),
+            &registry_for,
+        );
+
+        let import = match import_foreign_lockfile(foreign_lockfile, &src, &context)? {
+            ForeignLockfileImport::Imported(import) => import,
+
+            ForeignLockfileImport::Unreadable(error) => {
+                crate::report::if_active(|report| {
+                    report.warn(format!("Can't import {} ({}); the dependencies will be resolved again", lockfile_name, error));
+                });
+
+                return Ok(Lockfile::new());
+            },
+        };
+
+        crate::report::if_active(|report| {
+            let preferred_count = import.preferred_versions.values()
+                .map(|versions| versions.len())
+                .sum::<usize>();
+
+            report.info(format!(
+                "Migrating from {} ({}); {} descriptors will keep the version they were locked to, and the others will prefer the {} versions it lists",
+                tool_name,
+                lockfile_name,
+                import.pins.len(),
+                preferred_count,
+            ));
+
+            for ignored_lockfile in ignored_lockfiles {
+                report.warn(format!(
+                    "{} has been ignored, since {} takes precedence over it",
+                    DataType::Path.colorize(ignored_lockfile.rel_path),
+                    lockfile_name,
+                ));
+            }
+
+            for warning in &import.warnings {
+                report.warn(warning.clone());
+            }
+
+            report.info(format!(
+                "{} has been left untouched; delete it once the project doesn't use {} anymore",
+                lockfile_name,
+                tool_name,
+            ));
+        });
+
+        Ok(from_lockfile_import(import))
     }
 
     pub fn import_install_state(&mut self) -> Result<&mut Self, Error> {
@@ -717,7 +876,11 @@ impl Project {
                 }
 
                 return Err(match current_content {
-                    Some(_) => Error::ImmutableLockfileModification,
+                    Some(current_content) => match added_checksums_only(&current_content, lockfile)? {
+                        Some(locators) => Error::ImmutableLockfileMissingChecksums {packages: describe_locators(&locators), system: describe_current_system()},
+                        None => Error::ImmutableLockfileModification,
+                    },
+
                     None => Error::ImmutableLockfileCreation,
                 });
             }
@@ -1495,8 +1658,15 @@ impl Project {
         // Migrated installs also read the main lockfile, so the install must
         // be considered stale when it changes (for example after a pull)
         if self.config.settings.enable_migration_mode.value {
-            let source_changed_at
+            let mut source_changed_at
                 = Project::file_changed_at(&self.project_cwd.with_join_str(LOCKFILE_NAME))?;
+
+            // Or the lockfile of the package manager the project migrates from
+            if source_changed_at.is_none() {
+                if let Some((foreign_lockfile, _)) = find_foreign_lockfile(&self.project_cwd) {
+                    source_changed_at = Project::file_changed_at(&self.project_cwd.with_join_str(foreign_lockfile.rel_path))?;
+                }
+            }
 
             return Ok(Some(changed_at.max(source_changed_at.unwrap_or(0))));
         }
@@ -1983,8 +2153,8 @@ impl Project {
             ..StreamReportConfig::from_config(&self.config)
         });
 
-        let systems
-            = self.config.settings.supported_systems();
+        let system_fetch
+            = crate::system_fetch::SystemFetchPolicy::from_config(&self.config);
 
         let background_writes
             = Arc::new(http_npm::BackgroundWrites::new());
@@ -2072,7 +2242,7 @@ impl Project {
                     .set_inline_builds(options.inline_builds)
                     .with_lazy_policy(Some(Arc::new(crate::lazy::LazyPolicy::from_project(self))))
                     .set_fetch_lazy(options.fetch_lazy.clone())
-                    .with_systems(Some(&systems))
+                    .with_system_fetch(Some(&system_fetch))
                     .with_background_writes(Some(background_writes.clone()));
 
             let roots: BTreeSet<_>

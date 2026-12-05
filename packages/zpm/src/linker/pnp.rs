@@ -7,6 +7,7 @@ use zpm_utils::{CrossVolumeError, IoResultExt, Path, SyncEntryKind, ToHumanStrin
 use sha2::{Sha512, Digest};
 use hex;
 use itertools::Itertools;
+use rayon::prelude::*;
 use serde::{Serialize, Serializer};
 use serde_with::serde_as;
 use zpm_utils::ToFileString;
@@ -278,6 +279,12 @@ pub async fn link_project_pnp<'a>(project: &'a Project, install: &'a Install) ->
     let mut concrete_unplugged_packages
         = BTreeMap::new();
 
+    // Extracted in parallel once we know all of them; it's by far the most
+    // expensive part of the link step (some packages weigh 100MB+). Keyed
+    // by destination so that no folder ever gets two concurrent writers.
+    let mut pending_extractions
+        = BTreeMap::new();
+
     for (locator, resolution) in &tree.locator_resolutions {
         let physical_package_data = install.package_data.get(&locator.physical_locator())
             .unwrap_or_else(|| panic!("Failed to find physical package data for {}", locator.physical_locator().to_print_string()));
@@ -367,10 +374,11 @@ pub async fn link_project_pnp<'a>(project: &'a Project, install: &'a Install) ->
                     package_location_abs.clone(),
                 );
 
-                is_freshly_unplugged = linker::helpers::fs_extract_archive(
-                    &package_location_abs,
-                    physical_package_data,
-                )?;
+                is_freshly_unplugged
+                    = !linker::helpers::is_extracted(&package_location_abs);
+
+                pending_extractions.entry(package_location_abs.clone())
+                    .or_insert(physical_package_data);
             }
 
             is_physically_on_disk = true;
@@ -464,6 +472,11 @@ pub async fn link_project_pnp<'a>(project: &'a Project, install: &'a Install) ->
             });
         }
     }
+
+    pending_extractions.into_par_iter()
+        .try_for_each(|(destination, package_data)| {
+            linker::helpers::fs_extract_archive(&destination, package_data).map(|_| ())
+        })?;
 
     for path in extraneous_unplugged_packages {
         path.fs_rm()?;

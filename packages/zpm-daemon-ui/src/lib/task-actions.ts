@@ -10,7 +10,7 @@ import {showToast}                           from '../store/slices/uiSlice';
 import {useDaemon}                           from './daemon-context';
 import {isActiveStatus, taskKey, type Run}   from './runs';
 
-export type TaskLike = Pick<DeclaredTaskInfo, `workspace` | `taskName`> & {isLongLived?: boolean};
+export type TaskLike = Pick<DeclaredTaskInfo, `workspace` | `taskName`> & {isPersistent?: boolean};
 
 function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
@@ -18,7 +18,7 @@ function errorMessage(error: unknown): string {
 
 /**
  * Running, stopping, and restarting tasks, with the errors reported as
- * toasts. Long-lived tasks are stopped by name; regular ones by cancelling
+ * toasts. Persistent tasks are stopped by name; regular ones by cancelling
  * the contexts their active runs belong to (which, for a run started by
  * `yarn tasks run`, cancels the rest of what that command runs too).
  */
@@ -43,7 +43,7 @@ export function useTaskActions() {
 
       // Show the targets as queued right away; the history then tells
       // about their dependencies.
-      const attached = new Set(result.attachedLongLived.map(entry => entry.taskId));
+      const attached = new Set(result.attachedPersistent.map(entry => entry.taskId));
       for (const taskId of result.taskIds) {
         if (!attached.has(taskId)) {
           dispatch(taskEventReceived({date: Date.now(), contextualTaskId: taskId, state: {type: `scheduled`}}));
@@ -52,7 +52,7 @@ export function useTaskActions() {
 
       requestHistoryRefresh();
 
-      if (result.attachedLongLived.length > 0)
+      if (result.attachedPersistent.length > 0)
         dispatch(showToast({tone: `info`, title: `${task.taskName} is already running`, message: `Showing the output of the running instance.`}));
 
 
@@ -69,7 +69,7 @@ export function useTaskActions() {
       return;
 
     try {
-      if (task.isLongLived) {
+      if (task.isPersistent) {
         const result = await daemon.stopTask(task.taskName, task.workspace);
         if (!result.success)
           throw new Error(result.error ?? `Unknown error`);

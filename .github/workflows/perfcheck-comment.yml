@@ -6,39 +6,133 @@ on:
     types:
       - completed
 
+permissions: {}
+
 jobs:
   comment:
     name: Post benchmark comment
     runs-on: ubuntu-latest
-    if: github.event.workflow_run.conclusion == 'success'
+    if: github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.event == 'pull_request'
+
+    # The artifact is produced by the code of the pull request, so nothing in it
+    # can be trusted: this job only reads numbers from it, renders the comment
+    # itself, and only posts it on the pull request the benchmarks ran on
+    permissions:
+      actions: read
+      pull-requests: write
 
     steps:
       - name: Download comment artifact
         uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8
         with:
           name: perfcheck-comment
-          path: perfcheck-comment
+          path: ${{ runner.temp }}/perfcheck-comment
           run-id: ${{ github.event.workflow_run.id }}
           github-token: ${{ secrets.GITHUB_TOKEN }}
 
       - name: Post or update comment
         uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9
+        env:
+          ARTIFACT_DIR: ${{ runner.temp }}/perfcheck-comment
         with:
           script: |
             const fs = require('fs');
+            const path = require('path');
 
-            const commentBody = fs.readFileSync('perfcheck-comment/comment-body.md', 'utf8');
-            const prNumber = parseInt(fs.readFileSync('perfcheck-comment/pr-number.txt', 'utf8').trim(), 10);
+            const artifactDir = process.env.ARTIFACT_DIR;
+            const run = context.payload.workflow_run;
+
+            const prNumber = Number(fs.readFileSync(path.join(artifactDir, 'pr-number.txt'), 'utf8').trim());
+            if (!Number.isSafeInteger(prNumber) || prNumber <= 0)
+              throw new Error(`Invalid pull request number in the artifact`);
+
+            // The number comes from the artifact, so check that it's the pull
+            // request whose head the benchmarks were run on
+            const {data: pr} = await github.rest.pulls.get({
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              pull_number: prNumber,
+            });
+
+            if (pr.head.sha !== run.head_sha) {
+              core.warning(`The head of #${prNumber} is ${pr.head.sha}, not the commit the benchmarks ran on (${run.head_sha}); not commenting`);
+              return;
+            }
+
+            const results = JSON.parse(fs.readFileSync(path.join(artifactDir, 'results.json'), 'utf8'));
+
+            const readNumber = value => {
+              if (typeof value !== 'number' || !Number.isFinite(value))
+                throw new Error(`Invalid number in the benchmark results`);
+              return value;
+            };
+
+            const readStats = stats => ({
+              mean: readNumber(stats?.mean),
+              median: readNumber(stats?.median),
+              min: readNumber(stats?.min),
+              max: readNumber(stats?.max),
+              stddev: readNumber(stats?.stddev),
+              times: Array.isArray(stats?.times) ? stats.times.slice(0, 100).map(readNumber) : [],
+            });
+
+            const formatTime = (t) => `${t.toFixed(3)}s`;
+            const formatDiff = (pct) => {
+              const num = parseFloat(pct);
+              if (num > 0) return `+${pct}% ⚠️`;
+              if (num < 0) return `${pct}% ✅`;
+              return `${pct}%`;
+            };
+            const formatPct = (base, head) => (((head - base) / base) * 100).toFixed(2);
+
+            const benches = [
+              {mode: 'install-full-cold', label: 'gatsby install-full-cold'},
+              {mode: 'install-cache-only', label: 'gatsby install-cache-only'},
+              {mode: 'install-cache-and-lock', label: 'gatsby install-cache-and-lock (warm, with lockfile)'},
+            ];
+
+            const renderSection = ({mode, label}) => {
+              const baseStats = readStats(results.benchmarks?.[mode]?.base);
+              const headStats = readStats(results.benchmarks?.[mode]?.head);
+
+              const meanPct = formatPct(baseStats.mean, headStats.mean);
+              const medianPct = formatPct(baseStats.median, headStats.median);
+
+              return `### ${label}
+
+              | Metric | Base | Head | Difference |
+              |--------|------|------|------------|
+              | **Mean** | ${formatTime(baseStats.mean)} | ${formatTime(headStats.mean)} | ${formatDiff(meanPct)} |
+              | **Median** | ${formatTime(baseStats.median)} | ${formatTime(headStats.median)} | ${formatDiff(medianPct)} |
+              | **Min** | ${formatTime(baseStats.min)} | ${formatTime(headStats.min)} | |
+              | **Max** | ${formatTime(baseStats.max)} | ${formatTime(headStats.max)} | |
+              | **Std Dev** | ${formatTime(baseStats.stddev)} | ${formatTime(headStats.stddev)} | |
+
+              <details>
+              <summary>📊 Raw benchmark data (${label})</summary>
+
+              **Base times:** ${baseStats.times.map(t => formatTime(t)).join(', ')}
+
+              **Head times:** ${headStats.times.map(t => formatTime(t)).join(', ')}
+              </details>`;
+            };
+
+            const sections = benches.map(renderSection).join('\n\n---\n\n');
+            const commentBody = `## ⏱️ Benchmark Results
+
+            ${sections}
+            `.split('\n').map(l => l.trim()).join('\n');
 
             // Find existing comment
-            const { data: comments } = await github.rest.issues.listComments({
+            const comments = await github.paginate(github.rest.issues.listComments, {
               owner: context.repo.owner,
               repo: context.repo.repo,
               issue_number: prNumber,
+              per_page: 100,
             });
 
             const botComment = comments.find(c =>
-              c.user.type === 'Bot' && c.body.includes('## ⏱️ Benchmark Results')
+              c.user.login === 'github-actions[bot]' && c.body.includes('## ⏱️ Benchmark Results')
             );
 
             if (botComment) {

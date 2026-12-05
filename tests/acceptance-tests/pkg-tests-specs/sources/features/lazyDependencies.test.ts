@@ -59,7 +59,7 @@ describe(`Features`, () => {
     );
 
     test(
-      `it shouldn't download the platform-specific lazy packages when they're added to the project`,
+      `it should download the platform-specific lazy packages when they're added to the project`,
       makeTemporaryEnv({
         dependencies: {
           [`@yarnpkg/node`]: `builtin:^21.0.0`,
@@ -68,9 +68,9 @@ describe(`Features`, () => {
       }, async ({path, run}) => {
         await run(`install`, {env: linuxSystem});
 
-        // The lockfile doesn't record the checksums of the per-platform
-        // builds, so there's nothing to download them for
-        await expect(isCached(path, `@yarnpkg-node-linux-x64-builtin-21.0.0`)).resolves.toEqual(false);
+        // Like any other package, the lockfile records the checksums of the
+        // per-platform builds, which they have to be downloaded for
+        await expect(isCached(path, `@yarnpkg-node-linux-x64-builtin-21.0.0`)).resolves.toEqual(true);
 
         await expect(run(`node`, `--version`, {env: linuxSystem})).resolves.toMatchObject({
           stdout: `node-v21.0.0-linux-x64\n`,
@@ -243,6 +243,50 @@ describe(`Features`, () => {
         });
 
         await expect(isCached(path, `has-bin-entries-npm-1.0.0`)).resolves.toEqual(true);
+      }),
+    );
+
+    test(
+      `it should download the lazy packages whose checksum was computed on older archives`,
+      makeTemporaryEnv({
+        dependencies: {
+          [`has-bin-entries`]: `1.0.0`,
+        },
+        dependenciesMeta: {
+          [`has-bin-entries`]: {
+            lazy: true,
+          },
+        },
+      }, async ({path, run}) => {
+        await run(`install`);
+
+        const lockfile = await xfs.readJsonPromise(ppath.join(path, Filename.lockfile));
+        const {checksum} = lockfile.entries[`has-bin-entries@npm:1.0.0`];
+
+        // A lockfile written before the archives were last changed (version
+        // 11 predates the alignment of their files), whose checksums don't
+        // match the archives we build anymore
+        await xfs.writeJsonPromise(ppath.join(path, Filename.lockfile), {
+          ...lockfile,
+          __metadata: {version: 11},
+          entries: {
+            ...lockfile.entries,
+            [`has-bin-entries@npm:1.0.0`]: {
+              ...lockfile.entries[`has-bin-entries@npm:1.0.0`],
+              checksum: checksum.replace(/./g, `0`),
+            },
+          },
+        });
+
+        await simulateFreshClone(path);
+        await run(`install`);
+
+        await expect(run(`has-bin-entries`, `foo`, `bar`)).resolves.toMatchObject({
+          stdout: `foo\nbar\n`,
+        });
+
+        const newLockfile = await xfs.readJsonPromise(ppath.join(path, Filename.lockfile));
+        expect(newLockfile.entries[`has-bin-entries@npm:1.0.0`].checksum).toEqual(checksum);
       }),
     );
 

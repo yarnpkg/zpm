@@ -99,9 +99,13 @@ describe(`Features`, () => {
             [`@yarnpkg/node`]: `builtin:^21.0.0`,
           },
         }, async ({path, run, source}) => {
-          await run(`install`, {env: muslSystem});
+          // By default, the glibc build would also be downloaded so that the
+          // lockfile records its checksum (cf systemSet)
+          const env = {...muslSystem, YARN_SYSTEM_FETCH: `lazy`};
 
-          const {stdout} = await run(`node`, `--version`, {env: muslSystem});
+          await run(`install`, {env});
+
+          const {stdout} = await run(`node`, `--version`, {env});
           expect(stdout.trim()).toEqual(`node-v21.0.0-linux-x64-musl`);
 
           const allCachedFiles = await xfs.readdirPromise(ppath.join(path, `.yarn/cache`));
@@ -163,6 +167,15 @@ describe(`Features`, () => {
             [`@yarnpkg/node`]: `builtin:^21.0.0`,
           },
         }, async ({path, run, source}) => {
+          // The lockfile records the checksums of the builds of the systems
+          // listed in systemSet, whichever system it's generated on
+          await xfs.writeJsonPromise(ppath.join(path, Filename.rc), {
+            systemSet: [
+              {os: `linux`, cpu: `x64`, libc: `glibc`},
+              {os: `linux`, cpu: `x64`, libc: `musl`},
+            ],
+          });
+
           await run(`install`, {env: muslSystem});
 
           const lockfilePath = ppath.join(path, Filename.lockfile);
@@ -198,7 +211,18 @@ describe(`Features`, () => {
           const {stdout} = await run(`node`, `--version`, {env: muslSystem});
           expect(stdout.trim()).toEqual(`node-v21.0.0-linux-x64-musl`);
 
-          await expect(xfs.readFilePromise(lockfilePath, `utf8`)).resolves.toEqual(lockfile);
+          // The only change is the checksum of the musl build, which the
+          // glibc system didn't download
+          const muslLocator = `@yarnpkg/node-linux-x64-musl@builtin:21.0.0`;
+
+          const before = JSON.parse(lockfile);
+          const after = await xfs.readJsonPromise(lockfilePath);
+
+          expect(before.entries[muslLocator].checksum).toEqual(null);
+          expect(after.entries[muslLocator].checksum).toEqual(expect.any(String));
+
+          after.entries[muslLocator].checksum = null;
+          expect(after).toEqual(before);
         }),
       );
 

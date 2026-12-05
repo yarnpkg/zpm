@@ -24,6 +24,8 @@ This project pins an older release of `lodash` to an exact version. `yarn up` up
 yarn up lodash
 ```
 
+> To review what's outdated before upgrading anything, [`yarn upgrade-interactive`](/cli/upgrade-interactive) lists every dependency of the project along with the newest version its range accepts and its latest release, and lets you pick which ones to upgrade from the terminal.
+
 ## Remove a package
 
 Finally, remove `left-pad`, which this project no longer needs.

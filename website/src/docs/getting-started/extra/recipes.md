@@ -61,3 +61,17 @@ pnpIgnorePatterns:
 ```
 
 4. Run `yarn install` in the repository root to regenerate `.pnp.cjs`, then run `yarn nm-packages/myproj install` to install the isolated project.
+
+## Generate a Software Bill of Materials
+
+[`yarn info --sbom`](/cli/info) prints a Software Bill of Materials (SBOM) listing the packages your project depends on, along with their versions, licenses and [Package URLs](https://github.com/package-url/purl-spec), for vulnerability scanners and license compliance tools to consume. It describes the active workspace by default, or every workspace with `-A,--all`:
+
+```sh
+# CycloneDX 1.6, the default format
+yarn info --sbom > sbom.cdx.json
+
+# SPDX 2.3
+yarn info -A --sbom --format=spdx > sbom.spdx.json
+```
+
+Packages that are only needed by development dependencies are listed too, but marked as such (with the `excluded` scope in CycloneDX, and `DEV_DEPENDENCY_OF` relationships in SPDX). Set `SOURCE_DATE_EPOCH` to a Unix timestamp to get the same document each time the dependency tree is the same.

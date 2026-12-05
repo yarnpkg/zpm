@@ -1049,19 +1049,20 @@ impl SourceRule {
 }
 
 impl Settings {
-    /// The systems we need to download packages for. Each entry of
-    /// `supportedArchitectures` yields one set, and a package is kept as soon
-    /// as it's compatible with at least one of them.
-    pub fn supported_systems(&self) -> Vec<SystemSet> {
-        // An empty list would mean "no architecture at all", which is never
-        // what the user wants; we fallback on the current architecture instead
-        // (which is also what happens when the setting isn't set at all).
-        if self.supported_architectures.is_empty() {
-            return vec![SystemSet::from_current()];
+    /// The systems the project is installed on (`systemSet`). Each entry
+    /// yields one set, and a package applies to the project as soon as it's
+    /// compatible with at least one of them.
+    pub fn system_sets(&self) -> Vec<SystemSet> {
+        // The loader fills an unset systemSet, but settings built some other
+        // way (tests, for instance) may still have an empty one
+        if self.system_set.is_empty() {
+            return default_system_set().iter()
+                .map(SystemSetEntry::to_system_set)
+                .collect();
         }
 
-        self.supported_architectures.iter()
-            .map(|entry| entry.to_system_set())
+        self.system_set.iter()
+            .map(SystemSetEntry::to_system_set)
             .collect()
     }
 
@@ -1076,6 +1077,17 @@ impl Settings {
         }
         for rule in &mut self.package_rules {
             rule.npm_minimal_age_gate.value = None;
+        }
+    }
+
+    pub fn disable_trust_gate(&mut self) {
+        self.npm_trust_policy.force(NpmTrustPolicy::Off, Source::Cli);
+
+        for rule in &mut self.source_rules {
+            rule.npm_trust_policy.value = None;
+        }
+        for rule in &mut self.package_rules {
+            rule.npm_trust_policy.value = None;
         }
     }
 
@@ -1132,37 +1144,99 @@ fn validate_intermediate_settings(settings: &intermediate::Settings) -> Result<(
     Ok(())
 }
 
-/// Replaces the `current` placeholders by the values of the system we're
-/// currently running on. Placeholders without a current value (the libc on
-/// systems that don't have one, for instance) are simply removed.
-fn resolve_current<T: PartialEq + Clone>(values: &ArchitectureFilter<T>, current: Option<&T>, placeholder: &T) -> Option<Vec<T>> {
-    let values
-        = values.as_list()?;
+impl SupportedArchitectures {
+    /// The `systemSet` entries equivalent to this legacy entry. Its fields
+    /// are combined together as a cross product; a `null` field (matching all
+    /// values) becomes an unset field, and an empty list (matching none)
+    /// makes the entry match nothing at all.
+    pub fn to_system_set_entries(&self) -> Vec<SystemSetEntry> {
+        fn values<T: Clone>(filter: &ArchitectureFilter<T>) -> Vec<Option<T>> {
+            match filter.as_list() {
+                Some(values) => values.iter().cloned().map(Some).collect(),
+                None => vec![None],
+            }
+        }
 
-    let resolved = values.iter()
-        .flat_map(|value| if value == placeholder {
-            current.cloned()
-        } else {
-            Some(value.clone())
-        })
-        .collect();
+        let mut entries
+            = vec![];
 
-    Some(resolved)
+        for os in values(&self.os.value) {
+            for cpu in values(&self.cpu.value) {
+                for libc in values(&self.libc.value) {
+                    entries.push(SystemSetEntry {
+                        cpu: Setting::new(cpu.clone(), self.cpu.source),
+                        libc: Setting::new(libc, self.libc.source),
+                        os: Setting::new(os.clone(), self.os.source),
+                    });
+                }
+            }
+        }
+
+        entries
+    }
 }
 
-impl SupportedArchitectures {
-    /// The set of systems covered by this entry. Each field is matched
-    /// independently, so the entry covers the cross product of its fields.
+/// Replaces a `current` placeholder by the value of the system we're
+/// currently running on. An unset field matches all values, whereas
+/// `current` on a system without such value (the libc outside of Linux, for
+/// instance) matches none.
+fn resolve_system_field<T: PartialEq + Clone>(value: &Option<T>, current: Option<&T>, placeholder: &T) -> Option<Vec<T>> {
+    match value {
+        None => None,
+        Some(value) if value == placeholder => Some(current.cloned().into_iter().collect()),
+        Some(value) => Some(vec![value.clone()]),
+    }
+}
+
+impl SystemSetEntry {
+    pub fn new(os: Option<Os>, cpu: Option<Cpu>, libc: Option<Libc>) -> Self {
+        Self {
+            cpu: Setting::new(cpu, Source::Default),
+            libc: Setting::new(libc, Source::Default),
+            os: Setting::new(os, Source::Default),
+        }
+    }
+
+    /// The set of systems matched by this entry.
     pub fn to_system_set(&self) -> SystemSet {
         let current
             = System::current();
 
         SystemSet {
-            arch: resolve_current(&self.cpu.value, current.arch.as_ref(), &Cpu::Current),
-            os: resolve_current(&self.os.value, current.os.as_ref(), &Os::Current),
-            libc: resolve_current(&self.libc.value, current.libc.as_ref(), &Libc::Current),
+            arch: resolve_system_field(&self.cpu.value, current.arch.as_ref(), &Cpu::Current),
+            os: resolve_system_field(&self.os.value, current.os.as_ref(), &Os::Current),
+            libc: resolve_system_field(&self.libc.value, current.libc.as_ref(), &Libc::Current),
         }
     }
+}
+
+/// The default value of `systemSet`: the current system, plus the Linux x64
+/// one most CI providers run on, so that the lockfile records the checksums
+/// CI needs without any configuration.
+pub fn default_system_set() -> Vec<SystemSetEntry> {
+    vec![
+        SystemSetEntry::new(Some(Os::Current), Some(Cpu::Current), Some(Libc::Current)),
+        SystemSetEntry::new(Some(Os::Linux), Some(Cpu::X86_64), Some(Libc::Glibc)),
+    ]
+}
+
+/// Fills `systemSet` when it isn't set: from the legacy
+/// `supportedArchitectures` setting when that one is, and with the default
+/// systems otherwise. An empty list is treated as unset, since installing a
+/// project on no system at all wouldn't make sense.
+fn apply_system_set_defaults(settings: &mut Settings) {
+    if !settings.system_set.is_empty() {
+        return;
+    }
+
+    let legacy_entries: Vec<_> = settings.supported_architectures.iter()
+        .flat_map(SupportedArchitectures::to_system_set_entries)
+        .collect();
+
+    settings.system_set = match legacy_entries.is_empty() {
+        true => default_system_set(),
+        false => legacy_entries,
+    };
 }
 
 pub struct Configuration {
@@ -1787,6 +1861,7 @@ impl Configuration {
             return Err(ConfigurationError::MissingGlobalFolder);
         }
 
+        apply_system_set_defaults(&mut settings);
         apply_hardened_mode(&mut settings);
 
         Ok(Configuration {
@@ -1811,6 +1886,14 @@ fn apply_hardened_mode(settings: &mut Settings) {
 
     if matches!(settings.enable_immutable_installs.source, Source::Default) {
         settings.enable_immutable_installs.force(true, Source::Hardened);
+    }
+
+    // Downloading every package whose checksum the lockfile records lets
+    // the install check them all, without requiring the lockfile to record
+    // the checksums of every system of the system set (which immutable
+    // installs would otherwise refuse to add)
+    if matches!(settings.system_fetch.source, Source::Default) {
+        settings.system_fetch.force(SystemFetch::EagerLockfile, Source::Hardened);
     }
 }
 
@@ -1874,8 +1957,13 @@ mod tests {
         )
     }
 
-    fn supported_systems(text: &str) -> Vec<SystemSet> {
-        settings_from_yaml(text).supported_systems()
+    fn system_sets(text: &str) -> Vec<SystemSet> {
+        let mut settings
+            = settings_from_yaml(text);
+
+        apply_system_set_defaults(&mut settings);
+
+        settings.system_sets()
     }
 
     fn cpu(values: &[&str]) -> Option<Vec<Cpu>> {
@@ -1891,24 +1979,92 @@ mod tests {
     }
 
     #[test]
-    fn supported_architectures_should_support_the_legacy_object_form() {
-        let sets = supported_systems(r#"
+    fn system_set_should_support_a_list_of_systems() {
+        let sets = system_sets(r#"
+            systemSet:
+              - {os: darwin, cpu: arm64}
+              - {os: linux, cpu: x64, libc: glibc}
+        "#);
+
+        assert_eq!(sets, vec![SystemSet {
+            arch: cpu(&["arm64"]),
+            os: os(&["darwin"]),
+            libc: None,
+        }, SystemSet {
+            arch: cpu(&["x64"]),
+            os: os(&["linux"]),
+            libc: libc(&["glibc"]),
+        }]);
+    }
+
+    #[test]
+    fn system_set_should_resolve_the_current_placeholders() {
+        let sets = system_sets(r#"
+            systemSet:
+              - {os: current, cpu: current, libc: current}
+        "#);
+
+        assert_eq!(sets, vec![SystemSet::from_current()]);
+    }
+
+    #[test]
+    fn system_set_should_default_to_the_current_system_and_linux_x64() {
+        let expected = vec![SystemSet::from_current(), SystemSet {
+            arch: cpu(&["x64"]),
+            os: os(&["linux"]),
+            libc: libc(&["glibc"]),
+        }];
+
+        assert_eq!(system_sets("enableGlobalCache: true\n"), expected);
+        assert_eq!(system_sets("systemSet: []\n"), expected);
+        assert_eq!(system_sets("supportedArchitectures: []\n"), expected);
+
+        // Settings that didn't go through the loader get the same default
+        assert_eq!(settings_from_yaml("enableGlobalCache: true\n").system_sets(), expected);
+    }
+
+    #[test]
+    fn system_set_should_take_precedence_over_supported_architectures() {
+        let sets = system_sets(r#"
+            supportedArchitectures:
+              os: [darwin]
+            systemSet:
+              - {os: linux, cpu: x64}
+        "#);
+
+        assert_eq!(sets, vec![SystemSet {
+            arch: cpu(&["x64"]),
+            os: os(&["linux"]),
+            libc: None,
+        }]);
+    }
+
+    #[test]
+    fn supported_architectures_should_be_turned_into_a_system_set() {
+        let sets = system_sets(r#"
             supportedArchitectures:
               os: [darwin, linux]
               cpu: [arm64, x64]
               libc: [glibc]
         "#);
 
-        assert_eq!(sets, vec![SystemSet {
-            arch: cpu(&["arm64", "x64"]),
-            os: os(&["darwin", "linux"]),
+        let system = |os_name: &str, cpu_name: &str| SystemSet {
+            arch: cpu(&[cpu_name]),
+            os: os(&[os_name]),
             libc: libc(&["glibc"]),
-        }]);
+        };
+
+        assert_eq!(sets, vec![
+            system("darwin", "arm64"),
+            system("darwin", "x64"),
+            system("linux", "arm64"),
+            system("linux", "x64"),
+        ]);
     }
 
     #[test]
     fn supported_architectures_should_support_a_list_of_entries() {
-        let sets = supported_systems(r#"
+        let sets = system_sets(r#"
             supportedArchitectures:
               - os: darwin
                 cpu: arm64
@@ -1931,7 +2087,7 @@ mod tests {
 
     #[test]
     fn supported_architectures_should_default_the_fields_that_arent_set_on_an_entry() {
-        let sets = supported_systems(r#"
+        let sets = system_sets(r#"
             supportedArchitectures:
               - os: linux
         "#);
@@ -1945,8 +2101,8 @@ mod tests {
     }
 
     #[test]
-    fn supported_architectures_should_preserve_null_fields_inside_an_entry() {
-        let sets = supported_systems(r#"
+    fn supported_architectures_should_turn_null_fields_into_unset_fields() {
+        let sets = system_sets(r#"
             supportedArchitectures:
               - os: foo
                 cpu: [x64, ia32]
@@ -1954,40 +2110,22 @@ mod tests {
         "#);
 
         assert_eq!(sets, vec![SystemSet {
-            arch: cpu(&["x64", "ia32"]),
+            arch: cpu(&["x64"]),
+            os: os(&["foo"]),
+            libc: None,
+        }, SystemSet {
+            arch: cpu(&["ia32"]),
             os: os(&["foo"]),
             libc: None,
         }]);
     }
 
     #[test]
-    fn supported_architectures_should_fallback_on_the_current_architecture_when_the_list_is_empty() {
-        let sets = supported_systems(r#"
-            supportedArchitectures: []
-        "#);
-
-        assert_eq!(sets, vec![SystemSet::from_current()]);
-    }
-
-    #[test]
-    fn supported_architectures_should_fallback_on_the_current_architecture_when_unset() {
-        let sets = supported_systems(r#"
-            enableGlobalCache: true
-        "#);
-
-        assert_eq!(sets, vec![SystemSet::from_current()]);
-    }
-
-    #[test]
-    fn supported_architectures_entries_are_matched_independently() {
-        let sets = supported_systems(r#"
-            supportedArchitectures:
-              - os: foo
-                cpu: x64
-                libc: glibc
-              - os: bar
-                cpu: ia32
-                libc: musl
+    fn system_set_entries_are_matched_independently() {
+        let sets = system_sets(r#"
+            systemSet:
+              - {os: foo, cpu: x64, libc: glibc}
+              - {os: bar, cpu: ia32, libc: musl}
         "#);
 
         let foo_x64 = System::new(cpu(&["x64"]).unwrap().pop(), os(&["foo"]).unwrap().pop(), None)
@@ -2105,7 +2243,7 @@ mod tests {
 
     #[test]
     fn supported_architectures_should_be_replaced_by_the_project_configuration() {
-        let settings = settings_from_user_and_project_yaml(r#"
+        let mut settings = settings_from_user_and_project_yaml(r#"
             supportedArchitectures:
               os: [darwin]
               cpu: [arm64]
@@ -2117,7 +2255,9 @@ mod tests {
 
         // The project configuration must replace the user one, not extend it;
         // otherwise a project couldn't narrow down a user-level architecture set.
-        let sets = settings.supported_systems();
+        apply_system_set_defaults(&mut settings);
+
+        let sets = settings.system_sets();
 
         assert_eq!(sets.len(), 1);
         assert_eq!(sets[0].os, os(&["linux"]));
@@ -2255,7 +2395,7 @@ mod tests {
 
     #[test]
     fn supported_architectures_should_use_the_user_configuration_when_the_project_doesnt_set_it() {
-        let settings = settings_from_user_and_project_yaml(r#"
+        let mut settings = settings_from_user_and_project_yaml(r#"
             supportedArchitectures:
               os: [darwin]
               cpu: [arm64]
@@ -2263,7 +2403,9 @@ mod tests {
             enableTelemetry: false
         "#);
 
-        let sets = settings.supported_systems();
+        apply_system_set_defaults(&mut settings);
+
+        let sets = settings.system_sets();
 
         assert_eq!(sets.len(), 1);
         assert_eq!(sets[0].os, os(&["darwin"]));
@@ -2308,6 +2450,89 @@ mod tests {
 
         assert!(!load_with(&[("CI", "true")], "enableImmutableInstalls: false\n").enable_immutable_installs.value);
         assert!(!load_with(&[("CI", "true"), ("YARN_ENABLE_IMMUTABLE_INSTALLS", "0")], "{}").enable_immutable_installs.value);
+    }
+
+    fn approved_sources_from(env: &[(&str, &str)], project_yaml: &str) -> Vec<String> {
+        let context = ConfigurationContext {
+            env: env.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect(),
+            user_cwd: None,
+            project_cwd: None,
+            package_cwd: None,
+        };
+
+        settings_from_yaml(project_yaml)
+            .apply_env_overrides(&context)
+            .unwrap()
+            .approved_sources
+            .into_iter()
+            .map(|setting| setting.value)
+            .collect()
+    }
+
+    #[test]
+    fn approved_sources_should_be_read_from_its_former_name() {
+        assert_eq!(approved_sources_from(&[], "approvedSources:\n  - https://example.com/*\n"), vec!["https://example.com/*"]);
+        assert_eq!(approved_sources_from(&[], "approvedGitRepositories:\n  - https://github.com/yarnpkg/*\n"), vec!["https://github.com/yarnpkg/*"]);
+
+        let settings
+            = settings_from_user_and_project_yaml("approvedGitRepositories: [\"https://github.com/yarnpkg/*\"]\n", "approvedSources: [\"https://example.com/*\"]\n");
+
+        assert_eq!(settings.approved_sources.iter().map(|setting| setting.value.as_str()).collect::<Vec<_>>(), vec!["https://github.com/yarnpkg/*", "https://example.com/*"]);
+    }
+
+    #[test]
+    fn approved_sources_should_be_read_from_the_environment_variable_of_its_former_name() {
+        assert_eq!(approved_sources_from(&[("YARN_APPROVED_SOURCES", "https://a.example/*,https://b.example/*")], "{}"), vec!["https://a.example/*", "https://b.example/*"]);
+        assert_eq!(approved_sources_from(&[("YARN_APPROVED_GIT_REPOSITORIES", "https://a.example/*,https://b.example/*")], "{}"), vec!["https://a.example/*", "https://b.example/*"]);
+        assert_eq!(approved_sources_from(&[("YARN_APPROVED_GIT_REPOSITORIES", "")], "approvedSources: [\"**\"]\n"), Vec::<String>::new());
+
+        // The current name wins when both are set
+        assert_eq!(approved_sources_from(&[("YARN_APPROVED_SOURCES", "https://a.example/*"), ("YARN_APPROVED_GIT_REPOSITORIES", "https://b.example/*")], "{}"), vec!["https://a.example/*"]);
+    }
+
+    #[test]
+    fn approved_sources_should_be_reachable_through_its_former_name() {
+        let settings
+            = settings_from_yaml("approvedSources: [\"https://example.com/*\"]\n");
+
+        // What `yarn config get` and `yarn config set` use
+        assert_eq!(settings.get(&["approvedGitRepositories"]).unwrap().value.export(true), settings.get(&["approvedSources"]).unwrap().value.export(true));
+        assert!(Settings::hydrate(&["approvedGitRepositories"], "[\"**\"]").is_ok());
+    }
+
+    #[test]
+    fn system_fetch_should_depend_on_the_environment() {
+        let load_with = |env: &[(&str, &str)], project_yaml: &str| {
+            let context = ConfigurationContext {
+                env: env.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect(),
+                user_cwd: None,
+                project_cwd: None,
+                package_cwd: None,
+            };
+
+            let project = serde_yaml::from_str::<intermediate::Settings>(project_yaml)
+                .expect("The configuration should be valid");
+
+            let settings = Settings::merge(
+                &context,
+                Partial::Missing,
+                Partial::Value(project),
+                || panic!("No configuration found"),
+            );
+
+            let mut settings = settings.apply_env_overrides(&context).unwrap();
+            apply_hardened_mode(&mut settings);
+            settings.system_fetch.value
+        };
+
+        assert_eq!(load_with(&[], "{}"), SystemFetch::LazyLockfile);
+        assert_eq!(load_with(&[("CI", "true")], "{}"), SystemFetch::Lazy);
+        assert_eq!(load_with(&[("YARN_ENABLE_HARDENED_MODE", "1")], "{}"), SystemFetch::EagerLockfile);
+        assert_eq!(load_with(&[("CI", "true"), ("YARN_ENABLE_HARDENED_MODE", "1")], "{}"), SystemFetch::EagerLockfile);
+
+        // Explicit values win over the hardened mode default
+        assert_eq!(load_with(&[("YARN_ENABLE_HARDENED_MODE", "1")], "systemFetch: lazy\n"), SystemFetch::Lazy);
+        assert_eq!(load_with(&[("CI", "true"), ("YARN_SYSTEM_FETCH", "eager")], "{}"), SystemFetch::Eager);
     }
 }
 
@@ -2370,6 +2595,7 @@ merge_settings!(crate::types::NodeLinker, |s: &str| FromFileString::from_file_st
 merge_settings!(crate::types::NodePackageMapType, |s: &str| FromFileString::from_file_string(s).unwrap());
 merge_settings!(crate::types::IslandLinker, |s: &str| FromFileString::from_file_string(s).unwrap());
 merge_settings!(crate::types::PythonPreference, |s: &str| FromFileString::from_file_string(s).unwrap());
+merge_settings!(crate::types::SystemFetch, |s: &str| FromFileString::from_file_string(s).unwrap());
 merge_settings!(crate::types::LazyInstallMode, |s: &str| FromFileString::from_file_string(s).unwrap());
 merge_settings!(crate::types::PnpFallbackMode, |s: &str| FromFileString::from_file_string(s).unwrap());
 merge_settings!(crate::types::NmHoistingLimits, |s: &str| FromFileString::from_file_string(s).unwrap());
@@ -2377,6 +2603,7 @@ merge_settings!(crate::types::NmMode, |s: &str| FromFileString::from_file_string
 merge_settings!(crate::types::WinLinkType, |s: &str| FromFileString::from_file_string(s).unwrap());
 merge_settings!(crate::types::LogLevel, |s: &str| FromFileString::from_file_string(s).unwrap());
 merge_settings!(crate::types::NpmPublishAccess, |s: &str| FromFileString::from_file_string(s).unwrap());
+merge_settings!(crate::types::NpmTrustPolicy, |s: &str| FromFileString::from_file_string(s).unwrap());
 merge_settings!(crate::types::EcosystemFilter, |s: &str| FromFileString::from_file_string(s).unwrap());
 merge_optional_settings!(crate::types::NodeLinker);
 merge_optional_settings!(crate::types::NodePackageMapType);
@@ -2388,5 +2615,6 @@ merge_optional_settings!(crate::types::NmMode);
 merge_optional_settings!(crate::types::WinLinkType);
 merge_optional_settings!(crate::types::LogLevel);
 merge_optional_settings!(crate::types::NpmPublishAccess);
+merge_optional_settings!(crate::types::NpmTrustPolicy);
 merge_optional_settings!(crate::types::EcosystemFilter);
 merge_optional_settings!(Path);

@@ -340,9 +340,9 @@ describe(`Features`, () => {
 
           await run(`install`, {env: linuxSystem});
 
-          // The Node.js builds are platform-specific, so they aren't even
-          // downloaded when the engine gets added
-          await expect(isCached(path, `@yarnpkg-node-linux-x64-builtin-21.0.0`)).resolves.toEqual(false);
+          // The build gets downloaded when the engine gets added, for the
+          // lockfile to record its checksum
+          await expect(isCached(path, `@yarnpkg-node-linux-x64-builtin-21.0.0`)).resolves.toEqual(true);
 
           await simulateFreshClone(path);
           await run(`install`, {env: linuxSystem});

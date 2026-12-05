@@ -1,7 +1,7 @@
-import {xfs, ppath, Filename} from '@yarnpkg/fslib';
-import {yarn}                 from 'pkg-tests-core';
+import {xfs, ppath, npath, Filename, PortablePath} from '@yarnpkg/fslib';
+import {tests, yarn}                               from 'pkg-tests-core';
 
-import {setPackageWhitelist}  from '../../../pkg-tests-core/sources/utils/tests';
+import {setPackageWhitelist}                       from '../../../pkg-tests-core/sources/utils/tests';
 
 const {readManifest} = yarn;
 
@@ -9,8 +9,83 @@ const unplugged = {
   unplugged: true,
 };
 
+// The files of a package, with their content and whether they're executable
+const readPackageFiles = async (folder: PortablePath) => {
+  const files = new Map<string, {executable: boolean, content: string}>();
+
+  const walk = async (subfolder: PortablePath) => {
+    for (const entry of await xfs.readdirPromise(ppath.join(folder, subfolder), {withFileTypes: true})) {
+      const subpath = ppath.join(subfolder, entry.name);
+
+      if (entry.isDirectory()) {
+        await walk(subpath);
+      } else if (entry.name !== `.ready`) {
+        const {mode} = await xfs.statPromise(ppath.join(folder, subpath));
+        const content = await xfs.readFilePromise(ppath.join(folder, subpath), `utf8`);
+
+        files.set(subpath, {executable: (mode & 0o111) !== 0, content});
+      }
+    }
+  };
+
+  await walk(PortablePath.dot);
+
+  return files;
+};
+
+const expectUnpluggedFiles = async (path: PortablePath, name: string, version: string) => {
+  const [unpluggedFolder] = (await xfs.readdirPromise(ppath.join(path, `.yarn/unplugged`)))
+    .filter(entry => entry.startsWith(`${name}-npm-${version}-`));
+
+  expect(unpluggedFolder).toBeDefined();
+
+  const fixtureFolder = npath.toPortablePath(await tests.getPackageDirectoryPath(name, version));
+
+  await expect(readPackageFiles(ppath.join(path, `.yarn/unplugged/${unpluggedFolder}/node_modules/${name}` as PortablePath))).resolves.toEqual(await readPackageFiles(fixtureFolder));
+};
+
 describe(`Commands`, () => {
   describe(`unplug`, () => {
+    test(
+      `it should write the files of the unplugged packages`,
+      makeTemporaryEnv({
+        dependencies: {
+          [`has-bin-entries`]: `1.0.0`,
+          [`large-files`]: `1.0.0`,
+        },
+        dependenciesMeta: {
+          [`has-bin-entries`]: unplugged,
+          [`large-files`]: unplugged,
+        },
+      }, async ({path, run}) => {
+        await run(`install`);
+
+        await expectUnpluggedFiles(path, `has-bin-entries`, `1.0.0`);
+        await expectUnpluggedFiles(path, `large-files`, `1.0.0`);
+      }),
+    );
+
+    test(
+      `it should write the files of the unplugged packages from compressed archives`,
+      makeTemporaryEnv({
+        dependencies: {
+          [`has-bin-entries`]: `1.0.0`,
+          [`large-files`]: `1.0.0`,
+        },
+        dependenciesMeta: {
+          [`has-bin-entries`]: unplugged,
+          [`large-files`]: unplugged,
+        },
+      }, {
+        compressionLevel: 9,
+      }, async ({path, run}) => {
+        await run(`install`);
+
+        await expectUnpluggedFiles(path, `has-bin-entries`, `1.0.0`);
+        await expectUnpluggedFiles(path, `large-files`, `1.0.0`);
+      }),
+    );
+
     test(
       `it should unplug all dependencies satisfying a range`,
       makeTemporaryEnv({

@@ -170,6 +170,30 @@ pub enum IslandLinker {
     Venv,
 }
 
+/// Which of the packages restricted to some systems get downloaded (cf the
+/// `systemFetch` setting).
+#[zpm_enum(error = ConfigurationError, or_else = |s| Err(ConfigurationError::EnumError(s.to_string())))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SystemFetch {
+    /// The packages of every system of `systemSet`
+    #[literal("eager")]
+    Eager,
+
+    /// The packages of the current system, and those whose checksum the
+    /// lockfile records, whatever their system
+    #[literal("eager-lockfile")]
+    EagerLockfile,
+
+    /// The packages of the current system, and those of the other systems
+    /// of `systemSet` whose checksum is missing from the lockfile
+    #[literal("lazy-lockfile")]
+    LazyLockfile,
+
+    /// Only the packages of the current system
+    #[literal("lazy")]
+    Lazy,
+}
+
 #[zpm_enum(error = ConfigurationError, or_else = |s| Err(ConfigurationError::EnumError(s.to_string())))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PythonPreference {
@@ -285,6 +309,19 @@ pub enum NpmPublishAccess {
 
     #[literal("restricted")]
     Restricted,
+}
+
+/// Whether npm package versions published with weaker trust evidence
+/// (trusted publisher, provenance attestation, ...) than the versions
+/// published before them can be installed. Mirrors pnpm's `trustPolicy`.
+#[zpm_enum(error = ConfigurationError, or_else = |s| Err(ConfigurationError::EnumError(s.to_string())))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NpmTrustPolicy {
+    #[literal("off")]
+    Off,
+
+    #[literal("no-downgrade")]
+    NoDowngrade,
 }
 
 #[zpm_enum(error = ConfigurationError, or_else = |s| Err(ConfigurationError::EnumError(s.to_string())))]

@@ -26,6 +26,7 @@ use super::model::{
 };
 use super::theme::{status_glyph, Colors};
 use super::now_ms;
+use crate::tui::{fill_row, print_clipped};
 
 pub type SharedModel = Arc<Mutex<Model>>;
 
@@ -36,20 +37,6 @@ fn lock(model: &SharedModel) -> MutexGuard<'_, Model> {
 /// Blinking dots tick twice per second.
 fn tick() -> u64 {
     now_ms() / 500
-}
-
-/// Prints `text` truncated to `width` columns, and returns how many columns
-/// it took.
-fn print_clipped(printer: &Printer, x: usize, y: usize, text: &StyledString, width: usize) -> usize {
-    if width == 0 {
-        return 0;
-    }
-
-    let printer
-        = printer.offset((x, y)).cropped((width, 1));
-
-    printer.print_styled((0, 0), text);
-    text.width().min(width)
 }
 
 /// Splits a text into lines of at most `width` columns, between words.
@@ -77,12 +64,6 @@ fn wrap_words(text: &str, width: usize) -> Vec<String> {
     }
 
     lines
-}
-
-fn fill_row(printer: &Printer, y: usize, style: Style) {
-    printer.with_style(style, |printer| {
-        printer.print_hline((0, y), printer.size.x, " ");
-    });
 }
 
 /// The bar at the top: the project, and the state of the daemon.
@@ -279,7 +260,7 @@ impl TaskListView {
                     text.append_styled(character.to_string(), style_on(style));
                 }
 
-                if task.is_long_lived {
+                if task.is_persistent {
                     text.append_styled(" ∞", style_on(c.text(c.mute)));
                 }
 
@@ -632,8 +613,8 @@ impl View for DetailView {
             }
         }
 
-        if task.is_some_and(|task| task.is_long_lived) {
-            title.append_styled("  ∞ long-lived", c.text(c.mute));
+        if task.is_some_and(|task| task.is_persistent) {
+            title.append_styled("  ∞ persistent", c.text(c.mute));
         }
 
         if task.is_none() {

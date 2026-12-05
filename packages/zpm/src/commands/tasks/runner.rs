@@ -8,7 +8,7 @@ use zpm_primitives::Ident;
 use zpm_tasks::TaskName;
 use zpm_utils::ToFileString;
 
-use super::helpers::{format_task_id, is_long_lived_task, print_attach_header, print_detach_footer};
+use super::helpers::{format_task_id, is_persistent_task, print_attach_header, print_detach_footer};
 use crate::daemon::{
     ContextualTaskId, DaemonClient, DaemonNotification, PushTasksOptions, PushTasksResult, StandaloneDaemonHandle,
     SubscriptionScope, TaskSubscription, CURRENT_TASK_ENV_NAME,
@@ -107,11 +107,11 @@ pub struct TaskRunContext {
 
 impl TaskRunContext {
     pub fn has_attached(&self) -> bool {
-        !self.result.attached_long_lived.is_empty()
+        !self.result.attached_persistent.is_empty()
     }
 
-    pub fn has_long_lived_target(&self) -> bool {
-        self.target_task_ids.iter().any(|id| is_long_lived_task(id))
+    pub fn has_persistent_target(&self) -> bool {
+        self.target_task_ids.iter().any(|id| is_persistent_task(id))
     }
 
     pub fn emit_first_line_separator(&mut self, stdout: &mut std::io::StdoutLock) {
@@ -358,7 +358,7 @@ pub async fn run_tasks(
         return Err(Error::TaskPushFailed("No tasks enqueued".to_string()));
     }
 
-    for attached in &ctx.result.attached_long_lived {
+    for attached in &ctx.result.attached_persistent {
         print_attach_header(attached);
     }
 
@@ -380,7 +380,7 @@ pub async fn run_tasks(
         = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::interrupt())?;
 
     // CI runners (and `timeout`) stop jobs with SIGTERM; treat it like an
-    // interrupt that always cancels the run, even for long-lived targets,
+    // interrupt that always cancels the run, even for persistent targets,
     // so no task process outlives the job.
     #[cfg(unix)]
     let mut sigterm
@@ -409,9 +409,9 @@ pub async fn run_tasks(
                         false
                     }
                 } => {
-                    // Standalone daemons die with this process, so long-lived
+                    // Standalone daemons die with this process, so persistent
                     // tasks can't be detached from; stop them instead.
-                    if ctx.has_long_lived_target() && !is_standalone && !is_sigterm {
+                    if ctx.has_persistent_target() && !is_standalone && !is_sigterm {
                         handler.on_ctrl_c();
 
                         println!();
@@ -435,16 +435,16 @@ pub async fn run_tasks(
 
                         let _ = ctx.client.cancel_context(&context_id_for_cancel).await;
 
-                        // Long-lived tasks live in their own context; stop
+                        // Persistent tasks live in their own context; stop
                         // the ones we started (the standalone daemon shutdown
                         // below kills them anyway).
-                        let long_lived_targets: Vec<ContextualTaskId>
+                        let persistent_targets: Vec<ContextualTaskId>
                             = ctx.target_task_ids.iter()
-                                .filter(|id| is_long_lived_task(id))
+                                .filter(|id| is_persistent_task(id))
                                 .cloned()
                                 .collect();
 
-                        for target in long_lived_targets {
+                        for target in persistent_targets {
                             let _ = ctx.client.stop_task(target.task_id.task_name.as_str(), Some(target.task_id.workspace.to_file_string())).await;
                         }
 

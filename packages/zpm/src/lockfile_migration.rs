@@ -1,13 +1,13 @@
 use std::{io::Read, sync::Arc, time::UNIX_EPOCH};
 
 use zpm_config::{Configuration, NodeLinker, Setting, Settings, Source};
+use zpm_import::is_classic_lockfile;
 use zpm_parsers::{DataDocument, Value};
 use zpm_utils::{DataType, IoResultExt, Path};
 
 use crate::{
     error::Error,
     lockfile::legacy_berry_lockfile_version,
-    lockfile_classic::is_classic_lockfile,
     project::{LOCKFILE_NAME, Project},
     report,
 };
@@ -79,6 +79,11 @@ pub struct LockfileMigrationRule {
     pub name: &'static str,
     pub env_name: &'static str,
 
+    /// Former names of the setting (and their environment variables), which
+    /// the configuration still reads; a value set under one of them is the
+    /// user's own as much as one set under the current name.
+    pub aliases: &'static [(&'static str, &'static str)],
+
     pub criterion: MigrationCriterion,
 
     /// What gets written in the rc file, and how it is displayed.
@@ -90,10 +95,23 @@ pub struct LockfileMigrationRule {
     pub apply: fn(&mut Settings, Source),
 }
 
+impl LockfileMigrationRule {
+    fn names(&self) -> impl Iterator<Item = &'static str> {
+        std::iter::once(self.name)
+            .chain(self.aliases.iter().map(|(name, _)| *name))
+    }
+
+    fn env_names(&self) -> impl Iterator<Item = &'static str> {
+        std::iter::once(self.env_name)
+            .chain(self.aliases.iter().map(|(_, env_name)| *env_name))
+    }
+}
+
 pub const LOCKFILE_MIGRATION_RULES: &[LockfileMigrationRule] = &[
     LockfileMigrationRule {
         name: "nodeLinker",
         env_name: "YARN_NODE_LINKER",
+        aliases: &[],
         criterion: MigrationCriterion::Classic,
         value: || Value::String("node-modules".to_string()),
         display_value: "node-modules",
@@ -101,17 +119,19 @@ pub const LOCKFILE_MIGRATION_RULES: &[LockfileMigrationRule] = &[
         apply: |settings, source| settings.node_linker.force(NodeLinker::NodeModules, source),
     },
     LockfileMigrationRule {
-        name: "approvedGitRepositories",
-        env_name: "YARN_APPROVED_GIT_REPOSITORIES",
+        name: "approvedSources",
+        env_name: "YARN_APPROVED_SOURCES",
+        aliases: &[("approvedGitRepositories", "YARN_APPROVED_GIT_REPOSITORIES")],
         criterion: MigrationCriterion::BelowVersion(9),
         value: || Value::Array(vec![Value::String("**".to_string())]),
         display_value: "[\"**\"]",
-        reason: "git dependencies used to be allowed from any repository",
-        apply: |settings, source| settings.approved_git_repositories = vec![Setting::new("**".to_string(), source)],
+        reason: "git and tarball URL dependencies used to be allowed from any source",
+        apply: |settings, source| settings.approved_sources = vec![Setting::new("**".to_string(), source)],
     },
     LockfileMigrationRule {
         name: "enableScripts",
         env_name: "YARN_ENABLE_SCRIPTS",
+        aliases: &[],
         criterion: MigrationCriterion::BelowVersion(9),
         value: || Value::Bool(true),
         display_value: "true",
@@ -121,6 +141,7 @@ pub const LOCKFILE_MIGRATION_RULES: &[LockfileMigrationRule] = &[
     LockfileMigrationRule {
         name: "npmMinimalAgeGate",
         env_name: "YARN_NPM_MINIMAL_AGE_GATE",
+        aliases: &[],
         criterion: MigrationCriterion::BelowVersion(10),
         value: || Value::String("0s".to_string()),
         display_value: "0s",
@@ -153,8 +174,8 @@ impl LockfileMigration {
         let rules
             = LOCKFILE_MIGRATION_RULES.iter()
                 .filter(|rule| rule.criterion.matches(lockfile))
-                .filter(|rule| !config.context.env.contains_key(rule.env_name))
-                .filter(|rule| !rc_documents.iter().any(|document| document.get(rule.name).is_some()))
+                .filter(|rule| !rule.env_names().any(|env_name| config.context.env.contains_key(env_name)))
+                .filter(|rule| !rule.names().any(|name| rc_documents.iter().any(|document| document.get(name).is_some())))
                 .collect::<Vec<_>>();
 
         if rules.is_empty() {
@@ -216,7 +237,7 @@ impl LockfileMigration {
 /// into the project rc file; the legacy lockfile is then replaced by the new
 /// format, so this only ever happens once.
 ///
-/// Must run before anything reads the settings it may change (linker, git
+/// Must run before anything reads the settings it may change (linker, source
 /// approvals, age gate, build scripts).
 pub fn migrate_legacy_lockfile_settings(project: &mut Project) -> Result<(), Error> {
     let Some(migration) = LockfileMigration::detect(&project.config, &project.project_cwd)? else {
@@ -337,6 +358,21 @@ fn read_rc_document(rc_path: &Path) -> Result<serde_yaml::Mapping, Error> {
 mod tests {
     use super::{LOCKFILE_MIGRATION_RULES, LegacyLockfile};
 
+    fn env_name(name: &str) -> String {
+        let mut env_name
+            = "YARN_".to_string();
+
+        for c in name.chars() {
+            if c.is_ascii_uppercase() {
+                env_name.push('_');
+            }
+
+            env_name.push(c.to_ascii_uppercase());
+        }
+
+        env_name
+    }
+
     fn rule_names(lockfile: LegacyLockfile) -> Vec<&'static str> {
         LOCKFILE_MIGRATION_RULES.iter()
             .filter(|rule| rule.criterion.matches(lockfile))
@@ -353,14 +389,40 @@ mod tests {
 
     #[test]
     fn applies_every_rule_to_classic_lockfiles() {
-        assert_eq!(rule_names(LegacyLockfile::Classic), vec!["nodeLinker", "approvedGitRepositories", "enableScripts", "npmMinimalAgeGate"]);
+        assert_eq!(rule_names(LegacyLockfile::Classic), vec!["nodeLinker", "approvedSources", "enableScripts", "npmMinimalAgeGate"]);
     }
 
     #[test]
     fn applies_the_rules_older_than_berry_lockfiles() {
-        assert_eq!(rule_names(LegacyLockfile::Berry(4)), vec!["approvedGitRepositories", "enableScripts", "npmMinimalAgeGate"]);
-        assert_eq!(rule_names(LegacyLockfile::Berry(8)), vec!["approvedGitRepositories", "enableScripts", "npmMinimalAgeGate"]);
+        assert_eq!(rule_names(LegacyLockfile::Berry(4)), vec!["approvedSources", "enableScripts", "npmMinimalAgeGate"]);
+        assert_eq!(rule_names(LegacyLockfile::Berry(8)), vec!["approvedSources", "enableScripts", "npmMinimalAgeGate"]);
         assert_eq!(rule_names(LegacyLockfile::Berry(9)), vec!["npmMinimalAgeGate"]);
         assert!(rule_names(LegacyLockfile::Berry(10)).is_empty());
+    }
+
+    #[test]
+    fn knows_every_name_the_configuration_reads_the_settings_from() {
+        let schema: serde_json::Value
+            = serde_json::from_str(include_str!("../../zpm-config/schema.json")).unwrap();
+
+        for rule in LOCKFILE_MIGRATION_RULES {
+            let expected_aliases
+                = schema["propertyAliases"][rule.name].as_array()
+                    .map(|aliases| aliases.iter().map(|alias| alias.as_str().unwrap().to_string()).collect::<Vec<_>>())
+                    .unwrap_or_default();
+
+            let aliases
+                = rule.aliases.iter()
+                    .map(|(name, _)| name.to_string())
+                    .collect::<Vec<_>>();
+
+            assert_eq!(aliases, expected_aliases, "{} doesn't list the aliases of the schema", rule.name);
+
+            for name in rule.names() {
+                assert!(rule.env_names().any(|candidate| candidate == env_name(name)), "{} doesn't check the {} environment variable", rule.name, env_name(name));
+            }
+        }
+
+        assert_eq!(env_name("approvedGitRepositories"), "YARN_APPROVED_GIT_REPOSITORIES");
     }
 }

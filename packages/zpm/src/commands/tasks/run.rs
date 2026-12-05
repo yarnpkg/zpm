@@ -55,7 +55,7 @@ use crate::workspace_selection::{FollowedDependencies, WorkspaceSelection};
 /// Several tasks can be run at once by separating them with commas
 /// (`yarn tasks run build,typecheck -A`).
 ///
-/// A `@long-lived` task is a single instance shared by the project. Running
+/// A `@persistent` task is a single instance shared by the project. Running
 /// it attaches to that instance when there is one, and a task depending on
 /// it uses the instance already running or starts it; either way it keeps
 /// running in the background after the run ends or is interrupted, until
@@ -73,7 +73,7 @@ use crate::workspace_selection::{FollowedDependencies, WorkspaceSelection};
 ///
 /// A run uses the taskfiles as they are when it starts. Editing them later
 /// doesn't affect the tasks already scheduled or running, even when they are
-/// removed from their taskfile: long-lived tasks keep running until stopped
+/// removed from their taskfile: persistent tasks keep running until stopped
 /// with `yarn tasks stop`.
 ///
 /// ## Examples
