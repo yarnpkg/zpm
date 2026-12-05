@@ -10,7 +10,13 @@ use crate::{
     error::Error, install::{DependencyNormalizer, InstallContext, normalize_resolutions_with}, manifest::resolutions::ResolutionsField, primitives_exts::RangeExt, project::Project, resolvers::{Resolution, workspace::applicable_profiles}
 };
 
-const LOCKFILE_VERSION: u64 = 11;
+const LOCKFILE_VERSION: u64 = 12;
+
+/// The checksums of the lockfiles older than this were computed on the
+/// archives of an older `CACHE_VERSION`, and would never match ours. They're
+/// discarded when reading them, so that they're computed again rather than
+/// reported as mismatches (say, by the lazy packages).
+const FIRST_VERSION_WITH_CURRENT_CHECKSUMS: u64 = 12;
 
 #[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
@@ -339,10 +345,24 @@ impl<'de> Deserialize<'de> for Lockfile {
 
         let mut lockfile = Lockfile::new();
 
+        let has_current_checksums
+            = payload.metadata.version >= FIRST_VERSION_WITH_CURRENT_CHECKSUMS;
+
+        let with_current_checksum = |mut entry: LockfileEntry| {
+            if !has_current_checksums {
+                entry.checksum = None;
+            }
+
+            entry
+        };
+
         lockfile.metadata = payload.metadata;
         lockfile.project = payload.project;
 
         for (key, entry) in payload.entries {
+            let entry
+                = with_current_checksum(entry);
+
             // Workspaces are always resolved from the project itself, whatever
             // the range that led to them. We don't write them in the lockfile,
             // but some older versions did.
@@ -375,6 +395,9 @@ impl<'de> Deserialize<'de> for Lockfile {
         for (island_id, island_entries) in payload.islands {
             let mut island_resolutions = BTreeMap::new();
             for (key, entry) in island_entries {
+                let entry
+                    = with_current_checksum(entry);
+
                 for descriptor in key.0 {
                     island_resolutions.insert(descriptor, entry.resolution.locator.clone());
                 }
@@ -1019,6 +1042,26 @@ mod tests {
 
         assert!(lockfile.transient_resolutions.is_empty());
         assert!(lockfile.transient_entries.is_empty());
+    }
+
+    #[test]
+    fn should_discard_the_checksums_of_older_archives() {
+        let read_checksum = |version: u64| {
+            let lockfile: Lockfile = JsonDocument::hydrate_from_str(&format!(r#"{{
+                "__metadata": {{"version": {version}}},
+                "entries": {{
+                    "foo@npm:^1.0.0": {{
+                        "checksum": "786a02f742015903c6c6fd852552d272912f4740e15847618a86e217f71f5419d25e1031afee585313896444934eb04b903a685b1448b755d56f701afe9be2ce",
+                        "resolution": {{"resolution": "foo@npm:1.0.0", "version": "1.0.0"}}
+                    }}
+                }}
+            }}"#)).unwrap();
+
+            lockfile.entries.get(&locator("foo@npm:1.0.0")).unwrap().checksum.clone()
+        };
+
+        assert_eq!(read_checksum(11), None);
+        assert!(read_checksum(12).is_some());
     }
 
     #[test]
