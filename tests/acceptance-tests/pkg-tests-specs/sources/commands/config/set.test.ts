@@ -168,6 +168,7 @@ describe(`Commands`, () => {
       [`npmMinimalAgeGate`, `1.5h`, `90m`],
       [`npmMinimalAgeGate`, `86400s`, `1d`],
       [`pypiMinimalAgeGate`, `2d`, `2d`],
+      [`npmTrustPolicyIgnoreAfter`, `1440`, `1d`],
       [`daemonDefaultWarmupPeriod`, `1500ms`, `1500ms`],
     ];
 
