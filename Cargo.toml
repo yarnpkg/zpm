@@ -3,7 +3,6 @@ resolver = "2"
 members = [
     "packages/zpm-allocator",
     "packages/zpm-config",
-    "packages/zpm-file-index",
     "packages/zpm-formats",
     "packages/zpm-git",
     "packages/zpm-import",
@@ -23,7 +22,6 @@ members = [
 zpm = { path = "packages/zpm" }
 zpm-allocator = { path = "packages/zpm-allocator" }
 zpm-config = { path = "packages/zpm-config" }
-zpm-file-index = { path = "packages/zpm-file-index" }
 zpm-formats = { path = "packages/zpm-formats" }
 zpm-git = { path = "packages/zpm-git" }
 zpm-import = { path = "packages/zpm-import" }

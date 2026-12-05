@@ -101,104 +101,6 @@ pub fn fs_extract_archive(destination: &Path, package_data: &PackageData) -> Res
     fs_extract_archive_impl(destination, package_data, ExtractMode::Classic, false)
 }
 
-/// Like [`fs_extract_archive`], but writes the files from the pack of the
-/// package in `pack_root` (built from its archive the first time it's
-/// needed), which copies them with `copy_file_range` instead of reading
-/// them and writing them back. On filesystems that support it (Btrfs,
-/// XFS), the files of a block or more then share their blocks with the
-/// pack rather than being copied at all. The archive is extracted as
-/// before if anything goes wrong with the pack.
-///
-/// Packs are keyed by locator and archive checksum, so the packages
-/// without a known checksum are extracted as before.
-pub fn fs_extract_archive_from_pack(destination: &Path, package_data: &PackageData, locator: &Locator, checksum: Option<&zpm_utils::Hash64>, pack_root: &Path) -> Result<bool, Error> {
-    let ready_path = destination
-        .with_join_str(".ready");
-
-    if ready_path.fs_exists() || matches!(package_data, PackageData::MissingZip {..}) {
-        return Ok(false);
-    }
-
-    let Some(checksum) = checksum else {
-        return fs_extract_archive(destination, package_data);
-    };
-
-    let pack_path = pack_root.with_join_str(format!(
-        "{}-{}-{}.pack",
-        locator.ident.slug(),
-        locator.reference.slug(),
-        checksum.short(),
-    ));
-
-    let materialized = ensure_pack(&pack_path, package_data).and_then(|_| {
-        zpm_file_index::pack::materialize_pack(&pack_path.to_path_buf(), &destination.to_path_buf())
-            .map_err(|error| Error::from(PathError::from(error)))
-    });
-
-    if materialized.is_err() {
-        // A pack that can't be read is built again the next time
-        let _ = pack_path.fs_rm_file().ok_missing();
-
-        return fs_extract_archive(destination, package_data);
-    }
-
-    ready_path
-        .fs_write(vec![])?;
-
-    Ok(true)
-}
-
-/// Builds the pack of a package from its archive, unless it already
-/// exists. The pack is written to a temporary file first and renamed in
-/// place, so that concurrent installs never see a partial pack.
-fn ensure_pack(pack_path: &Path, package_data: &PackageData) -> Result<(), Error> {
-    if pack_path.fs_exists() {
-        return Ok(());
-    }
-
-    static PACK_TMP_NONCE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-
-    let package_subpath
-        = package_data.package_subpath();
-
-    let package_bytes = match package_data {
-        PackageData::Zip {archive_path, ..} => archive_path.fs_read()?,
-        _ => panic!("Expected a zip archive"),
-    };
-
-    let entries
-        = zpm_formats::zip::entries_from_zip(&package_bytes)?
-            .into_iter()
-            .strip_path_prefix(&package_subpath)
-            .collect::<Vec<_>>();
-
-    let files = entries.iter()
-        .map(|entry| (entry.name.as_str().to_string(), entry.mode, &entry.data[..]))
-        .collect::<Vec<_>>();
-
-    let pack_root = pack_path.dirname()
-        .expect("Packs are always stored in a folder");
-
-    let tmp_path = pack_root.with_join_str(format!(
-        ".tmp-{}-{}-{}",
-        std::process::id(),
-        PACK_TMP_NONCE.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
-        pack_path.basename().unwrap_or_default(),
-    ));
-
-    pack_root.fs_create_dir_all()?;
-
-    let written = zpm_file_index::pack::write_pack(&tmp_path.to_path_buf(), &files)
-        .map_err(|error| Error::from(PathError::from(error)))
-        .and_then(|_| tmp_path.fs_rename(pack_path).map(|_| ()).map_err(Error::from));
-
-    if written.is_err() {
-        let _ = tmp_path.fs_rm_file().ok_missing();
-    }
-
-    written
-}
-
 /// Like [`fs_extract_archive`] but hardlinks each file through a
 /// content-addressed index at `index_root` so identical contents share
 /// one inode across packages and projects. Modified hardlinks are
@@ -292,10 +194,23 @@ fn fs_extract_archive_impl(destination: &Path, package_data: &PackageData, mode:
     let package_subpath
         = package_data.package_subpath();
 
-    let package_bytes = match package_data {
-        PackageData::Zip {archive_path, ..} => archive_path.fs_read()?,
-        _ => panic!("Expected a zip archive"),
+    let PackageData::Zip {archive_path, ..} = package_data else {
+        panic!("Expected a zip archive");
     };
+
+    // The archive is only read in memory if copying its files failed (say,
+    // it's damaged), which then reports the same error as it always did.
+    // Only the classic mode copies them: the others hash their content.
+    #[cfg(target_os = "linux")]
+    if matches!(mode, ExtractMode::Classic) && fs_copy_archive_files(destination, archive_path, &package_subpath).is_ok() {
+        ready_path
+            .fs_write(vec![])?;
+
+        return Ok(true);
+    }
+
+    let package_bytes
+        = archive_path.fs_read()?;
 
     let entries
         = zpm_formats::zip::entries_from_zip(&package_bytes)?
@@ -331,6 +246,123 @@ fn fs_extract_archive_impl(destination: &Path, package_data: &PackageData, mode:
     }
 
     Ok(!already_extracted)
+}
+
+/// Writes the files of an archive into `destination` without loading the
+/// archive in memory: the data of the stored (uncompressed) entries is
+/// copied by the kernel with `copy_file_range`, and only the compressed
+/// ones go through us. On the filesystems that support it (Btrfs, XFS),
+/// the files then share their blocks with the archive rather than being
+/// copied, as long as their data starts on a block in the archive.
+#[cfg(target_os = "linux")]
+fn fs_copy_archive_files(destination: &Path, archive_path: &Path, package_subpath: &Path) -> Result<(), Error> {
+    use std::io::Write;
+
+    let locations
+        = zpm_formats::zip::read_zip_entry_locations(archive_path)?;
+
+    let archive
+        = std::fs::File::open(archive_path.to_path_buf())
+            .map_err(PathError::from)?;
+
+    for location in locations {
+        let Some(name) = location.name.strip_prefix(package_subpath) else {
+            continue;
+        };
+
+        let target_path = destination
+            .with_join(&name);
+
+        target_path.fs_create_parent()?;
+
+        let mut target = std::fs::OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(true)
+            .open(target_path.to_path_buf())
+            .map_err(PathError::from)?;
+
+        if location.compression_method == 0 {
+            copy_file_range_all(&archive, location.data_offset, &target, location.compressed_size)
+                .map_err(PathError::from)?;
+        } else {
+            target.write_all(&location.read_data(&archive)?)
+                .map_err(PathError::from)?;
+        }
+
+        target_path
+            .fs_set_mode(location.mode)?;
+    }
+
+    Ok(())
+}
+
+/// Copies `len` bytes of `source`, from `offset`, to the current position
+/// of `target`, in the kernel. Falls back to copying them through a buffer
+/// where the kernel can't (across filesystems on some kernels, or on the
+/// filesystems that don't support it).
+#[cfg(target_os = "linux")]
+fn copy_file_range_all(source: &std::fs::File, offset: u64, target: &std::fs::File, len: u64) -> std::io::Result<()> {
+    use std::os::fd::AsRawFd;
+
+    let mut source_offset
+        = offset as libc::loff_t;
+    let mut remaining
+        = len;
+
+    while remaining > 0 {
+        // Not `libc::copy_file_range`: with fat LTO, rustc may keep std's weak declaration of the
+        // function, which static musl builds resolve to null (https://github.com/rust-lang/rust/issues/154439)
+        let copied = unsafe {
+            libc::syscall(libc::SYS_copy_file_range, source.as_raw_fd(), &mut source_offset as *mut libc::loff_t, target.as_raw_fd(), std::ptr::null_mut::<libc::loff_t>(), remaining as libc::size_t, 0 as libc::c_uint)
+        };
+
+        if copied < 0 {
+            let error
+                = std::io::Error::last_os_error();
+
+            return match error.raw_os_error() {
+                Some(libc::EXDEV | libc::ENOSYS | libc::EOPNOTSUPP | libc::EINVAL)
+                    => copy_range_with_buffer(source, source_offset as u64, target, remaining),
+
+                _ => Err(error),
+            };
+        }
+
+        if copied == 0 {
+            return Err(std::io::Error::from(std::io::ErrorKind::UnexpectedEof));
+        }
+
+        remaining -= copied as u64;
+    }
+
+    Ok(())
+}
+
+#[cfg(target_os = "linux")]
+fn copy_range_with_buffer(source: &std::fs::File, offset: u64, mut target: &std::fs::File, len: u64) -> std::io::Result<()> {
+    use std::io::Write;
+    use std::os::unix::fs::FileExt;
+
+    let mut buffer
+        = vec![0u8; len.min(1 << 20) as usize];
+
+    let mut position
+        = offset;
+    let end
+        = offset + len;
+
+    while position < end {
+        let chunk
+            = ((end - position) as usize).min(buffer.len());
+
+        source.read_exact_at(&mut buffer[..chunk], position)?;
+        target.write_all(&buffer[..chunk])?;
+
+        position += chunk as u64;
+    }
+
+    Ok(())
 }
 
 /// Why a file was copied instead of hardlinked.

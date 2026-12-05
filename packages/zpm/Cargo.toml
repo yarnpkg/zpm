@@ -55,7 +55,6 @@ serde = { workspace = true, features = ["derive"] }
 wax = { workspace = true }
 zpm-allocator = { workspace = true }
 zpm-config = { workspace = true }
-zpm-file-index = { workspace = true }
 zpm-formats = { workspace = true }
 zpm-git = { workspace = true }
 zpm-import = { workspace = true }

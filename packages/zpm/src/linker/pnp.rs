@@ -378,7 +378,7 @@ pub async fn link_project_pnp<'a>(project: &'a Project, install: &'a Install) ->
                     = !linker::helpers::is_extracted(&package_location_abs);
 
                 pending_extractions.entry(package_location_abs.clone())
-                    .or_insert((locator.physical_locator(), physical_package_data));
+                    .or_insert(physical_package_data);
             }
 
             is_physically_on_disk = true;
@@ -473,27 +473,9 @@ pub async fn link_project_pnp<'a>(project: &'a Project, install: &'a Install) ->
         }
     }
 
-    // On Linux the files are copied from packs with `copy_file_range`
-    // rather than read from the archives and written back; there's no
-    // such call on the other platforms
-    let pack_root = cfg!(target_os = "linux").then(|| {
-        project.config.settings.global_folder.value
-            .with_join_str("packs")
-    });
-
     pending_extractions.into_par_iter()
-        .try_for_each(|(destination, (physical_locator, package_data))| {
-            let Some(pack_root) = &pack_root else {
-                return linker::helpers::fs_extract_archive(&destination, package_data).map(|_| ());
-            };
-
-            let checksum = install.lockfile.entries
-                .get(&physical_locator)
-                .and_then(|entry| entry.checksum.clone())
-                .or_else(|| install.install_state.cache_checksums.get(&physical_locator).cloned());
-
-            linker::helpers::fs_extract_archive_from_pack(&destination, package_data, &physical_locator, checksum.as_ref(), pack_root)
-                .map(|_| ())
+        .try_for_each(|(destination, package_data)| {
+            linker::helpers::fs_extract_archive(&destination, package_data).map(|_| ())
         })?;
 
     for path in extraneous_unplugged_packages {

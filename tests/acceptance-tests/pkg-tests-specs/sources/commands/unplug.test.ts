@@ -1,5 +1,5 @@
-import {xfs, ppath, Filename} from '@yarnpkg/fslib';
-import {tests, yarn}          from 'pkg-tests-core';
+import {xfs, ppath, npath, Filename, PortablePath} from '@yarnpkg/fslib';
+import {tests, yarn}                                from 'pkg-tests-core';
 
 import {setPackageWhitelist}  from '../../../pkg-tests-core/sources/utils/tests';
 
@@ -9,99 +9,80 @@ const unplugged = {
   unplugged: true,
 };
 
-// On Linux, unplugged packages are written from a pack of their files kept
-// in the global folder (which the tests keep inside the project)
-const listPacks = async (path: string) => {
-  const packFolder = ppath.join(path as any, `.yarn/global/packs` as any);
-  if (!xfs.existsSync(packFolder))
-    return [];
+// The files of a package, with their content and whether they're executable
+const readPackageFiles = async (folder: PortablePath) => {
+  const files = new Map<string, {executable: boolean, content: string}>();
 
-  return (await xfs.readdirPromise(packFolder)).filter(name => name.endsWith(`.pack`));
+  const walk = async (subfolder: PortablePath) => {
+    for (const entry of await xfs.readdirPromise(ppath.join(folder, subfolder), {withFileTypes: true})) {
+      const subpath = ppath.join(subfolder, entry.name);
+
+      if (entry.isDirectory()) {
+        await walk(subpath);
+      } else if (entry.name !== `.ready`) {
+        const {mode} = await xfs.statPromise(ppath.join(folder, subpath));
+        const content = await xfs.readFilePromise(ppath.join(folder, subpath), `utf8`);
+
+        files.set(subpath, {executable: (mode & 0o111) !== 0, content});
+      }
+    }
+  };
+
+  await walk(PortablePath.dot);
+
+  return files;
+};
+
+const expectUnpluggedFiles = async (path: PortablePath, name: string, version: string) => {
+  const [unpluggedFolder] = (await xfs.readdirPromise(ppath.join(path, `.yarn/unplugged`)))
+    .filter(entry => entry.startsWith(`${name}-npm-${version}-`));
+
+  expect(unpluggedFolder).toBeDefined();
+
+  const fixtureFolder = npath.toPortablePath(await tests.getPackageDirectoryPath(name, version));
+
+  await expect(readPackageFiles(ppath.join(path, `.yarn/unplugged`, unpluggedFolder, `node_modules`, name))).resolves.toEqual(await readPackageFiles(fixtureFolder));
 };
 
 describe(`Commands`, () => {
   describe(`unplug`, () => {
-    tests.testIf(
-      () => process.platform === `linux`,
-      `it should write unplugged packages from a pack, built once`,
+    test(
+      `it should write the files of the unplugged packages`,
       makeTemporaryEnv({
         dependencies: {
-          [`no-deps`]: `1.0.0`,
-          [`one-fixed-dep`]: `1.0.0`,
+          [`has-bin-entries`]: `1.0.0`,
+          [`large-files`]: `1.0.0`,
         },
         dependenciesMeta: {
-          [`no-deps`]: unplugged,
-          [`one-fixed-dep`]: unplugged,
+          [`has-bin-entries`]: unplugged,
+          [`large-files`]: unplugged,
         },
-      }, async ({path, run, source}) => {
+      }, async ({path, run}) => {
         await run(`install`);
 
-        const packs = await listPacks(path);
-        expect(packs).toHaveLength(2);
-
-        const packTimes = await Promise.all(packs.map(async pack => {
-          return (await xfs.statPromise(ppath.join(path, `.yarn/global/packs` as any, pack as any))).mtimeMs;
-        }));
-
-        await xfs.removePromise(ppath.join(path, `.yarn/unplugged` as any));
-        await run(`install`, `--force`);
-
-        await expect(source(`require('one-fixed-dep')`)).resolves.toEqual({
-          name: `one-fixed-dep`,
-          version: `1.0.0`,
-          dependencies: {
-            [`no-deps`]: {
-              name: `no-deps`,
-              version: `1.0.0`,
-            },
-          },
-        });
-
-        // The packs were reused rather than built again
-        await expect(listPacks(path)).resolves.toEqual(packs);
-        await expect(Promise.all(packs.map(async pack => {
-          return (await xfs.statPromise(ppath.join(path, `.yarn/global/packs` as any, pack as any))).mtimeMs;
-        }))).resolves.toEqual(packTimes);
+        await expectUnpluggedFiles(path, `has-bin-entries`, `1.0.0`);
+        await expectUnpluggedFiles(path, `large-files`, `1.0.0`);
       }),
     );
 
-    tests.testIf(
-      () => process.platform === `linux`,
-      `it should unplug packages whose pack is damaged`,
+    test(
+      `it should write the files of the unplugged packages from compressed archives`,
       makeTemporaryEnv({
         dependencies: {
-          [`no-deps`]: `1.0.0`,
+          [`has-bin-entries`]: `1.0.0`,
+          [`large-files`]: `1.0.0`,
         },
         dependenciesMeta: {
-          [`no-deps`]: unplugged,
+          [`has-bin-entries`]: unplugged,
+          [`large-files`]: unplugged,
         },
-      }, async ({path, run, source}) => {
+      }, {
+        compressionLevel: 9,
+      }, async ({path, run}) => {
         await run(`install`);
 
-        const packs = await listPacks(path);
-        expect(packs).toHaveLength(1);
-
-        const packPath = ppath.join(path, `.yarn/global/packs` as any, packs[0] as any);
-        const packSize = (await xfs.statPromise(packPath)).size;
-
-        // A pack whose index is fine but whose data was cut short
-        await xfs.truncatePromise(packPath, packSize - 8);
-        await xfs.removePromise(ppath.join(path, `.yarn/unplugged` as any));
-        await run(`install`, `--force`);
-
-        await expect(source(`require('no-deps')`)).resolves.toEqual({
-          name: `no-deps`,
-          version: `1.0.0`,
-        });
-
-        // The damaged pack was discarded, and is built again next time
-        await expect(listPacks(path)).resolves.toEqual([]);
-
-        await xfs.removePromise(ppath.join(path, `.yarn/unplugged` as any));
-        await run(`install`, `--force`);
-
-        await expect(listPacks(path)).resolves.toEqual(packs);
-        expect((await xfs.statPromise(packPath)).size).toEqual(packSize);
+        await expectUnpluggedFiles(path, `has-bin-entries`, `1.0.0`);
+        await expectUnpluggedFiles(path, `large-files`, `1.0.0`);
       }),
     );
 

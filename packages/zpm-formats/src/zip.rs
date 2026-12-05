@@ -224,6 +224,27 @@ pub fn read_zip_entry_locations(path: &Path) -> Result<Vec<ZipEntryLocation>, Er
     Ok(locations)
 }
 
+impl ZipEntryLocation {
+    /// Reads the data of the entry from its archive, inflated if it's
+    /// compressed.
+    pub fn read_data(&self, archive: &std::fs::File) -> Result<Vec<u8>, Error> {
+        let mut archive
+            = archive;
+
+        let mut data
+            = vec![0; self.compressed_size as usize];
+
+        archive.seek(SeekFrom::Start(self.data_offset))?;
+        archive.read_exact(&mut data)?;
+
+        match self.compression_method {
+            0 => Ok(data),
+            8 => unpack_deflate(&data, Some(self.uncompressed_size as usize)),
+            method => Err(Error::InvalidZipFile(format!("Unsupported compression method: {}", method))),
+        }
+    }
+}
+
 fn read_file_range(file: &mut std::fs::File, offset: usize, size: usize) -> Result<Vec<u8>, Error> {
     let mut buffer
         = vec![0; size];
@@ -604,17 +625,19 @@ mod tests {
         let locations
             = read_zip_entry_locations(&archive_path).unwrap();
 
-        temp_dir.fs_rm().unwrap();
-
         let full_entries
             = entries_from_zip(&zip_data).unwrap();
 
         assert_eq!(locations.len(), full_entries.len());
 
+        let archive
+            = std::fs::File::open(archive_path.to_path_buf()).unwrap();
+
         for (location, entry) in locations.iter().zip(&full_entries) {
             assert_eq!(location.name, entry.name);
             assert_eq!(location.mode, entry.mode);
             assert_eq!(location.uncompressed_size, entry.data.len() as u64);
+            assert_eq!(location.read_data(&archive).unwrap(), &entry.data[..]);
 
             let data
                 = &zip_data[location.data_offset as usize..(location.data_offset + location.compressed_size) as usize];
@@ -631,6 +654,10 @@ mod tests {
                 },
             }
         }
+
+        drop(archive);
+
+        temp_dir.fs_rm().unwrap();
     }
 
     #[test]
