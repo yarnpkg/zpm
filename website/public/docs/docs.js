@@ -34,8 +34,17 @@
       });
     }
   }
+  // The twinkle is slow, so 30fps looks the same as the display rate while
+  // halving (or more, on 120/144Hz screens) the redraws, and the backdrop-blur
+  // recomputations of every element layered over the canvas.
+  const FRAME_INTERVAL = 1000 / 30;
   let t = 0;
+  let lastDraw = -Infinity;
   function tick(ts) {
+    requestAnimationFrame(tick);
+    // 0.9 absorbs rAF timestamp jitter so 60Hz keeps every other frame
+    if (ts - lastDraw < FRAME_INTERVAL * 0.9) return;
+    lastDraw = ts;
     t = ts * 0.001;
     ctx.clearRect(0, 0, W, H);
     const isDark = window.__theme === `dark`;
@@ -48,7 +57,6 @@
       ctx.fillStyle = `rgba(${color},${a.toFixed(3)})`;
       ctx.fill();
     }
-    requestAnimationFrame(tick);
   }
   window.addEventListener(`resize`, resize);
   resize();
