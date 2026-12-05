@@ -434,18 +434,49 @@ pub async fn resolve_semver_descriptor(context: &InstallContext<'_>, descriptor:
             allow_oidc: false,
         }).await?;
 
-    let bytes
-        = http_npm::get_package_metadata(&http_npm::GetPackageMetadataParams {
-            http_client: &project.http_client,
-            registry: &registry_base,
-            ident: package_ident,
-            authorization: authorization.as_deref(),
-            global_folder: &project.config.settings.global_folder.value,
-            refresh_lockfile: context.refresh_lockfile,
-            trust_evidence: trust_policy != NpmTrustPolicy::Off,
-            background_writes: context.background_writes.as_deref(),
-        }).await?;
+    let metadata_params = http_npm::GetPackageMetadataParams {
+        http_client: &project.http_client,
+        registry: &registry_base,
+        ident: package_ident,
+        authorization: authorization.as_deref(),
+        global_folder: &project.config.settings.global_folder.value,
+        refresh_lockfile: context.refresh_lockfile,
+        trust_evidence: trust_policy != NpmTrustPolicy::Off,
+        background_writes: context.background_writes.as_deref(),
+    };
 
+    // The versions published since the metadata was fetched are too young
+    // for the age gate as long as the metadata itself is: the metadata then
+    // resolves the range as an up-to-date one would, and we don't need to
+    // ask the registry whether it changed. Preapproved versions skip the
+    // gate, so this doesn't apply to the packages they belong to. The trust
+    // policy compares each version to the ones released before it, which
+    // the versions published since can't change.
+    let has_preapproved_versions
+        = project.config.settings.npm_preapproved_packages.iter()
+            .any(|setting| setting.value.ident().check(package_ident));
+
+    if !has_preapproved_versions {
+        if let Some(bytes) = http_npm::get_recent_package_metadata(&metadata_params, minimal_age_gate, context.install_time) {
+            if let Ok(Some(result)) = resolve_semver_from_metadata(context, descriptor, params, package_ident, minimal_age_gate, trust_policy, &bytes, true) {
+                return Ok(result);
+            }
+        }
+    }
+
+    let bytes
+        = http_npm::get_package_metadata(&metadata_params).await?;
+
+    resolve_semver_from_metadata(context, descriptor, params, package_ident, minimal_age_gate, trust_policy, &bytes, false)?
+        .ok_or_else(|| Error::NoCandidatesFound(descriptor.range.clone()))
+}
+
+/// Resolves a semver range from the metadata of a package. When the
+/// metadata comes from the cache without the registry having been asked
+/// whether it changed (`is_unverified`), only the resolutions that up-to-date
+/// metadata would give as well are returned; `None` means that the registry
+/// needs to be asked.
+fn resolve_semver_from_metadata(context: &InstallContext<'_>, descriptor: &Descriptor, params: &RegistrySemverRange, package_ident: &Ident, minimal_age_gate: std::time::Duration, trust_policy: NpmTrustPolicy, bytes: &[u8], is_unverified: bool) -> Result<Option<ResolutionResult>, Error> {
     #[serde_as]
     #[derive(Deserialize)]
     struct RegistryMetadata<'a> {
@@ -456,7 +487,14 @@ pub async fn resolve_semver_descriptor(context: &InstallContext<'_>, descriptor:
     }
 
     let registry_data: RegistryMetadata
-        = JsonDocument::hydrate_from_slice(&bytes[..])?;
+        = JsonDocument::hydrate_from_slice(bytes)?;
+
+    // The age gate lets through the versions it doesn't know the release
+    // date of (on registries that don't tell, like GitHub Packages); the
+    // versions published since the metadata was fetched would be some
+    if is_unverified && registry_data.time.as_ref().is_none_or(|time| time.is_empty()) {
+        return Ok(None);
+    }
 
     let mut age_gate
         = AgeGate::new(context, package_ident, minimal_age_gate, registry_data.time.as_ref());
@@ -486,10 +524,17 @@ pub async fn resolve_semver_descriptor(context: &InstallContext<'_>, descriptor:
         let manifest
             = JsonDocument::hydrate_from_value(manifest)?;
 
-        return build_resolution_result(context, descriptor, package_ident, version.clone(), manifest);
+        return build_resolution_result(context, descriptor, package_ident, version.clone(), manifest)
+            .map(Some);
     }
 
-    if let Some(error) = npm::find_ignored_version_error(package_ident, &bytes[..], params.range.source.as_str()) {
+    // The errors are reported from up-to-date metadata only, as it may have
+    // the versions they're about
+    if is_unverified {
+        return Ok(None);
+    }
+
+    if let Some(error) = npm::find_ignored_version_error(package_ident, bytes, params.range.source.as_str()) {
         return Err(error);
     }
 

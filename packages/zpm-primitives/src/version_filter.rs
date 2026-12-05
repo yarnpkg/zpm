@@ -26,6 +26,14 @@ pub enum VersionFilter {
 }
 
 impl VersionFilter {
+    /// The packages whose versions the filter may match.
+    pub fn ident(&self) -> &IdentGlob {
+        match self {
+            VersionFilter::Ident(params) => &params.ident,
+            VersionFilter::Range(params) => &params.ident,
+        }
+    }
+
     pub fn check(&self, ident: &Ident, version: &zpm_semver::Version) -> bool {
         match self {
             VersionFilter::Ident(params) => {
