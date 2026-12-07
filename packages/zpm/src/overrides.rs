@@ -53,7 +53,8 @@ pub enum RequirementFilter {
     Any,
 
     /// This very range, as written by the package declaring the dependency
-    /// (cf `canonical_requirement` for what is ignored when comparing).
+    /// (cf `canonical_requirement` for what is ignored when comparing; the
+    /// range doesn't have to be canonical itself).
     Exact(Range),
 
     /// Any semver range this version satisfies. That's how a rule can
@@ -63,13 +64,19 @@ pub enum RequirementFilter {
 }
 
 impl RequirementFilter {
+    /// Matches the dependencies asking for this very range. Filters built
+    /// from equivalent ranges (`npm:^1.0.0` and `^1.0.0`) are the same one.
+    pub fn exact(range: &Range) -> Self {
+        RequirementFilter::Exact(canonical_requirement(range))
+    }
+
     pub fn matches(&self, range: &Range) -> bool {
         match self {
             RequirementFilter::Any
                 => true,
 
             RequirementFilter::Exact(expected)
-                => expected == &canonical_requirement(range),
+                => canonical_requirement(expected) == canonical_requirement(range),
 
             RequirementFilter::SatisfiedBy(version) => match canonical_requirement(range) {
                 Range::AnonymousSemver(params) => params.range.check(version),
@@ -145,7 +152,7 @@ impl OverrideMatcher {
 
             RequirementFilter::Exact(range) => {
                 fingerprint.push('@');
-                fingerprint.push_str(&range.to_file_string());
+                fingerprint.push_str(&canonical_requirement(range).to_file_string());
             },
 
             RequirementFilter::SatisfiedBy(version) => {
@@ -290,6 +297,30 @@ mod tests {
         assert_eq!(find("other", "child@npm:^2.0.0"), Some(OverrideAction::Remove));
         assert_eq!(find("other", "child@^4.0.0"), Some(OverrideAction::Replace(range("3.0.0"))));
         assert_eq!(find("parent", "unrelated@^2.0.0"), None);
+    }
+
+    #[test]
+    fn it_should_match_exact_ranges_however_they_are_spelled() {
+        let spellings = [
+            RequirementFilter::Exact(range("^1.0.0")),
+            RequirementFilter::Exact(range("npm:^1.0.0")),
+            RequirementFilter::exact(&range("^1.0.0")),
+            RequirementFilter::exact(&range("npm:^1.0.0")),
+        ];
+
+        for requirement in spellings {
+            let matcher = OverrideMatcher::new(ident("child"))
+                .with_requirement(requirement);
+
+            assert!(matcher.matches(&ident("parent"), &version("1.0.0"), &dependency("child@^1.0.0")), "{matcher:?}");
+            assert!(matcher.matches(&ident("parent"), &version("1.0.0"), &dependency("child@npm:^1.0.0")), "{matcher:?}");
+            assert!(!matcher.matches(&ident("parent"), &version("1.0.0"), &dependency("child@^2.0.0")), "{matcher:?}");
+            assert!(!matcher.matches(&ident("parent"), &version("1.0.0"), &dependency("child@npm:other@^1.0.0")), "{matcher:?}");
+
+            assert_eq!(matcher.fingerprint(), "child@^1.0.0");
+        }
+
+        assert_eq!(RequirementFilter::exact(&range("npm:^1.0.0")), RequirementFilter::exact(&range("^1.0.0")));
     }
 
     #[test]
