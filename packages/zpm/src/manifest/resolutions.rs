@@ -80,7 +80,7 @@ impl ResolutionSelector {
         match self {
             ResolutionSelector::Descriptor(params) => {
                 Some(OverrideMatcher::new(params.descriptor.ident.clone())
-                    .with_requirement(RequirementFilter::Exact(params.descriptor.range.clone())))
+                    .with_requirement(RequirementFilter::exact(&params.descriptor.range)))
             },
 
             ResolutionSelector::Ident(params) => {
