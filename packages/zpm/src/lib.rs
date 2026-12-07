@@ -25,6 +25,7 @@ pub mod http;
 pub mod immutable;
 pub mod install;
 pub mod island;
+pub mod island_ecosystem;
 pub mod island_provider;
 pub mod island_types;
 pub mod lazy;

@@ -10,16 +10,51 @@ use zpm_utils::ToFileString;
 // IslandPackage — the pubgrub P type
 // ---------------------------------------------------------------------------
 
+/// What the solver picks a single version for: a package name and, for the
+/// ecosystems whose packages can be installed in several versions at once,
+/// the slot those versions compete for. None of the ecosystems supported so
+/// far has slots: theirs is always empty, which leaves one version per name.
+#[derive(Clone, Debug, Default, Eq, PartialEq, Hash, PartialOrd, Ord)]
+pub struct IslandSlot(pub String);
+
+#[derive(Clone, Debug, Eq, PartialEq, Hash, PartialOrd, Ord)]
+pub struct IslandPackageKey {
+    pub ident: Ident,
+    pub slot: IslandSlot,
+}
+
+impl IslandPackageKey {
+    /// The key of a package that only gets one version.
+    pub fn new(ident: Ident) -> Self {
+        Self {
+            ident,
+            slot: IslandSlot::default(),
+        }
+    }
+}
+
+impl fmt::Display for IslandPackageKey {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}", self.ident)?;
+
+        if !self.slot.0.is_empty() {
+            write!(f, "#{}", self.slot.0)?;
+        }
+
+        Ok(())
+    }
+}
+
 #[derive(Clone, Debug, Eq, PartialEq, Hash, PartialOrd, Ord)]
 pub enum IslandPackage {
     Root,
-    Named(Ident),
+    Named(IslandPackageKey),
     ExtraProxy {
-        ident: Ident,
+        key: IslandPackageKey,
         extra: String,
     },
     ExtraFeature {
-        ident: Ident,
+        key: IslandPackageKey,
         extra: String,
     },
 }
@@ -28,21 +63,25 @@ impl fmt::Display for IslandPackage {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             IslandPackage::Root => write!(f, "<root>"),
-            IslandPackage::Named(ident) => write!(f, "{}", ident),
-            IslandPackage::ExtraProxy { ident, extra } |
-            IslandPackage::ExtraFeature { ident, extra } => write!(f, "{}[{}]", ident, extra),
+            IslandPackage::Named(key) => write!(f, "{}", key),
+            IslandPackage::ExtraProxy { key, extra } |
+            IslandPackage::ExtraFeature { key, extra } => write!(f, "{}[{}]", key, extra),
         }
     }
 }
 
 impl IslandPackage {
-    pub fn ident(&self) -> Option<&Ident> {
+    pub fn key(&self) -> Option<&IslandPackageKey> {
         match self {
             IslandPackage::Root => None,
-            IslandPackage::Named(ident)
-            | IslandPackage::ExtraProxy { ident, .. }
-            | IslandPackage::ExtraFeature { ident, .. } => Some(ident),
+            IslandPackage::Named(key)
+            | IslandPackage::ExtraProxy { key, .. }
+            | IslandPackage::ExtraFeature { key, .. } => Some(key),
         }
+    }
+
+    pub fn ident(&self) -> Option<&Ident> {
+        self.key().map(|key| &key.ident)
     }
 
     pub fn is_proxy(&self) -> bool {

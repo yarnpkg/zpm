@@ -7,7 +7,7 @@ use zpm_utils::FromFileString;
 use crate::error::Error;
 use crate::install::InstallContext;
 use crate::island_provider::IslandDependencyProvider;
-use crate::island_types::{IslandPackage, IslandVersion, IslandVersionSet};
+use crate::island_types::{IslandPackage, IslandPackageKey, IslandVersion, IslandVersionSet};
 use crate::lockfile::Lockfile;
 use crate::overrides::{OverrideAction, OverrideSet};
 use crate::project::Workspace;
@@ -105,7 +105,7 @@ pub async fn resolve_island(
     // requested from the workspace) keep the version uv had locked instead
     // of jumping to the latest release
     for (ident, locator) in seed_locked_versions(ctx, island) {
-        locked_versions.entry(ident).or_insert(locator);
+        locked_versions.entry(IslandPackageKey::new(ident)).or_insert(locator);
     }
 
     // Phase 3: Build root_deps (workspace singletons) and workspace_deps
@@ -131,7 +131,7 @@ pub async fn resolve_island(
 
         // Root depends on each workspace as an exact singleton
         root_deps.insert(
-            IslandPackage::Named(workspace.name.clone()),
+            IslandPackage::Named(IslandPackageKey::new(workspace.name.clone())),
             IslandVersionSet::exact_singleton(ws_version),
         );
 
@@ -539,33 +539,16 @@ fn seed_locked_versions(ctx: &InstallContext<'_>, island: &ResolvedIsland) -> BT
 fn build_locked_versions(
     island: &ResolvedIsland,
     lockfile: &Lockfile,
-) -> BTreeMap<Ident, Locator> {
+) -> BTreeMap<IslandPackageKey, Locator> {
     let mut locked = BTreeMap::new();
 
     if let Some(locked_island) = lockfile.islands.get(&island.id) {
         for locator in locked_island.values() {
-            locked.entry(locator.ident.clone()).or_insert_with(|| locator.clone());
+            locked.entry(IslandPackageKey::new(locator.ident.clone())).or_insert_with(|| locator.clone());
         }
     }
 
     locked
-}
-
-/// Convert a semver Range to an IslandVersionSet.
-///
-/// Returns `Some` for semver ranges (AnonymousSemver, RegistrySemver) and
-/// `None` for all other range types. Non-semver ranges are handled by
-/// pre-resolving them via `resolve_descriptor` before entering pubgrub.
-pub fn range_to_version_set(range: &zpm_primitives::Range) -> Option<IslandVersionSet> {
-    match range {
-        zpm_primitives::Range::AnonymousSemver(params) => {
-            Some(IslandVersionSet::from_semver_range(&params.range))
-        }
-        zpm_primitives::Range::RegistrySemver(params) => {
-            Some(IslandVersionSet::from_semver_range(&params.range))
-        }
-        _ => None,
-    }
 }
 
 /// Convert pubgrub solution into the ZPM resolution data structures.
@@ -585,13 +568,13 @@ fn convert_solution(
         // Skip the virtual root
         let ident = match package {
             IslandPackage::Root => continue,
-            IslandPackage::Named(ident) => ident,
+            IslandPackage::Named(key) => &key.ident,
             IslandPackage::ExtraProxy { .. } => continue,
-            IslandPackage::ExtraFeature { ident, extra } => {
+            IslandPackage::ExtraFeature { key, extra } => {
                 let raw_locator = island_version.0.clone();
 
                 if let Some(resolution) = extra_resolution_cache.get(&(raw_locator.clone(), extra.clone())) {
-                    extra_resolutions.push((ident.clone(), raw_locator, resolution.clone()));
+                    extra_resolutions.push((key.ident.clone(), raw_locator, resolution.clone()));
                 }
 
                 continue;
