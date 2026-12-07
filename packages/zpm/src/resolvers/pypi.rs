@@ -46,7 +46,7 @@ pub fn context_targets(context: &InstallContext<'_>) -> PythonTargets {
         = context.project
             .expect("The project is required for resolving PyPI packages");
 
-    PythonTargets::from_config(&project.config, context.python_version.as_deref())
+    PythonTargets::from_config(&project.config, context.ecosystems.pypi.python_version.as_deref())
 }
 
 pub fn platform_key(platform: &Platform) -> String {
@@ -457,7 +457,7 @@ pub async fn resolve_variant(context: &InstallContext<'_>, descriptor: &Descript
 /// Whether a version satisfies the island's `pypiConstraints` (uv's
 /// constraint-dependencies) for the given package.
 pub fn satisfies_constraints(context: &InstallContext<'_>, ident: &Ident, version: &PypiVersion) -> bool {
-    context.pypi_constraints.iter()
+    context.ecosystems.pypi.constraints.iter()
         .filter_map(|requirement| pep_508::parse(requirement).ok().map(|parsed| (canonicalize_pypi_name(parsed.name), specifier_from_pep508(parsed.spec.as_ref()))))
         .filter(|(name, _)| name == ident.as_str())
         .filter_map(|(_, specifier)| specifier)

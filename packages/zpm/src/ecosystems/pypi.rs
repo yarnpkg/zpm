@@ -1,17 +1,33 @@
 use std::borrow::Cow;
 
 use zpm_primitives::{Descriptor, Ident, Locator, PypiRegistryReference, PypiShorthandReference, PypiSpecifierRange, PypiTagRange, Range, Reference};
+use zpm_utils::ToFileString;
 
 use crate::{
     ecosystems::{Ecosystem, EcosystemId},
     error::Error,
     fetchers,
     install::{FetchResult, InstallContext, ResolutionResult},
+    island::ResolvedIsland,
     island_types::{IslandVersion, IslandVersionSet},
+    project::Project,
+    python_env::PythonTargets,
     resolvers,
 };
 
 pub struct PypiEcosystem;
+
+#[derive(Clone, Debug, Default)]
+pub struct PypiInputs {
+    /// The Python version packages are resolved for, when it isn't the
+    /// one of the `pythonVersion` setting: the `.python-version` files
+    /// and the islands override it.
+    pub python_version: Option<String>,
+
+    /// PEP 508 requirements restricting the versions candidates may have
+    /// (the `pypiConstraints` of the islands).
+    pub constraints: Vec<String>,
+}
 
 /// The ranges naming the `pypi:` protocol.
 pub enum PypiRange<'a> {
@@ -36,6 +52,49 @@ impl Ecosystem for PypiEcosystem {
 
     type Range<'a> = PypiRange<'a>;
     type Reference = PypiRegistryReference;
+    type Inputs = PypiInputs;
+
+    /// Islands without a `pythonVersion` of their own use the one of
+    /// their `.python-version`, then the one of the project.
+    fn island_inputs(project: &Project, inputs: &PypiInputs, island: &ResolvedIsland) -> PypiInputs {
+        let definition
+            = project.config.settings.unstable_islands.get(&island.id);
+
+        let python_version = definition
+            .and_then(|definition| definition.python_version.value.clone())
+            .or_else(|| island.engine_python_version.clone())
+            .or_else(|| inputs.python_version.clone());
+
+        let constraints = definition
+            .map(|definition| definition.pypi_constraints.iter().map(|constraint| constraint.value.clone()).collect())
+            .unwrap_or_default();
+
+        PypiInputs {
+            python_version,
+            constraints,
+        }
+    }
+
+    fn fingerprint(project: Option<&Project>, inputs: &PypiInputs) -> Vec<String> {
+        let mut parts = inputs.constraints.iter()
+            .map(|constraint| format!("constraint:{}", constraint))
+            .collect::<Vec<_>>();
+
+        if let Some(project) = project {
+            let targets
+                = PythonTargets::from_config(&project.config, inputs.python_version.as_deref());
+
+            parts.push(targets.fingerprint());
+            parts.push(format!("registry:{}", project.config.settings.pypi_registry_server.value));
+            parts.push(format!("age-gate:{:?}", project.config.settings.pypi_minimal_age_gate.value));
+
+            for rule in &project.config.settings.package_rules {
+                parts.push(format!("rule:{:?}:{:?}", rule.package_filter.value.as_ref().map(|filter| filter.to_file_string()), rule.pypi_registry_server.value));
+            }
+        }
+
+        parts
+    }
 
     fn range(range: &Range) -> Option<PypiRange<'_>> {
         match range {

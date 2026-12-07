@@ -30,6 +30,7 @@ impl Ecosystem for NpmEcosystem {
 
     type Range<'a> = NpmRange<'a>;
     type Reference = RegistryReference;
+    type Inputs = ();
 
     fn range(range: &Range) -> Option<NpmRange<'_>> {
         match range {
