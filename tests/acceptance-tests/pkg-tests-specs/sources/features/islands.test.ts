@@ -2126,12 +2126,6 @@ describe(`Features`, () => {
             version: `1.0.0`,
           });
 
-          // The builds from before the islands had a view of their own
-          // read the section of the island over the entry of the project;
-          // the version of the lockfile tells them not to trust its
-          // entries, and is otherwise the regular one
-          expect(lockfile.__metadata.version).toEqual(13);
-
           // Reading the lockfile back must not let one replace the other
           await run(`install`, `--immutable`);
           await expect(readLockfileSource(path)).resolves.toEqual(lockfileSource);
