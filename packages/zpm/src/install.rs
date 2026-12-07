@@ -1,4 +1,4 @@
-use std::{collections::{BTreeMap, BTreeSet, HashSet, btree_map}, sync::{Arc, LazyLock, Mutex}};
+use std::{borrow::Cow, collections::{BTreeMap, BTreeSet, HashSet, btree_map}, sync::{Arc, LazyLock, Mutex}};
 
 use chrono::{DateTime, Utc};
 use colored::Colorize;
@@ -13,7 +13,7 @@ use serde::{Deserialize, Serialize};
 use zpm_utils::{FromFileString, ToFileString};
 
 use crate::{
-    build, cache::CompositeCache, constraints::check_constraints, content_flags::ContentFlags, error::Error, fetchers::{PackageData, SyncFetchAttempt, fetch_locator, patch::has_builtin_patch, try_fetch_locator_sync}, graph::WaitMap, http_npm, linker, lockfile::{Lockfile, LockfileCatalogs, LockfileEntry, LockfileMetadata, LockfilePackageExtension, LockfileProject, LockfileWorkspaceProfiles, catalogs_from_config, workspace_profiles_from_config}, manifest::resolutions::{ResolutionSelector, ResolutionsField}, primitives_exts::{InnerDependencyKind, RangeExt}, project::{InstallMode, Project}, report::{self, ReportContext, async_section, current_report, with_context_result}, resolvers::{Resolution, SyncResolutionAttempt, catalog::{catalog_name, lookup_catalog_entry_in, lookup_catalog_peer_range_in}, resolve_descriptor, resolve_locator, try_resolve_descriptor_sync}, tree_resolver::{ResolutionTree, TreeResolver}
+    build, cache::CompositeCache, constraints::check_constraints, content_flags::ContentFlags, error::Error, fetchers::{PackageData, SyncFetchAttempt, fetch_locator, patch::has_builtin_patch, try_fetch_locator_sync}, graph::WaitMap, http_npm, linker, lockfile::{Lockfile, LockfileCatalogs, LockfileEntry, LockfileMetadata, LockfilePackageExtension, LockfileProject, LockfileWorkspaceProfiles, catalogs_from_config, workspace_profiles_from_config}, overrides::{OverrideAction, OverrideMatcher, OverrideSet}, primitives_exts::{InnerDependencyKind, RangeExt}, project::{InstallMode, Project}, report::{self, ReportContext, async_section, current_report, with_context_result}, resolvers::{Resolution, SyncResolutionAttempt, catalog::{catalog_name, lookup_catalog_entry_in, lookup_catalog_peer_range_in}, resolve_descriptor, resolve_locator, try_resolve_descriptor_sync}, tree_resolver::{ResolutionTree, TreeResolver}
 };
 
 #[derive(Clone)]
@@ -35,7 +35,7 @@ pub struct InstallContext<'a> {
     /// The `catalogs`, `resolutions` and `packageExtensions` settings, as
     /// consumed by the normalization
     pub catalogs: Arc<LockfileCatalogs>,
-    pub dependency_overrides: Arc<ResolutionsField>,
+    pub dependency_overrides: Arc<OverrideSet>,
     pub package_extensions: Arc<BTreeMap<SemverDescriptor, LockfilePackageExtension>>,
     /// The `workspaceProfiles` setting, as consumed by the workspace resolver
     pub workspace_profiles: Arc<LockfileWorkspaceProfiles>,
@@ -72,7 +72,7 @@ pub enum RuleEffect {
 #[derive(Debug, Default)]
 pub struct RuleUsage {
     pub catalog_entries: BTreeMap<String, BTreeSet<Ident>>,
-    pub dependency_overrides: BTreeSet<ResolutionSelector>,
+    pub dependency_overrides: BTreeSet<OverrideMatcher>,
     pub package_extensions: BTreeMap<SemverDescriptor, BTreeMap<ExtensionFieldKey, RuleEffect>>,
 }
 
@@ -160,7 +160,7 @@ impl<'a> InstallContext<'a> {
             .collect();
 
         let dependency_overrides = project
-            .map(|project| project.root_workspace().manifest.resolutions.clone())
+            .map(|project| project.root_workspace().manifest.resolutions.to_rules().collect::<OverrideSet>())
             .unwrap_or_default();
 
         let workspace_profiles = project
@@ -2134,7 +2134,7 @@ impl<'a> InstallManager<'a> {
  */
 pub struct DependencyNormalizer<'a> {
     pub catalogs: &'a LockfileCatalogs,
-    pub dependency_overrides: &'a ResolutionsField,
+    pub dependency_overrides: Cow<'a, OverrideSet>,
     pub package_extensions: &'a BTreeMap<SemverDescriptor, LockfilePackageExtension>,
     pub root_workspace: Locator,
     pub rule_usage: Option<&'a Mutex<RuleUsage>>,
@@ -2147,7 +2147,7 @@ impl<'a> DependencyNormalizer<'a> {
 
         Self {
             catalogs: &context.catalogs,
-            dependency_overrides: &context.dependency_overrides,
+            dependency_overrides: Cow::Borrowed(&context.dependency_overrides),
             package_extensions: &context.package_extensions,
             root_workspace: project.root_workspace().locator(),
             rule_usage: Some(&context.rule_usage),
@@ -2157,7 +2157,7 @@ impl<'a> DependencyNormalizer<'a> {
     pub fn from_lockfile(lockfile: &'a Lockfile, root_workspace: Locator) -> Self {
         Self {
             catalogs: &lockfile.project.catalogs,
-            dependency_overrides: &lockfile.project.dependency_overrides,
+            dependency_overrides: Cow::Owned(lockfile.project.dependency_overrides.to_rules().collect()),
             package_extensions: &lockfile.project.package_extensions,
             root_workspace,
             rule_usage: None,
@@ -2181,21 +2181,19 @@ fn normalize_resolution(normalizer: &DependencyNormalizer<'_>, descriptor: &mut 
  */
 fn normalize_resolution_rec(normalizer: &DependencyNormalizer<'_>, descriptor: &mut Descriptor, resolution: &Resolution, apply_overrides: bool, expanded_catalog_entries: &mut BTreeSet<(String, Ident)>) -> Result<(), Error> {
     if apply_overrides {
-        let candidate_resolutions = normalizer.dependency_overrides
-            .get_by_ident(&descriptor.ident);
-
-        let resolution_override = candidate_resolutions
-            .and_then(|overrides| {
-                overrides.iter().find(|(rule, _)| rule.matches(&resolution.locator, &resolution.version, descriptor))
-                    .and_then(|(rule, range)| range.as_ref().map(|range| (rule, range.clone())))
+        let resolution_override = normalizer.dependency_overrides
+            .find(&resolution.locator.ident, &resolution.version, descriptor)
+            .and_then(|rule| match &rule.action {
+                OverrideAction::Replace(range) => Some((&rule.matcher, range.clone())),
+                OverrideAction::Remove => None,
             });
 
-        if let Some((rule, replacement_range)) = resolution_override {
+        if let Some((matcher, replacement_range)) = resolution_override {
             if let Some(rule_usage) = normalizer.rule_usage {
                 let mut rule_usage = rule_usage.lock().unwrap();
 
-                if !rule_usage.dependency_overrides.contains(rule) {
-                    rule_usage.dependency_overrides.insert(rule.clone());
+                if !rule_usage.dependency_overrides.contains(matcher) {
+                    rule_usage.dependency_overrides.insert(matcher.clone());
                 }
             }
 
@@ -2303,13 +2301,13 @@ pub fn normalize_resolutions(context: &InstallContext<'_>, resolution: &Resoluti
 }
 
 fn is_removed_dependency(normalizer: &DependencyNormalizer<'_>, resolution: &Resolution, descriptor: &Descriptor) -> bool {
-    let matching = normalizer.dependency_overrides.get_by_ident(&descriptor.ident)
-        .and_then(|rules| rules.iter().find(|(rule, _)| rule.matches(&resolution.locator, &resolution.version, descriptor)));
-    let Some((rule, None)) = matching else {
+    let matching = normalizer.dependency_overrides
+        .find(&resolution.locator.ident, &resolution.version, descriptor);
+    let Some(rule) = matching.filter(|rule| rule.action == OverrideAction::Remove) else {
         return false;
     };
     if let Some(usage) = normalizer.rule_usage {
-        usage.lock().unwrap().dependency_overrides.insert(rule.clone());
+        usage.lock().unwrap().dependency_overrides.insert(rule.matcher.clone());
     }
     true
 }

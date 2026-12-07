@@ -183,7 +183,7 @@ impl LockfileProject {
                 .with_project(Some(project));
 
         let all_overrides
-            = &context.dependency_overrides;
+            = &project.root_workspace().manifest.resolutions;
 
         // Finding out which rules are used requires to normalize all the
         // packages once more; no need to pay for it if there's no rule.
@@ -223,7 +223,7 @@ impl LockfileProject {
             = BTreeSet::new();
 
         let dependency_overrides = all_overrides.iter()
-            .filter(|(selector, _)| rule_usage.dependency_overrides.contains(selector))
+            .filter(|(selector, _)| selector.to_matcher().is_some_and(|matcher| rule_usage.dependency_overrides.contains(&matcher)))
             .filter(|(selector, _)| stored_selectors.insert((*selector).clone()))
             .map(|(selector, range)| (selector.clone(), range.clone()));
 

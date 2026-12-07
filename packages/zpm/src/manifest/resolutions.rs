@@ -1,11 +1,12 @@
 use rkyv::Archive;
 use serde::{Deserialize, Deserializer};
 use zpm_macro_enum::zpm_enum;
-use zpm_primitives::{AnonymousSemverRange, AnonymousTagRange, Descriptor, Ident, Locator, Range, RegistrySemverRange, RegistryTagRange};
+use zpm_primitives::{AnonymousSemverRange, Descriptor, Ident, Range, RegistrySemverRange, RegistryTagRange};
 use zpm_utils::{FromFileString, ToFileString};
 
 use crate::{
     error::Error,
+    overrides::{canonical_requirement, OverrideAction, OverrideMatcher, OverrideRule, ParentFilter, RequirementFilter},
 };
 
 #[zpm_enum(or_else = |s| Err(Error::InvalidResolution(s.to_string())))]
@@ -58,7 +59,7 @@ impl ResolutionSelector {
     /// commands that need to add entries to the `resolutions` field.
     pub fn from_dependency(descriptor: &Descriptor) -> Result<ResolutionSelector, Error> {
         let key
-            = format!("{}@{}", descriptor.ident.to_file_string(), strip_npm_protocol(&descriptor.range).to_file_string());
+            = format!("{}@{}", descriptor.ident.to_file_string(), canonical_requirement(&descriptor.range).to_file_string());
 
         Self::from_resolution_key(&key)
     }
@@ -72,79 +73,50 @@ impl ResolutionSelector {
         }
     }
 
-    pub fn matches(&self, parent: &Locator, parent_version: &zpm_semver::Version, descriptor: &Descriptor) -> bool {
+    /// The override matcher the selector stands for. Parents can only be
+    /// restricted by semver ranges; the selectors that restrict them
+    /// otherwise (the parser rejects them) match nothing.
+    pub fn to_matcher(&self) -> Option<OverrideMatcher> {
         match self {
             ResolutionSelector::Descriptor(params) => {
-                if params.descriptor.ident != descriptor.ident {
-                    return false;
-                }
-
-                if params.descriptor.range != strip_npm_protocol(&descriptor.range) {
-                    return false;
-                }
-
-                true
+                Some(OverrideMatcher::new(params.descriptor.ident.clone())
+                    .with_requirement(RequirementFilter::Exact(params.descriptor.range.clone())))
             },
 
             ResolutionSelector::Ident(params) => {
-                if params.ident != descriptor.ident {
-                    return false;
-                }
-
-                true
+                Some(OverrideMatcher::new(params.ident.clone()))
             },
 
             ResolutionSelector::DescriptorIdent(params) => {
-                if params.ident != descriptor.ident {
-                    return false;
-                }
+                let Range::AnonymousSemver(parent_params) = &params.parent_descriptor.range else {
+                    return None;
+                };
 
-                if params.parent_descriptor.ident != parent.ident {
-                    return false;
-                }
-
-                if let Range::AnonymousSemver(parent_params) = &params.parent_descriptor.range {
-                    if !parent_params.range.check(parent_version) {
-                        return false;
-                    }
-                } else {
-                    return false;
-                }
-
-                true
+                Some(OverrideMatcher::new(params.ident.clone())
+                    .with_parent(ParentFilter::Versions {
+                        ident: params.parent_descriptor.ident.clone(),
+                        range: parent_params.range.clone(),
+                    }))
             },
 
             ResolutionSelector::IdentIdent(params) => {
-                if params.ident != descriptor.ident {
-                    return false;
-                }
-
-                if params.parent_ident != parent.ident {
-                    return false;
-                }
-
-                true
+                Some(OverrideMatcher::new(params.ident.clone())
+                    .with_parent(ParentFilter::Ident(params.parent_ident.clone())))
             },
         }
     }
-
-    pub fn apply(&self, parent: &Locator, parent_version: &zpm_semver::Version, descriptor: &Descriptor, replacement_range: &Range) -> Option<Range> {
-        self.matches(parent, parent_version, descriptor).then(|| replacement_range.clone())
-    }
-
 }
-
-
 
 use serde::{ser::SerializeMap, Serialize, Serializer};
 use serde::de::{self, Visitor, MapAccess};
 use std::fmt;
-use std::collections::BTreeMap;
 
+/// The `resolutions` field of a manifest: override rules (cf `overrides`)
+/// written as a map of selectors to the ranges replacing the dependencies
+/// they select (or to `-` to remove them).
 #[derive(Clone, Debug, Default, PartialEq, Eq, Archive, rkyv::Serialize, rkyv::Deserialize)]
 pub struct ResolutionsField {
     pub entries: Vec<(ResolutionSelector, Option<Range>)>,
-    pub by_ident: BTreeMap<Ident, Vec<(ResolutionSelector, Option<Range>)>>,
     pub legacy_glob_keys: Vec<String>,
 }
 
@@ -152,7 +124,6 @@ impl ResolutionsField {
     pub fn new() -> Self {
         Self {
             entries: Vec::new(),
-            by_ident: BTreeMap::new(),
             legacy_glob_keys: Vec::new(),
         }
     }
@@ -176,19 +147,23 @@ impl ResolutionsField {
         self.entries.iter().map(|(k, v)| (k, v))
     }
 
-    pub fn get_by_ident(&self, ident: &Ident) -> Option<&Vec<(ResolutionSelector, Option<Range>)>> {
-        self.by_ident.get(ident)
+    /// The override rules the field stands for, in order.
+    pub fn to_rules(&self) -> impl Iterator<Item = OverrideRule> + '_ {
+        self.entries.iter().filter_map(|(selector, range)| {
+            let action = match range {
+                Some(range) => OverrideAction::Replace(range.clone()),
+                None => OverrideAction::Remove,
+            };
+
+            Some(OverrideRule {
+                matcher: selector.to_matcher()?,
+                action,
+            })
+        })
     }
 
     fn add_entry(&mut self, selector: ResolutionSelector, range: Option<Range>) {
-        let target_ident
-            = selector.target_ident();
-
-        self.entries.push((selector.clone(), range.clone()));
-        self.by_ident
-            .entry(target_ident.clone())
-            .or_default()
-            .push((selector, range));
+        self.entries.push((selector, range));
     }
 }
 
@@ -211,24 +186,6 @@ impl Serialize for ResolutionsField {
             map.serialize_entry(&key.to_file_string(), &value.as_ref().map(ToFileString::to_file_string).unwrap_or_else(|| "-".to_string()))?;
         }
         map.end()
-    }
-}
-
-// Yarn 4 wrote selectors with an explicit `npm:` protocol (`yarn
-// patch-commit -s` added it to every key it generated), but in a selector
-// it's redundant: `pkg@npm:1.0.0` means the same thing as `pkg@1.0.0`. We
-// accept it and drop it so that both spellings end up being the same
-// selector, and we apply the same treatment to the dependencies we compare
-// selectors against (whose ranges may carry the prefix as well).
-fn strip_npm_protocol(range: &Range) -> Range {
-    match range {
-        Range::RegistrySemver(RegistrySemverRange {ident: None, range})
-            => Range::AnonymousSemver(AnonymousSemverRange {range: range.clone()}),
-
-        Range::RegistryTag(RegistryTagRange {ident: None, tag})
-            => Range::AnonymousTag(AnonymousTagRange {tag: tag.clone()}),
-
-        _ => range.clone(),
     }
 }
 
@@ -286,7 +243,7 @@ fn parse_selector(key: &str, effective_key: &str) -> Result<ResolutionSelector, 
 
     let make_anonymous = |descriptor: Descriptor| {
         let mut descriptor = descriptor;
-        descriptor.range = strip_npm_protocol(&descriptor.range);
+        descriptor.range = canonical_requirement(&descriptor.range);
         let raw_range = descriptor.range.to_file_string();
         if let Ok(range) = zpm_semver::Range::from_file_string(&raw_range) {
             descriptor.range = Range::AnonymousSemver(AnonymousSemverRange { range });
@@ -380,7 +337,7 @@ fn unsupported_target_range(key: &str, descriptor: &Descriptor) -> String {
         = descriptor.ident.to_file_string();
 
     if let Range::Patch(params) = &descriptor.range {
-        return invalid_selector(key, format!("selectors can't reference 'patch:' ranges; use the range the dependency is declared with instead, e.g. '{}@{}'", ident, strip_npm_protocol(&params.inner.0.range).to_file_string()));
+        return invalid_selector(key, format!("selectors can't reference 'patch:' ranges; use the range the dependency is declared with instead, e.g. '{}@{}'", ident, canonical_requirement(&params.inner.0.range).to_file_string()));
     }
 
     invalid_selector(key, format!("selectors only support semver ranges, dist-tags and 'npm:' aliases (got '{}'); write '{}' to override every version of the package", descriptor.range.to_file_string(), ident))
@@ -547,11 +504,11 @@ mod tests {
                 = parse(key).unwrap_or_else(|error| panic!("{key}: {error}"));
 
             let parent
-                = Locator::from_file_string("parent@npm:1.0.0").unwrap();
+                = Ident::from_file_string("parent").unwrap();
             let parent_version
                 = zpm_semver::Version::from_file_string("1.0.0").unwrap();
 
-            assert_eq!(selector.matches(&parent, &parent_version, &dependency(descriptor)), expected, "{key} vs {descriptor}");
+            assert_eq!(selector.to_matcher().unwrap().matches(&parent, &parent_version, &dependency(descriptor)), expected, "{key} vs {descriptor}");
         }
     }
 
@@ -568,11 +525,11 @@ mod tests {
                 = parse(key).unwrap_or_else(|error| panic!("{key}: {error}"));
 
             let parent
-                = Locator::from_file_string(&format!("parent@npm:{version}")).unwrap();
+                = Ident::from_file_string("parent").unwrap();
             let parent_version
                 = zpm_semver::Version::from_file_string(version).unwrap();
 
-            assert_eq!(selector.matches(&parent, &parent_version, &dependency("no-deps@^1.0.0")), expected, "{key} vs {version}");
+            assert_eq!(selector.to_matcher().unwrap().matches(&parent, &parent_version, &dependency("no-deps@^1.0.0")), expected, "{key} vs {version}");
         }
     }
 
