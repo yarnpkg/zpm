@@ -1634,11 +1634,7 @@ impl<'a> InstallManager<'a> {
                                 resolution: resolution.clone(),
                             });
 
-                        let same_dependencies
-                            = entry.resolution.dependencies == resolution.dependencies
-                                && entry.resolution.peer_dependencies == resolution.peer_dependencies;
-
-                        if !same_dependencies {
+                        if !crate::lockfile::is_same_package_view(&entry.resolution, resolution) {
                             diverging_locators.insert(locator.clone());
                         }
 

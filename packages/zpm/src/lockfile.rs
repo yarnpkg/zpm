@@ -282,11 +282,43 @@ pub struct LockfileIsland {
     pub resolutions: BTreeMap<Descriptor, Locator>,
 
     /**
-     * The packages of the island, with the dependencies they have in it.
-     * Their checksums don't depend on the island; they're kept with the
-     * entries of the lockfile.
+     * The packages of the island, as the island sees them: with the
+     * dependencies they have in it, and the variants it resolves. Their
+     * checksums don't depend on the island; they're kept with the entries
+     * of the lockfile.
      */
     pub packages: BTreeMap<Locator, Resolution>,
+}
+
+/**
+ * Whether two islands (or an island and the rest of the project) see a
+ * package the same way. The variants don't count: the lockfile lists those
+ * of everyone, and each island only uses its own.
+ */
+pub fn is_same_package_view(a: &Resolution, b: &Resolution) -> bool {
+    // Destructured so that new fields have to be considered
+    let Resolution {
+        locator,
+        version,
+        requirements,
+        dependencies,
+        peer_dependencies,
+        optional_dependencies,
+        optional_peer_dependencies,
+        missing_peer_dependencies,
+        variants: _,
+        bin,
+    } = a;
+
+    locator == &b.locator
+        && version == &b.version
+        && requirements == &b.requirements
+        && dependencies == &b.dependencies
+        && peer_dependencies == &b.peer_dependencies
+        && optional_dependencies == &b.optional_dependencies
+        && optional_peer_dependencies == &b.optional_peer_dependencies
+        && missing_peer_dependencies == &b.missing_peer_dependencies
+        && bin == &b.bin
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -424,7 +456,17 @@ impl<'de> Deserialize<'de> for Lockfile {
                 }
 
                 island.packages.insert(entry.resolution.locator.clone(), entry.resolution.clone());
-                lockfile.entries.insert(entry.resolution.locator.clone(), entry);
+
+                // The entries of the lockfile are what the rest of the
+                // project resolved, when it uses the package too; the view
+                // an island has of it must not replace them
+                lockfile.entries.entry(entry.resolution.locator.clone())
+                    .or_insert(entry);
+            }
+
+            // Each section lists the variants of every island
+            for resolution in island.packages.values_mut() {
+                resolution.variants.retain(|variant| island.resolutions.contains_key(variant));
             }
 
             lockfile.islands.insert(island_id, island);
@@ -499,15 +541,17 @@ impl Serialize for Lockfile {
 
                 island_entries_map.entry(entry.resolution.locator.clone())
                     .or_insert_with(|| {
-                        // The island has its own dependencies; the rest is
-                        // what every island sharing the package stores. That
-                        // includes the variants: the lockfile lists those of
-                        // all islands, each of which only uses its own.
-                        let mut inner
-                            = entry.clone();
+                        // The island stores the package the way it sees it.
+                        // What it shares with whoever else uses the package
+                        // are its checksum and its variants: the lockfile
+                        // lists those of all islands, each of which only
+                        // uses its own.
+                        let mut inner = LockfileEntry {
+                            checksum: entry.checksum.clone(),
+                            resolution: resolution.clone(),
+                        };
 
-                        inner.resolution.dependencies = resolution.dependencies.clone();
-                        inner.resolution.peer_dependencies = resolution.peer_dependencies.clone();
+                        inner.resolution.variants = entry.resolution.variants.clone();
 
                         MultiKeyLockfileEntry {inner, key: MultiKey::new()}
                     })
@@ -1200,6 +1244,153 @@ mod tests {
 
         assert_eq!(hydrated.islands["a"].packages[&shared].dependencies, without_dependencies.dependencies);
         assert_eq!(hydrated.islands["b"].packages[&shared].dependencies, with_dependencies.dependencies);
+
+        assert_eq!(JsonDocument::to_string_pretty(&hydrated).unwrap(), serialized);
+    }
+
+    #[test]
+    fn should_keep_the_entries_of_the_project_apart_from_those_of_its_islands() {
+        let shared
+            = locator("shared@npm:1.0.0");
+
+        let extra
+            = Resolution::new_empty(locator("extra@npm:1.0.0"), zpm_semver::Version::from_file_string("1.0.0").unwrap());
+
+        let mut with_dependencies
+            = Resolution::new_empty(shared.clone(), zpm_semver::Version::from_file_string("1.0.0").unwrap());
+
+        with_dependencies.dependencies.insert(Ident::new("extra"), descriptor("extra@npm:^1.0.0"));
+
+        // The island removed the dependency
+        let without_dependencies
+            = Resolution::new_empty(shared.clone(), zpm_semver::Version::from_file_string("1.0.0").unwrap());
+
+        let mut lockfile
+            = Lockfile::new();
+
+        lockfile.resolutions.insert(descriptor("shared@npm:^1.0.0"), shared.clone());
+        lockfile.resolutions.insert(descriptor("extra@npm:^1.0.0"), extra.locator.clone());
+
+        lockfile.entries.insert(shared.clone(), LockfileEntry {checksum: None, resolution: with_dependencies.clone()});
+        lockfile.entries.insert(extra.locator.clone(), LockfileEntry {checksum: None, resolution: extra.clone()});
+
+        lockfile.islands.insert("a".to_string(), LockfileIsland {
+            resolutions: BTreeMap::from([(descriptor("shared@npm:^1.0.0"), shared.clone())]),
+            packages: BTreeMap::from([(shared.clone(), without_dependencies.clone())]),
+        });
+
+        let serialized
+            = JsonDocument::to_string_pretty(&lockfile).unwrap();
+
+        let hydrated: Lockfile
+            = JsonDocument::hydrate_from_str(&serialized).unwrap();
+
+        assert_eq!(hydrated.entries[&shared].resolution.dependencies, with_dependencies.dependencies);
+        assert_eq!(hydrated.islands["a"].packages[&shared].dependencies, without_dependencies.dependencies);
+
+        assert_eq!(JsonDocument::to_string_pretty(&hydrated).unwrap(), serialized);
+    }
+
+    #[test]
+    fn should_keep_the_optional_peers_of_each_island() {
+        let shared
+            = locator("shared@npm:1.0.0");
+
+        // The first island removed the peer dependency
+        let without_peers
+            = Resolution::new_empty(shared.clone(), zpm_semver::Version::from_file_string("1.0.0").unwrap());
+
+        let mut with_peers
+            = without_peers.clone();
+
+        with_peers.peer_dependencies.insert(Ident::new("peer"), zpm_primitives::SemverPeerRange {range: zpm_semver::Range::any()}.into());
+        with_peers.optional_peer_dependencies.insert(Ident::new("peer"));
+
+        assert!(!super::is_same_package_view(&without_peers, &with_peers));
+
+        for (first, second) in [(&without_peers, &with_peers), (&with_peers, &without_peers)] {
+            let mut lockfile
+                = Lockfile::new();
+
+            // The entry is the one of the first island
+            lockfile.entries.insert(shared.clone(), LockfileEntry {checksum: None, resolution: first.clone()});
+
+            for (island_id, resolution) in [("a", first), ("b", second)] {
+                lockfile.islands.insert(island_id.to_string(), LockfileIsland {
+                    resolutions: BTreeMap::from([(descriptor("shared@npm:^1.0.0"), shared.clone())]),
+                    packages: BTreeMap::from([(shared.clone(), resolution.clone())]),
+                });
+            }
+
+            let serialized
+                = JsonDocument::to_string_pretty(&lockfile).unwrap();
+
+            let hydrated: Lockfile
+                = JsonDocument::hydrate_from_str(&serialized).unwrap();
+
+            assert_eq!(&hydrated.islands["a"].packages[&shared], first);
+            assert_eq!(&hydrated.islands["b"].packages[&shared], second);
+
+            assert_eq!(JsonDocument::to_string_pretty(&hydrated).unwrap(), serialized);
+        }
+    }
+
+    #[test]
+    fn should_only_give_islands_the_variants_they_resolve() {
+        let shared
+            = locator("shared@npm:1.0.0");
+
+        let variant_a
+            = descriptor("shared-a@npm:^1.0.0");
+        let variant_b
+            = descriptor("shared-b@npm:^1.0.0");
+
+        let resolution_with = |variants: &[&Descriptor]| {
+            let mut resolution
+                = Resolution::new_empty(shared.clone(), zpm_semver::Version::from_file_string("1.0.0").unwrap());
+
+            resolution.variants = variants.iter().map(|variant| (*variant).clone()).collect();
+            resolution
+        };
+
+        let variant_package = |name: &str| {
+            Resolution::new_empty(locator(&format!("{name}@npm:1.0.0")), zpm_semver::Version::from_file_string("1.0.0").unwrap())
+        };
+
+        let mut lockfile
+            = Lockfile::new();
+
+        // The entry lists the variants of both islands
+        lockfile.entries.insert(shared.clone(), LockfileEntry {checksum: None, resolution: resolution_with(&[&variant_a, &variant_b])});
+
+        for (island_id, variant, name) in [("a", &variant_a, "shared-a"), ("b", &variant_b, "shared-b")] {
+            let variant_package
+                = variant_package(name);
+
+            lockfile.entries.insert(variant_package.locator.clone(), LockfileEntry {checksum: None, resolution: variant_package.clone()});
+
+            lockfile.islands.insert(island_id.to_string(), LockfileIsland {
+                resolutions: BTreeMap::from([
+                    (descriptor("shared@npm:^1.0.0"), shared.clone()),
+                    (variant.clone(), variant_package.locator.clone()),
+                ]),
+                packages: BTreeMap::from([
+                    (shared.clone(), resolution_with(&[variant])),
+                    (variant_package.locator.clone(), variant_package),
+                ]),
+            });
+        }
+
+        let serialized
+            = JsonDocument::to_string_pretty(&lockfile).unwrap();
+
+        let hydrated: Lockfile
+            = JsonDocument::hydrate_from_str(&serialized).unwrap();
+
+        // Islands read from the lockfile are the ones the install wrote:
+        // what one island resolves doesn't show in the others
+        assert_eq!(hydrated.islands, lockfile.islands);
+        assert_eq!(hydrated.entries[&shared].resolution.variants, vec![variant_a, variant_b]);
 
         assert_eq!(JsonDocument::to_string_pretty(&hydrated).unwrap(), serialized);
     }
