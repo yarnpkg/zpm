@@ -175,10 +175,10 @@ pub async fn resolve_island(
 
     if !ctx.refresh_lockfile && is_locked {
         if let Some(locked_island) = lockfile.islands.get(&island.id) {
-            let is_complete
+            let has_all_packages
                 = locked_island.resolutions.values().all(|locator| locked_island.packages.contains_key(locator));
 
-            if is_complete {
+            if has_all_packages {
                 let mut result
                     = island_result_from_lockfile(&island.id, locked_island)?;
 
@@ -220,8 +220,14 @@ pub async fn resolve_island(
                     result.normalized_resolutions.insert(locator, resolution);
                 }
 
-                result.input_hash = Some(input_hash);
-                return Ok(result);
+                // The lockfile doesn't store everything: the dependencies
+                // that must be resolved by every install (`link:`,
+                // `portal:`, ...) aren't in it. An island that has some is
+                // solved again, from the versions it locked.
+                if has_all_dependencies(&result) {
+                    result.input_hash = Some(input_hash);
+                    return Ok(result);
+                }
             }
         }
     }
@@ -313,6 +319,16 @@ pub async fn resolve_island(
     Ok(result)
 }
 
+/// Whether every dependency of the island's packages resolves to something.
+/// The peer dependencies are provided by whoever depends on the package.
+fn has_all_dependencies(result: &IslandResolutionResult) -> bool {
+    result.normalized_resolutions.values().all(|resolution| {
+        resolution.dependencies.iter()
+            .filter(|(ident, _)| !resolution.peer_dependencies.contains_key(*ident))
+            .all(|(_, descriptor)| result.descriptor_to_locator.contains_key(descriptor))
+    })
+}
+
 /// The hash the lockfile stores for an island, from the hash of its inputs.
 ///
 /// Islands used to share the lockfile entries of their packages, so the
@@ -358,6 +374,21 @@ fn island_input_hash(ctx: &InstallContext<'_>, island: &ResolvedIsland, workspac
         };
 
         parts.push(format!("override:{}={}", rule.matcher.fingerprint(), replacement));
+    }
+
+    // The extensions and the catalogs change what the packages of the
+    // island depend on, like the overrides do
+    for (descriptor, extension) in ctx.package_extensions.iter() {
+        let extension = zpm_parsers::JsonDocument::to_string(extension)
+            .expect("Assertion failed: Package extensions should always be serializable");
+
+        parts.push(format!("extension:{}={}", descriptor.to_file_string(), extension));
+    }
+
+    for (name, catalog) in ctx.catalogs.iter() {
+        for (ident, range) in catalog {
+            parts.push(format!("catalog:{}:{}={}", name, ident.to_file_string(), range.to_file_string()));
+        }
     }
 
     for constraint in &ctx.pypi_constraints {

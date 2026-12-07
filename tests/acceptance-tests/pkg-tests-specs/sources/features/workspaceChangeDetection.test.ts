@@ -1208,6 +1208,44 @@ describe(`Features`, () => {
       );
 
       test(
+        `it shouldn't report an island because another one resolves other variants of a package they share`,
+        makeMonorepoEnv(async ({path, run}) => {
+          const registryUrl = await tests.startPackageServer();
+
+          await writeWorkspace(path, `workspace-a`, {dependencies: {[`pypi-platform-specific`]: `pypi:1.0.0`}});
+          await writeWorkspace(path, `workspace-b`);
+
+          await yarn.writeConfiguration(path, {
+            pypiRegistryServer: `${registryUrl}/simple/`,
+            supportedArchitectures: [{os: [`darwin`], cpu: [`arm64`]}, {os: [`linux`], cpu: [`x64`], libc: [`glibc`]}],
+            unstableIslands: {
+              a: {workspaces: [`workspace-a`], linker: `venv`, pythonVersion: `3.12`},
+              b: {workspaces: [`workspace-b`], linker: `venv`, pythonVersion: `3.13`},
+            },
+          });
+
+          await run(`install`, `--mode=update-lockfile`);
+          await initRepository(path);
+
+          await expect(readLockfileSource(path)).resolves.not.toContain(`cp313`);
+
+          await writeWorkspace(path, `workspace-b`, {dependencies: {[`pypi-platform-specific`]: `pypi:1.0.0`}});
+          await run(`install`, `--mode=update-lockfile`);
+
+          // The lockfile lists the variants of a package in each section
+          // that has it, whichever island resolves them; the wheels of the
+          // second island thus show up in the section of the first one,
+          // which doesn't use them
+          const lockfile = await readLockfile(path);
+          expect(JSON.stringify(lockfile.islands.a)).toContain(`cp313`);
+
+          await expect(getChangedWorkspaces(run)).resolves.toEqual([
+            `workspace-b`,
+          ]);
+        }),
+      );
+
+      test(
         `it should report every workspace when the base commit has no lockfile at all`,
         makeMonorepoEnv(async ({path, run}) => {
           await writeWorkspace(path, `workspace-a`, {dependencies: {[`no-deps`]: `1.0.0`}});
