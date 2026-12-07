@@ -474,19 +474,25 @@ describe(`Features`, () => {
 
       await run(`install`, `--mode=update-lockfile`);
 
-      // Whichever island stored the shared entry first, the other one
-      // resolved different dependencies for it: rebuilding that island from
-      // the lockfile would be wrong, so it must not get a fast-path hash
-      const lockfile = JSON.parse(await xfs.readFilePromise(ppath.join(path, `yarn.lock`), `utf8`));
-      expect(Object.keys(lockfile.__islandHashes ?? {})).toHaveLength(1);
-
-      // Reinstalling solves it again and keeps each island's dependencies
-      await run(`install`, `--mode=update-lockfile`);
-      const relocked = JSON.parse(await xfs.readFilePromise(ppath.join(path, `yarn.lock`), `utf8`));
+      // Each island stores the dependencies its packages have in it, so
+      // both can be rebuilt from the lockfile
+      const lockfileContent = await xfs.readFilePromise(ppath.join(path, `yarn.lock`), `utf8`);
+      const lockfile = JSON.parse(lockfileContent);
 
       const islandHas = (lock: any, island: string, ident: string) => JSON.stringify(lock.islands[island]).includes(`"${ident}@`);
-      expect(islandHas(relocked, `b`, `pypi-no-deps`)).toEqual(true);
-      expect(islandHas(relocked, `a`, `pypi-no-deps`)).toEqual(false);
+      expect(islandHas(lockfile, `b`, `pypi-no-deps`)).toEqual(true);
+      expect(islandHas(lockfile, `a`, `pypi-no-deps`)).toEqual(false);
+
+      expect(Object.keys(lockfile.__islandHashes ?? {})).toHaveLength(2);
+
+      // Reinstalling reuses them as they are, without the index
+      await yarn.writeConfiguration(path, {
+        ...(await yarn.readConfiguration(path)),
+        enableNetwork: false,
+      });
+
+      await run(`install`, `--mode=update-lockfile`);
+      await expect(xfs.readFilePromise(ppath.join(path, `yarn.lock`), `utf8`)).resolves.toEqual(lockfileContent);
     }));
 
     test(`it should resolve platform wheels per island Python version`, makeTemporaryMonorepoEnv({

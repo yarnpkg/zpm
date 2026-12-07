@@ -588,7 +588,8 @@ pub fn compute_workspace_tree_hashes(project: &Project, lockfile: &Lockfile) -> 
                 project.try_workspace_by_descriptor(descriptor).ok().flatten().is_some()
             });
 
-            let island_segments = lockfile.islands.get(island_id).into_iter().flatten()
+            let island_segments = lockfile.islands.get(island_id).into_iter()
+                .flat_map(|island| island.resolutions.iter())
                 .map(|(descriptor, locator)| format!("{} -> {}", descriptor.to_file_string(), locator.to_file_string()));
 
             extra_hash_segments.entry(id)

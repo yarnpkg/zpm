@@ -209,7 +209,7 @@ pub async fn resolve_island_python_version(context: &InstallContext<'_>, lockfil
 
     let locked_locator = match context.enforced_resolutions.get(&descriptor) {
         Some(enforced_locator) => enforced_locator.clone(),
-        None => lockfile.islands.get(island_id).and_then(|island| island.get(&descriptor)).cloned(),
+        None => lockfile.islands.get(island_id).and_then(|island| island.resolutions.get(&descriptor)).cloned(),
     };
 
     let build = match locked_locator.map(|locator| locator.reference) {
