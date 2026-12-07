@@ -159,18 +159,24 @@ pub struct EcosystemInputs {
 
 impl EcosystemInputs {
     pub fn for_island(&self, project: &Project, island: &ResolvedIsland) -> EcosystemInputs {
+        // Destructured so that the inputs of a new ecosystem can't be
+        // left out
+        let EcosystemInputs {npm, pypi} = self;
+
         EcosystemInputs {
-            npm: NpmEcosystem::island_inputs(project, &self.npm, island),
-            pypi: PypiEcosystem::island_inputs(project, &self.pypi, island),
+            npm: NpmEcosystem::island_inputs(project, npm, island),
+            pypi: PypiEcosystem::island_inputs(project, pypi, island),
         }
     }
 
     pub fn fingerprint(&self, project: Option<&Project>) -> Vec<String> {
+        let EcosystemInputs {npm, pypi} = self;
+
         let mut parts
             = Vec::new();
 
-        parts.extend(NpmEcosystem::fingerprint(project, &self.npm));
-        parts.extend(PypiEcosystem::fingerprint(project, &self.pypi));
+        parts.extend(NpmEcosystem::fingerprint(project, npm));
+        parts.extend(PypiEcosystem::fingerprint(project, pypi));
 
         parts
     }
