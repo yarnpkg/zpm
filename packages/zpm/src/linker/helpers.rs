@@ -12,6 +12,7 @@ use crate::{
     error::Error,
     fetchers::PackageData,
     install::Install,
+    linker::unpacked_store,
     project::Project,
     resolvers::Resolution,
     tree_resolver::ResolutionTree,
@@ -752,64 +753,23 @@ pub fn clonefile_supported(store_root: &Path, project_cwd: &Path) -> bool {
 }
 
 /// Ensures the unpacked store holds a pristine copy of the package,
-/// keyed by locator and content checksum, and returns its path. The
-/// entry is built in a temp folder and renamed in place so concurrent
-/// installs can race safely.
+/// keyed by locator and content checksum, and returns its path.
 pub fn ensure_unpacked_store_entry(
     store_root: &Path,
     locator: &Locator,
     checksum: &zpm_utils::Hash64,
     package_data: &PackageData,
 ) -> Result<Path, Error> {
-    let entry_path = store_root.with_join_str(format!(
+    let name = format!(
         "{}-{}-{}",
         locator.ident.slug(),
         locator.reference.slug(),
         checksum.short(),
-    ));
+    );
 
-    if entry_path.fs_exists() {
-        return Ok(entry_path);
-    }
-
-    // The nonce keeps parallel extractions of the same package (the
-    // tree may materialize one locator at several locations) from
-    // clobbering each other's temp folder.
-    static STORE_TMP_NONCE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-
-    let tmp_path = store_root.with_join_str(format!(
-        ".tmp-{}-{}-{}",
-        std::process::id(),
-        STORE_TMP_NONCE.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
-        checksum.short(),
-    ));
-
-    // A crashed run can leave this exact path behind (pids and the
-    // nonce both reset, typically in containers); extracting over its
-    // leftovers would graft stale files into an immutable store entry.
-    // (Checked first, as this runs for every package and the path is
-    // normally missing)
-    if tmp_path.fs_exists() {
-        let _ = tmp_path.fs_rm();
-    }
-
-    tmp_path.fs_create_dir_all()?;
-
-    if let Err(error) = extract_zip_entries_to(&tmp_path, package_data) {
-        let _ = tmp_path.fs_rm().ok_missing();
-        return Err(error);
-    }
-
-    if let Err(error) = tmp_path.fs_rename(&entry_path) {
-        let _ = tmp_path.fs_rm().ok_missing();
-
-        // Another process finished the same entry first; use theirs.
-        if !entry_path.fs_exists() {
-            return Err(error.into());
-        }
-    }
-
-    Ok(entry_path)
+    unpacked_store::ensure_entry(store_root, &name, |entry_path| {
+        extract_zip_entries_to(entry_path, package_data)
+    })
 }
 
 /// Materializes `destination` as a copy-on-write clone of the store

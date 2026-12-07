@@ -16,6 +16,7 @@ pub mod nm;
 pub mod package_map;
 pub mod pnpm;
 pub mod pnp;
+pub mod unpacked_store;
 pub mod venv;
 
 #[derive(Debug)]

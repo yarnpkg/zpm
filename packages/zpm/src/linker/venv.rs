@@ -31,7 +31,7 @@ use crate::{
     error::Error,
     fetchers::PackageData,
     install::Install,
-    linker::LinkResult,
+    linker::{LinkResult, unpacked_store},
     project::Project,
     python_env::{PythonEnv, PythonTargets, PythonVersion, evaluate_marker_str},
     python_interpreter::{Interpreter, ensure_interpreter},
@@ -242,56 +242,39 @@ fn ensure_unpacked(project: &Project, interpreter: &Interpreter, locator: &Locat
     };
     let archive_path = &archive_path;
 
-    let root
-        = store_root(project);
+    let name
+        = format!("{}-{}", locator.ident.slug(), key.short());
 
-    let entry_path
-        = root.with_join_str(format!("{}-{}", locator.ident.slug(), key.short()));
+    unpacked_store::ensure_entry(&store_root(project), &name, |entry_path| {
+        let bytes
+            = archive_path.fs_read()?;
 
-    if entry_path.with_join_str(".complete").fs_exists() {
-        return Ok(entry_path);
-    }
+        for entry in zpm_formats::zip::entries_from_zip(&bytes)? {
+            let name
+                = entry.name.as_str();
 
-    let tmp_path
-        = root.with_join_str(format!(".tmp-{}-{}-{}", std::process::id(), locator.ident.slug(), key.short()));
+            if name.ends_with('/') || name.split('/').any(|segment| segment == "..") {
+                continue;
+            }
 
-    let _ = tmp_path.fs_rm();
-    tmp_path.fs_create_dir_all()?;
+            let target
+                = entry_path.with_join_str(name);
 
-    let bytes
-        = archive_path.fs_read()?;
+            target.fs_create_parent()?;
+            target.fs_write(&entry.data)?;
 
-    for entry in zpm_formats::zip::entries_from_zip(&bytes)? {
-        let name
-            = entry.name.as_str();
+            let mode
+                = if entry.mode & 0o111 != 0 { 0o755 } else { 0o644 };
 
-        if name.ends_with('/') || name.split('/').any(|segment| segment == "..") {
-            continue;
+            target.fs_set_mode(mode)?;
         }
 
-        let target
-            = tmp_path.with_join_str(name);
+        // Earlier releases, which may share the store with this one, look
+        // for this marker to tell whether an entry is complete
+        entry_path.with_join_str(".complete").fs_write([])?;
 
-        target.fs_create_parent()?;
-        target.fs_write(&entry.data)?;
-
-        let mode
-            = if entry.mode & 0o111 != 0 { 0o755 } else { 0o644 };
-
-        target.fs_set_mode(mode)?;
-    }
-
-    tmp_path.with_join_str(".complete").fs_write([])?;
-
-    if tmp_path.fs_rename(&entry_path).is_err() {
-        let _ = tmp_path.fs_rm();
-
-        if !entry_path.with_join_str(".complete").fs_exists() {
-            return Err(Error::InvalidResolution(format!("Failed to unpack {}", locator.to_print_string())));
-        }
-    }
-
-    Ok(entry_path)
+        Ok(())
+    })
 }
 
 fn list_files(root: &Path, rel: &str, out: &mut Vec<String>) -> Result<(), Error> {
