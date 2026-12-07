@@ -12,6 +12,16 @@ use crate::{
 
 const LOCKFILE_VERSION: u64 = 12;
 
+/// Written in place of `LOCKFILE_VERSION` when an island doesn't see a
+/// package the way the rest of the project does. The builds from before the
+/// islands had a view of their own read the sections of the islands over
+/// the entries of the project, and would then install the project with the
+/// dependencies of the island. A version they don't know has them resolve
+/// the dependencies of every package again, from the locked versions.
+///
+/// Nothing else differs: once read, such a lockfile is a regular one.
+const LOCKFILE_VERSION_WITH_ISLAND_VIEWS: u64 = 13;
+
 /// The checksums of the lockfiles older than this were computed on the
 /// archives of an older `CACHE_VERSION`, and would never match ours. They're
 /// discarded when reading them, so that they're computed again rather than
@@ -290,37 +300,6 @@ pub struct LockfileIsland {
     pub packages: BTreeMap<Locator, Resolution>,
 }
 
-/**
- * Whether two islands (or an island and the rest of the project) see a
- * package the same way. The variants don't count: the lockfile lists those
- * of everyone, and each island only uses its own.
- */
-pub fn is_same_package_view(a: &Resolution, b: &Resolution) -> bool {
-    // Destructured so that new fields have to be considered
-    let Resolution {
-        locator,
-        version,
-        requirements,
-        dependencies,
-        peer_dependencies,
-        optional_dependencies,
-        optional_peer_dependencies,
-        missing_peer_dependencies,
-        variants: _,
-        bin,
-    } = a;
-
-    locator == &b.locator
-        && version == &b.version
-        && requirements == &b.requirements
-        && dependencies == &b.dependencies
-        && peer_dependencies == &b.peer_dependencies
-        && optional_dependencies == &b.optional_dependencies
-        && optional_peer_dependencies == &b.optional_peer_dependencies
-        && missing_peer_dependencies == &b.missing_peer_dependencies
-        && bin == &b.bin
-}
-
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Lockfile {
     pub metadata: LockfileMetadata,
@@ -410,6 +389,10 @@ impl<'de> Deserialize<'de> for Lockfile {
         lockfile.metadata = payload.metadata;
         lockfile.project = payload.project;
 
+        if lockfile.metadata.version == LOCKFILE_VERSION_WITH_ISLAND_VIEWS {
+            lockfile.metadata.version = LOCKFILE_VERSION;
+        }
+
         for (key, entry) in payload.entries {
             let entry
                 = with_current_checksum(entry);
@@ -464,7 +447,8 @@ impl<'de> Deserialize<'de> for Lockfile {
                     .or_insert(entry);
             }
 
-            // Each section lists the variants of every island
+            // Older builds wrote the variants of every island in each
+            // section
             for resolution in island.packages.values_mut() {
                 resolution.variants.retain(|variant| island.resolutions.contains_key(variant));
             }
@@ -541,17 +525,13 @@ impl Serialize for Lockfile {
 
                 island_entries_map.entry(entry.resolution.locator.clone())
                     .or_insert_with(|| {
-                        // The island stores the package the way it sees it.
-                        // What it shares with whoever else uses the package
-                        // are its checksum and its variants: the lockfile
-                        // lists those of all islands, each of which only
-                        // uses its own.
-                        let mut inner = LockfileEntry {
+                        // The island stores the package the way it sees it;
+                        // all it shares with whoever else uses the package
+                        // is its checksum
+                        let inner = LockfileEntry {
                             checksum: entry.checksum.clone(),
                             resolution: resolution.clone(),
                         };
-
-                        inner.resolution.variants = entry.resolution.variants.clone();
 
                         MultiKeyLockfileEntry {inner, key: MultiKey::new()}
                     })
@@ -566,8 +546,24 @@ impl Serialize for Lockfile {
             islands_payload.insert(island_id.clone(), island_entries);
         }
 
+        let project_views: BTreeMap<&Locator, &Resolution>
+            = entries.values()
+                .map(|entry| (&entry.resolution.locator, &entry.resolution))
+                .collect();
+
+        let has_island_views = islands_payload.values()
+            .flat_map(|island_entries| island_entries.values())
+            .any(|entry| project_views.get(&entry.resolution.locator).is_some_and(|resolution| *resolution != &entry.resolution));
+
+        let mut metadata
+            = self.metadata.clone();
+
+        if has_island_views && metadata.version == LOCKFILE_VERSION {
+            metadata.version = LOCKFILE_VERSION_WITH_ISLAND_VIEWS;
+        }
+
         let payload = LockfilePayload {
-            metadata: self.metadata.clone(),
+            metadata,
             project: self.project.clone(),
             entries,
             islands: islands_payload,
@@ -1306,8 +1302,6 @@ mod tests {
         with_peers.peer_dependencies.insert(Ident::new("peer"), zpm_primitives::SemverPeerRange {range: zpm_semver::Range::any()}.into());
         with_peers.optional_peer_dependencies.insert(Ident::new("peer"));
 
-        assert!(!super::is_same_package_view(&without_peers, &with_peers));
-
         for (first, second) in [(&without_peers, &with_peers), (&with_peers, &without_peers)] {
             let mut lockfile
                 = Lockfile::new();
@@ -1357,11 +1351,15 @@ mod tests {
             Resolution::new_empty(locator(&format!("{name}@npm:1.0.0")), zpm_semver::Version::from_file_string("1.0.0").unwrap())
         };
 
+        // The rest of the project resolves the first variant, like the
+        // first island, and the second island another one
         let mut lockfile
             = Lockfile::new();
 
-        // The entry lists the variants of both islands
-        lockfile.entries.insert(shared.clone(), LockfileEntry {checksum: None, resolution: resolution_with(&[&variant_a, &variant_b])});
+        lockfile.resolutions.insert(descriptor("shared@npm:^1.0.0"), shared.clone());
+        lockfile.resolutions.insert(variant_a.clone(), variant_package("shared-a").locator);
+
+        lockfile.entries.insert(shared.clone(), LockfileEntry {checksum: None, resolution: resolution_with(&[&variant_a])});
 
         for (island_id, variant, name) in [("a", &variant_a, "shared-a"), ("b", &variant_b, "shared-b")] {
             let variant_package
@@ -1387,12 +1385,95 @@ mod tests {
         let hydrated: Lockfile
             = JsonDocument::hydrate_from_str(&serialized).unwrap();
 
-        // Islands read from the lockfile are the ones the install wrote:
-        // what one island resolves doesn't show in the others
+        // Everyone gets back what it resolved: the variants of an island
+        // aren't replaced by those of the project, nor the other way around
         assert_eq!(hydrated.islands, lockfile.islands);
-        assert_eq!(hydrated.entries[&shared].resolution.variants, vec![variant_a, variant_b]);
+        assert_eq!(hydrated.entries[&shared].resolution.variants, vec![variant_a.clone()]);
 
         assert_eq!(JsonDocument::to_string_pretty(&hydrated).unwrap(), serialized);
+
+        // Older builds listed the variants of all the islands in each
+        // section; an island only reads its own
+        let mut legacy: serde_json::Value
+            = serde_json::from_str(&serialized).unwrap();
+
+        for island_id in ["a", "b"] {
+            legacy["islands"][island_id]["shared@npm:^1.0.0"]["resolution"]["variants"]
+                = serde_json::json!(["shared-a@npm:^1.0.0", "shared-b@npm:^1.0.0"]);
+        }
+
+        let hydrated: Lockfile
+            = JsonDocument::hydrate_from_str(&legacy.to_string()).unwrap();
+
+        assert_eq!(hydrated.islands, lockfile.islands);
+    }
+
+    #[test]
+    fn should_keep_older_builds_from_trusting_the_views_of_the_islands() {
+        let shared
+            = locator("shared@npm:1.0.0");
+
+        let without_dependencies
+            = Resolution::new_empty(shared.clone(), zpm_semver::Version::from_file_string("1.0.0").unwrap());
+
+        let mut with_dependencies
+            = without_dependencies.clone();
+
+        with_dependencies.dependencies.insert(Ident::new("extra"), descriptor("extra@npm:^1.0.0"));
+
+        let lockfile_with = |project: Option<&Resolution>, island: &Resolution| {
+            let mut lockfile
+                = Lockfile::new();
+
+            if project.is_some() {
+                lockfile.resolutions.insert(descriptor("shared@npm:^1.0.0"), shared.clone());
+            }
+
+            lockfile.entries.insert(shared.clone(), LockfileEntry {checksum: None, resolution: project.unwrap_or(island).clone()});
+
+            lockfile.islands.insert("a".to_string(), LockfileIsland {
+                resolutions: BTreeMap::from([(descriptor("shared@npm:^1.0.0"), shared.clone())]),
+                packages: BTreeMap::from([(shared.clone(), island.clone())]),
+            });
+
+            lockfile
+        };
+
+        let written_version = |lockfile: &Lockfile| {
+            let serialized
+                = JsonDocument::to_string_pretty(lockfile).unwrap();
+
+            let payload: serde_json::Value
+                = serde_json::from_str(&serialized).unwrap();
+
+            let hydrated: Lockfile
+                = JsonDocument::hydrate_from_str(&serialized).unwrap();
+
+            // However it's written, the lockfile is read as a current one
+            assert_eq!(hydrated.metadata, lockfile.metadata);
+            assert_eq!(JsonDocument::to_string_pretty(&hydrated).unwrap(), serialized);
+
+            payload["__metadata"]["version"].as_u64().unwrap()
+        };
+
+        // Older builds read the section of the island over the entry of
+        // the project; they mustn't trust what they then get
+        let diverging
+            = lockfile_with(Some(&with_dependencies), &without_dependencies);
+
+        assert_eq!(written_version(&diverging), super::LOCKFILE_VERSION_WITH_ISLAND_VIEWS);
+
+        // Nothing to protect when both agree, or when only islands use
+        // the package
+        let agreeing
+            = lockfile_with(Some(&with_dependencies), &with_dependencies);
+
+        assert_eq!(written_version(&agreeing), super::LOCKFILE_VERSION);
+
+        let island_only
+            = lockfile_with(None, &without_dependencies);
+
+        assert_eq!(written_version(&island_only), super::LOCKFILE_VERSION);
     }
 
     #[test]
