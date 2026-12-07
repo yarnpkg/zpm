@@ -1,8 +1,9 @@
-use zpm_primitives::{Locator, PypiRegistryReference, Reference, RegistryReference};
+use zpm_primitives::{Locator, Reference};
 use zpm_utils::{Hash64, Path, ToHumanString};
 use serde::{Deserialize, Serialize};
 
 use crate::{
+    ecosystems::EcosystemReference,
     error::Error,
     install::{FetchResult, InstallContext, InstallOpResult},
 };
@@ -138,34 +139,6 @@ pub enum SyncFetchAttempt {
 
 pub fn try_fetch_locator_sync(context: InstallContext, locator: &Locator, is_mock_request: bool, dependencies: Vec<InstallOpResult>) -> Result<SyncFetchAttempt, Error> {
     match &locator.reference {
-        Reference::Shorthand(params)
-            => match npm::try_fetch_locator_sync(&context, locator, &RegistryReference {ident: locator.ident.clone(), version: params.version.clone(), url: None}, is_mock_request)? {
-                Some(fetch_result) => Ok(SyncFetchAttempt::Success(fetch_result)),
-                None => Ok(SyncFetchAttempt::Failure(dependencies)),
-            },
-
-        Reference::Registry(params)
-            => match npm::try_fetch_locator_sync(&context, locator, params, is_mock_request)? {
-                Some(fetch_result) => Ok(SyncFetchAttempt::Success(fetch_result)),
-                None => Ok(SyncFetchAttempt::Failure(dependencies)),
-            },
-
-        Reference::PypiShorthand(params)
-            => match pypi::try_fetch_locator_sync(&context, locator, &PypiRegistryReference {
-                ident: locator.ident.clone(),
-                version: params.version.clone(),
-                url: params.url.clone(),
-            }, is_mock_request)? {
-                Some(fetch_result) => Ok(SyncFetchAttempt::Success(fetch_result)),
-                None => Ok(SyncFetchAttempt::Failure(dependencies)),
-            },
-
-        Reference::PypiRegistry(params)
-            => match pypi::try_fetch_locator_sync(&context, locator, params, is_mock_request)? {
-                Some(fetch_result) => Ok(SyncFetchAttempt::Success(fetch_result)),
-                None => Ok(SyncFetchAttempt::Failure(dependencies)),
-            },
-
         Reference::Link(params)
             => Ok(SyncFetchAttempt::Success(link::fetch_locator(&context, locator, params, dependencies)?)),
 
@@ -178,7 +151,19 @@ pub fn try_fetch_locator_sync(context: InstallContext, locator: &Locator, is_moc
         Reference::WorkspacePath(params)
             => Ok(SyncFetchAttempt::Success(workspace::fetch_locator_path(&context, locator, params)?)),
 
-        _ => Ok(SyncFetchAttempt::Failure(dependencies)),
+        // Of the other packages, only those of a registry may not need
+        // their own task
+        _ => {
+            let fetch_result = match EcosystemReference::of(locator) {
+                Some(reference) => reference.try_fetch_locator_sync(&context, locator, is_mock_request)?,
+                None => None,
+            };
+
+            match fetch_result {
+                Some(fetch_result) => Ok(SyncFetchAttempt::Success(fetch_result)),
+                None => Ok(SyncFetchAttempt::Failure(dependencies)),
+            }
+        },
     }
 }
 
@@ -211,28 +196,17 @@ pub async fn fetch_locator<'a>(context: InstallContext<'a>, locator: &Locator, i
         Reference::Patch(params)
             => patch::fetch_locator(&context, locator, params, is_mock_request, dependencies).await,
 
-        Reference::Shorthand(params)
-            => npm::fetch_locator(&context, locator, &RegistryReference {ident: locator.ident.clone(), version: params.version.clone(), url: None}, is_mock_request).await,
-
-        Reference::Registry(params)
-            => npm::fetch_locator(&context, locator, params, is_mock_request).await,
-
-        Reference::PypiShorthand(params)
-            => pypi::fetch_locator(&context, locator, &PypiRegistryReference {
-                ident: locator.ident.clone(),
-                version: params.version.clone(),
-                url: params.url.clone(),
-            }, is_mock_request).await,
-
-        Reference::PypiRegistry(params)
-            => pypi::fetch_locator(&context, locator, params, is_mock_request).await,
-
         Reference::WorkspaceIdent(params)
             => workspace::fetch_locator_ident(&context, locator, params),
 
         Reference::WorkspacePath(params)
             => workspace::fetch_locator_path(&context, locator, params),
 
-        _ => panic!("This reference ({}) should never end up being passed to a fetcher", locator.reference.to_print_string()),
+        // The other references are either packages of a registry, or
+        // can't be fetched at all
+        _ => match EcosystemReference::of(locator) {
+            Some(reference) => reference.fetch_locator(&context, locator, is_mock_request).await,
+            None => panic!("This reference ({}) should never end up being passed to a fetcher", locator.reference.to_print_string()),
+        },
     }
 }

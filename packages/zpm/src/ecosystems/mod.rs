@@ -17,7 +17,7 @@ use zpm_primitives::{Descriptor, Ident, Locator, Range};
 
 use crate::{
     error::Error,
-    install::{InstallContext, ResolutionResult},
+    install::{FetchResult, InstallContext, ResolutionResult},
     island_types::{IslandVersion, IslandVersionSet},
 };
 
@@ -91,6 +91,11 @@ pub trait Ecosystem {
         true
     }
 
+    /// The package a dependency resolves to. The range is the one of the
+    /// descriptor; sharing a lifetime is what lets the implementations
+    /// name their own range type in an async function.
+    async fn resolve_descriptor<'a>(ctx: &InstallContext<'_>, descriptor: &'a Descriptor, range: &Self::Range<'a>) -> Result<ResolutionResult, Error>;
+
     /// The package a reference stands for, along with its dependencies.
     async fn resolve_locator(ctx: &InstallContext<'_>, locator: &Locator, reference: &Self::Reference) -> Result<ResolutionResult, Error>;
 
@@ -98,6 +103,13 @@ pub trait Ecosystem {
     async fn resolve_feature(_ctx: &InstallContext<'_>, _locator: &Locator, _reference: &Self::Reference, _feature: &str) -> Result<Option<ResolutionResult>, Error> {
         Ok(None)
     }
+
+    /// The content of the package, when getting it doesn't take waiting
+    /// on anything (it's already in the cache, typically).
+    fn try_fetch_locator_sync(ctx: &InstallContext<'_>, locator: &Locator, reference: &Self::Reference, is_mock_request: bool) -> Result<Option<FetchResult>, Error>;
+
+    /// The content of the package.
+    async fn fetch_locator(ctx: &InstallContext<'_>, locator: &Locator, reference: &Self::Reference, is_mock_request: bool) -> Result<FetchResult, Error>;
 }
 
 /// Evaluates an expression for the ecosystem of a value, with the given
@@ -179,6 +191,10 @@ impl<'a> EcosystemRange<'a> {
     pub fn version_set(&self) -> Option<IslandVersionSet> {
         dispatch!(match self; EcosystemRange(range), E => E::version_set(range))
     }
+
+    pub async fn resolve_descriptor(&self, ctx: &InstallContext<'_>, descriptor: &'a Descriptor) -> Result<ResolutionResult, Error> {
+        dispatch!(match self; EcosystemRange(range), E => E::resolve_descriptor(ctx, descriptor, range).await)
+    }
 }
 
 /// A version of a package served by the registry of an ecosystem.
@@ -205,6 +221,14 @@ impl<'a> EcosystemReference<'a> {
 
     pub async fn resolve_feature(&self, ctx: &InstallContext<'_>, locator: &Locator, feature: &str) -> Result<Option<ResolutionResult>, Error> {
         dispatch!(match self; EcosystemReference(reference), E => E::resolve_feature(ctx, locator, reference, feature).await)
+    }
+
+    pub fn try_fetch_locator_sync(&self, ctx: &InstallContext<'_>, locator: &Locator, is_mock_request: bool) -> Result<Option<FetchResult>, Error> {
+        dispatch!(match self; EcosystemReference(reference), E => E::try_fetch_locator_sync(ctx, locator, reference, is_mock_request))
+    }
+
+    pub async fn fetch_locator(&self, ctx: &InstallContext<'_>, locator: &Locator, is_mock_request: bool) -> Result<FetchResult, Error> {
+        dispatch!(match self; EcosystemReference(reference), E => E::fetch_locator(ctx, locator, reference, is_mock_request).await)
     }
 }
 

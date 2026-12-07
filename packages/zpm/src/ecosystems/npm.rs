@@ -1,11 +1,12 @@
 use std::borrow::Cow;
 
-use zpm_primitives::{AnonymousSemverRange, AnonymousTagRange, Ident, JsrSemverRange, JsrTagRange, Locator, Range, Reference, Registry, RegistryReference, RegistrySemverRange, RegistryTagRange};
+use zpm_primitives::{AnonymousSemverRange, AnonymousTagRange, Descriptor, Ident, JsrSemverRange, JsrTagRange, Locator, Range, Reference, Registry, RegistryReference, RegistrySemverRange, RegistryTagRange};
 
 use crate::{
     ecosystems::{Ecosystem, EcosystemId},
     error::Error,
-    install::{InstallContext, ResolutionResult},
+    fetchers,
+    install::{FetchResult, InstallContext, ResolutionResult},
     island_types::{IslandVersion, IslandVersionSet},
     resolvers,
 };
@@ -77,7 +78,37 @@ impl Ecosystem for NpmEcosystem {
         Ok(versions.into_iter().rev().map(IslandVersion).collect())
     }
 
+    async fn resolve_descriptor<'a>(ctx: &InstallContext<'_>, descriptor: &'a Descriptor, range: &NpmRange<'a>) -> Result<ResolutionResult, Error> {
+        match range {
+            NpmRange::AnonymousSemver(params)
+                => resolvers::semver::resolve_descriptor(ctx, descriptor, params).await,
+
+            NpmRange::AnonymousTag(params)
+                => resolvers::tag::resolve_descriptor(ctx, descriptor, params).await,
+
+            NpmRange::RegistrySemver(params)
+                => resolvers::npm::resolve_semver_descriptor(ctx, descriptor, params).await,
+
+            NpmRange::RegistryTag(params)
+                => resolvers::npm::resolve_tag_descriptor(ctx, descriptor, params).await,
+
+            NpmRange::JsrSemver(params)
+                => resolvers::jsr::resolve_semver_descriptor(ctx, descriptor, params).await,
+
+            NpmRange::JsrTag(params)
+                => resolvers::jsr::resolve_tag_descriptor(ctx, descriptor, params).await,
+        }
+    }
+
     async fn resolve_locator(ctx: &InstallContext<'_>, locator: &Locator, reference: &RegistryReference) -> Result<ResolutionResult, Error> {
         resolvers::npm::resolve_locator(ctx, locator, reference).await
+    }
+
+    fn try_fetch_locator_sync(ctx: &InstallContext<'_>, locator: &Locator, reference: &RegistryReference, is_mock_request: bool) -> Result<Option<FetchResult>, Error> {
+        fetchers::npm::try_fetch_locator_sync(ctx, locator, reference, is_mock_request)
+    }
+
+    async fn fetch_locator(ctx: &InstallContext<'_>, locator: &Locator, reference: &RegistryReference, is_mock_request: bool) -> Result<FetchResult, Error> {
+        fetchers::npm::fetch_locator(ctx, locator, reference, is_mock_request).await
     }
 }
