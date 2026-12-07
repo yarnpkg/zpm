@@ -6,13 +6,13 @@ use serde::Deserialize;
 use serde_with::{serde_as, DefaultOnError, MapSkipError};
 use zpm_config::NpmTrustPolicy;
 use zpm_parsers::{JsonDocument, RawJsonValue};
-use zpm_primitives::{AnonymousSemverRange, Descriptor, Ident, Locator, Range, Reference, RegistryReference, RegistrySemverRange, RegistryTagRange};
+use zpm_primitives::{AnonymousSemverRange, Descriptor, Ident, Locator, Range, RegistryReference, RegistrySemverRange, RegistryTagRange};
 use zpm_utils::UrlEncoded;
 
 use crate::{
     error::Error,
     http_npm,
-    install::{InstallContext, InstallOpResult, IntoResolutionResult, ResolutionResult},
+    install::{InstallContext, IntoResolutionResult, ResolutionResult},
     manifest::RemoteManifest,
     npm::{self, TrustDowngrade, TrustEvidence, TrustHistory},
     resolvers::{Resolution, workspace},
@@ -368,46 +368,6 @@ fn rejected_candidates_error(age_gate: AgeGate<'_>, mut trust_gate: TrustGate<'_
         = newest_age_rejection.and_then(|version| trust_gate.downgrade(version));
 
     age_gate.into_error(range, trust_downgrade)
-}
-
-pub fn resolve_aliased(descriptor: &Descriptor, dependencies: Vec<InstallOpResult>) -> Result<ResolutionResult, Error> {
-    // When the inner resolution returns Pinned (e.g., during lockfile migration),
-    // the graph will add a Refresh dependency that produces Resolved.
-    // We need to find the first Resolved result in the dependencies.
-    let mut inner_resolution = dependencies.iter()
-        .find_map(|dep| match dep {
-            InstallOpResult::Resolved(res) => Some(res.clone()),
-            _ => None,
-        })
-        .unwrap_or_else(|| panic!("Expected at least one Resolved result in dependencies for aliased package; got {:?}", dependencies));
-
-    let inner_reference
-        = inner_resolution.resolution.locator.reference.clone();
-
-    let new_reference = match inner_reference {
-        Reference::Shorthand(inner_params) => RegistryReference {
-            ident: inner_resolution.resolution.locator.ident.clone(),
-            version: inner_params.version.clone(),
-            url: None,
-        }.into(),
-
-        Reference::Registry(inner_params) => RegistryReference {
-            ident: inner_params.ident.clone(),
-            version: inner_params.version.clone(),
-            url: inner_params.url.clone(),
-        }.into(),
-
-        // For non-conventional tarball URLs, preserve the URL reference as-is
-        // (kept for backwards compatibility with old lockfiles)
-        Reference::Url(_) => inner_reference,
-
-        _ => unreachable!("Unexpected reference type in resolve_aliased: {:?}", inner_reference),
-    };
-
-    inner_resolution.resolution.locator
-        = Locator::new(descriptor.ident.clone(), new_reference);
-
-    Ok(inner_resolution)
 }
 
 pub async fn resolve_semver_descriptor(context: &InstallContext<'_>, descriptor: &Descriptor, params: &RegistrySemverRange) -> Result<ResolutionResult, Error> {

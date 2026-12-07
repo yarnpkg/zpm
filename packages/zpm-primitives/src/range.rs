@@ -293,30 +293,61 @@ impl Range {
         Ok(Range::AnonymousSemver(AnonymousSemverRange {range}.into()))
     }
 
+    /// The package the range asks for, when it isn't the one the
+    /// dependency is named after (`alias@npm:package@^1.0.0`).
+    pub fn alias_ident(&self) -> Option<&Ident> {
+        match self {
+            Range::RegistrySemver(params) => params.ident.as_ref(),
+            Range::RegistryTag(params) => params.ident.as_ref(),
+            Range::PypiSpecifier(params) => params.ident.as_ref(),
+            Range::PypiTag(params) => params.ident.as_ref(),
+            Range::JsrSemver(params) => params.ident.as_ref(),
+            Range::JsrTag(params) => params.ident.as_ref(),
+            _ => None,
+        }
+    }
+
+    fn alias_ident_mut(&mut self) -> Option<&mut Option<Ident>> {
+        match self {
+            Range::RegistrySemver(params) => Some(&mut params.ident),
+            Range::RegistryTag(params) => Some(&mut params.ident),
+            Range::PypiSpecifier(params) => Some(&mut params.ident),
+            Range::PypiTag(params) => Some(&mut params.ident),
+            Range::JsrSemver(params) => Some(&mut params.ident),
+            Range::JsrTag(params) => Some(&mut params.ident),
+            _ => None,
+        }
+    }
+
+    /// Whether the dependency is installed under another name than the one
+    /// of the package the range asks for.
+    #[inline]
+    pub fn is_alias(&self) -> bool {
+        self.alias_ident().is_some()
+    }
+
+    /// The dependency an alias stands for: the package it asks for, under
+    /// its own name.
+    pub fn alias_target(&self) -> Option<Descriptor> {
+        let ident
+            = self.alias_ident()?.clone();
+
+        let mut range
+            = self.clone();
+
+        if let Some(alias_ident) = range.alias_ident_mut() {
+            *alias_ident = None;
+        }
+
+        Some(Descriptor::new(ident, range))
+    }
+
     pub fn inner_descriptor(&self) -> Option<Descriptor> {
         match self {
-            Range::RegistrySemver(params) if params.ident.is_some()
-                => Some(Descriptor::new(params.ident.clone().unwrap(), RegistrySemverRange {ident: None, range: params.range.clone()}.into())),
-
-            Range::RegistryTag(params) if params.ident.is_some()
-                => Some(Descriptor::new(params.ident.clone().unwrap(), RegistryTagRange {ident: None, tag: params.tag.clone()}.into())),
-
-            Range::PypiSpecifier(params) if params.ident.is_some()
-                => Some(Descriptor::new(params.ident.clone().unwrap(), PypiSpecifierRange {ident: None, specifier: params.specifier.clone(), parameters: params.parameters.clone()}.into())),
-
-            Range::PypiTag(params) if params.ident.is_some()
-                => Some(Descriptor::new(params.ident.clone().unwrap(), PypiTagRange {ident: None, tag: params.tag.clone(), parameters: params.parameters.clone()}.into())),
-
-            Range::JsrSemver(params) if params.ident.is_some()
-                => Some(Descriptor::new(params.ident.clone().unwrap(), JsrSemverRange {ident: None, range: params.range.clone()}.into())),
-
-            Range::JsrTag(params) if params.ident.is_some()
-                => Some(Descriptor::new(params.ident.clone().unwrap(), JsrTagRange {ident: None, tag: params.tag.clone()}.into())),
-
             Range::Patch(params)
                 => Some(params.inner.0.clone()),
 
-            _ => None,
+            _ => self.alias_target(),
         }
     }
 

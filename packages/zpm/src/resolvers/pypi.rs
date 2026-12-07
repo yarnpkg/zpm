@@ -29,14 +29,13 @@ use zpm_primitives::{
     PypiTagRange,
     PypiVersion,
     Range,
-    Reference,
     canonicalize_pypi_name,
 };
 use zpm_utils::{FromFileString, ToFileString, UrlEncoded};
 
 use crate::{
     error::Error,
-    install::{InstallContext, InstallOpResult, IntoResolutionResult, ResolutionResult},
+    install::{InstallContext, IntoResolutionResult, ResolutionResult},
     pypi::{self, PypiFile, PypiProject},
     python_env::{MarkerOutcome, Platform, PythonEnv, PythonTargets, evaluate_across, known_platforms, marker_mentions_extra},
     resolvers::Resolution,
@@ -450,43 +449,6 @@ pub async fn resolve_variant(context: &InstallContext<'_>, descriptor: &Descript
         = env.platform.to_requirements();
 
     resolution.into_resolution_result(context)
-}
-
-pub fn resolve_aliased(descriptor: &Descriptor, dependencies: Vec<InstallOpResult>) -> Result<ResolutionResult, Error> {
-    let mut inner_resolution
-        = dependencies.iter()
-            .find_map(|dependency| match dependency {
-                InstallOpResult::Resolved(result)
-                    => Some(result.clone()),
-
-                _
-                    => None,
-            })
-            .unwrap_or_else(|| panic!("Expected at least one Resolved result in dependencies for aliased PyPI package; got {:?}", dependencies));
-
-    let inner_reference
-        = inner_resolution.resolution.locator.reference.clone();
-
-    let new_reference = match inner_reference {
-        Reference::PypiShorthand(inner_params) => PypiRegistryReference {
-            ident: inner_resolution.resolution.locator.ident.clone(),
-            version: inner_params.version.clone(),
-            url: inner_params.url.clone(),
-        }.into(),
-
-        Reference::PypiRegistry(inner_params) => PypiRegistryReference {
-            ident: inner_params.ident.clone(),
-            version: inner_params.version.clone(),
-            url: inner_params.url.clone(),
-        }.into(),
-
-        _ => unreachable!("Unexpected reference type in PyPI alias resolution: {:?}", inner_reference),
-    };
-
-    inner_resolution.resolution.locator
-        = Locator::new(descriptor.ident.clone(), new_reference);
-
-    Ok(inner_resolution)
 }
 
 /// The candidate versions of a package, highest first, after filtering out
