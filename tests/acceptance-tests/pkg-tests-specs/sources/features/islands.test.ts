@@ -2126,6 +2126,12 @@ describe(`Features`, () => {
             version: `1.0.0`,
           });
 
+          // The builds from before the islands had a view of their own
+          // read the section of the island over the entry of the project;
+          // the version of the lockfile tells them not to trust its
+          // entries, and is otherwise the regular one
+          expect(lockfile.__metadata.version).toEqual(13);
+
           // Reading the lockfile back must not let one replace the other
           await run(`install`, `--immutable`);
           await expect(readLockfileSource(path)).resolves.toEqual(lockfileSource);
@@ -2200,6 +2206,64 @@ describe(`Features`, () => {
             await expect(
               xfs.realpathPromise(`${path}/packages/workspace-a/node_modules/local` as PortablePath),
             ).resolves.toEqual(await xfs.realpathPromise(`${path}/packages/local` as PortablePath));
+          },
+        ),
+      );
+
+      test(
+        `it should install a fresh clone when a link: dependency stands in for a peer dependency (${islandsLabel})`,
+        makeTemporaryMonorepoEnv(
+          {
+            workspaces: [`packages/*`],
+          },
+          {
+            // fallback-peer-deps lists no-deps both as a dependency and
+            // as a peer dependency: it uses its own when nobody provides
+            // it one
+            [`packages/workspace-a`]: {
+              name: `workspace-a`,
+              version: `1.0.0`,
+              dependencies: {
+                [`fallback-peer-deps`]: `1.0.0`,
+              },
+              resolutions: {
+                [`fallback-peer-deps/no-deps`]: `link:../fallback`,
+              },
+            },
+            [`packages/workspace-b`]: {
+              name: `workspace-b`,
+              version: `1.0.0`,
+              dependencies: {
+                [`fallback-peer-deps`]: `1.0.0`,
+              },
+              resolutions: {
+                [`fallback-peer-deps/no-deps`]: `-`,
+              },
+            },
+          },
+          async ({path, run}) => {
+            await xfs.mkdirPromise(`${path}/packages/fallback` as PortablePath);
+
+            await yarn.writeConfiguration(path, {
+              unstableIslands: getIslands(),
+            });
+
+            await run(`install`);
+
+            const lockfileSource = await readLockfileSource(path);
+
+            // What a fresh clone looks like: the lockfile, nothing installed
+            await xfs.removePromise(`${path}/.yarn` as PortablePath);
+            await xfs.removePromise(`${path}/node_modules` as PortablePath);
+            await xfs.removePromise(`${path}/packages/workspace-a/node_modules` as PortablePath);
+            await xfs.removePromise(`${path}/packages/workspace-b/node_modules` as PortablePath);
+
+            await run(`install`);
+            await expect(readLockfileSource(path)).resolves.toEqual(lockfileSource);
+
+            await expect(
+              xfs.existsPromise(`${path}/packages/workspace-a/node_modules/fallback-peer-deps` as PortablePath),
+            ).resolves.toBe(true);
           },
         ),
       );

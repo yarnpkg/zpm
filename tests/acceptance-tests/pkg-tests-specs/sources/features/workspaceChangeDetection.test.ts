@@ -1227,17 +1227,17 @@ describe(`Features`, () => {
           await run(`install`, `--mode=update-lockfile`);
           await initRepository(path);
 
-          await expect(readLockfileSource(path)).resolves.not.toContain(`cp313`);
+          const {islands: {a: islandBefore}} = await readLockfile(path);
+          expect(JSON.stringify(islandBefore)).not.toContain(`cp313`);
 
           await writeWorkspace(path, `workspace-b`, {dependencies: {[`pypi-platform-specific`]: `pypi:1.0.0`}});
           await run(`install`, `--mode=update-lockfile`);
 
-          // The lockfile lists the variants of a package in each section
-          // that has it, whichever island resolves them; the wheels of the
-          // second island thus show up in the section of the first one,
-          // which doesn't use them
-          const lockfile = await readLockfile(path);
-          expect(JSON.stringify(lockfile.islands.a)).toContain(`cp313`);
+          // Each island only lists the variants it resolves, so the wheels
+          // of the second island don't show up in the first one
+          const {islands: {a: islandAfter, b: otherIsland}} = await readLockfile(path);
+          expect(islandAfter).toEqual(islandBefore);
+          expect(JSON.stringify(otherIsland)).toContain(`cp313`);
 
           await expect(getChangedWorkspaces(run)).resolves.toEqual([
             `workspace-b`,

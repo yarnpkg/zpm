@@ -1622,10 +1622,21 @@ impl<'a> InstallManager<'a> {
                 let mut diverging_locators
                     = BTreeSet::new();
 
+                // What the first island to have a package made of it
+                let mut first_views: BTreeMap<&Locator, &Resolution>
+                    = BTreeMap::new();
+
                 // Lockfile entries are shared (for checksum tracking etc.)
                 for island_result in &island_results {
                     for (locator, resolution) in &island_result.normalized_resolutions {
                         island_locators.push(locator.clone());
+
+                        let first_view
+                            = *first_views.entry(locator).or_insert(resolution);
+
+                        if first_view != resolution {
+                            diverging_locators.insert(locator.clone());
+                        }
 
                         let entry = self.result.lockfile.entries
                             .entry(locator.clone())
@@ -1634,13 +1645,10 @@ impl<'a> InstallManager<'a> {
                                 resolution: resolution.clone(),
                             });
 
-                        if !crate::lockfile::is_same_package_view(&entry.resolution, resolution) {
-                            diverging_locators.insert(locator.clone());
-                        }
-
                         // Islands targeting different Python versions list
                         // different variants for the same release; the
-                        // lockfile keeps all of them, and each island only
+                        // entry keeps all of them, for the fetch below to
+                        // know the package has some, and each island only
                         // resolves (and selects) its own.
                         for variant in &resolution.variants {
                             if !entry.resolution.variants.contains(variant) {

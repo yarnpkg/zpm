@@ -320,12 +320,12 @@ pub async fn resolve_island(
 }
 
 /// Whether every dependency of the island's packages resolves to something.
-/// The peer dependencies are provided by whoever depends on the package.
+/// That includes the dependencies a package also lists as peer dependencies:
+/// they're what it gets when nobody provides it the peer.
 fn has_all_dependencies(result: &IslandResolutionResult) -> bool {
     result.normalized_resolutions.values().all(|resolution| {
-        resolution.dependencies.iter()
-            .filter(|(ident, _)| !resolution.peer_dependencies.contains_key(*ident))
-            .all(|(_, descriptor)| result.descriptor_to_locator.contains_key(descriptor))
+        resolution.dependencies.values()
+            .all(|descriptor| result.descriptor_to_locator.contains_key(descriptor))
     })
 }
 
