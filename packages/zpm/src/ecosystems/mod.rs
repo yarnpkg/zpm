@@ -7,8 +7,8 @@
 //! the ranges and the references it understands. The rest of the codebase
 //! doesn't name the ecosystems: it goes through the enums of this module,
 //! which have one variant per ecosystem and forward to its implementation.
-//! Those enums (and the `dispatch` macro they forward with) are what has to
-//! change when adding an ecosystem.
+//! Adding an ecosystem starts with `ecosystem_ids`; the compiler then
+//! points at everything else that has to know about it.
 
 use std::borrow::Cow;
 
@@ -118,13 +118,28 @@ macro_rules! dispatch {
     };
 }
 
-/// Names an ecosystem, for what is known about a package before any of
-/// its versions is.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub enum EcosystemId {
-    Npm,
-    Pypi,
+/// Declares the ecosystems along with the list of them all, so that one
+/// can't be added to the former without being in the latter. Everything
+/// else that names the ecosystems matches on them, and stops compiling
+/// until the new one is handled.
+macro_rules! ecosystem_ids {
+    ($($name:ident),* $(,)?) => {
+        /// Names an ecosystem, for what is known about a package before
+        /// any of its versions is.
+        #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+        pub enum EcosystemId {
+            $($name,)*
+        }
+
+        impl EcosystemId {
+            /// Every ecosystem, in the order they get asked whether a
+            /// range or a package is theirs.
+            pub const ALL: &'static [EcosystemId] = &[$(EcosystemId::$name,)*];
+        }
+    };
 }
+
+ecosystem_ids!(Npm, Pypi);
 
 impl EcosystemId {
     /// The ecosystem of the dependencies that don't ask for another one.
@@ -132,7 +147,7 @@ impl EcosystemId {
 
     /// The ecosystem a set of versions can only belong to, if any.
     pub fn of_version_set(set: &IslandVersionSet) -> Option<EcosystemId> {
-        [EcosystemId::Npm, EcosystemId::Pypi].into_iter()
+        EcosystemId::ALL.iter().copied()
             .find(|ecosystem| dispatch!(match ecosystem; EcosystemId, E => E::owns_version_set(set)))
     }
 
@@ -155,9 +170,10 @@ impl<'a> EcosystemRange<'a> {
     /// None for the ranges that say where a package is rather than which
     /// one to pick (`git:`, `file:`, `workspace:`, ...).
     pub fn of(range: &'a Range) -> Option<Self> {
-        None
-            .or_else(|| NpmEcosystem::range(range).map(EcosystemRange::Npm))
-            .or_else(|| PypiEcosystem::range(range).map(EcosystemRange::Pypi))
+        EcosystemId::ALL.iter().find_map(|ecosystem| match ecosystem {
+            EcosystemId::Npm => NpmEcosystem::range(range).map(EcosystemRange::Npm),
+            EcosystemId::Pypi => PypiEcosystem::range(range).map(EcosystemRange::Pypi),
+        })
     }
 
     pub fn ecosystem(&self) -> EcosystemId {
@@ -190,9 +206,10 @@ pub enum EcosystemReference<'a> {
 impl<'a> EcosystemReference<'a> {
     /// None for the packages that don't come from a registry.
     pub fn of(locator: &'a Locator) -> Option<Self> {
-        None
-            .or_else(|| NpmEcosystem::reference(locator).map(EcosystemReference::Npm))
-            .or_else(|| PypiEcosystem::reference(locator).map(EcosystemReference::Pypi))
+        EcosystemId::ALL.iter().find_map(|ecosystem| match ecosystem {
+            EcosystemId::Npm => NpmEcosystem::reference(locator).map(EcosystemReference::Npm),
+            EcosystemId::Pypi => PypiEcosystem::reference(locator).map(EcosystemReference::Pypi),
+        })
     }
 
     pub fn accepts(&self, ctx: &InstallContext<'_>, ident: &Ident) -> bool {
