@@ -49,6 +49,7 @@ pub mod python_build;
 pub mod python_env;
 pub mod python_interpreter;
 pub mod provenance;
+pub mod registry_policy;
 pub mod resolvers;
 pub mod report;
 pub mod sbom;
