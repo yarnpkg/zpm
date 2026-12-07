@@ -8,7 +8,7 @@
 
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use zpm_utils::{IoResultExt, Path};
+use zpm_utils::{Hash64, IoResultExt, Path};
 
 use crate::error::Error;
 
@@ -23,17 +23,8 @@ pub fn ensure_entry(store_root: &Path, name: &str, populate: impl FnOnce(&Path) 
         return Ok(entry_path);
     }
 
-    // The nonce keeps parallel extractions of the same package (the
-    // tree may materialize one locator at several locations) from
-    // clobbering each other's temp folder.
-    static STORE_TMP_NONCE: AtomicU64 = AtomicU64::new(0);
-
-    let tmp_path = store_root.with_join_str(format!(
-        ".tmp-{}-{}-{}",
-        std::process::id(),
-        STORE_TMP_NONCE.fetch_add(1, Ordering::Relaxed),
-        name,
-    ));
+    let tmp_path
+        = store_root.with_join_str(tmp_name(name));
 
     // A crashed run can leave this exact path behind (pids and the
     // nonce both reset, typically in containers); extracting over its
@@ -61,4 +52,60 @@ pub fn ensure_entry(store_root: &Path, name: &str, populate: impl FnOnce(&Path) 
     }
 
     Ok(entry_path)
+}
+
+/// The name of the folder an entry is built in.
+///
+/// The nonce keeps parallel extractions of the same package (the tree may
+/// materialize one locator at several locations) from clobbering each
+/// other's folder. The name of the entry only goes in as a hash: entries
+/// can be about as long as file names are allowed to be, and the temporary
+/// folder must not be what makes them too long.
+fn tmp_name(name: &str) -> String {
+    static STORE_TMP_NONCE: AtomicU64 = AtomicU64::new(0);
+
+    format!(
+        ".tmp-{}-{}-{}",
+        std::process::id(),
+        STORE_TMP_NONCE.fetch_add(1, Ordering::Relaxed),
+        Hash64::from_data(name.as_bytes()).short(),
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn it_should_build_entries_whose_name_is_as_long_as_the_filesystem_allows() {
+        let store_root
+            = Path::temp_dir().unwrap();
+
+        // 255 bytes is the limit of the common filesystems
+        let name
+            = "a".repeat(255);
+
+        let entry_path = ensure_entry(&store_root, &name, |tmp_path| {
+            tmp_path.with_join_str("file").fs_write("content")?;
+            Ok(())
+        }).unwrap();
+
+        assert_eq!(entry_path, store_root.with_join_str(&name));
+        assert_eq!(entry_path.with_join_str("file").fs_read_text().unwrap(), "content");
+
+        // Nothing is left behind
+        assert_eq!(store_root.fs_read_dir().unwrap().count(), 1);
+    }
+
+    #[test]
+    fn it_should_keep_temporary_names_short_and_distinct() {
+        let name
+            = "a".repeat(255);
+
+        let first = tmp_name(&name);
+        let second = tmp_name(&name);
+
+        assert_ne!(first, second);
+        assert!(first.len() < 80, "{first}");
+    }
 }
