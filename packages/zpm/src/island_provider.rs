@@ -9,7 +9,7 @@ use zpm_primitives::{Descriptor, Ident, Locator};
 
 use crate::error::Error;
 use crate::install::InstallContext;
-use crate::island_ecosystem::{self, IslandEcosystem};
+use crate::ecosystems::{EcosystemId, EcosystemRange, EcosystemReference};
 use crate::island_types::{ExactSet, IslandPackage, IslandPackageKey, IslandVersion, IslandVersionSet};
 use crate::resolvers::Resolution;
 
@@ -82,9 +82,9 @@ pub struct IslandDependencyProvider<'a> {
     /// Packages required through the ranges of a dedicated ecosystem
     /// (`pypi:`); their candidates come from its registry rather than from
     /// the one of the default ecosystem.
-    package_ecosystems: RefCell<BTreeMap<IslandPackageKey, &'static dyn IslandEcosystem>>,
+    package_ecosystems: RefCell<BTreeMap<IslandPackageKey, EcosystemId>>,
     /// Memoized candidates, by ecosystem and package (preferred first).
-    candidates: RefCell<BTreeMap<(&'static str, Ident), Rc<Vec<IslandVersion>>>>,
+    candidates: RefCell<BTreeMap<(EcosystemId, Ident), Rc<Vec<IslandVersion>>>>,
     /// Memoized `local_workspaces()`
     local_workspaces: RefCell<Option<std::collections::BTreeSet<Ident>>>,
 }
@@ -118,24 +118,24 @@ impl<'a> IslandDependencyProvider<'a> {
     }
 
     /// The ecosystem the candidates of a package come from.
-    fn package_ecosystem(&self, key: &IslandPackageKey, range: &IslandVersionSet) -> &'static dyn IslandEcosystem {
-        island_ecosystem::version_set_ecosystem(range)
+    fn package_ecosystem(&self, key: &IslandPackageKey, range: &IslandVersionSet) -> EcosystemId {
+        EcosystemId::of_version_set(range)
             .or_else(|| self.package_ecosystems.borrow().get(key).copied())
-            .unwrap_or_else(island_ecosystem::default_ecosystem)
+            .unwrap_or(EcosystemId::DEFAULT)
     }
 
     /// Whether the version satisfies the constraints the island puts on
     /// the package (they only exist for the packages of a registry).
     fn satisfies_constraints(&self, ident: &Ident, version: &IslandVersion) -> bool {
-        island_ecosystem::reference_ecosystem(&version.0.reference)
-            .map_or(true, |ecosystem| ecosystem.accepts(self.ctx, ident, version))
+        EcosystemReference::of(&version.0)
+            .map_or(true, |reference| reference.accepts(self.ctx, ident))
     }
 
     /// The versions the registry of an ecosystem has for a package, the
     /// preferred ones first.
-    fn fetch_candidates(&self, ecosystem: &'static dyn IslandEcosystem, package: &Ident) -> Result<Rc<Vec<IslandVersion>>, IslandResolutionError> {
+    fn fetch_candidates(&self, ecosystem: EcosystemId, package: &Ident) -> Result<Rc<Vec<IslandVersion>>, IslandResolutionError> {
         let cache_key
-            = (ecosystem.name(), package.clone());
+            = (ecosystem, package.clone());
 
         if let Some(candidates) = self.candidates.borrow().get(&cache_key) {
             return Ok(candidates.clone());
@@ -226,41 +226,39 @@ impl<'a> IslandDependencyProvider<'a> {
         let mut non_semver: Vec<(Ident, Descriptor, Vec<String>)> = Vec::new();
 
         for (ident, descriptor) in descriptors {
-            let ecosystem
-                = island_ecosystem::dedicated_ecosystem(&descriptor.range);
+            let range
+                = EcosystemRange::of(&descriptor.range);
 
-            let extras = ecosystem
-                .map(|ecosystem| ecosystem.features(&descriptor.range))
+            let extras = range.as_ref()
+                .map(|range| range.features())
                 .unwrap_or_default();
 
-            if let Some(ecosystem) = ecosystem {
-                if ecosystem.prefers_workspaces(&descriptor.range) {
+            if let Some(range) = &range {
+                if range.prefers_workspaces() {
                     if let Some(workspace_locator) = self.local_workspace_locator(ident) {
                         insert_dependency_packages(&mut deps, ident, extras, IslandVersionSet::exact_singleton(IslandVersion(workspace_locator)));
                         continue;
                     }
                 }
 
-                if let Some(vs) = ecosystem.version_set(&descriptor.range) {
-                    self.package_ecosystems.borrow_mut().insert(IslandPackageKey::new(ident.clone()), ecosystem);
+                if let Some(vs) = range.version_set() {
+                    // The packages of the default ecosystem don't need to
+                    // be remembered: that's where the other ones go
+                    if range.ecosystem() != EcosystemId::DEFAULT {
+                        self.package_ecosystems.borrow_mut().insert(IslandPackageKey::new(ident.clone()), range.ecosystem());
+                    }
+
                     insert_dependency_packages(&mut deps, ident, extras, vs);
                     continue;
                 }
             }
 
-            let descriptor = match ecosystem {
-                Some(ecosystem) => ecosystem.without_features(descriptor),
+            let descriptor = match &range {
+                Some(range) => range.without_features(descriptor),
                 None => descriptor.clone(),
             };
 
-            match island_ecosystem::default_ecosystem().version_set(&descriptor.range) {
-                Some(vs) => {
-                    insert_dependency_packages(&mut deps, ident, extras, vs);
-                }
-                None => {
-                    non_semver.push((ident.clone(), descriptor, extras));
-                }
-            }
+            non_semver.push((ident.clone(), descriptor, extras));
         }
 
         if !non_semver.is_empty() {
@@ -312,17 +310,13 @@ impl<'a> IslandDependencyProvider<'a> {
             return self.resolution_to_deps(&resolution);
         }
 
-        let Some(ecosystem) = island_ecosystem::reference_ecosystem(&locator.reference) else {
+        let Some(reference) = EcosystemReference::of(locator) else {
             return Ok(BTreeMap::new());
         };
 
         let resolution = self.handle.block_on(
-            ecosystem.resolve(self.ctx, locator)
-        ).map_err(IslandResolutionError::from)?;
-
-        let Some(resolution) = resolution else {
-            return Ok(BTreeMap::new());
-        };
+            reference.resolve_locator(self.ctx, locator)
+        ).map_err(IslandResolutionError::from)?.resolution;
 
         // Cache the full resolution for convert_solution
         self.resolution_cache.borrow_mut()
@@ -344,15 +338,15 @@ impl<'a> IslandDependencyProvider<'a> {
             return self.resolution_to_deps(&resolution);
         }
 
-        let Some(ecosystem) = island_ecosystem::reference_ecosystem(&locator.reference) else {
+        let Some(reference) = EcosystemReference::of(locator) else {
             return Ok(BTreeMap::new());
         };
 
-        let resolution = self.handle.block_on(
-            ecosystem.resolve_feature(self.ctx, locator, extra)
+        let result = self.handle.block_on(
+            reference.resolve_feature(self.ctx, locator, extra)
         ).map_err(IslandResolutionError::from)?;
 
-        let Some(resolution) = resolution else {
+        let Some(resolution) = result.map(|result| result.resolution) else {
             return Ok(BTreeMap::new());
         };
 

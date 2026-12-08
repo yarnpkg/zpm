@@ -1,0 +1,165 @@
+use std::borrow::Cow;
+
+use zpm_primitives::{Descriptor, Ident, Locator, PypiRegistryReference, PypiShorthandReference, PypiSpecifierRange, PypiTagRange, Range, Reference};
+
+use crate::{
+    ecosystems::{Ecosystem, EcosystemId},
+    error::Error,
+    install::{InstallContext, ResolutionResult},
+    island_types::{IslandVersion, IslandVersionSet},
+    resolvers,
+};
+
+pub struct PypiEcosystem;
+
+/// The ranges naming the `pypi:` protocol.
+pub enum PypiRange<'a> {
+    Specifier(&'a PypiSpecifierRange),
+    Tag(&'a PypiTagRange),
+}
+
+impl PypiRange<'_> {
+    fn has_extras(&self) -> bool {
+        let parameters = match self {
+            PypiRange::Specifier(params) => &params.parameters,
+            PypiRange::Tag(params) => &params.parameters,
+        };
+
+        parameters.as_ref()
+            .is_some_and(|parameters| parameters.extras.is_some())
+    }
+}
+
+impl Ecosystem for PypiEcosystem {
+    const ID: EcosystemId = EcosystemId::Pypi;
+
+    type Range<'a> = PypiRange<'a>;
+    type Reference = PypiRegistryReference;
+
+    fn range(range: &Range) -> Option<PypiRange<'_>> {
+        match range {
+            Range::PypiSpecifier(params) => Some(PypiRange::Specifier(params)),
+            Range::PypiTag(params) => Some(PypiRange::Tag(params)),
+            _ => None,
+        }
+    }
+
+    fn reference(locator: &Locator) -> Option<Cow<'_, PypiRegistryReference>> {
+        match &locator.reference {
+            Reference::PypiRegistry(params) => Some(Cow::Borrowed(params)),
+
+            Reference::PypiShorthand(params) => Some(Cow::Owned(PypiRegistryReference {
+                ident: locator.ident.clone(),
+                version: params.version.clone(),
+                url: params.url.clone(),
+            })),
+
+            _ => None,
+        }
+    }
+
+    fn features(range: &PypiRange<'_>) -> Vec<String> {
+        let parameters = match range {
+            PypiRange::Specifier(params) => &params.parameters,
+            PypiRange::Tag(params) => &params.parameters,
+        };
+
+        parameters.iter()
+            .flat_map(|parameters| parameters.extras.iter())
+            .flat_map(|extras| extras.iter().map(|extra| extra.to_string()))
+            .collect()
+    }
+
+    fn without_features(descriptor: &Descriptor, range: &PypiRange<'_>) -> Descriptor {
+        if !range.has_extras() {
+            return descriptor.clone();
+        }
+
+        let range = match range {
+            PypiRange::Specifier(params) => Range::PypiSpecifier(PypiSpecifierRange {
+                ident: params.ident.clone(),
+                specifier: params.specifier.clone(),
+                parameters: None,
+            }),
+
+            PypiRange::Tag(params) => Range::PypiTag(PypiTagRange {
+                ident: params.ident.clone(),
+                tag: params.tag.clone(),
+                parameters: None,
+            }),
+        };
+
+        Descriptor::new_bound(descriptor.ident.clone(), range, descriptor.parent.clone())
+    }
+
+    /// A PyPI requirement on a package that's a Python workspace of the
+    /// project resolves to the workspace, whatever its range: uv does the
+    /// same once a project gets the package from a local source (a project
+    /// requiring `lib>=3.10` while a plugin brings the local `lib`).
+    fn prefers_workspaces(range: &PypiRange<'_>) -> bool {
+        matches!(range, PypiRange::Specifier(_))
+    }
+
+    /// PyPI specifier ranges (without alias nor platform selector) are
+    /// solved natively, as PEP 440 version ranges.
+    fn version_set(range: &PypiRange<'_>) -> Option<IslandVersionSet> {
+        let PypiRange::Specifier(params) = range else {
+            return None;
+        };
+
+        if params.ident.is_some() || params.parameters.as_ref().map_or(false, |parameters| parameters.platform.is_some()) {
+            return None;
+        }
+
+        IslandVersionSet::from_pypi_specifier(&params.specifier)
+    }
+
+    fn owns_version_set(set: &IslandVersionSet) -> bool {
+        matches!(set, IslandVersionSet::Pypi(_))
+    }
+
+    async fn candidates(ctx: &InstallContext<'_>, ident: &Ident) -> Result<Vec<IslandVersion>, Error> {
+        let versions
+            = resolvers::pypi::candidate_versions(ctx, ident).await?;
+
+        let candidates = versions.into_iter()
+            .map(|version| IslandVersion(Locator::new(ident.clone(), PypiShorthandReference {
+                version,
+                url: None,
+            }.into())))
+            .collect();
+
+        Ok(candidates)
+    }
+
+    /// Pre-releases are only picked when no final release matches.
+    fn pick<'a>(candidates: &'a [IslandVersion], set: &IslandVersionSet) -> Option<&'a IslandVersion> {
+        use pubgrub::VersionSet;
+
+        let stable = candidates.iter()
+            .find(|candidate| candidate.pypi_version().map_or(false, |version| !version.any_prerelease()) && set.contains(candidate));
+
+        stable.or_else(|| candidates.iter().find(|candidate| set.contains(candidate)))
+    }
+
+    /// The island's `pypiConstraints` (uv's constraint-dependencies);
+    /// they don't apply to the packages pinned to an artifact.
+    fn accepts(ctx: &InstallContext<'_>, ident: &Ident, reference: &PypiRegistryReference) -> bool {
+        if reference.url.is_some() {
+            return true;
+        }
+
+        resolvers::pypi::satisfies_constraints(ctx, ident, &reference.version)
+    }
+
+    async fn resolve_locator(ctx: &InstallContext<'_>, locator: &Locator, reference: &PypiRegistryReference) -> Result<ResolutionResult, Error> {
+        resolvers::pypi::resolve_locator(ctx, locator, reference).await
+    }
+
+    async fn resolve_feature(ctx: &InstallContext<'_>, locator: &Locator, reference: &PypiRegistryReference, feature: &str) -> Result<Option<ResolutionResult>, Error> {
+        let result
+            = resolvers::pypi::resolve_locator_extra(ctx, locator, reference, feature).await?;
+
+        Ok(Some(result))
+    }
+}
