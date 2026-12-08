@@ -37,6 +37,7 @@ pub mod manifest_update;
 pub mod misc;
 pub mod npm;
 pub mod otel;
+pub mod overrides;
 pub mod peer_requirements;
 pub mod pack;
 pub mod patch;

@@ -9,6 +9,7 @@ use crate::install::InstallContext;
 use crate::island_provider::IslandDependencyProvider;
 use crate::island_types::{IslandPackage, IslandVersion, IslandVersionSet};
 use crate::lockfile::Lockfile;
+use crate::overrides::{OverrideAction, OverrideSet};
 use crate::project::Workspace;
 use crate::resolvers::Resolution;
 
@@ -325,8 +326,13 @@ fn island_input_hash(ctx: &InstallContext<'_>, island: &ResolvedIsland, workspac
         }
     }
 
-    for (selector, range) in ctx.dependency_overrides.iter() {
-        parts.push(format!("override:{}={}", selector.to_file_string(), range.as_ref().map(|range| range.to_file_string()).unwrap_or_default()));
+    for rule in ctx.dependency_overrides.iter() {
+        let replacement = match &rule.action {
+            OverrideAction::Replace(range) => range.to_file_string(),
+            OverrideAction::Remove => String::new(),
+        };
+
+        parts.push(format!("override:{}={}", rule.matcher.fingerprint(), replacement));
     }
 
     for constraint in &ctx.pypi_constraints {
@@ -385,17 +391,17 @@ fn island_context<'a>(ctx: &InstallContext<'a>, island: &ResolvedIsland) -> Inst
     let island_overrides
         = project.workspaces.iter()
             .filter(|workspace| workspace.name != root_ident && island.workspace_idents.contains(&workspace.name))
-            .flat_map(|workspace| workspace.manifest.resolutions.iter().map(|(selector, range)| (selector.clone(), range.clone())))
+            .flat_map(|workspace| workspace.manifest.resolutions.to_rules())
             .collect::<Vec<_>>();
 
     if !island_overrides.is_empty() {
         // Island rules come first so they take precedence over the root ones
-        let entries
+        let rules
             = island_overrides.into_iter()
-                .chain(ctx.dependency_overrides.iter().map(|(selector, range)| (selector.clone(), range.clone())));
+                .chain(ctx.dependency_overrides.iter().cloned());
 
         island_ctx.dependency_overrides
-            = std::sync::Arc::new(crate::manifest::resolutions::ResolutionsField::from_entries(entries));
+            = std::sync::Arc::new(OverrideSet::new(rules));
     }
 
     island_ctx
