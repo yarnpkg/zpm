@@ -935,7 +935,7 @@ pub struct PackageBuildInfo {
     pub build_step: build::BuildStep,
 }
 
-pub fn get_package_internal_info(project: &Project, install: &Install, dependencies_meta: &Vec<(VersionFilter, PackageMeta)>, locator: &Locator, resolution: &Resolution, physical_package_data: &PackageData) -> PackageBuildInfo {
+pub fn get_package_internal_info(project: &Project, install: &Install, tree: &ResolutionTree, dependencies_meta: &Vec<(VersionFilter, PackageMeta)>, locator: &Locator, resolution: &Resolution, physical_package_data: &PackageData) -> PackageBuildInfo {
     // The package meta is based on the top-level configuration extracted
     // from the `dependenciesMeta` field.
     //
@@ -974,7 +974,7 @@ pub fn get_package_internal_info(project: &Project, install: &Install, dependenc
     // were to download them (this may change depending on the package's
     // files).
     let is_optional
-        = install.install_state.resolution_tree.optional_builds.contains(locator);
+        = tree.optional_builds.contains(locator);
 
     let is_baked_by_zip
         = matches!(physical_package_data, PackageData::Zip {..} | PackageData::MissingZip {..});
@@ -1005,9 +1005,11 @@ pub fn get_package_internal_info(project: &Project, install: &Install, dependenc
     }
 }
 
-/// The part of the tree the main (node) linkers are responsible for: venv islands
-/// link their own packages (wheels aren't npm packages), so neither their
-/// workspaces nor what they depend on belong in node_modules.
+/// The part of the project's tree the main (node) linkers are responsible for.
+/// The islands have their own trees and link themselves; the workspaces of
+/// the venv islands are only in the tree of the project when a workspace
+/// outside of the islands depends on them, and are then linked like any
+/// other dependency, minus the packages that have nothing to link.
 pub fn main_linker_tree(install: &Install) -> std::borrow::Cow<'_, ResolutionTree> {
     let tree
         = &install.install_state.resolution_tree;

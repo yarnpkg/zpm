@@ -5,7 +5,7 @@ use zpm_sync::{PreserveExtra, SyncItem, SyncTemplate, SyncTree};
 use zpm_utils::{CrossVolumeError, FromFileString, IoResultExt, Path, ToHumanString};
 
 use crate::{
-    build::{self, BuildRequest, BuildRequests}, content_flags, error::Error, fetchers::PackageData, install::Install, linker::{self, LinkResult, helpers::PackageMeta, nm::hoist::{Hoister, WorkTree}, package_map::{self, NodeModulesPackageMapBuilder, PackageMap, persist_package_map, persist_package_map_at}}, project::Project, shims::{make_relative_cmd_shim, make_relative_sh_shim, read_shebang, RelativeShimTarget}
+    build::{self, BuildRequest, BuildRequests}, content_flags, error::Error, fetchers::PackageData, install::Install, linker::{self, LinkResult, helpers::PackageMeta, nm::hoist::{Hoister, WorkTree}, package_map::{self, NodeModulesPackageMapBuilder, PackageMap, persist_package_map, persist_package_map_at}}, project::Project, shims::{make_relative_cmd_shim, make_relative_sh_shim, read_shebang, RelativeShimTarget}, tree_resolver::ResolutionTree
 };
 
 pub mod hoist;
@@ -198,7 +198,8 @@ fn register_workspace_symlinks_at(
         // `project.install_state` isn't attached yet, so consult the
         // Install we were handed.
         let target_locator = target_workspace.locator();
-        if !install.install_state.resolution_tree.locator_resolutions.contains_key(&target_locator) {
+        let target_tree = install.install_state.workspace_resolution_tree(&target_workspace.name);
+        if !target_tree.locator_resolutions.contains_key(&target_locator) {
             continue;
         }
 
@@ -780,13 +781,12 @@ fn run_workspace_trees(
 fn build_requests_from_locations(
     project: &Project,
     install: &Install,
+    tree: &ResolutionTree,
+    island_id: Option<&str>,
     canonical_build_locations: &BTreeMap<Locator, Path>,
     force_rebuild_locators: &BTreeSet<Locator>,
     dependencies_meta: &Vec<(VersionFilter, PackageMeta)>,
 ) -> Result<BuildRequests, Error> {
-    let tree
-        = &install.install_state.resolution_tree;
-
     let mut all_build_entries
         = Vec::<BuildRequest>::new();
     let mut package_build_entries
@@ -811,6 +811,7 @@ fn build_requests_from_locations(
         let info = linker::helpers::get_package_internal_info(
             project,
             install,
+            tree,
             dependencies_meta,
             locator,
             resolution,
@@ -826,6 +827,7 @@ fn build_requests_from_locations(
         all_build_entries.push(build::BuildRequest {
             cwd: build_cwd.clone(),
             locator: locator.clone(),
+            island_id: island_id.map(|island_id| island_id.to_string()),
             build_step: info.build_step,
             allowed_to_fail: tree.optional_builds.contains(locator),
             force_rebuild: force_rebuild_locators.contains(locator),
@@ -871,13 +873,18 @@ pub async fn link_island_nm(
     let clone_store
         = clone_store_for(project);
 
+    // The island only installs what it resolved: the same packages may
+    // have other dependencies in the rest of the project
+    let tree
+        = install.install_state.island_resolution_tree(&island.id);
+
     for workspace_ident in &island.workspace_idents {
         let workspace = project.workspace_by_ident(workspace_ident)?;
         let workspace_locator = workspace.locator();
         let package_map_base_path
             = workspace.path.with_join_str("node_modules");
         let mut package_map_builder
-            = NodeModulesPackageMapBuilder::new_at(project, install, package_map_base_path.clone());
+            = NodeModulesPackageMapBuilder::new_at(project, install, tree, package_map_base_path.clone());
 
         let previous_map = PreviousPackageMap::load(
             project,
@@ -888,7 +895,7 @@ pub async fn link_island_nm(
 
         let mut work_tree = WorkTree::new_for_island_workspace(
             project,
-            &install.install_state,
+            tree,
             workspace_locator,
         );
 
@@ -931,6 +938,8 @@ pub async fn link_island_nm(
     let build_requests = build_requests_from_locations(
         project,
         install,
+        tree,
+        Some(&island.id),
         &canonical_build_locations,
         &force_rebuild_locators,
         &dependencies_meta,
@@ -1025,10 +1034,8 @@ fn run_cas_extractions(
 /// symlink's target, so without `--preserve-symlinks` it can't see
 /// dependencies hoisted into the parent's node_modules.
 fn warn_about_portals_if_any(install: &Install) {
-    let has_portal = install.install_state
-        .resolution_tree
-        .locator_resolutions
-        .keys()
+    let has_portal = install.install_state.resolution_trees()
+        .flat_map(|tree| tree.locator_resolutions.keys())
         .any(|locator| locator.reference.physical_reference().is_portal());
 
     if !has_portal {
@@ -1168,8 +1175,11 @@ fn check_external_portal_conflicts(
 pub async fn link_project_nm(project: &Project, install: &Install) -> Result<LinkResult, Error> {
     warn_about_portals_if_any(install);
 
+    let tree
+        = &install.install_state.resolution_tree;
+
     let mut work_tree
-        = WorkTree::new(project, &install.install_state);
+        = WorkTree::new(project, tree);
 
     let mut hoister
         = Hoister::new(&mut work_tree);
@@ -1193,7 +1203,7 @@ pub async fn link_project_nm(project: &Project, install: &Install) -> Result<Lin
     check_external_portal_conflicts(project, install, &work_tree)?;
 
     let mut package_map_builder
-        = NodeModulesPackageMapBuilder::new(project, install);
+        = NodeModulesPackageMapBuilder::new(project, install, tree);
 
     let previous_map = PreviousPackageMap::load(
         project,
@@ -1241,6 +1251,8 @@ pub async fn link_project_nm(project: &Project, install: &Install) -> Result<Lin
     let build_requests = build_requests_from_locations(
         project,
         install,
+        tree,
+        None,
         &canonical_build_locations,
         &force_rebuild_locators,
         &dependencies_meta,

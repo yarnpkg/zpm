@@ -990,6 +990,30 @@ describe(`Plug'n'Play`, () => {
   );
 
   test(
+    `it should not be enabled for paths matching any of the specified regexes`,
+    makeTemporaryEnv(
+      {},
+      {
+        pnpIgnorePatterns: [`foo/**`, `bar/**`],
+      },
+      async ({path, run, source}) => {
+        await writeFile(`${path}/foo/shouldwork.js`, `module.exports = require('bad-dep');\n`);
+        await writeFile(`${path}/bar/shouldwork.js`, `module.exports = require('bad-dep');\n`);
+        await writeFile(`${path}/doesntwork.js`, `module.exports = require('bad-dep');\n`);
+
+        await run(`install`);
+
+        // Force it to exist so that the scripts would succeed if using the node resolution
+        await writeFile(`${path}/node_modules/bad-dep/index.js`, `module.exports = 42;\n`);
+
+        await expect(source(`require('./doesntwork')`)).rejects.toBeTruthy();
+        await expect(source(`require('./foo/shouldwork')`)).resolves.toBeTruthy();
+        await expect(source(`require('./bar/shouldwork')`)).resolves.toBeTruthy();
+      },
+    ),
+  );
+
+  test(
     `it should not break relative requires for files matching pnpIgnorePatterns`,
     makeTemporaryEnv(
       {},
