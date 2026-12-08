@@ -377,15 +377,21 @@ impl Audit {
         let include_dev_dependencies
             = self.environment == "all" || self.environment == "development";
 
-        let mut top_level_descriptors
+        let resolution_trees
+            = install_state.resolution_trees().collect::<Vec<_>>();
+
+        let mut queue
             = Vec::new();
 
         for workspace in &workspaces {
             let workspace_locator
                 = workspace.locator();
 
+            let tree_idx
+                = install_state.workspace_resolution_tree_index(&workspace.name);
+
             let tree
-                = install_state.workspace_resolution_tree(&workspace.name);
+                = resolution_trees[tree_idx];
 
             let resolution
                 = tree.locator_resolutions
@@ -408,64 +414,64 @@ impl Audit {
                 }
 
                 if let Some(locator) = tree.descriptor_to_locator.get(descriptor) {
-                    top_level_descriptors.push((tree, workspace_locator.clone(), locator.clone()));
+                    queue.push((workspace_locator.clone(), tree_idx, locator.clone()));
                 }
             }
         }
 
         let mut packages: BTreeMap<_, BTreeMap<_, Vec<_>>>
             = BTreeMap::new();
+        let mut visited
+            = BTreeSet::new();
 
-        // The dependencies of each workspace are followed in the tree it
-        // gets them from; a package may depend on other things in another
-        for tree in install_state.resolution_trees() {
-            let mut visited
-                = BTreeSet::new();
-            let mut queue
-                = top_level_descriptors.iter()
-                    .filter(|(workspace_tree, _, _)| std::ptr::eq(*workspace_tree, tree))
-                    .map(|(_, parent, locator)| (parent.clone(), locator.clone()))
-                    .collect::<Vec<_>>();
+        while let Some((parent, tree_idx, locator)) = queue.pop() {
+            // A package may depend on other things from a tree to the next,
+            // so it's followed in each tree that reaches it; a workspace is
+            // followed in the tree it gets its dependencies from, which is
+            // what it's installed with
+            let (tree_idx, locator)
+                = install_state.followed_instance(tree_idx, &locator);
 
-            while let Some((parent, locator)) = queue.pop() {
-                let physical_locator
-                    = locator.physical_locator();
+            let tree
+                = resolution_trees[tree_idx];
 
-                let first_visit
-                    = visited.insert(physical_locator.to_file_string());
+            let physical_locator
+                = locator.physical_locator();
 
-                if is_npm_package(&physical_locator) {
-                    if let Some(version) = get_npm_version(&physical_locator) {
-                        let package_name
-                            = physical_locator.ident.to_file_string();
+            let first_visit
+                = visited.insert((tree_idx, physical_locator.to_file_string()));
 
-                        packages.entry(package_name)
-                            .or_default()
-                            .entry(version)
-                            .or_default()
-                            .push(parent.clone());
-                    }
+            if is_npm_package(&physical_locator) {
+                if let Some(version) = get_npm_version(&physical_locator) {
+                    let package_name
+                        = physical_locator.ident.to_file_string();
+
+                    packages.entry(package_name)
+                        .or_default()
+                        .entry(version)
+                        .or_default()
+                        .push(parent.clone());
                 }
+            }
 
-                if self.recursive && first_visit {
-                    if let Some(resolution) = tree.locator_resolutions.get(&locator) {
-                        let workspace
-                            = project.workspaces.iter()
-                                .find(|workspace| workspace.locator() == physical_locator);
+            if self.recursive && first_visit {
+                if let Some(resolution) = tree.locator_resolutions.get(&locator) {
+                    let workspace
+                        = project.workspaces.iter()
+                            .find(|workspace| workspace.locator() == physical_locator);
 
-                        for (ident, descriptor) in &resolution.dependencies {
-                            // Workspaces store their development dependencies alongside their regular ones,
-                            // even though those aren't part of the transitive production dependency graph.
-                            let is_dev_dependency
-                                = workspace.is_some_and(|workspace| workspace.manifest.dev_dependencies.contains_key(ident));
+                    for (ident, descriptor) in &resolution.dependencies {
+                        // Workspaces store their development dependencies alongside their regular ones,
+                        // even though those aren't part of the transitive production dependency graph.
+                        let is_dev_dependency
+                            = workspace.is_some_and(|workspace| workspace.manifest.dev_dependencies.contains_key(ident));
 
-                            if is_dev_dependency && !include_dev_dependencies {
-                                continue;
-                            }
+                        if is_dev_dependency && !include_dev_dependencies {
+                            continue;
+                        }
 
-                            if let Some(dep_locator) = tree.descriptor_to_locator.get(descriptor) {
-                                queue.push((locator.clone(), dep_locator.clone()));
-                            }
+                        if let Some(dep_locator) = tree.descriptor_to_locator.get(descriptor) {
+                            queue.push((locator.clone(), tree_idx, dep_locator.clone()));
                         }
                     }
                 }

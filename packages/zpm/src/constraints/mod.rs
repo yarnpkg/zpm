@@ -23,23 +23,26 @@ pub async fn check_constraints(project: &Project, fix: bool) -> Result<Constrain
 
     // A package is listed once: the workspaces as they are in the tree they
     // get their dependencies from, the others as they are in the first tree
-    // that has them (cf `InstallState::resolution_trees`)
+    // that has them (cf `InstallState::resolution_trees`). The dependencies
+    // on the workspaces of another tree are reported as dependencies on
+    // these workspaces as listed here (cf `InstallState::followed_instance`).
     let mut seen_packages
         = BTreeSet::new();
 
     let mut constraints_packages
         = vec![];
 
-    for (tree_idx, tree) in install_state.resolution_trees().enumerate() {
-        for resolution in tree.locator_resolutions.values() {
-            let is_foreign_workspace = install_state.locator_resolution_tree_index(&resolution.locator)
-                .is_some_and(|workspace_tree_idx| workspace_tree_idx != tree_idx);
+    let mut owned_resolutions
+        = install_state.owned_resolutions();
 
-            if is_foreign_workspace || !seen_packages.insert(&resolution.locator) {
-                continue;
-            }
+    // The stable sort keeps the order of the trees otherwise
+    owned_resolutions.sort_by_key(|(tree_idx, _, resolution)| {
+        install_state.locator_resolution_tree_index(&resolution.locator) != Some(*tree_idx)
+    });
 
-            constraints_packages.push(to_constraints_package(&project, tree, resolution)?);
+    for (tree_idx, tree, resolution) in owned_resolutions {
+        if seen_packages.insert(&resolution.locator) {
+            constraints_packages.push(to_constraints_package(&project, install_state, tree_idx, tree, resolution)?);
         }
     }
 
@@ -109,6 +112,9 @@ fn generate_constraints_adapter(config_path: &Path, context: &ConstraintsContext
 }
 
 fn to_constraints_workspace<'a>(workspace: &'a Workspace, install_state: &'a InstallState) -> Result<ConstraintsWorkspace, Error> {
+    let tree_idx
+        = install_state.workspace_resolution_tree_index(&workspace.name);
+
     let tree
         = install_state.workspace_resolution_tree(&workspace.name);
 
@@ -127,7 +133,7 @@ fn to_constraints_workspace<'a>(workspace: &'a Workspace, install_state: &'a Ins
                 let locator = tree.descriptor_to_locator.get(descriptor)
                     .expect("Dependency not found in resolution tree");
 
-                Some(locator.clone())
+                Some(install_state.followed_instance(tree_idx, locator).1)
             };
 
             ConstraintsDependency {
@@ -158,7 +164,7 @@ fn to_constraints_workspace<'a>(workspace: &'a Workspace, install_state: &'a Ins
                 ident: ident.clone(),
                 range: raw_descriptor.range.clone(),
                 dependency_type: "devDependencies".to_string(),
-                resolution: Some(locator.clone()),
+                resolution: Some(install_state.followed_instance(tree_idx, locator).1),
             }
         }).collect::<Vec<_>>();
 
@@ -171,10 +177,10 @@ fn to_constraints_workspace<'a>(workspace: &'a Workspace, install_state: &'a Ins
     })
 }
 
-fn to_constraints_package<'a>(project: &'a Project, tree: &'a ResolutionTree, resolution: &'a Resolution) -> Result<ConstraintsPackage<'a>, Error> {
+fn to_constraints_package<'a>(project: &'a Project, install_state: &'a InstallState, tree_idx: usize, tree: &'a ResolutionTree, resolution: &'a Resolution) -> Result<ConstraintsPackage<'a>, Error> {
     let dependencies = resolution.dependencies.iter()
         .map(|(ident, descriptor)| {
-            (ident, tree.descriptor_to_locator.get(descriptor).unwrap())
+            (ident, install_state.followed_instance(tree_idx, tree.descriptor_to_locator.get(descriptor).unwrap()).1)
         }).collect::<Vec<_>>();
 
     let workspace

@@ -624,8 +624,10 @@ fn engine_interpreter(project: &Project, install: &Install, main_packages_by_loc
         return Ok(None);
     }
 
+    // The root workspace gets the engines from its own tree, which is the
+    // one of an island if it's part of one
     let resolution_tree
-        = &install.install_state.resolution_tree;
+        = install.install_state.workspace_resolution_tree(&root_workspace.name);
 
     // Production installs don't install the engines
     let Some(descriptor) = resolution_tree.locator_resolutions.get(&root_workspace.locator())

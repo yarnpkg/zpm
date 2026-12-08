@@ -1006,10 +1006,10 @@ pub fn get_package_internal_info(project: &Project, install: &Install, tree: &Re
 }
 
 /// The part of the project's tree the main (node) linkers are responsible for.
-/// The islands have their own trees and link themselves, but the workspaces
-/// outside of them may depend on a workspace of a venv island: wheels aren't
-/// npm packages, so neither such a workspace nor what it depends on belong in
-/// node_modules.
+/// The islands have their own trees and link themselves; the workspaces of
+/// the venv islands are only in the tree of the project when a workspace
+/// outside of the islands depends on them, and are then linked like any
+/// other dependency, minus the packages that have nothing to link.
 pub fn main_linker_tree(install: &Install) -> std::borrow::Cow<'_, ResolutionTree> {
     let tree
         = &install.install_state.resolution_tree;

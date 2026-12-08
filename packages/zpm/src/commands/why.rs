@@ -134,36 +134,30 @@ impl Why {
         let mut dependents: BTreeMap<&Locator, IndexMap<String, tree::Node<'_>>>
             = BTreeMap::new();
 
-        for (tree_idx, resolution_tree) in install_state.resolution_trees().enumerate() {
-            for (locator, resolution) in &resolution_tree.locator_resolutions {
-                // What a tree knows of the workspaces of another one isn't
-                // what they're installed with
-                if install_state.locator_resolution_tree_index(locator).is_some_and(|workspace_tree_idx| workspace_tree_idx != tree_idx) {
+        // What a tree knows of the workspaces of another one isn't what
+        // they're installed with, so they aren't dependents there
+        for (_, resolution_tree, resolution) in install_state.owned_resolutions() {
+            for (ident, descriptor) in &resolution.dependencies {
+                if !self.peers && resolution.peer_dependencies.contains_key(ident) {
                     continue;
                 }
 
-                for (ident, descriptor) in &resolution.dependencies {
-                    if !self.peers && resolution.peer_dependencies.contains_key(ident) {
-                        continue;
-                    }
+                let dep_locator
+                    = resolution_tree.descriptor_to_locator
+                        .get(descriptor);
 
-                    let dep_locator
-                        = resolution_tree.descriptor_to_locator
-                            .get(descriptor);
+                if let Some(dep_locator) = dep_locator {
+                    if self.is_target(Some(descriptor), dep_locator, resolution_tree) {
+                        let display_dep_locator
+                            = project.displayable_locator(dep_locator);
 
-                    if let Some(dep_locator) = dep_locator {
-                        if self.is_target(Some(descriptor), dep_locator, resolution_tree) {
-                            let display_dep_locator
-                                = project.displayable_locator(dep_locator);
+                        let descriptor_resolution
+                            = DescriptorResolution::new(descriptor.clone(), display_dep_locator.clone());
 
-                            let descriptor_resolution
-                                = DescriptorResolution::new(descriptor.clone(), display_dep_locator.clone());
-
-                            dependents.entry(locator).or_default().insert(
-                                display_dep_locator.to_file_string(),
-                                tree::Node::new_value(descriptor_resolution),
-                            );
-                        }
+                        dependents.entry(&resolution.locator).or_default().insert(
+                            display_dep_locator.to_file_string(),
+                            tree::Node::new_value(descriptor_resolution),
+                        );
                     }
                 }
             }
@@ -240,6 +234,7 @@ impl Why {
             self.print_all_dependents(
                 instance,
                 None,
+                install_state,
                 &resolution_trees,
                 project,
                 &dependents,
@@ -278,12 +273,9 @@ impl Why {
 
         // A workspace of another tree depends on what it has there, rather
         // than on what this tree resolved for it
-        let workspace_tree_idx = install_state.locator_resolution_tree_index(locator)
-            .filter(|workspace_tree_idx| workspace_tree_idx != tree_idx);
-
-        if let Some(workspace_tree_idx) = workspace_tree_idx {
+        if install_state.is_foreign_workspace(*tree_idx, locator) {
             let depends
-                = self.mark_all_dependents(&(workspace_tree_idx, locator.physical_locator()), install_state, resolution_trees, targets, seen, dependents);
+                = self.mark_all_dependents(&install_state.followed_instance(*tree_idx, locator), install_state, resolution_trees, targets, seen, dependents);
 
             if depends {
                 dependents.insert(instance.clone());
@@ -325,7 +317,7 @@ impl Why {
         depends
     }
 
-    fn print_all_dependents(&self, instance: &Instance, descriptor: Option<&zpm_primitives::Descriptor>, resolution_trees: &[&ResolutionTree], project: &Project, dependents: &BTreeSet<Instance>, printed: &mut BTreeSet<Instance>, parent_children: &mut IndexMap<String, tree::Node<'_>>) {
+    fn print_all_dependents(&self, instance: &Instance, descriptor: Option<&zpm_primitives::Descriptor>, install_state: &InstallState, resolution_trees: &[&ResolutionTree], project: &Project, dependents: &BTreeSet<Instance>, printed: &mut BTreeSet<Instance>, parent_children: &mut IndexMap<String, tree::Node<'_>>) {
         if !dependents.contains(instance) {
             return;
         }
@@ -341,9 +333,12 @@ impl Why {
                 .get(locator)
                 .expect("Locator not found in resolution tree; where does it come from?");
 
+        // However another tree names them (a virtual instance, an alias),
+        // its workspaces are printed with the rest of their own tree: this
+        // one doesn't know what they depend on
         let is_workspace
-            = project.workspaces.iter()
-                .any(|ws| ws.locator() == *locator);
+            = install_state.is_foreign_workspace(*tree_idx, locator)
+                || project.workspaces.iter().any(|ws| ws.locator() == *locator);
 
         let mut node_children
             = IndexMap::new();
@@ -364,7 +359,7 @@ impl Why {
                         .get(dep_descriptor);
 
                 if let Some(dep_locator) = dep_locator {
-                    self.print_all_dependents(&(*tree_idx, dep_locator.clone()), Some(dep_descriptor), resolution_trees, project, dependents, printed, &mut node_children);
+                    self.print_all_dependents(&(*tree_idx, dep_locator.clone()), Some(dep_descriptor), install_state, resolution_trees, project, dependents, printed, &mut node_children);
                 }
             }
         }

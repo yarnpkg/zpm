@@ -98,15 +98,11 @@ impl<'a> Graph<'a> {
                 _ => DependencyKind::Production,
             };
 
-            // What a tree knows of the workspaces of another island is
-            // what it resolved for them itself, which isn't what they got
+            // What a tree knows of the workspaces of another one is what
+            // it resolved for them itself, which isn't what they got
             // installed with
-            let workspace_instance = self.project.try_workspace_by_locator(dependency)?
-                .map(|workspace| self.workspace_instance(workspace))
-                .filter(|(workspace_tree_idx, _)| workspace_tree_idx != tree_idx);
-
             let instance
-                = workspace_instance.unwrap_or_else(|| (*tree_idx, dependency.clone()));
+                = self.install_state.followed_instance(*tree_idx, dependency);
 
             dependencies.push((instance, kind));
         }

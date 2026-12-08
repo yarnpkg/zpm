@@ -1904,9 +1904,14 @@ impl Project {
             return Ok(all_bins);
         }
 
+        // The root workspace gets the engines from its own tree, which is
+        // the one of an island if it's part of one
+        let root_tree
+            = install_state.workspace_resolution_tree(&root_workspace.name);
+
         // The root workspace may not be part of the install (for example
         // when focusing on a subset of the workspaces)
-        let Some(root_resolution) = install_state.resolution_tree.locator_resolutions.get(&root_workspace.locator()) else {
+        let Some(root_resolution) = root_tree.locator_resolutions.get(&root_workspace.locator()) else {
             return Ok(all_bins);
         };
 
@@ -1916,7 +1921,7 @@ impl Project {
                 continue;
             };
 
-            let Some(dependency_locator) = install_state.resolution_tree.descriptor_to_locator.get(descriptor) else {
+            let Some(dependency_locator) = root_tree.descriptor_to_locator.get(descriptor) else {
                 continue;
             };
 

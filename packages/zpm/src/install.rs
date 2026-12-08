@@ -6,7 +6,7 @@ use futures::future::{BoxFuture, FutureExt};
 use futures::stream::{FuturesUnordered, StreamExt};
 use rayon::iter::{IntoParallelIterator, IntoParallelRefIterator, ParallelIterator};
 use zpm_config::PackageExtension;
-use zpm_primitives::{Descriptor, GitRange, Ident, Locator, PatchRange, PeerRange, Range, Reference, RegistrySemverRange, RegistryTagRange, SemverDescriptor, SemverPeerRange, ShorthandReference, WorkspaceIdentRange};
+use zpm_primitives::{Descriptor, GitRange, Ident, Locator, PatchRange, PeerRange, Range, Reference, RegistrySemverRange, RegistryTagRange, SemverDescriptor, SemverPeerRange, ShorthandReference, WorkspaceIdentRange, WorkspaceIdentReference};
 use zpm_utils::{DataType, Hash64, IoResultExt, Path, ToHumanString, UrlEncoded};
 use rkyv::Archive;
 use serde::{Deserialize, Serialize};
@@ -1041,6 +1041,12 @@ pub struct InstallState {
     /// of them, and have other dependencies in each (cf `resolution_trees`).
     pub island_resolution_trees: BTreeMap<String, ResolutionTree>,
 
+    /// The islands linked as Python environments. An environment holds a
+    /// single set of packages, so such an island installs everything its
+    /// workspaces reach, including what the workspaces of other trees
+    /// depend on (cf `is_foreign_workspace`).
+    pub venv_islands: BTreeSet<String>,
+
     pub descriptor_to_locator: BTreeMap<Descriptor, Locator>,
     pub normalized_resolutions: BTreeMap<Locator, Resolution>,
     pub packages_by_location: BTreeMap<Path, Locator>,
@@ -1097,6 +1103,7 @@ impl Default for InstallState {
             content_flags: BTreeMap::new(),
             resolution_tree: ResolutionTree::default(),
             island_resolution_trees: BTreeMap::new(),
+            venv_islands: BTreeSet::new(),
             descriptor_to_locator: BTreeMap::new(),
             normalized_resolutions: BTreeMap::new(),
             packages_by_location: BTreeMap::new(),
@@ -1159,11 +1166,9 @@ impl InstallState {
     }
 
     /// The index in `resolution_trees` of the tree a workspace gets its
-    /// dependencies from, given one of its locators (which may be virtual);
-    /// `None` for the packages that aren't workspaces.
-    ///
-    /// The other trees a workspace is in only know what they resolved for
-    /// it themselves, which isn't what the workspace is installed with.
+    /// dependencies from, given one of its locators (which may be virtual,
+    /// or name the workspace through an alias); `None` for the packages
+    /// that aren't workspaces.
     pub fn locator_resolution_tree_index(&self, locator: &Locator) -> Option<usize> {
         match locator.reference.physical_reference() {
             Reference::WorkspaceIdent(params) => Some(self.workspace_resolution_tree_index(&params.ident)),
@@ -1171,12 +1176,106 @@ impl InstallState {
         }
     }
 
-    /// Looks for a package in the trees, starting with the given one (an
-    /// index in `resolution_trees`).
-    pub fn find_resolution(&self, preferred_tree_idx: usize, locator: &Locator) -> Option<(&ResolutionTree, &Resolution)> {
-        self.resolution_trees().nth(preferred_tree_idx).into_iter()
-            .chain(self.resolution_trees())
-            .find_map(|tree| tree.locator_resolutions.get(locator).map(|resolution| (tree, resolution)))
+    /// Whether a tree (an index in `resolution_trees`) is the one of an
+    /// island linked as Python environments (cf `venv_islands`).
+    fn is_venv_tree(&self, tree_idx: usize) -> bool {
+        tree_idx.checked_sub(1)
+            .and_then(|island_idx| self.island_resolution_trees.keys().nth(island_idx))
+            .is_some_and(|island_id| self.venv_islands.contains(island_id))
+    }
+
+    /// Whether a package found in the given tree (an index in
+    /// `resolution_trees`) is a workspace that this tree leaves to another
+    /// one.
+    ///
+    /// The Node.js linkers install the dependencies of a workspace next to
+    /// it, from the tree the workspace gets its dependencies from: what
+    /// another tree resolved for the workspace and under it isn't what
+    /// the workspace runs with. The Python environments are the exception:
+    /// each of them holds everything its workspace reaches, whichever tree
+    /// the workspaces it depends on belong to.
+    pub fn is_foreign_workspace(&self, tree_idx: usize, locator: &Locator) -> bool {
+        !self.is_venv_tree(tree_idx) && self.locator_resolution_tree_index(locator)
+            .is_some_and(|workspace_tree_idx| workspace_tree_idx != tree_idx)
+    }
+
+    /// The package to read when following a dependency of the given tree
+    /// (an index in `resolution_trees`): the package itself in that tree,
+    /// unless it's a workspace the tree leaves to another one (cf
+    /// `is_foreign_workspace`), which is then read from its own tree.
+    /// Whatever the dependency called it (a virtual instance, an alias), a
+    /// workspace is in its own tree under the locator of
+    /// `Workspace::locator`.
+    pub fn followed_instance(&self, tree_idx: usize, locator: &Locator) -> (usize, Locator) {
+        if self.is_foreign_workspace(tree_idx, locator) {
+            if let Reference::WorkspaceIdent(params) = locator.reference.physical_reference() {
+                let workspace_locator
+                    = Locator::new(params.ident.clone(), WorkspaceIdentReference {ident: params.ident.clone()}.into());
+
+                return (self.workspace_resolution_tree_index(&params.ident), workspace_locator);
+            }
+        }
+
+        (tree_idx, locator.clone())
+    }
+
+    /// The packages of a tree (an index in `resolution_trees`) that its own
+    /// workspaces reach, stopping at the workspaces the tree leaves to
+    /// another one (cf `is_foreign_workspace`): those are part of the
+    /// result, but not what the tree resolved under them.
+    pub fn reachable_locators(&self, tree_idx: usize) -> BTreeSet<&Locator> {
+        let mut reachable
+            = BTreeSet::new();
+
+        let Some(tree) = self.resolution_trees().nth(tree_idx) else {
+            return reachable;
+        };
+
+        let workspaces = tree.locator_resolutions.keys()
+            .filter(|locator| locator.reference.is_workspace_reference());
+
+        let roots = tree.roots.iter()
+            .filter_map(|descriptor| tree.descriptor_to_locator.get(descriptor));
+
+        let mut queue = workspaces.chain(roots)
+            .filter(|locator| !self.is_foreign_workspace(tree_idx, locator))
+            .collect::<Vec<_>>();
+
+        while let Some(locator) = queue.pop() {
+            if !reachable.insert(locator) || self.is_foreign_workspace(tree_idx, locator) {
+                continue;
+            }
+
+            if let Some(resolution) = tree.locator_resolutions.get(locator) {
+                queue.extend(resolution.dependencies.values()
+                    .filter_map(|descriptor| tree.descriptor_to_locator.get(descriptor)));
+            }
+        }
+
+        reachable
+    }
+
+    /// The packages each tree is responsible for, with the tree they are
+    /// in and its index in `resolution_trees`: what `reachable_locators`
+    /// returns, minus the workspaces left to another tree. A package can
+    /// be listed by several trees, with other dependencies in each.
+    pub fn owned_resolutions(&self) -> Vec<(usize, &ResolutionTree, &Resolution)> {
+        let mut owned
+            = vec![];
+
+        for (tree_idx, tree) in self.resolution_trees().enumerate() {
+            for locator in self.reachable_locators(tree_idx) {
+                if self.is_foreign_workspace(tree_idx, locator) {
+                    continue;
+                }
+
+                if let Some(resolution) = tree.locator_resolutions.get(locator) {
+                    owned.push((tree_idx, tree, resolution));
+                }
+            }
+        }
+
+        owned
     }
 }
 
@@ -2046,6 +2145,11 @@ impl<'a> InstallManager<'a> {
 
             self.result.install_state.island_resolution_trees
                 .insert(island.id.clone(), island_tree);
+
+            if island.linker == zpm_config::IslandLinker::Venv {
+                self.result.install_state.venv_islands
+                    .insert(island.id.clone());
+            }
         }
 
         self.result.lockfile.resolutions = self.result.install_state.descriptor_to_locator.clone();
@@ -2567,4 +2671,148 @@ pub fn normalize_resolutions_with(normalizer: &DependencyNormalizer<'_>, resolut
         .retain(|ident| peer_dependencies.contains_key(ident));
 
     Ok((dependencies, peer_dependencies, optional_peer_dependencies))
+}
+
+#[cfg(test)]
+mod tests {
+    use zpm_utils::FromFileString;
+
+    use super::*;
+
+    fn locator(source: &str) -> Locator {
+        Locator::from_file_string(source).unwrap()
+    }
+
+    fn descriptor(source: &str) -> Descriptor {
+        Descriptor::from_file_string(source).unwrap()
+    }
+
+    /// Builds a tree out of `(package, [(dependency range, dependency)])`
+    /// entries, whose roots are the given workspaces.
+    fn tree(roots: &[&str], packages: &[(&str, &[(&str, &str)])]) -> ResolutionTree {
+        let mut tree
+            = ResolutionTree::default();
+
+        for root in roots {
+            let root_descriptor
+                = descriptor(&format!("{root}@workspace:^"));
+
+            tree.descriptor_to_locator.insert(root_descriptor.clone(), locator(&format!("{root}@workspace:{root}")));
+            tree.roots.insert(root_descriptor);
+        }
+
+        for (package, dependencies) in packages {
+            let mut resolution
+                = Resolution::new_empty(locator(package), zpm_semver::Version::default());
+
+            for (dependency_descriptor, dependency_locator) in *dependencies {
+                let dependency_descriptor
+                    = descriptor(dependency_descriptor);
+
+                tree.descriptor_to_locator.insert(dependency_descriptor.clone(), locator(dependency_locator));
+                resolution.dependencies.insert(dependency_descriptor.ident.clone(), dependency_descriptor);
+            }
+
+            tree.locator_resolutions.insert(resolution.locator.clone(), resolution);
+        }
+
+        tree
+    }
+
+    /// A project whose root depends on a workspace of a node-modules
+    /// island, twice (once through an alias); a workspace of a Python
+    /// island depends on that same workspace. Each tree resolved the
+    /// dependency of the shared workspace on its own.
+    fn install_state() -> InstallState {
+        let mut install_state
+            = InstallState::default();
+
+        install_state.resolution_tree = tree(&["root"], &[
+            ("root@workspace:root", &[("lib@workspace:lib", "lib@workspace:lib"), ("aliased@workspace:lib", "aliased@workspace:lib"), ("shared@npm:1.0.0", "shared@npm:1.0.0")]),
+            ("lib@workspace:lib", &[("dep@npm:^1.0.0", "dep@npm:1.0.0")]),
+            ("aliased@workspace:lib", &[("dep@npm:^1.0.0", "dep@npm:1.0.0")]),
+            ("dep@npm:1.0.0", &[]),
+            ("shared@npm:1.0.0", &[]),
+        ]);
+
+        install_state.island_resolution_trees.insert("node".to_string(), tree(&["lib"], &[
+            ("lib@workspace:lib", &[("dep@npm:^1.0.0", "dep@npm:2.0.0")]),
+            ("dep@npm:2.0.0", &[("shared@npm:1.0.0", "shared@npm:1.0.0")]),
+            ("shared@npm:1.0.0", &[]),
+        ]));
+
+        install_state.island_resolution_trees.insert("python".to_string(), tree(&["app"], &[
+            ("app@workspace:app", &[("lib@workspace:lib", "lib@workspace:lib")]),
+            ("lib@workspace:lib", &[("dep@npm:^1.0.0", "dep@npm:1.5.0")]),
+            ("dep@npm:1.5.0", &[]),
+        ]));
+
+        install_state.venv_islands.insert("python".to_string());
+
+        install_state
+    }
+
+    fn owned(install_state: &InstallState, tree_idx: usize) -> Vec<String> {
+        let mut owned = install_state.owned_resolutions().into_iter()
+            .filter(|(owner_idx, _, _)| *owner_idx == tree_idx)
+            .map(|(_, _, resolution)| resolution.locator.to_file_string())
+            .collect::<Vec<_>>();
+
+        owned.sort();
+        owned
+    }
+
+    #[test]
+    fn workspaces_are_read_from_the_tree_they_get_their_dependencies_from() {
+        let install_state
+            = install_state();
+
+        assert_eq!(install_state.workspace_resolution_tree_index(&Ident::new("root")), 0);
+        assert_eq!(install_state.workspace_resolution_tree_index(&Ident::new("lib")), 1);
+        assert_eq!(install_state.workspace_resolution_tree_index(&Ident::new("app")), 2);
+
+        let lib
+            = locator("lib@workspace:lib");
+
+        // However the project names the workspace of the island, it's
+        // followed in the tree of the island, under its own locator
+        assert_eq!(install_state.followed_instance(0, &lib), (1, lib.clone()));
+        assert_eq!(install_state.followed_instance(0, &locator("aliased@workspace:lib")), (1, lib.clone()));
+        assert_eq!(install_state.followed_instance(0, &lib.virtualized_for(&locator("root@workspace:root"))), (1, lib.clone()));
+
+        // The other packages, and the workspaces of the tree itself, stay
+        assert_eq!(install_state.followed_instance(0, &locator("shared@npm:1.0.0")), (0, locator("shared@npm:1.0.0")));
+        assert_eq!(install_state.followed_instance(1, &lib), (1, lib.clone()));
+    }
+
+    #[test]
+    fn python_environments_keep_the_workspaces_of_other_trees() {
+        let install_state
+            = install_state();
+
+        let lib
+            = locator("lib@workspace:lib");
+
+        // The environment of `app` holds what the island resolved for `lib`
+        assert!(!install_state.is_foreign_workspace(2, &lib));
+        assert_eq!(install_state.followed_instance(2, &lib), (2, lib.clone()));
+
+        assert_eq!(owned(&install_state, 2), vec!["app@workspace:app", "dep@npm:1.5.0", "lib@workspace:lib"]);
+    }
+
+    #[test]
+    fn trees_are_not_responsible_for_what_they_resolved_under_foreign_workspaces() {
+        let install_state
+            = install_state();
+
+        let reachable = install_state.reachable_locators(0).into_iter()
+            .map(|locator| locator.to_file_string())
+            .collect::<Vec<_>>();
+
+        // The workspace of the island is reached, but not followed
+        assert_eq!(reachable, vec!["aliased@workspace:lib", "lib@workspace:lib", "root@workspace:root", "shared@npm:1.0.0"]);
+
+        assert_eq!(owned(&install_state, 0), vec!["root@workspace:root", "shared@npm:1.0.0"]);
+        assert_eq!(owned(&install_state, 1), vec!["dep@npm:2.0.0", "lib@workspace:lib", "shared@npm:1.0.0"]);
+    }
 }

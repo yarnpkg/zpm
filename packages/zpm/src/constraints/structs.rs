@@ -181,6 +181,6 @@ pub struct ConstraintsPackage<'a> {
     pub workspace: Option<Path>,
     pub ident: Ident,
     pub version: zpm_semver::Version,
-    pub dependencies: Vec<(&'a Ident, &'a Locator)>,
+    pub dependencies: Vec<(&'a Ident, Locator)>,
     pub peer_dependencies: Vec<(&'a Ident, &'a Locator)>,
 }
