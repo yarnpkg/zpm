@@ -206,6 +206,34 @@ pub enum Reference {
 }
 
 impl Reference {
+    /// The reference to use when the package it comes with is installed
+    /// under another name (cf `Range::alias_target`): unlike the shorthand
+    /// ones, it must say which package it is about. Only the packages
+    /// coming from registries can be aliased.
+    pub fn aliasing(&self, ident: &Ident) -> Option<Reference> {
+        match self {
+            Reference::Shorthand(params) => Some(RegistryReference {
+                ident: ident.clone(),
+                version: params.version.clone(),
+                url: None,
+            }.into()),
+
+            Reference::PypiShorthand(params) => Some(PypiRegistryReference {
+                ident: ident.clone(),
+                version: params.version.clone(),
+                url: params.url.clone(),
+            }.into()),
+
+            // Those already name their package. Urls are the tarballs of
+            // registries that don't follow the conventional layout, as
+            // found in old lockfiles.
+            Reference::Registry(_) | Reference::PypiRegistry(_) | Reference::Url(_)
+                => Some(self.clone()),
+
+            _ => None,
+        }
+    }
+
     pub fn must_bind(&self) -> bool {
         // Keep this implementation in sync w/ Range::must_bind
 

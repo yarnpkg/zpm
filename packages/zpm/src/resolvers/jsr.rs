@@ -2,7 +2,7 @@ use zpm_primitives::{Descriptor, Ident, JsrSemverRange, JsrTagRange, RegistrySem
 
 use crate::{
     error::Error,
-    install::{InstallContext, InstallOpResult, ResolutionResult},
+    install::{InstallContext, ResolutionResult},
     resolvers::npm,
 };
 
@@ -11,10 +11,6 @@ pub fn npm_ident_for_jsr_ident(ident: &Ident) -> Ident {
         || Ident::new(format!("@jsr/{}", ident.name())),
         |scope| Ident::new(format!("@jsr/{}__{}", scope.trim_start_matches('@'), ident.name())),
     )
-}
-
-pub fn resolve_aliased(descriptor: &Descriptor, dependencies: Vec<InstallOpResult>) -> Result<ResolutionResult, Error> {
-    npm::resolve_aliased(descriptor, dependencies)
 }
 
 pub async fn resolve_semver_descriptor(context: &InstallContext<'_>, descriptor: &Descriptor, params: &JsrSemverRange) -> Result<ResolutionResult, Error> {
