@@ -10,7 +10,7 @@ use serde::Deserialize;
 use sha2::{Sha256, Digest};
 use tokio::sync::OnceCell;
 use tokio::task::JoinHandle;
-use zpm_config::{Configuration, EcosystemFilter, NpmRegistry, NpmScope, NpmTrustPolicy, PackageRule, SourceRule};
+use zpm_config::{Configuration, EcosystemFilter, NpmRegistry, NpmScope, NpmTrustPolicy};
 use zpm_parsers::JsonDocument;
 use zpm_primitives::Ident;
 use zpm_utils::{DataType, Path, ToFileString};
@@ -20,6 +20,7 @@ use crate::{
     http::{HttpClient, HttpRequest, HttpResponse},
     manifest::Manifest,
     npm,
+    registry_policy::RegistryPolicy,
     report::{current_report, PromptType},
 };
 
@@ -42,22 +43,8 @@ fn normalize_registry_url(registry: &str) -> &str {
     registry.trim_end_matches('/')
 }
 
-fn ecosystem_matches(filter: Option<EcosystemFilter>, ecosystem: EcosystemFilter) -> bool {
-    filter.map_or(true, |filter| filter == ecosystem)
-}
-
-fn package_rule_matches(rule: &PackageRule, ecosystem: EcosystemFilter, ident: Option<&Ident>) -> bool {
-    ecosystem_matches(rule.ecosystem_filter.value, ecosystem)
-        && rule.package_filter.value.as_ref().map_or(true, |filter| {
-            ident.map_or(false, |ident| filter.check(ident))
-        })
-}
-
-fn source_rule_matches(rule: &SourceRule, ecosystem: EcosystemFilter, registry: &str) -> bool {
-    ecosystem_matches(rule.ecosystem_filter.value, ecosystem)
-        && rule.registry_filter.value.as_ref().map_or(true, |filter| {
-            registry_key_matches(filter, registry)
-        })
+fn registry_policy(config: &Configuration) -> RegistryPolicy<'_> {
+    RegistryPolicy::new(config, EcosystemFilter::Npm, registry_key_matches)
 }
 
 fn legacy_scope_settings<'a>(config: &'a Configuration, ident: Option<&Ident>) -> Option<&'a NpmScope> {
@@ -154,22 +141,13 @@ fn get_registry_raw<'a>(config: &'a Configuration, ident: Option<&Ident>, publis
         }
     }
 
-    for rule in &config.settings.package_rules {
-        if package_rule_matches(rule, EcosystemFilter::Npm, ident) {
-            if let Some(value) = rule.npm_registry_server.value.as_deref() {
-                registry = value;
-            }
-        }
-    }
+    let policy
+        = registry_policy(config);
+
+    registry = policy.for_package(ident, registry, |rule| rule.npm_registry_server.value.as_deref());
 
     if publish {
-        for rule in &config.settings.package_rules {
-            if package_rule_matches(rule, EcosystemFilter::Npm, ident) {
-                if let Some(value) = rule.npm_publish_registry.value.as_deref() {
-                    registry = value;
-                }
-            }
-        }
+        registry = policy.for_package(ident, registry, |rule| rule.npm_publish_registry.value.as_deref());
     }
 
     Ok(registry)
@@ -212,23 +190,7 @@ fn get_npm_always_auth(config: &Configuration, registry: &str, ident: Option<&Id
         }
     }
 
-    for rule in &config.settings.source_rules {
-        if source_rule_matches(rule, EcosystemFilter::Npm, registry) {
-            if let Some(next) = rule.npm_always_auth.value {
-                value = Some(next);
-            }
-        }
-    }
-
-    for rule in &config.settings.package_rules {
-        if package_rule_matches(rule, EcosystemFilter::Npm, ident) {
-            if let Some(next) = rule.npm_always_auth.value {
-                value = Some(next);
-            }
-        }
-    }
-
-    value
+    registry_policy(config).for_request(registry, ident, value, |rule| rule.npm_always_auth.value.map(Some), |rule| rule.npm_always_auth.value.map(Some))
 }
 
 fn get_npm_auth_token<'a>(config: &'a Configuration, registry: &str, ident: Option<&Ident>) -> Option<&'a zpm_utils::Secret<String>> {
@@ -247,23 +209,7 @@ fn get_npm_auth_token<'a>(config: &'a Configuration, registry: &str, ident: Opti
         }
     }
 
-    for rule in &config.settings.source_rules {
-        if source_rule_matches(rule, EcosystemFilter::Npm, registry) {
-            if let Some(next) = rule.npm_auth_token.value.as_ref() {
-                value = Some(next);
-            }
-        }
-    }
-
-    for rule in &config.settings.package_rules {
-        if package_rule_matches(rule, EcosystemFilter::Npm, ident) {
-            if let Some(next) = rule.npm_auth_token.value.as_ref() {
-                value = Some(next);
-            }
-        }
-    }
-
-    value
+    registry_policy(config).for_request(registry, ident, value, |rule| rule.npm_auth_token.value.as_ref().map(Some), |rule| rule.npm_auth_token.value.as_ref().map(Some))
 }
 
 fn get_npm_auth_ident<'a>(config: &'a Configuration, registry: &str, ident: Option<&Ident>) -> Option<&'a String> {
@@ -282,23 +228,7 @@ fn get_npm_auth_ident<'a>(config: &'a Configuration, registry: &str, ident: Opti
         }
     }
 
-    for rule in &config.settings.source_rules {
-        if source_rule_matches(rule, EcosystemFilter::Npm, registry) {
-            if let Some(next) = rule.npm_auth_ident.value.as_ref() {
-                value = Some(next);
-            }
-        }
-    }
-
-    for rule in &config.settings.package_rules {
-        if package_rule_matches(rule, EcosystemFilter::Npm, ident) {
-            if let Some(next) = rule.npm_auth_ident.value.as_ref() {
-                value = Some(next);
-            }
-        }
-    }
-
-    value
+    registry_policy(config).for_request(registry, ident, value, |rule| rule.npm_auth_ident.value.as_ref().map(Some), |rule| rule.npm_auth_ident.value.as_ref().map(Some))
 }
 
 pub fn get_minimal_age_gate(config: &Configuration, registry: &str, ident: &Ident) -> std::time::Duration {
@@ -311,46 +241,14 @@ pub fn get_minimal_age_gate(config: &Configuration, registry: &str, ident: &Iden
         }
     }
 
-    for rule in &config.settings.source_rules {
-        if source_rule_matches(rule, EcosystemFilter::Npm, registry) {
-            if let Some(next) = rule.npm_minimal_age_gate.value {
-                value = next;
-            }
-        }
-    }
-
-    for rule in &config.settings.package_rules {
-        if package_rule_matches(rule, EcosystemFilter::Npm, Some(ident)) {
-            if let Some(next) = rule.npm_minimal_age_gate.value {
-                value = next;
-            }
-        }
-    }
-
-    value
+    registry_policy(config).for_request(registry, Some(ident), value, |rule| rule.npm_minimal_age_gate.value, |rule| rule.npm_minimal_age_gate.value)
 }
 
 pub fn get_trust_policy(config: &Configuration, registry: &str, ident: &Ident) -> NpmTrustPolicy {
-    let mut value
+    let value
         = config.settings.npm_trust_policy.value;
 
-    for rule in &config.settings.source_rules {
-        if source_rule_matches(rule, EcosystemFilter::Npm, registry) {
-            if let Some(next) = rule.npm_trust_policy.value {
-                value = next;
-            }
-        }
-    }
-
-    for rule in &config.settings.package_rules {
-        if package_rule_matches(rule, EcosystemFilter::Npm, Some(ident)) {
-            if let Some(next) = rule.npm_trust_policy.value {
-                value = next;
-            }
-        }
-    }
-
-    value
+    registry_policy(config).for_request(registry, Some(ident), value, |rule| rule.npm_trust_policy.value, |rule| rule.npm_trust_policy.value)
 }
 
 /// Whether the metadata of the package must include the trust evidence of

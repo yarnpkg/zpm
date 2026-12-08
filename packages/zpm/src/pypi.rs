@@ -13,7 +13,7 @@ use dashmap::DashMap;
 use regex::Regex;
 use serde::Deserialize;
 use tokio::sync::OnceCell;
-use zpm_config::{Configuration, EcosystemFilter, PackageRule, SourceRule};
+use zpm_config::{Configuration, EcosystemFilter};
 use zpm_primitives::{Ident, PypiVersion, canonicalize_pypi_name};
 use zpm_utils::{FromFileString, Hash64, Path, ToFileString};
 
@@ -22,6 +22,7 @@ use crate::{
     http::HttpClient,
     http_npm,
     python_env::{PythonEnv, PythonTargets, supported_tags, wheel_priority},
+    registry_policy::RegistryPolicy,
 };
 
 pub const SIMPLE_JSON_ACCEPT: &str
@@ -86,14 +87,8 @@ impl PypiProject {
 // Configuration lookups
 // ---------------------------------------------------------------------------
 
-fn package_rule_matches(rule: &PackageRule, ident: &Ident) -> bool {
-    rule.ecosystem_filter.value.map_or(true, |filter| filter == EcosystemFilter::Pypi)
-        && rule.package_filter.value.as_ref().map_or(true, |filter| filter.check(ident))
-}
-
-fn source_rule_matches(rule: &SourceRule, registry: &str) -> bool {
-    rule.ecosystem_filter.value.map_or(true, |filter| filter == EcosystemFilter::Pypi)
-        && rule.registry_filter.value.as_ref().map_or(true, |filter| registry_filter_matches(filter, registry))
+fn registry_policy(config: &Configuration) -> RegistryPolicy<'_> {
+    RegistryPolicy::new(config, EcosystemFilter::Pypi, registry_filter_matches)
 }
 
 /// Whether a `registryFilter` designates the given index. Like for npm, the
@@ -132,16 +127,11 @@ pub fn normalize_index_url(url: &str) -> String {
 }
 
 pub fn get_registry(config: &Configuration, ident: &Ident) -> String {
-    let mut registry
-        = config.settings.pypi_registry_server.value.as_str();
-
-    for rule in &config.settings.package_rules {
-        if package_rule_matches(rule, ident) {
-            if let Some(value) = rule.pypi_registry_server.value.as_deref() {
-                registry = value;
-            }
-        }
-    }
+    let registry = registry_policy(config).for_package(
+        Some(ident),
+        config.settings.pypi_registry_server.value.as_str(),
+        |rule| rule.pypi_registry_server.value.as_deref(),
+    );
 
     normalize_index_url(registry)
 }
@@ -155,43 +145,31 @@ pub enum PypiCredentials {
 }
 
 pub fn get_credentials(config: &Configuration, registry: &str, ident: Option<&Ident>) -> Option<PypiCredentials> {
-    let mut token
-        = config.settings.pypi_auth_token.value.as_ref().map(|secret| secret.value.clone());
-    let mut auth_ident
-        = config.settings.pypi_auth_ident.value.as_ref().map(|secret| secret.value.clone());
+    let policy
+        = registry_policy(config);
 
-    for rule in &config.settings.source_rules {
-        if source_rule_matches(rule, registry) {
-            if let Some(value) = &rule.pypi_auth_token.value {
-                token = Some(value.value.clone());
-            }
+    let token = policy.for_request(
+        registry,
+        ident,
+        config.settings.pypi_auth_token.value.as_ref(),
+        |rule| rule.pypi_auth_token.value.as_ref().map(Some),
+        |rule| rule.pypi_auth_token.value.as_ref().map(Some),
+    );
 
-            if let Some(value) = &rule.pypi_auth_ident.value {
-                auth_ident = Some(value.value.clone());
-            }
-        }
+    let auth_ident = policy.for_request(
+        registry,
+        ident,
+        config.settings.pypi_auth_ident.value.as_ref(),
+        |rule| rule.pypi_auth_ident.value.as_ref().map(Some),
+        |rule| rule.pypi_auth_ident.value.as_ref().map(Some),
+    );
+
+    if let Some(auth_ident) = auth_ident.filter(|secret| !secret.value.is_empty()) {
+        return Some(PypiCredentials::Ident(auth_ident.value.clone()));
     }
 
-    if let Some(ident) = ident {
-        for rule in &config.settings.package_rules {
-            if package_rule_matches(rule, ident) {
-                if let Some(value) = &rule.pypi_auth_token.value {
-                    token = Some(value.value.clone());
-                }
-
-                if let Some(value) = &rule.pypi_auth_ident.value {
-                    auth_ident = Some(value.value.clone());
-                }
-            }
-        }
-    }
-
-    if let Some(auth_ident) = auth_ident.filter(|value| !value.is_empty()) {
-        return Some(PypiCredentials::Ident(auth_ident));
-    }
-
-    token.filter(|value| !value.is_empty())
-        .map(PypiCredentials::Token)
+    token.filter(|secret| !secret.value.is_empty())
+        .map(|secret| PypiCredentials::Token(secret.value.clone()))
 }
 
 pub fn get_authorization(config: &Configuration, registry: &str, ident: Option<&Ident>) -> Option<String> {
@@ -220,26 +198,13 @@ pub fn get_artifact_authorization(config: &Configuration, ident: &Ident, artifac
 }
 
 pub fn get_minimal_age_gate(config: &Configuration, registry: &str, ident: &Ident) -> std::time::Duration {
-    let mut value
-        = config.settings.pypi_minimal_age_gate.value;
-
-    for rule in &config.settings.source_rules {
-        if source_rule_matches(rule, registry) {
-            if let Some(next) = rule.pypi_minimal_age_gate.value {
-                value = next;
-            }
-        }
-    }
-
-    for rule in &config.settings.package_rules {
-        if package_rule_matches(rule, ident) {
-            if let Some(next) = rule.pypi_minimal_age_gate.value {
-                value = next;
-            }
-        }
-    }
-
-    value
+    registry_policy(config).for_request(
+        registry,
+        Some(ident),
+        config.settings.pypi_minimal_age_gate.value,
+        |rule| rule.pypi_minimal_age_gate.value,
+        |rule| rule.pypi_minimal_age_gate.value,
+    )
 }
 
 pub fn get_upload_cutoff(config: &Configuration, ident: &Ident) -> Option<DateTime<Utc>> {
