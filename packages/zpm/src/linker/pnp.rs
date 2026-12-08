@@ -151,7 +151,8 @@ struct PnpState {
     #[serde_as(as = "Vec<(_, _)>")]
     fallback_exclusion_list: BTreeMap<Ident, BTreeSet<PnpReference>>,
 
-    ignore_pattern_data: Option<Vec<String>>,
+    /// A single regex: the PnP runtime gives the field to `new RegExp`
+    ignore_pattern_data: Option<String>,
 
     #[serde_as(as = "Vec<(_, Vec<(_, _)>)>")]
     package_registry_data: BTreeMap<Option<Ident>, BTreeMap<Option<PnpReference>, PnpPackageInformation>>,
@@ -606,7 +607,7 @@ pub async fn link_project_pnp<'a>(project: &'a Project, install: &'a Install) ->
 
         ignore_pattern_data: match ignore_pattern_data.is_empty() {
             true => None,
-            false => Some(ignore_pattern_data),
+            false => Some(ignore_pattern_data.iter().map(|pattern| format!("(?:{})", pattern)).join("|")),
         },
 
         package_registry_data,
