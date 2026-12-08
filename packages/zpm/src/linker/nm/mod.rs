@@ -1212,6 +1212,19 @@ pub async fn link_project_nm(project: &Project, install: &Install) -> Result<Lin
         = Vec::new();
 
     while let Some(workspace_node_idx) = project_queue.pop() {
+        let workspace_node
+            = &work_tree.nodes[workspace_node_idx];
+
+        project_queue.extend_from_slice(&workspace_node.workspaces_idx);
+
+        // The islands sync the `node_modules` folders of their workspaces
+        // themselves (cf `link_island_nm`). Syncing them here as well would
+        // remove what the islands installed, which they'd then have to
+        // install and build again, on every install.
+        if workspace_node.linked_by_island {
+            continue;
+        }
+
         workspace_trees.push(generate_workspace_node_modules(
             project,
             install,
@@ -1227,8 +1240,6 @@ pub async fn link_project_nm(project: &Project, install: &Install) -> Result<Lin
             &mut clone_extractions,
             &mut bin_shims,
         )?);
-
-        project_queue.extend_from_slice(&work_tree.nodes[workspace_node_idx].workspaces_idx);
     }
 
     run_workspace_trees(project, install, workspace_trees, &cas_extractions, clone_store.as_ref(), &clone_extractions, &bin_shims)?;

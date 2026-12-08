@@ -1183,6 +1183,13 @@ impl Project {
         None
     }
 
+    /// Whether the workspace belongs to an island, which then resolves
+    /// and links it instead of the project.
+    pub fn is_island_workspace(&self, workspace: &Workspace) -> bool {
+        self.config.settings.unstable_islands.values()
+            .any(|island| island.workspaces.iter().any(|glob| glob.value.check(&workspace.name)))
+    }
+
     pub fn try_island_by_rel_path(&self, rel_path: &Path, linker: IslandLinker) -> Option<&Workspace> {
         let workspace
             = self.try_closest_workspace_by_rel_path(rel_path)?;
@@ -2184,10 +2191,7 @@ impl Project {
                     }
 
                     // Island workspaces apply their resolutions to their island
-                    let in_island = self.config.settings.unstable_islands.values()
-                        .any(|island| island.workspaces.iter().any(|glob| glob.value.check(&workspace.name)));
-
-                    if in_island {
+                    if self.is_island_workspace(workspace) {
                         continue;
                     }
 
