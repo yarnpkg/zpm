@@ -83,6 +83,7 @@ struct PackageMapNode {
 pub struct NodeModulesPackageMapBuilder<'a> {
     project: &'a Project,
     install: &'a Install,
+    tree: &'a ResolutionTree,
     base_path: Path,
     package_map_nodes: BTreeMap<Path, PackageMapNode>,
     package_locations_by_node_modules_path: BTreeMap<Path, BTreeMap<String, Path>>,
@@ -103,14 +104,15 @@ struct PnpmPackageMapNode {
 }
 
 impl<'a> NodeModulesPackageMapBuilder<'a> {
-    pub fn new(project: &'a Project, install: &'a Install) -> Self {
-        Self::new_at(project, install, project.nm_path())
+    pub fn new(project: &'a Project, install: &'a Install, tree: &'a ResolutionTree) -> Self {
+        Self::new_at(project, install, tree, project.nm_path())
     }
 
-    pub fn new_at(project: &'a Project, install: &'a Install, base_path: Path) -> Self {
+    pub fn new_at(project: &'a Project, install: &'a Install, tree: &'a ResolutionTree, base_path: Path) -> Self {
         Self {
             project,
             install,
+            tree,
             base_path,
             package_map_nodes: BTreeMap::new(),
             package_locations_by_node_modules_path: BTreeMap::new(),
@@ -127,7 +129,7 @@ impl<'a> NodeModulesPackageMapBuilder<'a> {
             id: get_package_id(&self.base_path, &normalized_location),
             package_path: normalized_package_path.clone(),
             locator: locator.clone(),
-            dependency_names: Some(get_package_dependency_names(self.project, self.install, locator, &normalized_package_path)),
+            dependency_names: Some(get_package_dependency_names(self.project, self.tree, locator, &normalized_package_path)),
         };
 
         self.package_map_nodes.insert(normalized_location.clone(), package_map_node);
@@ -357,10 +359,7 @@ fn package_map_error(message: impl Into<String>) -> Error {
     Error::PackageMapGenerationError(message.into())
 }
 
-fn get_package_dependency_names(project: &Project, install: &Install, locator: &Locator, package_path: &Path) -> BTreeSet<String> {
-    let tree
-        = &install.install_state.resolution_tree;
-
+fn get_package_dependency_names(project: &Project, tree: &ResolutionTree, locator: &Locator, package_path: &Path) -> BTreeSet<String> {
     let mut dependency_names = resolution_dependency_names(tree, locator)
         .or_else(|| workspace_package_dependency_names(project, tree, package_path))
         .unwrap_or_default();

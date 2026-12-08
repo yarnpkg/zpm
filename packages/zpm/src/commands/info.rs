@@ -189,6 +189,14 @@ impl Info {
             = project.install_state.as_ref()
                 .ok_or(Error::InstallStateNotFound)?;
 
+        // A package can be in several trees, with other dependencies in
+        // each (cf `InstallState::resolution_trees`); it's described as it
+        // is in the tree of the active workspace when it's there
+        let preferred_tree_idx = active_workspace_idx
+            .filter(|_| !self.all)
+            .map(|idx| install_state.workspace_resolution_tree_index(&project.workspaces[idx].name))
+            .unwrap_or_default();
+
         let mut root_children
             = vec![];
 
@@ -199,6 +207,7 @@ impl Info {
             root_children.push(self.generate_info_node(
                 &package_cache,
                 install_state,
+                preferred_tree_idx,
                 &dependent_map,
                 &virtual_map,
                 locator,
@@ -207,7 +216,7 @@ impl Info {
             if self.virtuals {
                 if let Some(virtual_instances) = virtual_instances {
                     for virtual_instance in virtual_instances {
-                        root_children.push(self.generate_vinfo_virtual_node(install_state, &dependent_map, virtual_instance));
+                        root_children.push(self.generate_vinfo_virtual_node(install_state, preferred_tree_idx, &dependent_map, virtual_instance));
                     }
                 }
             }
@@ -228,7 +237,7 @@ impl Info {
         Ok(())
     }
 
-    fn generate_info_node(&self, package_cache: &CompositeCache, install_state: &InstallState, dependent_map: &BTreeMap<Locator, BTreeSet<Locator>>, virtual_map: &BTreeMap<Locator, BTreeSet<Locator>>, locator: Locator) -> tree::Node<'_> {
+    fn generate_info_node(&self, package_cache: &CompositeCache, install_state: &InstallState, preferred_tree_idx: usize, dependent_map: &BTreeMap<Locator, BTreeSet<Locator>>, virtual_map: &BTreeMap<Locator, BTreeSet<Locator>>, locator: Locator) -> tree::Node<'_> {
         let mut children
             = IndexMap::new();
 
@@ -244,8 +253,8 @@ impl Info {
                 &virtual_instances[0]
             };
 
-            let resolution
-                = install_state.resolution_tree.locator_resolutions.get(resolution_locator)
+            let (resolution_tree, resolution)
+                = install_state.find_resolution(preferred_tree_idx, resolution_locator)
                     .unwrap_or_else(|| panic!("Expected {} to be in the resolution tree", locator.to_file_string()));
 
             children.insert("Version".to_string(), tree::Node {
@@ -297,7 +306,7 @@ impl Info {
             let dep_children
                 = resolution.dependencies.values()
                     .filter(|descriptor| !resolution.peer_dependencies.contains_key(&descriptor.ident))
-                    .map(|descriptor| (descriptor, &install_state.resolution_tree.descriptor_to_locator[descriptor]))
+                    .map(|descriptor| (descriptor, &resolution_tree.descriptor_to_locator[descriptor]))
                     .map(|(descriptor, locator)| {
                         // The descriptors are always reported as seen by the base package, but
                         // the locators keep their virtual instances when `--virtuals` is set.
@@ -344,12 +353,12 @@ impl Info {
         }
     }
 
-    fn generate_vinfo_virtual_node(&self, install_state: &InstallState, dependent_map: &BTreeMap<Locator, BTreeSet<Locator>>, virtual_instance: &Locator) -> tree::Node<'_> {
+    fn generate_vinfo_virtual_node(&self, install_state: &InstallState, preferred_tree_idx: usize, dependent_map: &BTreeMap<Locator, BTreeSet<Locator>>, virtual_instance: &Locator) -> tree::Node<'_> {
         let mut children
             = IndexMap::new();
 
-        let resolution
-            = install_state.resolution_tree.locator_resolutions.get(virtual_instance)
+        let (resolution_tree, resolution)
+            = install_state.find_resolution(preferred_tree_idx, virtual_instance)
                 .expect("Expected the locator to be in the resolution tree");
 
         children.insert("Version".to_string(), tree::Node {
@@ -366,7 +375,7 @@ impl Info {
                 = resolution.dependencies.get(ident);
 
             let locator = dependency
-                .map(|descriptor| install_state.resolution_tree.descriptor_to_locator[descriptor].clone());
+                .map(|descriptor| resolution_tree.descriptor_to_locator[descriptor].clone());
 
             let is_optional
                 = resolution.optional_peer_dependencies.contains(ident);
@@ -489,7 +498,8 @@ impl Info {
                 .ok_or(Error::InstallStateNotFound)?;
 
         let selection
-            = install_state.resolution_tree.locator_resolutions.keys()
+            = install_state.resolution_trees()
+                .flat_map(|resolution_tree| resolution_tree.locator_resolutions.keys())
                 .map(|locator| locator.physical_locator())
                 .filter(filter)
                 .collect::<BTreeSet<_>>();
@@ -502,15 +512,25 @@ impl Info {
             = project.install_state.as_ref()
                 .ok_or(Error::InstallStateNotFound)?;
 
+        // Each workspace lists its dependencies in the tree it gets them from
         let workspace_resolutions
             = project.workspaces
                 .iter()
-                .map(|workspace| install_state.resolution_tree.locator_resolutions.get(&workspace.locator()).expect("Expected the workspace to be in the resolution tree"));
+                .map(|workspace| {
+                    let resolution_tree
+                        = install_state.workspace_resolution_tree(&workspace.name);
+
+                    let resolution
+                        = resolution_tree.locator_resolutions.get(&workspace.locator())
+                            .expect("Expected the workspace to be in the resolution tree");
+
+                    (resolution_tree, resolution)
+                });
 
         let selection
             = workspace_resolutions.into_iter()
-                .flat_map(|resolution| resolution.dependencies.values())
-                .map(|descriptor| install_state.resolution_tree.descriptor_to_locator.get(descriptor).expect("Expected the descriptor to be in the resolution tree"))
+                .flat_map(|(resolution_tree, resolution)| resolution.dependencies.values().map(move |descriptor| (resolution_tree, descriptor)))
+                .map(|(resolution_tree, descriptor)| resolution_tree.descriptor_to_locator.get(descriptor).expect("Expected the descriptor to be in the resolution tree"))
                 .map(|locator| locator.physical_locator())
                 .filter(filter)
                 .collect::<BTreeSet<_>>();
@@ -523,14 +543,17 @@ impl Info {
             = project.install_state.as_ref()
                 .ok_or(Error::InstallStateNotFound)?;
 
+        let resolution_tree
+            = install_state.workspace_resolution_tree(&workspace.name);
+
         let workspace_resolution
-            = install_state.resolution_tree.locator_resolutions
+            = resolution_tree.locator_resolutions
                 .get(&workspace.locator())
                 .expect("Expected the workspace to be in the resolution tree");
 
         let selection
             = workspace_resolution.dependencies.values()
-                .map(|descriptor| install_state.resolution_tree.descriptor_to_locator.get(descriptor).expect("Expected the descriptor to be in the resolution tree"))
+                .map(|descriptor| resolution_tree.descriptor_to_locator.get(descriptor).expect("Expected the descriptor to be in the resolution tree"))
                 .map(|locator| locator.physical_locator())
                 .filter(filter)
                 .collect::<BTreeSet<_>>();
@@ -543,8 +566,11 @@ impl Info {
             = project.install_state.as_ref()
                 .ok_or(Error::InstallStateNotFound)?;
 
+        let resolution_tree
+            = install_state.workspace_resolution_tree(&workspace.name);
+
         let workspace_resolution
-            = install_state.resolution_tree.locator_resolutions
+            = resolution_tree.locator_resolutions
                 .get(&workspace.locator())
                 .expect("Expected the workspace to be in the resolution tree");
 
@@ -558,9 +584,9 @@ impl Info {
                 continue;
             }
 
-            if let Some(resolution) = install_state.resolution_tree.locator_resolutions.get(locator) {
+            if let Some(resolution) = resolution_tree.locator_resolutions.get(locator) {
                 for descriptor in resolution.dependencies.values() {
-                    if let Some(dep_locator) = install_state.resolution_tree.descriptor_to_locator.get(descriptor) {
+                    if let Some(dep_locator) = resolution_tree.descriptor_to_locator.get(descriptor) {
                         queue.push(dep_locator);
                     }
                 }
@@ -596,25 +622,33 @@ impl Info {
         let mut dependent_map
             = BTreeMap::new();
 
-        for (locator, resolution) in &install_state.resolution_tree.locator_resolutions {
-            for descriptor in resolution.dependencies.values() {
-                let dependency = install_state.resolution_tree.descriptor_to_locator
-                    .get(descriptor)
-                    .expect("Expected the descriptor to be in the resolution tree");
+        for (tree_idx, resolution_tree) in install_state.resolution_trees().enumerate() {
+            for (locator, resolution) in &resolution_tree.locator_resolutions {
+                // What a tree knows of the workspaces of another one isn't
+                // what they're installed with
+                if install_state.locator_resolution_tree_index(locator).is_some_and(|workspace_tree_idx| workspace_tree_idx != tree_idx) {
+                    continue;
+                }
 
-                let physical_dependency
-                    = dependency.physical_locator();
+                for descriptor in resolution.dependencies.values() {
+                    let dependency = resolution_tree.descriptor_to_locator
+                        .get(descriptor)
+                        .expect("Expected the descriptor to be in the resolution tree");
 
-                if selection.contains(&physical_dependency) {
-                    let relevant_dependency = if self.virtuals {
-                        dependency.clone()
-                    } else {
-                        physical_dependency
-                    };
+                    let physical_dependency
+                        = dependency.physical_locator();
 
-                    dependent_map.entry(relevant_dependency)
-                        .or_insert_with(BTreeSet::new)
-                        .insert(locator.clone());
+                    if selection.contains(&physical_dependency) {
+                        let relevant_dependency = if self.virtuals {
+                            dependency.clone()
+                        } else {
+                            physical_dependency
+                        };
+
+                        dependent_map.entry(relevant_dependency)
+                            .or_insert_with(BTreeSet::new)
+                            .insert(locator.clone());
+                    }
                 }
             }
         }
@@ -630,7 +664,7 @@ impl Info {
         let mut virtual_map
             = BTreeMap::new();
 
-        for locator in install_state.resolution_tree.locator_resolutions.keys() {
+        for locator in install_state.resolution_trees().flat_map(|resolution_tree| resolution_tree.locator_resolutions.keys()) {
             if matches!(&locator.reference, Reference::Virtual(_)) {
                 let physical_locator
                     = locator.physical_locator();

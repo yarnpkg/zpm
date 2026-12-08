@@ -790,7 +790,7 @@ impl ScriptEnvironment {
         let install_state = project.install_state.as_ref()
             .ok_or(Error::InstallStateNotFound)?;
 
-        let resolution = install_state.resolution_tree.locator_resolutions.get(locator)
+        let resolution = project.package_resolution_tree(locator)?.locator_resolutions.get(locator)
             .expect("Expected active package to have a resolution tree");
 
         // TODO (but do we really need to do this?): We may return the wrong

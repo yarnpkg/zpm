@@ -14,6 +14,7 @@ use crate::{
     project::Project,
     report::{with_context_result, ReportContext},
     script::{ScriptEnvironment, ScriptResult},
+    tree_resolver::ResolutionTree,
 };
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq, Archive, rkyv::Serialize, rkyv::Deserialize)]
@@ -70,6 +71,10 @@ impl DiffController for ArtifactFinder {
 pub struct BuildRequest {
     pub cwd: Path,
     pub locator: Locator,
+
+    /// The island that installed the package, if any; the dependencies the
+    /// package is built with are the ones it has in this island.
+    pub island_id: Option<String>,
     pub build_step: BuildStep,
     pub allowed_to_fail: bool,
     pub force_rebuild: bool,
@@ -314,7 +319,7 @@ pub struct Build {
 pub struct BuildManager<'a> {
     pub requests: BuildRequests,
     pub dependents: BTreeMap<usize, BTreeSet<usize>>,
-    pub tree_hashes: BTreeMap<Locator, Hash64>,
+    pub tree_hashes: BTreeMap<(Option<String>, Locator), Hash64>,
     pub queued: Vec<usize>,
     pub running: FuturesUnordered<BoxFuture<'a, (usize, Hash64, Result<ScriptResult, Error>)>>,
     pub build_errors: BTreeSet<(Locator, Path)>,
@@ -397,7 +402,7 @@ impl<'a> BuildManager<'a> {
                     = req.force_rebuild;
 
                 let tree_hash
-                    = self.get_hash(project, &req.locator);
+                    = self.get_hash(project, req.island_id.as_deref(), &req.locator);
 
                 if req.persists_build_state() && !force_rebuild {
                     let existing_hash = build_state.entries
@@ -424,42 +429,53 @@ impl<'a> BuildManager<'a> {
         }
     }
 
-    fn get_hash_impl<'b>(tree_hashes: &'b mut BTreeMap<Locator, Hash64>, project: &'a Project, locator: &Locator) -> Hash64 {
+    fn get_hash_impl<'b>(tree_hashes: &'b mut BTreeMap<(Option<String>, Locator), Hash64>, tree: &ResolutionTree, island_id: Option<&str>, locator: &Locator) -> Hash64 {
+        let key
+            = (island_id.map(|island_id| island_id.to_string()), locator.clone());
+
         let hash
-            = tree_hashes.get(locator);
+            = tree_hashes.get(&key);
 
         if let Some(hash) = hash {
             return hash.clone();
         }
 
         // To avoid the case where one dependency depends on itself somehow
-        tree_hashes.insert(locator.clone(), Hash64::from_string(&"<recursive>"));
+        tree_hashes.insert(key.clone(), Hash64::from_string(&"<recursive>"));
 
-        let install_state = project.install_state.as_ref()
-            .expect("Expected the install state to be present");
-
-        let resolution = install_state.resolution_tree.locator_resolutions.get(locator)
+        let resolution = tree.locator_resolutions.get(locator)
             .expect("Expected package to have a resolution");
 
         let self_hash
             = Hash64::from_string(&locator.to_file_string());
 
         let hashes = resolution.dependencies.values()
-            .map(|descriptor| &install_state.resolution_tree.descriptor_to_locator[descriptor])
-            .map(|dependency| BuildManager::get_hash_impl(tree_hashes, project, dependency))
+            .map(|descriptor| &tree.descriptor_to_locator[descriptor])
+            .map(|dependency| BuildManager::get_hash_impl(tree_hashes, tree, island_id, dependency))
             .chain(Some(self_hash))
             .collect::<Vec<_>>();
 
         let hash = hashes.iter()
             .collect_hash();
 
-        tree_hashes.insert(locator.clone(), hash.clone());
+        tree_hashes.insert(key, hash.clone());
 
         hash
     }
 
-    fn get_hash(&mut self, project: &'a Project, locator: &Locator) -> Hash64 {
-        BuildManager::get_hash_impl(&mut self.tree_hashes, project, locator)
+    /// The hash of a package and of everything it depends on, in the tree
+    /// it was installed from: the same package can depend on other things
+    /// from an island to the next, and must then be built for each.
+    fn get_hash(&mut self, project: &'a Project, island_id: Option<&str>, locator: &Locator) -> Hash64 {
+        let install_state = project.install_state.as_ref()
+            .expect("Expected the install state to be present");
+
+        let tree = match island_id {
+            Some(island_id) => install_state.island_resolution_tree(island_id),
+            None => &install_state.resolution_tree,
+        };
+
+        BuildManager::get_hash_impl(&mut self.tree_hashes, tree, island_id, locator)
     }
 
     pub async fn run(mut self, project: &'a mut Project) -> Result<Build, Error> {

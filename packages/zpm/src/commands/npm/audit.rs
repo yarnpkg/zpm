@@ -384,8 +384,11 @@ impl Audit {
             let workspace_locator
                 = workspace.locator();
 
+            let tree
+                = install_state.workspace_resolution_tree(&workspace.name);
+
             let resolution
-                = install_state.resolution_tree.locator_resolutions
+                = tree.locator_resolutions
                     .get(&workspace_locator);
 
             let Some(resolution) = resolution else {
@@ -404,57 +407,65 @@ impl Audit {
                     continue;
                 }
 
-                if let Some(locator) = install_state.resolution_tree.descriptor_to_locator.get(descriptor) {
-                    top_level_descriptors.push((workspace_locator.clone(), locator.clone()));
+                if let Some(locator) = tree.descriptor_to_locator.get(descriptor) {
+                    top_level_descriptors.push((tree, workspace_locator.clone(), locator.clone()));
                 }
             }
         }
 
         let mut packages: BTreeMap<_, BTreeMap<_, Vec<_>>>
             = BTreeMap::new();
-        let mut visited
-            = BTreeSet::new();
-        let mut queue
-            = top_level_descriptors;
 
-        while let Some((parent, locator)) = queue.pop() {
-            let physical_locator
-                = locator.physical_locator();
+        // The dependencies of each workspace are followed in the tree it
+        // gets them from; a package may depend on other things in another
+        for tree in install_state.resolution_trees() {
+            let mut visited
+                = BTreeSet::new();
+            let mut queue
+                = top_level_descriptors.iter()
+                    .filter(|(workspace_tree, _, _)| std::ptr::eq(*workspace_tree, tree))
+                    .map(|(_, parent, locator)| (parent.clone(), locator.clone()))
+                    .collect::<Vec<_>>();
 
-            let first_visit
-                = visited.insert(physical_locator.to_file_string());
+            while let Some((parent, locator)) = queue.pop() {
+                let physical_locator
+                    = locator.physical_locator();
 
-            if is_npm_package(&physical_locator) {
-                if let Some(version) = get_npm_version(&physical_locator) {
-                    let package_name
-                        = physical_locator.ident.to_file_string();
+                let first_visit
+                    = visited.insert(physical_locator.to_file_string());
 
-                    packages.entry(package_name)
-                        .or_default()
-                        .entry(version)
-                        .or_default()
-                        .push(parent.clone());
+                if is_npm_package(&physical_locator) {
+                    if let Some(version) = get_npm_version(&physical_locator) {
+                        let package_name
+                            = physical_locator.ident.to_file_string();
+
+                        packages.entry(package_name)
+                            .or_default()
+                            .entry(version)
+                            .or_default()
+                            .push(parent.clone());
+                    }
                 }
-            }
 
-            if self.recursive && first_visit {
-                if let Some(resolution) = install_state.resolution_tree.locator_resolutions.get(&locator) {
-                    let workspace
-                        = project.workspaces.iter()
-                            .find(|workspace| workspace.locator() == physical_locator);
+                if self.recursive && first_visit {
+                    if let Some(resolution) = tree.locator_resolutions.get(&locator) {
+                        let workspace
+                            = project.workspaces.iter()
+                                .find(|workspace| workspace.locator() == physical_locator);
 
-                    for (ident, descriptor) in &resolution.dependencies {
-                        // Workspaces store their development dependencies alongside their regular ones,
-                        // even though those aren't part of the transitive production dependency graph.
-                        let is_dev_dependency
-                            = workspace.is_some_and(|workspace| workspace.manifest.dev_dependencies.contains_key(ident));
+                        for (ident, descriptor) in &resolution.dependencies {
+                            // Workspaces store their development dependencies alongside their regular ones,
+                            // even though those aren't part of the transitive production dependency graph.
+                            let is_dev_dependency
+                                = workspace.is_some_and(|workspace| workspace.manifest.dev_dependencies.contains_key(ident));
 
-                        if is_dev_dependency && !include_dev_dependencies {
-                            continue;
-                        }
+                            if is_dev_dependency && !include_dev_dependencies {
+                                continue;
+                            }
 
-                        if let Some(dep_locator) = install_state.resolution_tree.descriptor_to_locator.get(descriptor) {
-                            queue.push((locator.clone(), dep_locator.clone()));
+                            if let Some(dep_locator) = tree.descriptor_to_locator.get(descriptor) {
+                                queue.push((locator.clone(), dep_locator.clone()));
+                            }
                         }
                     }
                 }

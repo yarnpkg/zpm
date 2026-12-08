@@ -1032,7 +1032,15 @@ pub struct InstallState {
     /// flags from another version are recomputed rather than reused.
     pub content_flags_version: u32,
     pub content_flags: BTreeMap<Locator, ContentFlags>,
+
+    /// The dependency tree of the workspaces that aren't part of an island
     pub resolution_tree: ResolutionTree,
+
+    /// The dependency tree of each island, whose roots are the workspaces
+    /// of the island. The trees are kept apart: a package can be in several
+    /// of them, and have other dependencies in each (cf `resolution_trees`).
+    pub island_resolution_trees: BTreeMap<String, ResolutionTree>,
+
     pub descriptor_to_locator: BTreeMap<Descriptor, Locator>,
     pub normalized_resolutions: BTreeMap<Locator, Resolution>,
     pub packages_by_location: BTreeMap<Path, Locator>,
@@ -1088,6 +1096,7 @@ impl Default for InstallState {
             content_flags_version: ContentFlags::VERSION,
             content_flags: BTreeMap::new(),
             resolution_tree: ResolutionTree::default(),
+            island_resolution_trees: BTreeMap::new(),
             descriptor_to_locator: BTreeMap::new(),
             normalized_resolutions: BTreeMap::new(),
             packages_by_location: BTreeMap::new(),
@@ -1103,6 +1112,71 @@ impl Default for InstallState {
             lockfile_changed_at: None,
             complete: false,
         }
+    }
+}
+
+static EMPTY_RESOLUTION_TREE: ResolutionTree
+    = ResolutionTree::new();
+
+impl InstallState {
+    /// The dependency trees of the project: the one of the workspaces that
+    /// aren't part of an island, then the one of each island.
+    ///
+    /// Each island resolves its dependencies on its own, so the same package
+    /// can be in several trees with other dependencies in each (and the same
+    /// range can resolve to another version). A package must thus be read
+    /// from the tree of whoever depends on it.
+    pub fn resolution_trees(&self) -> impl Iterator<Item = &ResolutionTree> {
+        std::iter::once(&self.resolution_tree)
+            .chain(self.island_resolution_trees.values())
+    }
+
+    /// The dependency tree of an island; it's empty for the islands the
+    /// install didn't resolve anything for.
+    pub fn island_resolution_tree(&self, island_id: &str) -> &ResolutionTree {
+        self.island_resolution_trees.get(island_id)
+            .unwrap_or(&EMPTY_RESOLUTION_TREE)
+    }
+
+    /// The tree a workspace gets its dependencies from: the one of its
+    /// island if it's part of one, the one of the project otherwise.
+    ///
+    /// A workspace may also be in other trees (the workspaces of another
+    /// island can depend on it), but only this one has everything it
+    /// depends on.
+    pub fn workspace_resolution_tree(&self, workspace: &Ident) -> &ResolutionTree {
+        self.island_resolution_trees.values()
+            .find(|tree| tree.roots.iter().any(|root| &root.ident == workspace))
+            .unwrap_or(&self.resolution_tree)
+    }
+
+    /// Same as `workspace_resolution_tree`, but returns the index the tree
+    /// has in `resolution_trees`.
+    pub fn workspace_resolution_tree_index(&self, workspace: &Ident) -> usize {
+        self.island_resolution_trees.values()
+            .position(|tree| tree.roots.iter().any(|root| &root.ident == workspace))
+            .map_or(0, |island_idx| island_idx + 1)
+    }
+
+    /// The index in `resolution_trees` of the tree a workspace gets its
+    /// dependencies from, given one of its locators (which may be virtual);
+    /// `None` for the packages that aren't workspaces.
+    ///
+    /// The other trees a workspace is in only know what they resolved for
+    /// it themselves, which isn't what the workspace is installed with.
+    pub fn locator_resolution_tree_index(&self, locator: &Locator) -> Option<usize> {
+        match locator.reference.physical_reference() {
+            Reference::WorkspaceIdent(params) => Some(self.workspace_resolution_tree_index(&params.ident)),
+            _ => None,
+        }
+    }
+
+    /// Looks for a package in the trees, starting with the given one (an
+    /// index in `resolution_trees`).
+    pub fn find_resolution(&self, preferred_tree_idx: usize, locator: &Locator) -> Option<(&ResolutionTree, &Resolution)> {
+        self.resolution_trees().nth(preferred_tree_idx).into_iter()
+            .chain(self.resolution_trees())
+            .find_map(|tree| tree.locator_resolutions.get(locator).map(|resolution| (tree, resolution)))
     }
 }
 
@@ -1939,50 +2013,39 @@ impl<'a> InstallManager<'a> {
 
         self.unlink_other_systems();
 
-        // Build resolution tree. If islands are configured, run a separate
-        // TreeResolver per island (isolated peer dep context) and one for
-        // greedy-resolved workspaces, then merge the results.
-        if resolved_islands.is_some() && !self.result.install_state.island_descriptor_to_locator.is_empty() {
-            // Greedy tree: only non-island workspace roots.
-            let mut merged_tree = TreeResolver::default()
-                .with_resolutions(&self.result.install_state.descriptor_to_locator, &self.result.install_state.normalized_resolutions)?
-                .with_roots(self.result.roots.clone())
+        // The workspaces that aren't part of an island make one tree, and
+        // each island makes its own. They must not be merged: a descriptor
+        // can resolve to another locator from an island to the next, and a
+        // locator can have other dependencies (the islands apply the
+        // `resolutions` of their workspaces, Python packages depend on other
+        // things from one interpreter to the next, ...).
+        self.result.install_state.resolution_tree = TreeResolver::default()
+            .with_resolutions(&self.result.install_state.descriptor_to_locator, &self.result.install_state.normalized_resolutions)?
+            .with_roots(self.result.roots.clone())
+            .run()?;
+
+        for island in resolved_islands.iter().flatten() {
+            let Some(island_descriptor_to_locator) = self.result.install_state.island_descriptor_to_locator.get(&island.id) else {
+                continue;
+            };
+
+            let Some(island_resolutions) = self.result.install_state.island_normalized_resolutions.get(&island.id) else {
+                continue;
+            };
+
+            // The tree resolver expects its roots to be resolved
+            let island_roots = island.root_descriptors.iter()
+                .filter(|descriptor| island_descriptor_to_locator.contains_key(*descriptor))
+                .cloned()
+                .collect();
+
+            let island_tree = TreeResolver::default()
+                .with_resolutions(island_descriptor_to_locator, island_resolutions)?
+                .with_roots(island_roots)
                 .run()?;
 
-            // Per-island trees (isolated peer dep context per island)
-            for (island_id, island_d2l) in &self.result.install_state.island_descriptor_to_locator {
-                if island_d2l.is_empty() {
-                    continue;
-                }
-
-                let island_resolutions = self.result.install_state.island_normalized_resolutions
-                    .get(island_id)
-                    .cloned()
-                    .unwrap_or_default();
-
-                // Island roots: only descriptors that are actually in the island d2l
-                let island_roots: BTreeSet<Descriptor> = island_d2l.keys()
-                    .cloned()
-                    .collect();
-
-                let island_tree = TreeResolver::default()
-                    .with_resolutions(island_d2l, &island_resolutions)?
-                    .with_roots(island_roots)
-                    .run()?;
-
-                // Merge island tree into the combined tree
-                merged_tree.descriptor_to_locator.extend(island_tree.descriptor_to_locator);
-                merged_tree.locator_resolutions.extend(island_tree.locator_resolutions);
-                merged_tree.optional_builds.extend(island_tree.optional_builds);
-                merged_tree.roots.extend(island_tree.roots);
-            }
-
-            self.result.install_state.resolution_tree = merged_tree;
-        } else {
-            self.result.install_state.resolution_tree = TreeResolver::default()
-                .with_resolutions(&self.result.install_state.descriptor_to_locator, &self.result.install_state.normalized_resolutions)?
-                .with_roots(self.result.roots.clone())
-                .run()?;
+            self.result.install_state.island_resolution_trees
+                .insert(island.id.clone(), island_tree);
         }
 
         self.result.lockfile.resolutions = self.result.install_state.descriptor_to_locator.clone();

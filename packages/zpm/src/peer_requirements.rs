@@ -8,7 +8,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use zpm_primitives::{Descriptor, Ident, Locator, PeerRange, Reference};
 use zpm_utils::{Hash64, ToFileString, ToHumanString};
 
-use crate::{install::InstallState, project::Project};
+use crate::{install::InstallState, project::Project, resolvers::Resolution, tree_resolver::ResolutionTree};
 
 #[derive(Debug, Clone)]
 pub struct PeerRequestNode {
@@ -58,8 +58,41 @@ pub struct PeerData {
 }
 
 pub fn compute(project: &Project, install_state: &InstallState) -> PeerData {
-    let tree = &install_state.resolution_tree;
+    let mut data = PeerData {
+        nodes: BTreeMap::new(),
+        warnings: Vec::new(),
+    };
 
+    // Peer dependencies are provided within a tree: each island has its
+    // own, along with the packages it resolved
+    let island_trees = install_state.island_resolution_trees.iter()
+        .filter_map(|(island_id, tree)| Some((tree, install_state.island_normalized_resolutions.get(island_id)?)));
+
+    let trees
+        = std::iter::once((&install_state.resolution_tree, &install_state.normalized_resolutions))
+            .chain(island_trees);
+
+    for (tree, normalized_resolutions) in trees {
+        let tree_data
+            = compute_tree(project, tree, normalized_resolutions);
+
+        // The same requirement can be found in several trees
+        let new_hashes = tree_data.nodes.keys()
+            .filter(|hash| !data.nodes.contains_key(*hash))
+            .cloned()
+            .collect::<BTreeSet<_>>();
+
+        data.warnings.extend(tree_data.warnings.into_iter()
+            .filter(|warning| new_hashes.contains(&warning.hash)));
+
+        data.nodes.extend(tree_data.nodes.into_iter()
+            .filter(|(hash, _)| new_hashes.contains(hash)));
+    }
+
+    data
+}
+
+fn compute_tree(project: &Project, tree: &ResolutionTree, normalized_resolutions: &BTreeMap<Locator, Resolution>) -> PeerData {
     let mut reverse_deps: BTreeMap<Locator, BTreeSet<Locator>> = BTreeMap::new();
     for (parent, resolution) in &tree.locator_resolutions {
         for desc in resolution.dependencies.values() {
@@ -119,7 +152,7 @@ pub fn compute(project: &Project, install_state: &InstallState) -> PeerData {
         }
 
         let physical = virtual_locator.physical_locator();
-        let Some(phys_resolution) = install_state.normalized_resolutions.get(&physical) else {
+        let Some(phys_resolution) = normalized_resolutions.get(&physical) else {
             continue;
         };
 

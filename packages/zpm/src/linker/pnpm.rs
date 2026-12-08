@@ -341,6 +341,7 @@ pub async fn link_project_pnpm<'a>(project: &'a Project, install: &'a Install) -
         let package_build_info = linker::helpers::get_package_internal_info(
             project,
             install,
+            tree,
             &dependencies_meta,
             locator,
             resolution,
@@ -360,7 +361,8 @@ pub async fn link_project_pnpm<'a>(project: &'a Project, install: &'a Install) -
                     cwd: package_location_rel,
                     locator: locator.clone(),
                     build_step: package_build_info.build_step,
-                    allowed_to_fail: install.install_state.resolution_tree.optional_builds.contains(locator),
+                    island_id: None,
+                    allowed_to_fail: tree.optional_builds.contains(locator),
                     force_rebuild: false, // TODO: track this properly for pnpm
                     inline_builds: install.inline_builds,
                 });

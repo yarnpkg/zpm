@@ -10,6 +10,7 @@ use crate::{
     install::InstallState,
     manifest_update::ManifestUpdate,
     project,
+    tree_resolver::ResolutionTree,
 };
 
 /// Mark packages to be unpacked on disk
@@ -167,7 +168,7 @@ impl Unplug {
         let mut selected
             = Vec::new();
 
-        for (locator, resolution) in &install_state.resolution_tree.locator_resolutions {
+        for (locator, resolution) in install_state.resolution_trees().flat_map(|tree| &tree.locator_resolutions) {
             if locator.reference.is_workspace_reference() {
                 continue;
             }
@@ -195,14 +196,21 @@ impl Unplug {
         install_state: &InstallState,
         matches_any: &dyn Fn(&zpm_primitives::Ident, &zpm_semver::Version) -> bool,
     ) -> Vec<(Locator, zpm_semver::Version)> {
-        let mut seen
-            = HashSet::new();
-
         let mut selected
             = Vec::new();
 
-        for root in roots {
-            self.traverse(root, 0, &mut seen, install_state, matches_any, &mut selected);
+        // Each workspace is traversed in the tree it gets its dependencies
+        // from; a package may depend on other things in another one
+        for tree in install_state.resolution_trees() {
+            let mut seen
+                = HashSet::new();
+
+            let tree_roots = roots.iter()
+                .filter(|root| std::ptr::eq(install_state.workspace_resolution_tree(&root.ident), tree));
+
+            for root in tree_roots {
+                self.traverse(root, 0, &mut seen, tree, matches_any, &mut selected);
+            }
         }
 
         selected.sort();
@@ -215,7 +223,7 @@ impl Unplug {
         locator: &Locator,
         depth: usize,
         seen: &mut HashSet<Locator>,
-        install_state: &InstallState,
+        tree: &ResolutionTree,
         matches_any: &dyn Fn(&zpm_primitives::Ident, &zpm_semver::Version) -> bool,
         selected: &mut Vec<(Locator, zpm_semver::Version)>,
     ) {
@@ -235,7 +243,7 @@ impl Unplug {
         seen.insert(locator.clone());
 
         if !is_workspace {
-            if let Some(resolution) = install_state.resolution_tree.locator_resolutions.get(locator) {
+            if let Some(resolution) = tree.locator_resolutions.get(locator) {
                 let ident
                     = package_ident(locator);
 
@@ -249,10 +257,10 @@ impl Unplug {
             return;
         }
 
-        if let Some(resolution) = install_state.resolution_tree.locator_resolutions.get(locator) {
+        if let Some(resolution) = tree.locator_resolutions.get(locator) {
             for descriptor in resolution.dependencies.values() {
-                if let Some(dep_locator) = install_state.resolution_tree.descriptor_to_locator.get(descriptor) {
-                    self.traverse(dep_locator, depth + 1, seen, install_state, matches_any, selected);
+                if let Some(dep_locator) = tree.descriptor_to_locator.get(descriptor) {
+                    self.traverse(dep_locator, depth + 1, seen, tree, matches_any, selected);
                 }
             }
         }

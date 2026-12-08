@@ -28,7 +28,7 @@ impl PrintHoisting {
             = project.install_state.as_ref().unwrap();
 
         let mut work_tree
-            = WorkTree::new(&project, &install_state);
+            = WorkTree::new(&project, &install_state.resolution_tree);
 
         let mut hoister
             = Hoister::new(&mut work_tree);

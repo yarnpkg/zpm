@@ -32,6 +32,7 @@ use crate::{
     resolvers::workspace::resolve_locator_ident,
     script::{Binary, ScriptEnvironment},
     tasks::TASK_FILE_NAME,
+    tree_resolver::ResolutionTree,
     trust::{ensure_project_trusted, ProjectTrustReason},
 };
 
@@ -1196,6 +1197,36 @@ impl Project {
             .then_some(workspace)
     }
 
+    /// The tree to read an installed package from when all we have is its
+    /// locator (cf `InstallState::resolution_trees`).
+    ///
+    /// A workspace is read from the tree it gets its dependencies from. Any
+    /// other package is read from the tree of the workspace its location
+    /// belongs to: a package installed by several islands only has one
+    /// location recorded, and what we return for it must be consistent
+    /// with the copy that location points to.
+    pub fn package_resolution_tree(&self, locator: &Locator) -> Result<&ResolutionTree, Error> {
+        let install_state = self.install_state.as_ref()
+            .ok_or(Error::InstallStateNotFound)?;
+
+        let owner = match self.try_workspace_by_locator(&locator.physical_locator())? {
+            Some(workspace) => Some(workspace),
+
+            None => install_state.locations_by_package.get(locator)
+                .and_then(|location| self.try_closest_workspace_by_rel_path(location)),
+        };
+
+        let preferred_tree
+            = owner.map(|workspace| install_state.workspace_resolution_tree(&workspace.name));
+
+        let tree = preferred_tree.into_iter()
+            .chain(install_state.resolution_trees())
+            .find(|tree| tree.locator_resolutions.contains_key(locator))
+            .unwrap_or(&install_state.resolution_tree);
+
+        Ok(tree)
+    }
+
     pub fn package_location(&self, locator: &Locator) -> Result<&Path, Error> {
         if let Some(locator_workspace) = self.try_workspace_by_locator(locator)? {
             return Ok(&locator_workspace.path);
@@ -1975,7 +2006,10 @@ impl Project {
         let install_state = self.install_state.as_ref()
             .ok_or(Error::InstallStateNotFound)?;
 
-        let resolution = install_state.resolution_tree.locator_resolutions.get(locator)
+        let tree
+            = self.package_resolution_tree(locator)?;
+
+        let resolution = tree.locator_resolutions.get(locator)
             .expect("Expected active package to have a resolution tree");
 
         let package_location = install_state.locations_by_package.get(locator)
@@ -1987,7 +2021,7 @@ impl Project {
             = self.engine_binaries()?;
 
         for (ident, descriptor) in &resolution.dependencies {
-            let dependency_locator = install_state.resolution_tree.descriptor_to_locator.get(descriptor)
+            let dependency_locator = tree.descriptor_to_locator.get(descriptor)
                 .expect("Expected resolution to be found in the resolution tree");
 
             if install_state.lazy_locators.contains(dependency_locator) {

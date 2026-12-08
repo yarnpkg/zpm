@@ -18,6 +18,7 @@ use crate::{
     manifest::Manifest,
     project::{Project, Workspace},
     resolvers::Resolution,
+    tree_resolver::ResolutionTree,
 };
 
 use super::{metadata::strip_credentials, Component, ComponentKind, DependencyKind, PackageMetadata, Sbom, Source};
@@ -39,9 +40,15 @@ fn is_production_dependency(manifest: &Manifest, ident: &Ident) -> bool {
         || manifest.remote.optional_dependencies.contains_key(ident)
 }
 
+/// A package as it is in one of the trees of the project (the index is the
+/// one of the tree in `InstallState::resolution_trees`); the same package
+/// can depend on other things from a tree to the next.
+type Instance = (usize, Locator);
+
 struct Graph<'a> {
     project: &'a Project,
     install_state: &'a InstallState,
+    trees: Vec<&'a ResolutionTree>,
 }
 
 impl<'a> Graph<'a> {
@@ -55,11 +62,16 @@ impl<'a> Graph<'a> {
         self.project.try_workspace_by_locator(&locator.physical_locator())
     }
 
+    /// The instance of a workspace in the tree it gets its dependencies from
+    fn workspace_instance(&self, workspace: &Workspace) -> Instance {
+        (self.install_state.workspace_resolution_tree_index(&workspace.name), workspace.locator())
+    }
+
     /// The dependencies of a package instance (which may be a virtual one),
     /// along with whether they're development dependencies.
-    fn dependencies(&self, locator: &Locator) -> Result<Vec<(&'a Locator, DependencyKind)>, Error> {
+    fn dependencies(&self, (tree_idx, locator): &Instance) -> Result<Vec<(Instance, DependencyKind)>, Error> {
         let tree
-            = &self.install_state.resolution_tree;
+            = self.trees[*tree_idx];
 
         let Some(resolution) = tree.locator_resolutions.get(locator) else {
             return Ok(vec![]);
@@ -86,7 +98,17 @@ impl<'a> Graph<'a> {
                 _ => DependencyKind::Production,
             };
 
-            dependencies.push((dependency, kind));
+            // What a tree knows of the workspaces of another island is
+            // what it resolved for them itself, which isn't what they got
+            // installed with
+            let workspace_instance = self.project.try_workspace_by_locator(dependency)?
+                .map(|workspace| self.workspace_instance(workspace))
+                .filter(|(workspace_tree_idx, _)| workspace_tree_idx != tree_idx);
+
+            let instance
+                = workspace_instance.unwrap_or_else(|| (*tree_idx, dependency.clone()));
+
+            dependencies.push((instance, kind));
         }
 
         Ok(dependencies)
@@ -95,24 +117,24 @@ impl<'a> Graph<'a> {
     /// Lists the package instances reachable from the given ones. With
     /// `production_only`, the development dependencies of the workspaces
     /// aren't followed.
-    fn traverse(&self, roots: &[Locator], production_only: bool) -> Result<BTreeSet<Locator>, Error> {
+    fn traverse(&self, roots: &[Instance], production_only: bool) -> Result<BTreeSet<Instance>, Error> {
         let mut seen
             = BTreeSet::new();
         let mut queue
             = roots.to_vec();
 
-        while let Some(locator) = queue.pop() {
-            if !seen.insert(locator.clone()) {
+        while let Some(instance) = queue.pop() {
+            if !seen.insert(instance.clone()) {
                 continue;
             }
 
-            for (dependency, kind) in self.dependencies(&locator)? {
+            for (dependency, kind) in self.dependencies(&instance)? {
                 if production_only && kind == DependencyKind::Development {
                     continue;
                 }
 
-                if !seen.contains(dependency) {
-                    queue.push(dependency.clone());
+                if !seen.contains(&dependency) {
+                    queue.push(dependency);
                 }
             }
         }
@@ -129,6 +151,7 @@ pub async fn collect(project: &Project, options: CollectOptions) -> Result<Sbom,
     let graph = Graph {
         project,
         install_state,
+        trees: install_state.resolution_trees().collect(),
     };
 
     let (subject_workspace, root_workspaces) = if options.all {
@@ -145,7 +168,7 @@ pub async fn collect(project: &Project, options: CollectOptions) -> Result<Sbom,
 
     let roots
         = root_workspaces.iter()
-            .map(|workspace| workspace.locator())
+            .map(|workspace| graph.workspace_instance(workspace))
             .collect::<Vec<_>>();
 
     let instances
@@ -156,7 +179,7 @@ pub async fn collect(project: &Project, options: CollectOptions) -> Result<Sbom,
     let production_packages
         = graph.traverse(&roots, true)?
             .into_iter()
-            .map(|locator| locator.physical_locator())
+            .map(|(_, locator)| locator.physical_locator())
             .collect::<BTreeSet<_>>();
 
     let mut dependencies
@@ -168,10 +191,13 @@ pub async fn collect(project: &Project, options: CollectOptions) -> Result<Sbom,
         = BTreeMap::new();
 
     for instance in &instances {
-        let physical_locator
-            = instance.physical_locator();
+        let (tree_idx, locator)
+            = instance;
 
-        if let Some(resolution) = install_state.resolution_tree.locator_resolutions.get(instance) {
+        let physical_locator
+            = locator.physical_locator();
+
+        if let Some(resolution) = graph.trees[*tree_idx].locator_resolutions.get(locator) {
             resolutions.entry(physical_locator.clone()).or_insert(resolution);
         }
 
@@ -180,7 +206,7 @@ pub async fn collect(project: &Project, options: CollectOptions) -> Result<Sbom,
 
         // Virtual instances get collapsed into the package they come from,
         // which thus depends on what each of them depends on
-        for (dependency, kind) in graph.dependencies(instance)? {
+        for ((_, dependency), kind) in graph.dependencies(instance)? {
             let physical_dependency
                 = dependency.physical_locator();
 
