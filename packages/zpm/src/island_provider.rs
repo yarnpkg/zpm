@@ -2,14 +2,15 @@ use std::cell::{Cell, RefCell};
 use std::cmp::Reverse;
 use std::collections::BTreeMap;
 use std::fmt;
+use std::rc::Rc;
 
 use pubgrub::{DependencyProvider, Dependencies, PackageResolutionStatistics, VersionSet};
-use zpm_primitives::{Descriptor, Ident, Locator, PypiRegistryReference, PypiSpecifierRange, PypiTagRange, Range, Reference, Registry, RegistryReference};
+use zpm_primitives::{Descriptor, Ident, Locator};
 
 use crate::error::Error;
 use crate::install::InstallContext;
-use crate::island_types::{ExactSet, IslandPackage, IslandVersion, IslandVersionSet};
-use crate::resolvers;
+use crate::island_ecosystem::{self, IslandEcosystem};
+use crate::island_types::{ExactSet, IslandPackage, IslandPackageKey, IslandVersion, IslandVersionSet};
 use crate::resolvers::Resolution;
 
 /// Error type for island resolution, compatible with pubgrub's error trait.
@@ -58,7 +59,7 @@ pub enum IslandPriority {
 /// The pubgrub DependencyProvider for island resolution.
 pub struct IslandDependencyProvider<'a> {
     pub island_id: String,
-    pub locked_versions: BTreeMap<Ident, Locator>,
+    pub locked_versions: BTreeMap<IslandPackageKey, Locator>,
     pub enforced_resolutions: BTreeMap<Descriptor, Option<Locator>>,
     pub handle: tokio::runtime::Handle,
     /// The root dependencies: one entry per workspace as an exact singleton.
@@ -76,13 +77,14 @@ pub struct IslandDependencyProvider<'a> {
     pub extra_resolution_cache: RefCell<BTreeMap<(Locator, String), Resolution>>,
     /// Monotonic counter for discovery order (breadth-first priority).
     discovery_counter: Cell<usize>,
-    /// Maps package ident → discovery index (first time seen in prioritize).
-    discovery_order: RefCell<BTreeMap<Ident, usize>>,
-    /// Packages required through `pypi:` ranges; their candidates come
-    /// from the PyPI index rather than the npm registry.
-    pub pypi_idents: RefCell<std::collections::BTreeSet<Ident>>,
-    /// Memoized PyPI candidates (highest first).
-    pypi_candidates: RefCell<BTreeMap<Ident, Vec<IslandVersion>>>,
+    /// Maps package → discovery index (first time seen in prioritize).
+    discovery_order: RefCell<BTreeMap<IslandPackageKey, usize>>,
+    /// Packages required through the ranges of a dedicated ecosystem
+    /// (`pypi:`); their candidates come from its registry rather than from
+    /// the one of the default ecosystem.
+    package_ecosystems: RefCell<BTreeMap<IslandPackageKey, &'static dyn IslandEcosystem>>,
+    /// Memoized candidates, by ecosystem and package (preferred first).
+    candidates: RefCell<BTreeMap<(&'static str, Ident), Rc<Vec<IslandVersion>>>>,
     /// Memoized `local_workspaces()`
     local_workspaces: RefCell<Option<std::collections::BTreeSet<Ident>>>,
 }
@@ -90,7 +92,7 @@ pub struct IslandDependencyProvider<'a> {
 impl<'a> IslandDependencyProvider<'a> {
     pub fn new(
         island_id: String,
-        locked_versions: BTreeMap<Ident, Locator>,
+        locked_versions: BTreeMap<IslandPackageKey, Locator>,
         enforced_resolutions: BTreeMap<Descriptor, Option<Locator>>,
         handle: tokio::runtime::Handle,
         root_deps: BTreeMap<IslandPackage, IslandVersionSet>,
@@ -109,55 +111,47 @@ impl<'a> IslandDependencyProvider<'a> {
             extra_resolution_cache: RefCell::new(BTreeMap::new()),
             discovery_counter: Cell::new(0),
             discovery_order: RefCell::new(BTreeMap::new()),
-            pypi_idents: RefCell::new(std::collections::BTreeSet::new()),
-            pypi_candidates: RefCell::new(BTreeMap::new()),
+            package_ecosystems: RefCell::new(BTreeMap::new()),
+            candidates: RefCell::new(BTreeMap::new()),
             local_workspaces: RefCell::new(None),
         }
     }
 
-    /// Candidate versions of a PyPI package, highest first.
-    fn satisfies_constraints(&self, ident: &Ident, version: &IslandVersion) -> bool {
-        let pypi_version = match &version.0.reference {
-            zpm_primitives::Reference::PypiShorthand(params) if params.url.is_none() => &params.version,
-            zpm_primitives::Reference::PypiRegistry(params) if params.url.is_none() => &params.version,
-            _ => return true,
-        };
-
-        crate::resolvers::pypi::satisfies_constraints(self.ctx, ident, pypi_version)
+    /// The ecosystem the candidates of a package come from.
+    fn package_ecosystem(&self, key: &IslandPackageKey, range: &IslandVersionSet) -> &'static dyn IslandEcosystem {
+        island_ecosystem::version_set_ecosystem(range)
+            .or_else(|| self.package_ecosystems.borrow().get(key).copied())
+            .unwrap_or_else(island_ecosystem::default_ecosystem)
     }
 
-    fn fetch_pypi_versions(&self, package: &Ident) -> Result<Vec<IslandVersion>, IslandResolutionError> {
-        if let Some(versions) = self.pypi_candidates.borrow().get(package) {
-            return Ok(versions.clone());
+    /// Whether the version satisfies the constraints the island puts on
+    /// the package (they only exist for the packages of a registry).
+    fn satisfies_constraints(&self, ident: &Ident, version: &IslandVersion) -> bool {
+        island_ecosystem::reference_ecosystem(&version.0.reference)
+            .map_or(true, |ecosystem| ecosystem.accepts(self.ctx, ident, version))
+    }
+
+    /// The versions the registry of an ecosystem has for a package, the
+    /// preferred ones first.
+    fn fetch_candidates(&self, ecosystem: &'static dyn IslandEcosystem, package: &Ident) -> Result<Rc<Vec<IslandVersion>>, IslandResolutionError> {
+        let cache_key
+            = (ecosystem.name(), package.clone());
+
+        if let Some(candidates) = self.candidates.borrow().get(&cache_key) {
+            return Ok(candidates.clone());
         }
 
-        let versions = self.handle.block_on(
-            crate::resolvers::pypi::candidate_versions(self.ctx, package)
+        let candidates = self.handle.block_on(
+            ecosystem.candidates(self.ctx, package)
         ).map_err(IslandResolutionError::from)?;
 
-        let versions = versions.into_iter()
-            .map(|version| IslandVersion(Locator::new(package.clone(), zpm_primitives::PypiShorthandReference {
-                version,
-                url: None,
-            }.into())))
-            .collect::<Vec<_>>();
+        let candidates
+            = Rc::new(candidates);
 
-        self.pypi_candidates.borrow_mut()
-            .insert(package.clone(), versions.clone());
+        self.candidates.borrow_mut()
+            .insert(cache_key, candidates.clone());
 
-        Ok(versions)
-    }
-
-    /// Fetch all available versions for a package from the registry,
-    /// returning them as IslandVersions in descending order (newest first).
-    fn fetch_versions(&self, package: &Ident) -> Result<Vec<IslandVersion>, IslandResolutionError> {
-        let registry = Registry::Npm(package.clone());
-        let versions = self.handle.block_on(
-            resolvers::resolve_versions(self.ctx, &registry)
-        ).map_err(IslandResolutionError::from)?;
-
-        // Reverse so newest versions come first (BTreeMap yields ascending order)
-        Ok(versions.into_iter().rev().map(IslandVersion).collect())
+        Ok(candidates)
     }
 
     /// Convert a map of dependency descriptors into IslandVersionSets for pubgrub.
@@ -166,7 +160,7 @@ impl<'a> IslandDependencyProvider<'a> {
     /// on the spot via `resolve_descriptor` and injected as exact singletons.
     /// The workspace locator for `ident` when the island already uses that
     /// workspace through a local (`workspace:`) edge somewhere in its graph.
-    fn python_workspace_locator(&self, ident: &Ident) -> Option<Locator> {
+    fn local_workspace_locator(&self, ident: &Ident) -> Option<Locator> {
         if !self.local_workspaces().contains(ident) {
             return None;
         }
@@ -232,29 +226,34 @@ impl<'a> IslandDependencyProvider<'a> {
         let mut non_semver: Vec<(Ident, Descriptor, Vec<String>)> = Vec::new();
 
         for (ident, descriptor) in descriptors {
-            let extras = pypi_extras(&descriptor.range);
+            let ecosystem
+                = island_ecosystem::dedicated_ecosystem(&descriptor.range);
 
-            // A PyPI requirement on a package that's a Python workspace of
-            // the project resolves to the workspace, whatever its range: uv
-            // does the same once a project gets the package from a local
-            // source (a project requiring `lib>=3.10` while a plugin brings
-            // the local `lib`)
-            if matches!(descriptor.range, Range::PypiSpecifier(_)) {
-                if let Some(workspace_locator) = self.python_workspace_locator(ident) {
-                    insert_dependency_packages(&mut deps, ident, extras, IslandVersionSet::exact_singleton(IslandVersion(workspace_locator)));
+            let extras = ecosystem
+                .map(|ecosystem| ecosystem.features(&descriptor.range))
+                .unwrap_or_default();
+
+            if let Some(ecosystem) = ecosystem {
+                if ecosystem.prefers_workspaces(&descriptor.range) {
+                    if let Some(workspace_locator) = self.local_workspace_locator(ident) {
+                        insert_dependency_packages(&mut deps, ident, extras, IslandVersionSet::exact_singleton(IslandVersion(workspace_locator)));
+                        continue;
+                    }
+                }
+
+                if let Some(vs) = ecosystem.version_set(&descriptor.range) {
+                    self.package_ecosystems.borrow_mut().insert(IslandPackageKey::new(ident.clone()), ecosystem);
+                    insert_dependency_packages(&mut deps, ident, extras, vs);
                     continue;
                 }
             }
 
-            if let Some(vs) = pypi_version_set(&descriptor.range) {
-                self.pypi_idents.borrow_mut().insert(ident.clone());
-                insert_dependency_packages(&mut deps, ident, extras, vs);
-                continue;
-            }
+            let descriptor = match ecosystem {
+                Some(ecosystem) => ecosystem.without_features(descriptor),
+                None => descriptor.clone(),
+            };
 
-            let descriptor = descriptor_without_pypi_extras(descriptor);
-
-            match crate::island::range_to_version_set(&descriptor.range) {
+            match island_ecosystem::default_ecosystem().version_set(&descriptor.range) {
                 Some(vs) => {
                     insert_dependency_packages(&mut deps, ident, extras, vs);
                 }
@@ -313,51 +312,23 @@ impl<'a> IslandDependencyProvider<'a> {
             return self.resolution_to_deps(&resolution);
         }
 
-        let result = match &locator.reference {
-            Reference::Registry(params) => {
-                self.handle.block_on(
-                    crate::resolvers::npm::resolve_locator(self.ctx, locator, params)
-                ).map_err(IslandResolutionError::from)?
-            },
+        let Some(ecosystem) = island_ecosystem::reference_ecosystem(&locator.reference) else {
+            return Ok(BTreeMap::new());
+        };
 
-            Reference::Shorthand(params) => {
-                let params = RegistryReference {
-                    ident: locator.ident.clone(),
-                    version: params.version.clone(),
-                    url: None,
-                };
+        let resolution = self.handle.block_on(
+            ecosystem.resolve(self.ctx, locator)
+        ).map_err(IslandResolutionError::from)?;
 
-                self.handle.block_on(
-                    crate::resolvers::npm::resolve_locator(self.ctx, locator, &params)
-                ).map_err(IslandResolutionError::from)?
-            },
-
-            Reference::PypiRegistry(params) => {
-                self.handle.block_on(
-                    crate::resolvers::pypi::resolve_locator(self.ctx, locator, params)
-                ).map_err(IslandResolutionError::from)?
-            },
-
-            Reference::PypiShorthand(params) => {
-                let params = PypiRegistryReference {
-                    ident: locator.ident.clone(),
-                    version: params.version.clone(),
-                    url: params.url.clone(),
-                };
-
-                self.handle.block_on(
-                    crate::resolvers::pypi::resolve_locator(self.ctx, locator, &params)
-                ).map_err(IslandResolutionError::from)?
-            },
-
-            _ => return Ok(BTreeMap::new()),
+        let Some(resolution) = resolution else {
+            return Ok(BTreeMap::new());
         };
 
         // Cache the full resolution for convert_solution
         self.resolution_cache.borrow_mut()
-            .insert(locator.clone(), result.resolution.clone());
+            .insert(locator.clone(), resolution.clone());
 
-        self.resolution_to_deps(&result.resolution)
+        self.resolution_to_deps(&resolution)
     }
 
     fn fetch_extra_dependencies(&self, version: &IslandVersion, extra: &str) -> Result<BTreeMap<IslandPackage, IslandVersionSet>, IslandResolutionError> {
@@ -373,87 +344,23 @@ impl<'a> IslandDependencyProvider<'a> {
             return self.resolution_to_deps(&resolution);
         }
 
-        let result = match &locator.reference {
-            Reference::PypiRegistry(params) => {
-                self.handle.block_on(
-                    crate::resolvers::pypi::resolve_locator_extra(self.ctx, locator, params, extra)
-                ).map_err(IslandResolutionError::from)?
-            },
+        let Some(ecosystem) = island_ecosystem::reference_ecosystem(&locator.reference) else {
+            return Ok(BTreeMap::new());
+        };
 
-            Reference::PypiShorthand(params) => {
-                let params = PypiRegistryReference {
-                    ident: locator.ident.clone(),
-                    version: params.version.clone(),
-                    url: params.url.clone(),
-                };
+        let resolution = self.handle.block_on(
+            ecosystem.resolve_feature(self.ctx, locator, extra)
+        ).map_err(IslandResolutionError::from)?;
 
-                self.handle.block_on(
-                    crate::resolvers::pypi::resolve_locator_extra(self.ctx, locator, &params, extra)
-                ).map_err(IslandResolutionError::from)?
-            },
-
-            _ => return Ok(BTreeMap::new()),
+        let Some(resolution) = resolution else {
+            return Ok(BTreeMap::new());
         };
 
         self.extra_resolution_cache.borrow_mut()
-            .insert(cache_key, result.resolution.clone());
+            .insert(cache_key, resolution.clone());
 
-        self.resolution_to_deps(&result.resolution)
+        self.resolution_to_deps(&resolution)
     }
-}
-
-/// PyPI specifier ranges (without alias nor platform selector) are solved
-/// natively, as PEP 440 version ranges.
-fn pypi_version_set(range: &Range) -> Option<IslandVersionSet> {
-    let Range::PypiSpecifier(params) = range else {
-        return None;
-    };
-
-    if params.ident.is_some() || params.parameters.as_ref().map_or(false, |parameters| parameters.platform.is_some()) {
-        return None;
-    }
-
-    IslandVersionSet::from_pypi_specifier(&params.specifier)
-}
-
-fn pypi_extras(range: &Range) -> Vec<String> {
-    match range {
-        Range::PypiSpecifier(params) => params.parameters.iter()
-            .flat_map(|parameters| parameters.extras.iter())
-            .flat_map(|extras| extras.iter().map(|extra| extra.to_string()))
-            .collect(),
-
-        Range::PypiTag(params) => params.parameters.iter()
-            .flat_map(|parameters| parameters.extras.iter())
-            .flat_map(|extras| extras.iter().map(|extra| extra.to_string()))
-            .collect(),
-
-        _ => Vec::new(),
-    }
-}
-
-fn descriptor_without_pypi_extras(descriptor: &Descriptor) -> Descriptor {
-    let range = match &descriptor.range {
-        Range::PypiSpecifier(params) if params.parameters.as_ref().and_then(|parameters| parameters.extras.as_ref()).is_some() => {
-            Range::PypiSpecifier(PypiSpecifierRange {
-                ident: params.ident.clone(),
-                specifier: params.specifier.clone(),
-                parameters: None,
-            })
-        }
-
-        Range::PypiTag(params) if params.parameters.as_ref().and_then(|parameters| parameters.extras.as_ref()).is_some() => {
-            Range::PypiTag(PypiTagRange {
-                ident: params.ident.clone(),
-                tag: params.tag.clone(),
-                parameters: None,
-            })
-        }
-
-        _ => descriptor.range.clone(),
-    };
-
-    Descriptor::new_bound(descriptor.ident.clone(), range, descriptor.parent.clone())
 }
 
 fn insert_dependency_packages(
@@ -462,13 +369,16 @@ fn insert_dependency_packages(
     extras: Vec<String>,
     version_set: IslandVersionSet,
 ) {
+    let key
+        = IslandPackageKey::new(ident.clone());
+
     if extras.is_empty() {
-        deps.insert(IslandPackage::Named(ident.clone()), version_set);
+        deps.insert(IslandPackage::Named(key), version_set);
     } else {
         for extra in extras {
             deps.insert(
                 IslandPackage::ExtraProxy {
-                    ident: ident.clone(),
+                    key: key.clone(),
                     extra,
                 },
                 version_set.clone(),
@@ -491,7 +401,7 @@ impl DependencyProvider for IslandDependencyProvider<'_> {
         range: &IslandVersionSet,
         stats: &PackageResolutionStatistics,
     ) -> IslandPriority {
-        let Some(ident) = package.ident() else {
+        let Some(key) = package.key() else {
             return IslandPriority::Locked(Reverse(0));
         };
 
@@ -499,7 +409,7 @@ impl DependencyProvider for IslandDependencyProvider<'_> {
         let discovery_idx = {
             let mut order = self.discovery_order.borrow_mut();
             let len = order.len();
-            *order.entry(ident.clone()).or_insert_with(|| {
+            *order.entry(key.clone()).or_insert_with(|| {
                 let idx = self.discovery_counter.get();
                 self.discovery_counter.set(idx + 1);
                 let _ = len; // suppress unused
@@ -507,7 +417,7 @@ impl DependencyProvider for IslandDependencyProvider<'_> {
             })
         };
 
-        if self.locked_versions.contains_key(ident) {
+        if self.locked_versions.contains_key(key) {
             return IslandPriority::Locked(Reverse(discovery_idx));
         }
 
@@ -538,7 +448,7 @@ impl DependencyProvider for IslandDependencyProvider<'_> {
         package: &IslandPackage,
         range: &IslandVersionSet,
     ) -> Result<Option<IslandVersion>, IslandResolutionError> {
-        let ident = match package {
+        let key = match package {
             IslandPackage::Root => {
                 let root_locator = Locator::new(
                     Ident::default(),
@@ -552,10 +462,13 @@ impl DependencyProvider for IslandDependencyProvider<'_> {
                 }
                 return Ok(None);
             }
-            IslandPackage::Named(ident)
-            | IslandPackage::ExtraProxy { ident, .. }
-            | IslandPackage::ExtraFeature { ident, .. } => ident,
+            IslandPackage::Named(key)
+            | IslandPackage::ExtraProxy { key, .. }
+            | IslandPackage::ExtraFeature { key, .. } => key,
         };
+
+        let ident
+            = &key.ident;
 
         // Exact singletons (workspace packages, non-semver deps from
         // descriptors_to_deps) have exactly one possible version — return it directly.
@@ -567,38 +480,22 @@ impl DependencyProvider for IslandDependencyProvider<'_> {
 
         // Check locked version first; constraints added since it got locked
         // (uv's constraint-dependencies) may exclude it
-        if let Some(locked_locator) = self.locked_versions.get(ident) {
+        if let Some(locked_locator) = self.locked_versions.get(key) {
             let iv = IslandVersion(locked_locator.clone());
             if range.contains(&iv) && self.satisfies_constraints(ident, &iv) {
                 return Ok(Some(iv));
             }
         }
 
-        let is_pypi
-            = matches!(range, IslandVersionSet::Pypi(_)) || self.pypi_idents.borrow().contains(ident);
+        // Fetch the candidates of the registry and pick the preferred one
+        // amongst those satisfying the range.
+        let ecosystem
+            = self.package_ecosystem(key, range);
 
-        if is_pypi {
-            let versions = self.fetch_pypi_versions(ident)?;
+        let candidates
+            = self.fetch_candidates(ecosystem, ident)?;
 
-            // Pre-releases are only picked when no final release matches
-            let stable = versions.iter()
-                .find(|iv| iv.pypi_version().map_or(false, |version| !version.any_prerelease()) && range.contains(iv));
-
-            let any = stable.or_else(|| versions.iter().find(|iv| range.contains(iv)));
-
-            return Ok(any.cloned());
-        }
-
-        // Fetch all available versions from the registry and pick the first
-        // (newest) that satisfies the range.
-        let versions = self.fetch_versions(ident)?;
-        for iv in versions {
-            if range.contains(&iv) {
-                return Ok(Some(iv));
-            }
-        }
-
-        Ok(None)
+        Ok(ecosystem.pick(&candidates, range).cloned())
     }
 
     fn get_dependencies(
@@ -613,17 +510,17 @@ impl DependencyProvider for IslandDependencyProvider<'_> {
                     .collect();
                 return Ok(Dependencies::Available(deps));
             }
-            IslandPackage::Named(ident) => ident,
+            IslandPackage::Named(key) => &key.ident,
 
-            IslandPackage::ExtraProxy { ident, extra } => {
+            IslandPackage::ExtraProxy { key, extra } => {
                 let deps = BTreeMap::from([
                     (
-                        IslandPackage::Named(ident.clone()),
+                        IslandPackage::Named(key.clone()),
                         <IslandVersionSet as VersionSet>::singleton(version.clone()),
                     ),
                     (
                         IslandPackage::ExtraFeature {
-                            ident: ident.clone(),
+                            key: key.clone(),
                             extra: extra.clone(),
                         },
                         <IslandVersionSet as VersionSet>::singleton(version.clone()),
