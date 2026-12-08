@@ -45,13 +45,13 @@ pub async fn link_project<'a>(project: &'a Project, install: &'a Install) -> Res
             IslandLinker::NodeModules => {
                 let island_result = nm::link_island_nm(project, install, island).await?;
                 result.packages_by_location.extend(island_result.packages_by_location);
-                result.build_requests.entries.extend(island_result.build_requests.entries);
+                result.build_requests.extend(island_result.build_requests);
             },
 
             IslandLinker::Venv => {
                 let island_result = venv::link_island_venv(project, install, island, &result.packages_by_location).await?;
                 result.packages_by_location.extend(island_result.packages_by_location);
-                result.build_requests.entries.extend(island_result.build_requests.entries);
+                result.build_requests.extend(island_result.build_requests);
             },
         }
     }

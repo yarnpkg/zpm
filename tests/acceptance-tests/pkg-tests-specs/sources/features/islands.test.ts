@@ -2449,5 +2449,47 @@ describe(`Features`, () => {
         },
       ),
     );
+
+    test(
+      `it should build the packages of an island after their dependencies`,
+      makeTemporaryMonorepoEnv(
+        {
+          workspaces: [`packages/*`],
+        },
+        {
+          [`packages/workspace-a`]: {
+            name: `workspace-a`,
+            version: `1.0.0`,
+            dependencies: {
+              [`one-fixed-dep-checked`]: `1.0.0`,
+            },
+          },
+        },
+        async ({path, run, source}) => {
+          await yarn.writeConfiguration(path, {
+            unstableIslands: {
+              main: {
+                workspaces: [`workspace-a`],
+                linker: `node-modules`,
+              },
+            },
+          });
+
+          // The build of one-fixed-dep-checked fails unless no-deps-checked
+          // has been built by the time it runs
+          const {stdout} = await run(`install`);
+
+          const dependencyBuild = stdout.indexOf(`no-deps-checked@npm:1.0.0 must be built`);
+          const dependentBuild = stdout.indexOf(`one-fixed-dep-checked@npm:1.0.0 must be built`);
+
+          expect(dependencyBuild).not.toEqual(-1);
+          expect(dependentBuild).toBeGreaterThan(dependencyBuild);
+
+          await expect(
+            source(`require('no-deps-checked/built')`, {cwd: `${path}/packages/workspace-a` as PortablePath}),
+          ).resolves.toEqual(42);
+        },
+      ),
+    );
   });
 });

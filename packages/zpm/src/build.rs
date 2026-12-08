@@ -307,6 +307,26 @@ pub struct BuildRequests {
     pub dependencies: BTreeMap<usize, BTreeSet<usize>>,
 }
 
+impl BuildRequests {
+    /// Appends the requests of another set. The indexes in `dependencies`
+    /// are positions in `entries`, so the ones of the appended set are
+    /// shifted by the number of entries that precede them.
+    pub fn extend(&mut self, other: BuildRequests) {
+        let offset
+            = self.entries.len();
+
+        self.entries.extend(other.entries);
+
+        for (idx, dependencies) in other.dependencies {
+            let dependencies = dependencies.into_iter()
+                .map(|dependency_idx| dependency_idx + offset)
+                .collect();
+
+            self.dependencies.insert(idx + offset, dependencies);
+        }
+    }
+}
+
 pub struct Build {
     pub build_errors: BTreeSet<(Locator, Path)>,
 }
