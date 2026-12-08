@@ -1,4 +1,4 @@
-import {PortablePath, xfs, npath}          from '@yarnpkg/fslib';
+import {PortablePath, xfs, npath}         from '@yarnpkg/fslib';
 import {fs as fsUtils, misc, tests, yarn} from 'pkg-tests-core';
 
 const {setPackageWhitelist} = tests;
@@ -2370,11 +2370,11 @@ describe(`Features`, () => {
           const {stdout: recursiveWhyStdout} = await run(`why`, `-R`, `no-deps`, `--json`);
 
           const getPath = (entry: any): Array<string> => {
-            const children = Object.entries<any>(entry.children ?? {});
+            const [firstChild] = Object.values<any>(entry.children ?? {});
             const value = entry.value?.locator ?? entry.value;
 
-            return children.length > 0
-              ? [value, ...getPath(children[0][1])]
+            return typeof firstChild !== `undefined`
+              ? [value, ...getPath(firstChild)]
               : [value];
           };
 
@@ -2418,7 +2418,7 @@ describe(`Features`, () => {
 
           // Each copy records the scripts it ran, along with a random
           // number that changes if it gets built again
-          const getBuilds = async () => [
+          const getBuilds = async (): Promise<Array<any>> => [
             await source(`[require('no-deps-scripted/log'), require('no-deps-scripted/rnd')]`),
             await source(`[require('no-deps-scripted/log'), require('no-deps-scripted/rnd')]`, {cwd: islandCwd}),
           ];
