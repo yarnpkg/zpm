@@ -5,7 +5,8 @@ use zpm_primitives::{Descriptor, Ident, Locator, PypiRegistryReference, PypiShor
 use crate::{
     ecosystems::{Ecosystem, EcosystemId},
     error::Error,
-    install::{InstallContext, ResolutionResult},
+    fetchers,
+    install::{FetchResult, InstallContext, ResolutionResult},
     island_types::{IslandVersion, IslandVersionSet},
     resolvers,
 };
@@ -152,6 +153,16 @@ impl Ecosystem for PypiEcosystem {
         resolvers::pypi::satisfies_constraints(ctx, ident, &reference.version)
     }
 
+    async fn resolve_descriptor<'a>(ctx: &InstallContext<'_>, descriptor: &'a Descriptor, range: &PypiRange<'a>) -> Result<ResolutionResult, Error> {
+        match range {
+            PypiRange::Specifier(params)
+                => resolvers::pypi::resolve_specifier_descriptor(ctx, descriptor, params).await,
+
+            PypiRange::Tag(params)
+                => resolvers::pypi::resolve_tag_descriptor(ctx, descriptor, params).await,
+        }
+    }
+
     async fn resolve_locator(ctx: &InstallContext<'_>, locator: &Locator, reference: &PypiRegistryReference) -> Result<ResolutionResult, Error> {
         resolvers::pypi::resolve_locator(ctx, locator, reference).await
     }
@@ -161,5 +172,13 @@ impl Ecosystem for PypiEcosystem {
             = resolvers::pypi::resolve_locator_extra(ctx, locator, reference, feature).await?;
 
         Ok(Some(result))
+    }
+
+    fn try_fetch_locator_sync(ctx: &InstallContext<'_>, locator: &Locator, reference: &PypiRegistryReference, is_mock_request: bool) -> Result<Option<FetchResult>, Error> {
+        fetchers::pypi::try_fetch_locator_sync(ctx, locator, reference, is_mock_request)
+    }
+
+    async fn fetch_locator(ctx: &InstallContext<'_>, locator: &Locator, reference: &PypiRegistryReference, is_mock_request: bool) -> Result<FetchResult, Error> {
+        fetchers::pypi::fetch_locator(ctx, locator, reference, is_mock_request).await
     }
 }
