@@ -55,16 +55,16 @@ jobs:
 
       - name: Build Yarn (base)
         working-directory: ../base
-        run: cargo build --profile release-lto -p zpm --bin yarn-bin
+        run: cargo build --profile release-lto-nodebug -p zpm --bin yarn-bin
 
       - name: Build Yarn (head)
         working-directory: ../head
-        run: cargo build --profile release-lto -p zpm --bin yarn-bin
+        run: cargo build --profile release-lto-nodebug -p zpm --bin yarn-bin
 
       - name: Start mock proxy
         working-directory: ../head
         run: |
-          ./target/release-lto/yarn-bin debug mock-proxy -p 4873 https://registry.npmjs.org &
+          ./target/release-lto-nodebug/yarn-bin debug mock-proxy -p 4873 https://registry.npmjs.org &
           echo "YARN_NPM_REGISTRY_SERVER=http://localhost:4873" >> $GITHUB_ENV
           echo "YARN_UNSAFE_HTTP_WHITELIST=localhost" >> $GITHUB_ENV
 
@@ -74,27 +74,27 @@ jobs:
 
       - name: Run benchmark cold (base)
         working-directory: ../base
-        run: ./target/release-lto/yarn-bin debug bench gatsby install-full-cold
+        run: ./target/release-lto-nodebug/yarn-bin debug bench gatsby install-full-cold
 
       - name: Run benchmark cold (head)
         working-directory: ../head
-        run: ./target/release-lto/yarn-bin debug bench gatsby install-full-cold
+        run: ./target/release-lto-nodebug/yarn-bin debug bench gatsby install-full-cold
 
       - name: Run benchmark cache only (base)
         working-directory: ../base
-        run: ./target/release-lto/yarn-bin debug bench gatsby install-cache-only
+        run: ./target/release-lto-nodebug/yarn-bin debug bench gatsby install-cache-only
 
       - name: Run benchmark cache only (head)
         working-directory: ../head
-        run: ./target/release-lto/yarn-bin debug bench gatsby install-cache-only
+        run: ./target/release-lto-nodebug/yarn-bin debug bench gatsby install-cache-only
 
       - name: Run benchmark warm with lockfile (base)
         working-directory: ../base
-        run: ./target/release-lto/yarn-bin debug bench gatsby install-cache-and-lock
+        run: ./target/release-lto-nodebug/yarn-bin debug bench gatsby install-cache-and-lock
 
       - name: Run benchmark warm with lockfile (head)
         working-directory: ../head
-        run: ./target/release-lto/yarn-bin debug bench gatsby install-cache-and-lock
+        run: ./target/release-lto-nodebug/yarn-bin debug bench gatsby install-cache-and-lock
 
       - name: Collect benchmark results
         uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9
