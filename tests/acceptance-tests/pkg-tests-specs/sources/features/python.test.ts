@@ -474,19 +474,25 @@ describe(`Features`, () => {
 
       await run(`install`, `--mode=update-lockfile`);
 
-      // Whichever island stored the shared entry first, the other one
-      // resolved different dependencies for it: rebuilding that island from
-      // the lockfile would be wrong, so it must not get a fast-path hash
-      const lockfile = JSON.parse(await xfs.readFilePromise(ppath.join(path, `yarn.lock`), `utf8`));
-      expect(Object.keys(lockfile.__islandHashes ?? {})).toHaveLength(1);
-
-      // Reinstalling solves it again and keeps each island's dependencies
-      await run(`install`, `--mode=update-lockfile`);
-      const relocked = JSON.parse(await xfs.readFilePromise(ppath.join(path, `yarn.lock`), `utf8`));
+      // Each island stores the dependencies its packages have in it, so
+      // both can be rebuilt from the lockfile
+      const lockfileContent = await xfs.readFilePromise(ppath.join(path, `yarn.lock`), `utf8`);
+      const lockfile = JSON.parse(lockfileContent);
 
       const islandHas = (lock: any, island: string, ident: string) => JSON.stringify(lock.islands[island]).includes(`"${ident}@`);
-      expect(islandHas(relocked, `b`, `pypi-no-deps`)).toEqual(true);
-      expect(islandHas(relocked, `a`, `pypi-no-deps`)).toEqual(false);
+      expect(islandHas(lockfile, `b`, `pypi-no-deps`)).toEqual(true);
+      expect(islandHas(lockfile, `a`, `pypi-no-deps`)).toEqual(false);
+
+      expect(Object.keys(lockfile.__islandHashes ?? {})).toHaveLength(2);
+
+      // Reinstalling reuses them as they are, without the index
+      await yarn.writeConfiguration(path, {
+        ...(await yarn.readConfiguration(path)),
+        enableNetwork: false,
+      });
+
+      await run(`install`, `--mode=update-lockfile`);
+      await expect(xfs.readFilePromise(ppath.join(path, `yarn.lock`), `utf8`)).resolves.toEqual(lockfileContent);
     }));
 
     test(`it should resolve platform wheels per island Python version`, makeTemporaryMonorepoEnv({
@@ -517,6 +523,53 @@ describe(`Features`, () => {
       // The locked islands are reused as-is
       await run(`install`, `--mode=update-lockfile`);
       expect(await xfs.readFilePromise(ppath.join(path, `yarn.lock`), `utf8`)).toEqual(lockfile);
+    }));
+
+    test(`it should keep the platform wheels of an island apart from those of the rest of the project`, makeTemporaryMonorepoEnv({
+      workspaces: [`b`],
+      dependencies: {[`pypi-platform-specific`]: `pypi:1.0.0`},
+    }, {
+      [`b`]: {name: `b`, version: `1.0.0`, dependencies: {[`pypi-platform-specific`]: `pypi:1.0.0`}},
+    }, async ({path, run}) => {
+      const registryUrl = await tests.startPackageServer();
+
+      await yarn.writeConfiguration(path, {
+        pypiRegistryServer: `${registryUrl}/simple/`,
+        supportedArchitectures: [{os: [`darwin`], cpu: [`arm64`]}, {os: [`linux`], cpu: [`x64`], libc: [`glibc`]}],
+        unstableIslands: {
+          b: {workspaces: [`b`], linker: `venv`, pythonVersion: `3.13`},
+        },
+      });
+
+      // The root workspace isn't part of the island, and resolves the same
+      // release for another Python version
+      const env = {YARN_PYTHON_VERSION: `3.12`};
+
+      await run(`install`, `--mode=update-lockfile`, {env});
+
+      const lockfileContent = await xfs.readFilePromise(ppath.join(path, `yarn.lock`), `utf8`);
+      const lockfile = JSON.parse(lockfileContent);
+
+      const getVariants = (section: any) => section[`pypi-platform-specific@pypi:1.0.0`].resolution.variants;
+
+      expect(getVariants(lockfile.entries)).toEqual([
+        `pypi-platform-specific@pypi:==1.0.0#platform=darwin-arm64-cp312`,
+        `pypi-platform-specific@pypi:==1.0.0#platform=linux-x64-glibc-cp312`,
+      ]);
+
+      expect(getVariants(lockfile.islands.b)).toEqual([
+        `pypi-platform-specific@pypi:==1.0.0#platform=darwin-arm64-cp313`,
+        `pypi-platform-specific@pypi:==1.0.0#platform=linux-x64-glibc-cp313`,
+      ]);
+
+      // Both are rebuilt from the lockfile, without the index
+      await yarn.writeConfiguration(path, {
+        ...(await yarn.readConfiguration(path)),
+        enableNetwork: false,
+      });
+
+      await run(`install`, `--mode=update-lockfile`, {env});
+      await expect(xfs.readFilePromise(ppath.join(path, `yarn.lock`), `utf8`)).resolves.toEqual(lockfileContent);
     }));
   });
 });

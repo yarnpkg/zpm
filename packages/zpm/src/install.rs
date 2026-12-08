@@ -13,7 +13,7 @@ use serde::{Deserialize, Serialize};
 use zpm_utils::{FromFileString, ToFileString};
 
 use crate::{
-    build, cache::CompositeCache, constraints::check_constraints, content_flags::ContentFlags, error::Error, fetchers::{PackageData, SyncFetchAttempt, fetch_locator, patch::has_builtin_patch, try_fetch_locator_sync}, graph::WaitMap, http_npm, linker, lockfile::{Lockfile, LockfileCatalogs, LockfileEntry, LockfileMetadata, LockfilePackageExtension, LockfileProject, LockfileWorkspaceProfiles, catalogs_from_config, workspace_profiles_from_config}, overrides::{OverrideAction, OverrideMatcher, OverrideSet}, primitives_exts::{InnerDependencyKind, RangeExt}, project::{InstallMode, Project}, report::{self, ReportContext, async_section, current_report, with_context_result}, resolvers::{Resolution, SyncResolutionAttempt, catalog::{catalog_name, lookup_catalog_entry_in, lookup_catalog_peer_range_in}, resolve_descriptor, resolve_locator, try_resolve_descriptor_sync}, tree_resolver::{ResolutionTree, TreeResolver}
+    build, cache::CompositeCache, constraints::check_constraints, content_flags::ContentFlags, error::Error, fetchers::{PackageData, SyncFetchAttempt, fetch_locator, patch::has_builtin_patch, try_fetch_locator_sync}, graph::WaitMap, http_npm, linker, lockfile::{Lockfile, LockfileCatalogs, LockfileEntry, LockfileIsland, LockfileMetadata, LockfilePackageExtension, LockfileProject, LockfileWorkspaceProfiles, catalogs_from_config, workspace_profiles_from_config}, overrides::{OverrideAction, OverrideMatcher, OverrideSet}, primitives_exts::{InnerDependencyKind, RangeExt}, project::{InstallMode, Project}, report::{self, ReportContext, async_section, current_report, with_context_result}, resolvers::{Resolution, SyncResolutionAttempt, catalog::{catalog_name, lookup_catalog_entry_in, lookup_catalog_peer_range_in}, resolve_descriptor, resolve_locator, try_resolve_descriptor_sync}, tree_resolver::{ResolutionTree, TreeResolver}
 };
 
 #[derive(Clone)]
@@ -1614,6 +1614,52 @@ impl<'a> InstallManager<'a> {
                 // Merge island results into install state and fetch packages
                 let mut island_locators = Vec::new();
 
+                // The packages whose dependencies aren't the same in all the
+                // islands using them. PyPI locators don't encode the Python
+                // version, but their dependencies are evaluated against the
+                // island's targets: another island (say, on an older Python)
+                // may have different ones.
+                let mut diverging_locators
+                    = BTreeSet::new();
+
+                // What the first island to have a package made of it
+                let mut first_views: BTreeMap<&Locator, &Resolution>
+                    = BTreeMap::new();
+
+                // Lockfile entries are shared (for checksum tracking etc.)
+                for island_result in &island_results {
+                    for (locator, resolution) in &island_result.normalized_resolutions {
+                        island_locators.push(locator.clone());
+
+                        let first_view
+                            = *first_views.entry(locator).or_insert(resolution);
+
+                        if first_view != resolution {
+                            diverging_locators.insert(locator.clone());
+                        }
+
+                        let entry = self.result.lockfile.entries
+                            .entry(locator.clone())
+                            .or_insert_with(|| LockfileEntry {
+                                checksum: None,
+                                resolution: resolution.clone(),
+                            });
+
+                        // Islands targeting different Python versions list
+                        // different variants for the same release; the
+                        // entry keeps all of them, for the fetch below to
+                        // know the package has some, and each island only
+                        // resolves (and selects) its own.
+                        for variant in &resolution.variants {
+                            if !entry.resolution.variants.contains(variant) {
+                                entry.resolution.variants.push(variant.clone());
+                            }
+                        }
+
+                        entry.resolution.variants.sort();
+                    }
+                }
+
                 for island_result in island_results {
                     let island_id = island_result.island_id.clone();
 
@@ -1624,58 +1670,20 @@ impl<'a> InstallManager<'a> {
                     self.result.install_state.island_normalized_resolutions
                         .insert(island_id.clone(), island_result.normalized_resolutions.clone());
 
-                    // Whether the lockfile entries can rebuild this island's
-                    // resolutions exactly (see below)
-                    let mut is_reproducible
-                        = true;
+                    if let Some(input_hash) = &island_result.input_hash {
+                        let shares_diverging_packages = island_result.normalized_resolutions.keys()
+                            .any(|locator| diverging_locators.contains(locator));
 
-                    // Lockfile entries are shared (for checksum tracking etc.)
-                    for (locator, resolution) in &island_result.normalized_resolutions {
-                        island_locators.push(locator.clone());
-
-                        let entry = self.result.lockfile.entries
-                            .entry(locator.clone())
-                            .or_insert_with(|| LockfileEntry {
-                                checksum: None,
-                                resolution: resolution.clone(),
-                            });
-
-                        // PyPI locators don't encode the Python version, but
-                        // their dependencies are evaluated against the
-                        // island's targets: another island (say, on an older
-                        // Python) may have stored different ones. Rebuilding
-                        // this island from the lockfile would then be wrong.
-                        let same_dependencies
-                            = entry.resolution.dependencies == resolution.dependencies
-                                && entry.resolution.peer_dependencies == resolution.peer_dependencies;
-
-                        if !same_dependencies {
-                            is_reproducible = false;
-                        }
-
-                        // Islands targeting different Python versions list
-                        // different variants for the same release; the
-                        // lockfile keeps all of them, and each island only
-                        // resolves (and selects) its own.
-                        for variant in &resolution.variants {
-                            if !entry.resolution.variants.contains(variant) {
-                                entry.resolution.variants.push(variant.clone());
-                            }
-                        }
-
-                        entry.resolution.variants.sort();
-                    }
-
-                    // Without a hash, the next install solves the island again
-                    // (from its locked versions) instead of rebuilding it
-                    if let (Some(input_hash), true) = (&island_result.input_hash, is_reproducible) {
                         self.result.lockfile.island_hashes
-                            .insert(island_id.clone(), input_hash.clone());
+                            .insert(island_id.clone(), crate::island::locked_island_hash(input_hash, shares_diverging_packages));
                     }
 
-                    // Store island descriptor→locator in lockfile
-                    self.result.lockfile.islands
-                        .insert(island_id, island_result.descriptor_to_locator);
+                    // Each island stores what it resolved, along with the
+                    // dependencies its packages have in it
+                    self.result.lockfile.islands.insert(island_id, LockfileIsland {
+                        resolutions: island_result.descriptor_to_locator,
+                        packages: island_result.normalized_resolutions,
+                    });
                 }
 
                 // Fetch all island-resolved packages so package_data is

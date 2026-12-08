@@ -1208,6 +1208,44 @@ describe(`Features`, () => {
       );
 
       test(
+        `it shouldn't report an island because another one resolves other variants of a package they share`,
+        makeMonorepoEnv(async ({path, run}) => {
+          const registryUrl = await tests.startPackageServer();
+
+          await writeWorkspace(path, `workspace-a`, {dependencies: {[`pypi-platform-specific`]: `pypi:1.0.0`}});
+          await writeWorkspace(path, `workspace-b`);
+
+          await yarn.writeConfiguration(path, {
+            pypiRegistryServer: `${registryUrl}/simple/`,
+            supportedArchitectures: [{os: [`darwin`], cpu: [`arm64`]}, {os: [`linux`], cpu: [`x64`], libc: [`glibc`]}],
+            unstableIslands: {
+              a: {workspaces: [`workspace-a`], linker: `venv`, pythonVersion: `3.12`},
+              b: {workspaces: [`workspace-b`], linker: `venv`, pythonVersion: `3.13`},
+            },
+          });
+
+          await run(`install`, `--mode=update-lockfile`);
+          await initRepository(path);
+
+          const {islands: {a: islandBefore}} = await readLockfile(path);
+          expect(JSON.stringify(islandBefore)).not.toContain(`cp313`);
+
+          await writeWorkspace(path, `workspace-b`, {dependencies: {[`pypi-platform-specific`]: `pypi:1.0.0`}});
+          await run(`install`, `--mode=update-lockfile`);
+
+          // Each island only lists the variants it resolves, so the wheels
+          // of the second island don't show up in the first one
+          const {islands: {a: islandAfter, b: otherIsland}} = await readLockfile(path);
+          expect(islandAfter).toEqual(islandBefore);
+          expect(JSON.stringify(otherIsland)).toContain(`cp313`);
+
+          await expect(getChangedWorkspaces(run)).resolves.toEqual([
+            `workspace-b`,
+          ]);
+        }),
+      );
+
+      test(
         `it should report every workspace when the base commit has no lockfile at all`,
         makeMonorepoEnv(async ({path, run}) => {
           await writeWorkspace(path, `workspace-a`, {dependencies: {[`no-deps`]: `1.0.0`}});

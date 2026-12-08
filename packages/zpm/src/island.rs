@@ -8,7 +8,7 @@ use crate::error::Error;
 use crate::install::InstallContext;
 use crate::island_provider::IslandDependencyProvider;
 use crate::island_types::{IslandPackage, IslandPackageKey, IslandVersion, IslandVersionSet};
-use crate::lockfile::Lockfile;
+use crate::lockfile::{Lockfile, LockfileIsland};
 use crate::overrides::{OverrideAction, OverrideSet};
 use crate::project::Workspace;
 use crate::resolvers::Resolution;
@@ -170,14 +170,17 @@ pub async fn resolve_island(
     let input_hash
         = island_input_hash(&island_context(ctx, island), island, &workspace_deps);
 
-    if !ctx.refresh_lockfile && lockfile.island_hashes.get(&island.id) == Some(&input_hash) {
-        if let Some(locked_island) = lockfile.islands.get(&island.id) {
-            let is_complete
-                = locked_island.values().all(|locator| lockfile.entries.contains_key(locator));
+    let is_locked = lockfile.island_hashes.get(&island.id)
+        .is_some_and(|locked_hash| is_locked_island_hash(locked_hash, &input_hash));
 
-            if is_complete {
+    if !ctx.refresh_lockfile && is_locked {
+        if let Some(locked_island) = lockfile.islands.get(&island.id) {
+            let has_all_packages
+                = locked_island.resolutions.values().all(|locator| locked_island.packages.contains_key(locator));
+
+            if has_all_packages {
                 let mut result
-                    = island_result_from_lockfile(&island.id, locked_island, lockfile)?;
+                    = island_result_from_lockfile(&island.id, locked_island)?;
 
                 // Workspaces aren't stored in the lockfile; the island's own
                 // workspaces and the ones they depend on are added back
@@ -217,8 +220,14 @@ pub async fn resolve_island(
                     result.normalized_resolutions.insert(locator, resolution);
                 }
 
-                result.input_hash = Some(input_hash);
-                return Ok(result);
+                // The lockfile doesn't store everything: the dependencies
+                // that must be resolved by every install (`link:`,
+                // `portal:`, ...) aren't in it. An island that has some is
+                // solved again, from the versions it locked.
+                if has_all_dependencies(&result) {
+                    result.input_hash = Some(input_hash);
+                    return Ok(result);
+                }
             }
         }
     }
@@ -310,6 +319,38 @@ pub async fn resolve_island(
     Ok(result)
 }
 
+/// Whether every dependency of the island's packages resolves to something.
+/// That includes the dependencies a package also lists as peer dependencies:
+/// they're what it gets when nobody provides it the peer.
+fn has_all_dependencies(result: &IslandResolutionResult) -> bool {
+    result.normalized_resolutions.values().all(|resolution| {
+        resolution.dependencies.values()
+            .all(|descriptor| result.descriptor_to_locator.contains_key(descriptor))
+    })
+}
+
+/// The hash the lockfile stores for an island, from the hash of its inputs.
+///
+/// Islands used to share the lockfile entries of their packages, so the
+/// builds from back then rebuild an island from whatever dependencies the
+/// last island of the lockfile has for them. That's only right when the
+/// islands agree; the hash of an island that has packages other islands
+/// see differently is thus stored in a form those builds don't recognize,
+/// which has them solve the island again rather than trust the lockfile.
+pub fn locked_island_hash(input_hash: &zpm_utils::Hash64, shares_diverging_packages: bool) -> zpm_utils::Hash64 {
+    use zpm_utils::ToFileString;
+
+    if !shares_diverging_packages {
+        return input_hash.clone();
+    }
+
+    zpm_utils::Hash64::from_data(format!("island-edges-v1\n{}", input_hash.to_file_string()).as_bytes())
+}
+
+fn is_locked_island_hash(locked_hash: &zpm_utils::Hash64, input_hash: &zpm_utils::Hash64) -> bool {
+    locked_hash == input_hash || locked_hash == &locked_island_hash(input_hash, true)
+}
+
 /// Hash of everything an island's resolution depends on, besides the
 /// registry content itself.
 fn island_input_hash(ctx: &InstallContext<'_>, island: &ResolvedIsland, workspace_deps: &BTreeMap<Ident, BTreeMap<Ident, Descriptor>>) -> zpm_utils::Hash64 {
@@ -333,6 +374,21 @@ fn island_input_hash(ctx: &InstallContext<'_>, island: &ResolvedIsland, workspac
         };
 
         parts.push(format!("override:{}={}", rule.matcher.fingerprint(), replacement));
+    }
+
+    // The extensions and the catalogs change what the packages of the
+    // island depend on, like the overrides do
+    for (descriptor, extension) in ctx.package_extensions.iter() {
+        let extension = zpm_parsers::JsonDocument::to_string(extension)
+            .expect("Assertion failed: Package extensions should always be serializable");
+
+        parts.push(format!("extension:{}={}", descriptor.to_file_string(), extension));
+    }
+
+    for (name, catalog) in ctx.catalogs.iter() {
+        for (ident, range) in catalog {
+            parts.push(format!("catalog:{}:{}={}", name, ident.to_file_string(), range.to_file_string()));
+        }
     }
 
     for constraint in &ctx.pypi_constraints {
@@ -456,18 +512,17 @@ async fn resolve_variants(ctx: &InstallContext<'_>, result: &mut IslandResolutio
 /// Build an IslandResolutionResult from cached lockfile data.
 fn island_result_from_lockfile(
     island_id: &str,
-    locked_island: &BTreeMap<Descriptor, Locator>,
-    lockfile: &Lockfile,
+    locked_island: &LockfileIsland,
 ) -> Result<IslandResolutionResult, Error> {
     let mut normalized_resolutions = BTreeMap::new();
 
-    for locator in locked_island.values() {
-        if let Some(entry) = lockfile.entries.get(locator) {
+    for locator in locked_island.resolutions.values() {
+        if let Some(resolution) = locked_island.packages.get(locator) {
             let mut resolution
-                = entry.resolution.clone();
+                = resolution.clone();
 
             // Only keep the variants this island resolved
-            resolution.variants.retain(|variant| locked_island.contains_key(variant));
+            resolution.variants.retain(|variant| locked_island.resolutions.contains_key(variant));
 
             normalized_resolutions.insert(locator.clone(), resolution);
         }
@@ -476,7 +531,7 @@ fn island_result_from_lockfile(
     Ok(IslandResolutionResult {
         island_id: island_id.to_string(),
         input_hash: None,
-        descriptor_to_locator: locked_island.clone(),
+        descriptor_to_locator: locked_island.resolutions.clone(),
         normalized_resolutions,
     })
 }
@@ -543,7 +598,7 @@ fn build_locked_versions(
     let mut locked = BTreeMap::new();
 
     if let Some(locked_island) = lockfile.islands.get(&island.id) {
-        for locator in locked_island.values() {
+        for locator in locked_island.resolutions.values() {
             locked.entry(IslandPackageKey::new(locator.ident.clone())).or_insert_with(|| locator.clone());
         }
     }
