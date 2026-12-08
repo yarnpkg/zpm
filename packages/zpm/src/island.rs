@@ -391,34 +391,19 @@ fn island_input_hash(ctx: &InstallContext<'_>, island: &ResolvedIsland, workspac
         }
     }
 
-    for constraint in &ctx.pypi_constraints {
-        parts.push(format!("constraint:{}", constraint));
-    }
-
-    if let Some(project) = ctx.project {
-        let targets
-            = crate::python_env::PythonTargets::from_config(&project.config, ctx.python_version.as_deref());
-
-        parts.push(targets.fingerprint());
-        parts.push(format!("registry:{}", project.config.settings.pypi_registry_server.value));
-        parts.push(format!("age-gate:{:?}", project.config.settings.pypi_minimal_age_gate.value));
-
-        for rule in &project.config.settings.package_rules {
-            parts.push(format!("rule:{:?}:{:?}", rule.package_filter.value.as_ref().map(|filter| filter.to_file_string()), rule.pypi_registry_server.value));
-        }
-    }
+    parts.extend(ctx.ecosystems.fingerprint(ctx.project));
 
     zpm_utils::Hash64::from_data(parts.join("\n").as_bytes())
 }
 
 /// The install context used to resolve an island:
 ///
-/// - `pythonVersion` can be overridden per island;
+/// - each ecosystem resolves the packages of the island with the inputs
+///   the island has for it (`pythonVersion` and `pypiConstraints`, for
+///   PyPI);
 /// - the `resolutions` of the island's workspaces apply to the island (on
 ///   top of the root workspace's), which lets each Python project keep its
-///   own overrides (uv's `override-dependencies`);
-/// - `pypiConstraints` restrict the candidate versions of the packages
-///   they mention (uv's `constraint-dependencies`).
+///   own overrides (uv's `override-dependencies`).
 fn island_context<'a>(ctx: &InstallContext<'a>, island: &ResolvedIsland) -> InstallContext<'a> {
     let mut island_ctx
         = ctx.clone();
@@ -427,19 +412,8 @@ fn island_context<'a>(ctx: &InstallContext<'a>, island: &ResolvedIsland) -> Inst
         return island_ctx;
     };
 
-    let definition
-        = project.config.settings.unstable_islands.get(&island.id);
-
-    // Islands without a pythonVersion of their own use the one of their
-    // `.python-version`, then the one of the project
-    island_ctx.python_version = definition
-        .and_then(|definition| definition.python_version.value.clone())
-        .or_else(|| island.engine_python_version.clone())
-        .or_else(|| ctx.python_version.clone());
-
-    island_ctx.pypi_constraints = definition
-        .map(|definition| definition.pypi_constraints.iter().map(|constraint| constraint.value.clone()).collect())
-        .unwrap_or_default();
+    island_ctx.ecosystems
+        = ctx.ecosystems.for_island(project, island);
 
     let root_ident
         = project.root_workspace().name.clone();

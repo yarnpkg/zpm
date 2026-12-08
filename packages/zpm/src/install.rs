@@ -13,7 +13,7 @@ use serde::{Deserialize, Serialize};
 use zpm_utils::{FromFileString, ToFileString};
 
 use crate::{
-    build, cache::CompositeCache, constraints::check_constraints, content_flags::ContentFlags, error::Error, fetchers::{PackageData, SyncFetchAttempt, fetch_locator, patch::has_builtin_patch, try_fetch_locator_sync}, graph::WaitMap, http_npm, linker, lockfile::{Lockfile, LockfileCatalogs, LockfileEntry, LockfileIsland, LockfileMetadata, LockfilePackageExtension, LockfileProject, LockfileWorkspaceProfiles, catalogs_from_config, workspace_profiles_from_config}, overrides::{OverrideAction, OverrideMatcher, OverrideSet}, primitives_exts::{InnerDependencyKind, RangeExt}, project::{InstallMode, Project}, report::{self, ReportContext, async_section, current_report, with_context_result}, resolvers::{Resolution, SyncResolutionAttempt, catalog::{catalog_name, lookup_catalog_entry_in, lookup_catalog_peer_range_in}, resolve_descriptor, resolve_locator, try_resolve_descriptor_sync}, tree_resolver::{ResolutionTree, TreeResolver}
+    build, cache::CompositeCache, constraints::check_constraints, content_flags::ContentFlags, ecosystems::EcosystemInputs, error::Error, fetchers::{PackageData, SyncFetchAttempt, fetch_locator, patch::has_builtin_patch, try_fetch_locator_sync}, graph::WaitMap, http_npm, linker, lockfile::{Lockfile, LockfileCatalogs, LockfileEntry, LockfileIsland, LockfileMetadata, LockfilePackageExtension, LockfileProject, LockfileWorkspaceProfiles, catalogs_from_config, workspace_profiles_from_config}, overrides::{OverrideAction, OverrideMatcher, OverrideSet}, primitives_exts::{InnerDependencyKind, RangeExt}, project::{InstallMode, Project}, report::{self, ReportContext, async_section, current_report, with_context_result}, resolvers::{Resolution, SyncResolutionAttempt, catalog::{catalog_name, lookup_catalog_entry_in, lookup_catalog_peer_range_in}, resolve_descriptor, resolve_locator, try_resolve_descriptor_sync}, tree_resolver::{ResolutionTree, TreeResolver}
 };
 
 #[derive(Clone)]
@@ -43,11 +43,9 @@ pub struct InstallContext<'a> {
     /// call `drain` before returning so pending writes aren't dropped
     /// when the runtime shuts down.
     pub background_writes: Option<Arc<http_npm::BackgroundWrites>>,
-    /// The Python version PyPI packages are resolved for; set by islands
-    /// overriding the global `pythonVersion` setting.
-    pub python_version: Option<String>,
-    /// PEP 508 requirements restricting the versions candidates may have.
-    pub pypi_constraints: Vec<String>,
+    /// What each ecosystem resolves its packages with; islands have
+    /// their own.
+    pub ecosystems: EcosystemInputs,
     /// Which packages are lazy (cf the `lazy` module); none without it.
     pub lazy_policy: Option<Arc<crate::lazy::LazyPolicy>>,
     /// The lazy packages to download anyway.
@@ -135,8 +133,7 @@ impl<'a> Default for InstallContext<'a> {
             package_extensions: Arc::new(BTreeMap::new()),
             workspace_profiles: Arc::new(BTreeMap::new()),
             background_writes: None,
-            python_version: None,
-            pypi_constraints: Vec::new(),
+            ecosystems: EcosystemInputs::default(),
             lazy_policy: None,
             fetch_lazy: crate::lazy::FetchLazy::None,
         }
@@ -1549,11 +1546,11 @@ impl<'a> InstallManager<'a> {
 
         // The Python engine of the project replaces the global pythonVersion
         // setting, for islands and PyPI packages alike
-        if self.context.python_version.is_none() {
+        if self.context.ecosystems.pypi.python_version.is_none() {
             self.result.engine_python_version
                 = crate::builtins::python::resolve_engine_python_version(&self.context, &lockfile).await?;
 
-            self.context.python_version
+            self.context.ecosystems.pypi.python_version
                 = self.result.engine_python_version.clone();
         }
 

@@ -4,11 +4,12 @@
 //! depends on.
 //!
 //! Each ecosystem implements the `Ecosystem` trait, with its own types for
-//! the ranges and the references it understands. The rest of the codebase
-//! doesn't name the ecosystems: it goes through the enums of this module,
-//! which have one variant per ecosystem and forward to its implementation.
-//! Adding an ecosystem starts with `ecosystem_ids`; the compiler then
-//! points at everything else that has to know about it.
+//! the ranges and the references it understands, and for the settings its
+//! resolutions depend on. The rest of the codebase doesn't name the
+//! ecosystems: it goes through the enums of this module, which have one
+//! variant per ecosystem and forward to its implementation. Adding an
+//! ecosystem starts with `ecosystem_ids` and `EcosystemInputs`; the
+//! compiler then points at everything else that has to know about it.
 
 use std::borrow::Cow;
 
@@ -18,7 +19,9 @@ use zpm_primitives::{Descriptor, Ident, Locator, Range};
 use crate::{
     error::Error,
     install::{FetchResult, InstallContext, ResolutionResult},
+    island::ResolvedIsland,
     island_types::{IslandVersion, IslandVersionSet},
+    project::Project,
 };
 
 pub mod npm;
@@ -39,6 +42,23 @@ pub trait Ecosystem {
 
     /// A version of a package, as the registry of the ecosystem serves it.
     type Reference: Clone;
+
+    /// What resolving the packages of the ecosystem depends on, besides
+    /// the dependencies themselves and the settings of the project.
+    type Inputs: Clone + Default + std::fmt::Debug;
+
+    /// The inputs an island resolves its packages with, given those of
+    /// the project.
+    fn island_inputs(_project: &Project, inputs: &Self::Inputs, _island: &ResolvedIsland) -> Self::Inputs {
+        inputs.clone()
+    }
+
+    /// Everything the solver gets from the inputs and from the settings
+    /// of the project, for the hashes that must change when the packages
+    /// an island resolves to may.
+    fn fingerprint(_project: Option<&Project>, _inputs: &Self::Inputs) -> Vec<String> {
+        Vec::new()
+    }
 
     /// The range, if it asks for a package of the ecosystem.
     fn range(range: &Range) -> Option<Self::Range<'_>>;
@@ -128,6 +148,38 @@ macro_rules! dispatch {
             },
         }
     };
+}
+
+/// The inputs of each ecosystem (cf `Ecosystem::Inputs`).
+#[derive(Clone, Debug, Default)]
+pub struct EcosystemInputs {
+    pub npm: <NpmEcosystem as Ecosystem>::Inputs,
+    pub pypi: <PypiEcosystem as Ecosystem>::Inputs,
+}
+
+impl EcosystemInputs {
+    pub fn for_island(&self, project: &Project, island: &ResolvedIsland) -> EcosystemInputs {
+        // Destructured so that the inputs of a new ecosystem can't be
+        // left out
+        let EcosystemInputs {npm, pypi} = self;
+
+        EcosystemInputs {
+            npm: NpmEcosystem::island_inputs(project, npm, island),
+            pypi: PypiEcosystem::island_inputs(project, pypi, island),
+        }
+    }
+
+    pub fn fingerprint(&self, project: Option<&Project>) -> Vec<String> {
+        let EcosystemInputs {npm, pypi} = self;
+
+        let mut parts
+            = Vec::new();
+
+        parts.extend(NpmEcosystem::fingerprint(project, npm));
+        parts.extend(PypiEcosystem::fingerprint(project, pypi));
+
+        parts
+    }
 }
 
 /// Declares the ecosystems along with the list of them all, so that one
