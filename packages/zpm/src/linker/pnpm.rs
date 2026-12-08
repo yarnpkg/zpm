@@ -377,13 +377,7 @@ pub async fn link_project_pnpm<'a>(project: &'a Project, install: &'a Install) -
                 .get(physical_locator)
                 .unwrap_or_else(|| panic!("Expected package data for {}", physical_locator.to_print_string()));
 
-            // A folder that doesn't match the previous map may hold stale
-            // files from another archive; start from a clean slate.
-            if package_store_path.fs_exists() {
-                package_store_path.fs_rm()?;
-            }
-
-            linker::helpers::fs_extract_archive_with_cas(package_store_path, package_data, &cas_index_root, false, &fallbacks)?;
+            linker::helpers::fs_reconcile_archive_with_cas(package_store_path, package_data, &cas_index_root, &fallbacks)?;
 
             Ok(())
         })
@@ -504,8 +498,7 @@ pub async fn link_project_pnpm<'a>(project: &'a Project, install: &'a Install) -
         }
     }
 
-    // Extractions ran first: they wipe the folders they rebuild, which
-    // would drop the links the trees create inside them.
+    // Reconcile package contents first, then restore dependency links inside them.
     tokio::task::block_in_place(|| link_trees.run())?;
 
     persist_package_map(project, &package_map_builder.build()?)?;

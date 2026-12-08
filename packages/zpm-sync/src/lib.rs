@@ -117,6 +117,10 @@ pub struct SyncCheck {
 pub struct SyncTree<'a> {
     pub dry_run: bool,
     pub link_type: LinkType,
+    /// Whether existing folder symlinks should be followed rather than replaced.
+    pub follow_directory_symlinks: bool,
+    /// Whether filenames that cannot be represented as portable paths are ignored.
+    pub skip_invalid_paths: bool,
     nodes: Vec<SyncNode<'a>>,
 }
 
@@ -157,6 +161,8 @@ impl<'a> SyncTree<'a> {
         Self {
             dry_run: true,
             link_type: LinkType::default(),
+            follow_directory_symlinks: true,
+            skip_invalid_paths: true,
             nodes: vec![SyncNode::Folder {
                 template: None,
                 assume_up_to_date: false,
@@ -383,8 +389,7 @@ impl<'a> SyncTree<'a> {
             },
 
             SyncNode::Folder {template, ..} => {
-                let is_dir
-                    = path.fs_is_dir();
+                let is_dir = metadata.is_dir() || (self.follow_directory_symlinks && path.fs_is_dir());
 
                 Ok(SyncCheck {
                     must_remove: !is_dir,
@@ -485,6 +490,8 @@ impl<'a> SyncTree<'a> {
 
                             template_tree.dry_run = self.dry_run;
                             template_tree.link_type = self.link_type;
+                            template_tree.follow_directory_symlinks = self.follow_directory_symlinks;
+                            template_tree.skip_invalid_paths = self.skip_invalid_paths;
                             template_tree.set_root_preserve_extra(*preserve_extra)?;
 
                             // We must instruct the template tree to ignore the entries
@@ -512,12 +519,19 @@ impl<'a> SyncTree<'a> {
                             .transpose()?
                             .unwrap_or_default()
                             .into_iter()
-                            .flat_map(|entry| entry.file_name().into_string().ok())
-                            .filter(|file_name| match children.get(file_name) {
-                                Some(&child_idx) => self.is_node_filtered_out(child_idx),
-                                None => !preserve_extra.preserves(file_name),
+                            .filter_map(|entry| match entry.file_name().into_string() {
+                                Ok(name) => Some(Ok(name)),
+                                Err(_) if self.skip_invalid_paths => None,
+                                Err(_) => Some(Err(PathError::InvalidUtf8Path)),
                             })
-                            .collect_vec();
+                            .filter(|entry| match entry {
+                                Ok(file_name) => match children.get(file_name) {
+                                    Some(&child_idx) => self.is_node_filtered_out(child_idx),
+                                    None => !preserve_extra.preserves(file_name),
+                                },
+                                Err(_) => true,
+                            })
+                            .collect::<Result<Vec<_>, _>>()?;
 
                         for entry in extraneous_entries {
                             let entry_path
@@ -825,5 +839,39 @@ mod tests {
         });
 
         assert!(root.with_join_str("link").fs_is_symlink_to(&p("new")).unwrap());
+    }
+
+    #[test]
+    fn folder_symlinks_are_preserved_by_default() {
+        let root = setup(&["outside/keep"]);
+        root.with_join_str("pkg").fs_symlink(&p("outside")).unwrap();
+
+        run(&root, |tree| {
+            tree.set_root_preserve_extra(PreserveExtra::All).unwrap();
+            tree.register_entry(p("pkg/keep"), SyncItem::Any).unwrap();
+        });
+
+        assert!(root.with_join_str("pkg").fs_is_symlink());
+        assert!(root.with_join_str("outside/keep").fs_exists());
+    }
+
+    #[test]
+    fn folder_symlinks_are_replaced_without_touching_the_target() {
+        let root = setup(&["outside/keep"]);
+        root.with_join_str("pkg").fs_symlink(&p("outside")).unwrap();
+
+        run(&root, |tree| {
+            tree.follow_directory_symlinks = false;
+            tree.set_root_preserve_extra(PreserveExtra::All).unwrap();
+            tree.register_entry(p("pkg"), folder(PreserveExtra::None)).unwrap();
+            tree.register_entry(p("pkg/file"), SyncItem::File {
+                data: b"restored".as_slice().into(),
+                is_exec: false,
+            }).unwrap();
+        });
+
+        assert!(root.with_join_str("pkg").fs_is_real_dir());
+        assert!(root.with_join_str("outside/keep").fs_exists());
+        assert!(!root.with_join_str("outside/file").fs_exists());
     }
 }
