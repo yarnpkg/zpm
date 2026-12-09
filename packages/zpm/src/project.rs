@@ -21,9 +21,9 @@ use crate::{
     git::{GitOperation, detect_git_operation},
     http::HttpClient,
     http_npm,
-    install::{InstallContext, InstallManager, InstallResult, InstallState},
+    install::{Install, InstallContext, InstallManager, InstallResult, InstallState},
     lockfile::{Lockfile, LockfileMetadata, LockfileProject, from_legacy_berry_lockfile, from_lockfile_import},
-    lockfile_migration::{LockfileMigration, migrate_legacy_lockfile_settings},
+    lockfile_migration::{LockfileMigration, apply_legacy_lockfile_settings, migrate_legacy_lockfile_settings},
     manifest::{Manifest, helpers::read_manifest_with_size},
     manifest_finder::CachedManifestFinder,
     npm::NpmEntryExt,
@@ -211,6 +211,8 @@ pub struct RunInstallOptions {
     /// Temporary installs have no constraints configuration to check.
     pub skip_constraints_check: bool,
     pub skip_auto_dedupe: bool,
+    /// Fail on conflicted lockfiles instead of attempting git autofix recovery.
+    pub reject_lockfile_conflicts: bool,
     pub json: bool,
     pub inline_builds: bool,
     pub force: bool,
@@ -245,12 +247,21 @@ pub struct InstallRequest {
     /// artifacts. Commands that only need the packages to be there (lazy
     /// installs) don't ask for it.
     pub complete: bool,
+
+    /// Whether the full dependency graph must have been verified to be
+    /// deduplicated. `yarn install` asks for this when `enableAutoDedupe`
+    /// is on; `yarn dedupe` inspects the graph itself instead.
+    pub deduplicated: bool,
 }
 
 impl InstallRequest {
     /// Whether what the install put on disk includes what's asked for.
     fn is_covered_by(&self, install_state: &InstallState) -> bool {
         if self.dev_dependencies && install_state.production {
+            return false;
+        }
+
+        if self.deduplicated && !install_state.full_dedupe_complete {
             return false;
         }
 
@@ -1695,8 +1706,9 @@ impl Project {
     /// Every decision to skip an install or to narrow it is taken here,
     /// from the request alone: `yarn install` asks for the whole project
     /// and a complete install, lazy installs for the workspaces of the
-    /// command they precede. Anything that makes an install worth less
-    /// than another one belongs here, where no caller can overlook it.
+    /// command they precede, and `yarn dedupe` for a complete graph it can
+    /// inspect itself. Anything that makes an install worth less than
+    /// another one belongs here, where no caller can overlook it.
     ///
     /// Lazy installs ask before every script, so what doesn't depend on
     /// `request.complete` must remain a handful of `stat` calls.
@@ -1739,9 +1751,9 @@ impl Project {
         Ok(InstallCheck::InstallAll)
     }
 
-    /// The part of `check_install` that only `yarn install` cares about:
-    /// whether a full install would find something left to do or to
-    /// repair. Anything uncertain counts as something to do.
+    /// The part of `check_install` that only `yarn install` and `yarn dedupe`
+    /// care about: whether a full install would find something left to do or
+    /// to repair. Anything uncertain counts as something to do.
     fn is_install_complete(&self, install_state: &InstallState) -> Result<bool, Error> {
         // Builds or constraints didn't go through (or didn't run at all);
         // only another install can tell whether they now do.
@@ -1751,15 +1763,6 @@ impl Project {
 
         // Full installs always leave a lockfile behind them.
         if install_state.lockfile_changed_at.is_none() {
-            return Ok(false);
-        }
-
-        // Explicit dedupe commands may have checked without changing anything,
-        // or only deduplicated selected patterns. Don't treat such a graph as
-        // current when a full install would still automatically deduplicate it.
-        if self.config.settings.enable_auto_dedupe.value
-            && !crate::dedupe::prepare_highest_dedupe(install_state, &[]).is_empty()
-        {
             return Ok(false);
         }
 
@@ -2072,10 +2075,6 @@ impl Project {
     }
 
     pub async fn lazy_install(&mut self) -> Result<(), Error> {
-        self.lazy_install_with_auto_dedupe(true).await
-    }
-
-    pub(crate) async fn lazy_install_with_auto_dedupe(&mut self, auto_dedupe: bool) -> Result<(), Error> {
         self.refresh_install_state()?;
 
         // After a production install, the user explicitly asked to leave
@@ -2106,6 +2105,7 @@ impl Project {
             // install left to do (builds that were skipped or that failed,
             // constraints) is for `yarn install` to bring up.
             complete: false,
+            deduplicated: false,
         };
 
         let install_roots = match self.check_install(&request)? {
@@ -2127,7 +2127,6 @@ impl Project {
             refresh_lockfile: false,
             silent_or_error: true,
             silent_progress,
-            skip_auto_dedupe: !auto_dedupe,
             mode: None,
             roots: install_roots,
             ..Default::default()
@@ -2136,68 +2135,96 @@ impl Project {
         Ok(())
     }
 
-    pub async fn run_install(&mut self, options: RunInstallOptions) -> Result<InstallResult, Error> {
-        // Useful for optimization purposes as we can reuse some information such as content flags.
-        // Discard errors; worst case scenario we just recompute the whole state from scratch.
-        if self.install_state.is_none() {
-            let _ = self.import_install_state();
+    /// Apply migration settings before constructing the cache or resolving.
+    /// Checks use the legacy defaults in memory without rewriting project files.
+    pub(crate) fn prepare_install_settings(&mut self, read_only: bool) -> Result<(), Error> {
+        if read_only {
+            apply_legacy_lockfile_settings(self)
+        } else {
+            migrate_legacy_lockfile_settings(self)
         }
+    }
 
+    pub async fn run_install(&mut self, mut options: RunInstallOptions) -> Result<InstallResult, Error> {
         let report = StreamReport::new(StreamReportConfig {
             include_version: true,
             json: options.json,
             silent_or_error: options.silent_or_error,
-            silent_progress: options.silent_progress,
+            silent_progress: options.silent_progress.take(),
             ..StreamReportConfig::from_config(&self.config)
         });
 
-        let system_fetch
-            = crate::system_fetch::SystemFetchPolicy::from_config(&self.config);
-
-        let background_writes
-            = Arc::new(http_npm::BackgroundWrites::new());
-
-        let drain_background_writes
-            = background_writes.clone();
-
-        let install_outcome = with_report_result(report, async {
-            // Must run before anything reads the settings it may change
-            // (linker, git approvals, age gate, build scripts), since the
-            // legacy lockfile gets replaced at the end of this install.
-            migrate_legacy_lockfile_settings(self)?;
+        with_report_result(report, async {
+            self.prepare_install_settings(false)?;
 
             let package_cache
                 = self.package_cache()?;
+            let mut install
+                = self.prepare_install(&options, &package_cache).await?;
 
-            let mut lockfile
-                = self.lockfile();
+            // Use the freshly resolved graph so versions introduced by this
+            // install can be reused. Focused and production installs preserve
+            // locked resolutions.
+            if self.config.settings.enable_auto_dedupe.value && !options.skip_auto_dedupe && options.roots.is_none() && !options.prune_dev_dependencies {
+                let dedupe_resolutions
+                    = crate::dedupe::prepare_highest_dedupe(&install.install_state, &[]);
 
-            async_section("Project validation", async {
-                let report_guard = current_report().await;
-                let Some(report) = report_guard.as_ref() else {
-                    return;
-                };
+                if dedupe_resolutions.is_empty() {
+                    install.install_state.full_dedupe_complete = true;
+                } else {
+                    options.enforced_resolutions
+                        = crate::dedupe::into_enforced_resolutions(dedupe_resolutions);
 
-                for workspace in self.workspaces.iter().skip(1) {
-                    if workspace.manifest.resolutions.is_empty() {
-                        continue;
-                    }
-
-                    // Island workspaces apply their resolutions to their island
-                    let in_island = self.config.settings.unstable_islands.values()
-                        .any(|island| island.workspaces.iter().any(|glob| glob.value.check(&workspace.name)));
-
-                    if in_island {
-                        continue;
-                    }
-
-                    report.warn(format!(
-                        "{}: Resolutions field will be ignored",
-                        workspace.pretty_name(),
-                    ));
+                    install = self.prepare_install_from_lockfile(&options, &package_cache, install.lockfile).await?;
+                    install.install_state.full_dedupe_complete = crate::dedupe::prepare_highest_dedupe(&install.install_state, &[]).is_empty();
                 }
-            }).await;
+            }
 
+            install.link_and_build(self, &package_cache).await
+        }).await
+    }
+
+    /// Validate the project and prepare a resolved dependency graph. Lockfile
+    /// conflict recovery follows regular install behavior unless
+    /// `reject_lockfile_conflicts` is set, but packages are not linked and no
+    /// installed state is attached. The caller owns the report and cache across
+    /// preparations, and decides whether to finish with `link_and_build`.
+    pub(crate) async fn prepare_install(&mut self, options: &RunInstallOptions, package_cache: &CompositeCache) -> Result<Install, Error> {
+        // Reuse information such as content flags when available.
+        if self.install_state.is_none() {
+            let _ = self.import_install_state();
+        }
+
+        let mut lockfile
+            = self.lockfile();
+
+        async_section("Project validation", async {
+            let report_guard = current_report().await;
+            let Some(report) = report_guard.as_ref() else {
+                return;
+            };
+
+            for workspace in self.workspaces.iter().skip(1) {
+                if workspace.manifest.resolutions.is_empty() {
+                    continue;
+                }
+
+                // Island workspaces apply their resolutions to their island
+                let in_island = self.config.settings.unstable_islands.values()
+                    .any(|island| island.workspaces.iter().any(|glob| glob.value.check(&workspace.name)));
+
+                if in_island {
+                    continue;
+                }
+
+                report.warn(format!(
+                    "{}: Resolutions field will be ignored",
+                    workspace.pretty_name(),
+                ));
+            }
+        }).await;
+
+        if !options.reject_lockfile_conflicts {
             if let Err(Error::LockfileParseError(_)) = lockfile {
                 let lockfile_path
                     = self.lockfile_path();
@@ -2226,14 +2253,31 @@ impl Project {
                         = self.lockfile();
                 }
             }
+        }
 
-            let mut install_context
+        self.prepare_install_from_lockfile(options, package_cache, lockfile?).await
+    }
+
+    /// Resolve again from an in-memory lockfile, for example after changing
+    /// enforced resolutions. Resets the cache's accessed-file set so final
+    /// cleanup only retains archives referenced by this graph. No installation
+    /// artifacts are written here.
+    pub(crate) async fn prepare_install_from_lockfile(&self, options: &RunInstallOptions, package_cache: &CompositeCache, lockfile: Lockfile) -> Result<Install, Error> {
+        package_cache.clear_accessed();
+
+        let system_fetch
+            = crate::system_fetch::SystemFetchPolicy::from_config(&self.config);
+        let background_writes
+            = Arc::new(http_npm::BackgroundWrites::new());
+
+        let outcome = async {
+            let install_context
                 = InstallContext::default()
-                    .with_package_cache(Some(&package_cache))
+                    .with_package_cache(Some(package_cache))
                     .with_project(Some(self))
                     .set_check_checksums(options.check_checksums)
                     .set_check_resolutions(options.check_resolutions)
-                    .set_enforced_resolutions(options.enforced_resolutions)
+                    .set_enforced_resolutions(options.enforced_resolutions.clone())
                     .set_prune_dev_dependencies(options.prune_dev_dependencies)
                     .set_refresh_lockfile(options.refresh_lockfile)
                     .set_mode(options.mode)
@@ -2249,48 +2293,24 @@ impl Project {
                     .map(|w| w.descriptor())
                     .collect();
 
-            let make_manager = |context, lockfile| {
-                InstallManager::new()
-                    .with_context(context)
-                    .with_lockfile(lockfile)
-                    .with_previous_state(self.install_state.as_ref())
-                    .with_roots(roots.clone())
-                    .with_installed_workspaces(options.roots.clone())
-                    .with_constraints_check(!options.silent_or_error && !options.skip_constraints_check && self.config.settings.enable_constraints_checks.value && options.roots.is_none())
-                    .with_skip_link_step(options.mode == Some(InstallMode::UpdateLockfile))
-                    .with_skip_lockfile_update(options.roots.is_some())
-                    .with_force(options.force)
-                    .with_refused_manifest_changes(options.refused_manifest_changes.clone())
-            };
+            InstallManager::new()
+                .with_context(install_context)
+                .with_lockfile(lockfile)
+                .with_previous_state(self.install_state.as_ref())
+                .with_roots(roots)
+                .with_installed_workspaces(options.roots.clone())
+                .with_constraints_check(!options.silent_or_error && !options.skip_constraints_check && self.config.settings.enable_constraints_checks.value && options.roots.is_none())
+                .with_skip_link_step(options.mode == Some(InstallMode::UpdateLockfile))
+                .with_skip_lockfile_update(options.roots.is_some())
+                .with_force(options.force)
+                .with_refused_manifest_changes(options.refused_manifest_changes.clone())
+                .resolve_and_fetch().await
+        }.await;
 
-            let mut install = make_manager(install_context.clone(), lockfile?)
-                .resolve_and_fetch().await?;
+        // Drain on success and failure so metadata writes cannot outlive the runtime.
+        background_writes.drain().await;
 
-            // Use the freshly resolved graph so versions introduced by this
-            // install can be reused. Focused installs preserve the lockfile's
-            // resolutions.
-            if self.config.settings.enable_auto_dedupe.value && !options.skip_auto_dedupe && options.roots.is_none() {
-                let dedupe_resolutions = crate::dedupe::prepare_highest_dedupe(&install.install_state, &[]);
-
-                if !dedupe_resolutions.is_empty() {
-                    install_context.enforced_resolutions = dedupe_resolutions.into_iter()
-                        .map(|(descriptor, locator)| (descriptor, Some(locator)))
-                        .collect();
-
-                    install = make_manager(install_context, install.lockfile)
-                        .resolve_and_fetch().await?;
-                }
-            }
-
-            let install_result = install.link_and_build(self).await?;
-
-            Ok(install_result)
-        }).await;
-
-        // Always drain so the cache writes don't outlive the runtime.
-        drain_background_writes.drain().await;
-
-        install_outcome
+        outcome
     }
 
     /// Parse the `@defaultTask` default tasks declared in the root taskfile.
@@ -2925,6 +2945,7 @@ mod tests {
             workspaces: workspaces.map(idents),
             dev_dependencies,
             complete: false,
+            deduplicated: false,
         }
     }
 
@@ -2974,5 +2995,20 @@ mod tests {
         assert!(!request(Some(&["bar"]), false).is_covered_by(&state));
 
         assert!(request(Some(&["foo"]), false).is_covered_by(&state));
+    }
+
+    #[test]
+    fn deduplicated_request_requires_full_dedupe_complete() {
+        let mut state
+            = install_state(None, false);
+
+        let mut req
+            = request(None, true);
+        req.deduplicated = true;
+
+        assert!(!req.is_covered_by(&state));
+
+        state.full_dedupe_complete = true;
+        assert!(req.is_covered_by(&state));
     }
 }
