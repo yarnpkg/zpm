@@ -167,6 +167,11 @@ export function createStarfield(
   let t = 0;
   let lastShoot = 0;
   let lastFrameTs = 0;
+  // Stars drift and twinkle slowly, so 30fps is indistinguishable from the
+  // display rate while cutting the per-frame work (thousands of projected
+  // stars, plus re-blurring every backdrop-filter layered over the canvas)
+  // by half, or more on 120/144Hz screens.
+  const FRAME_INTERVAL = 1000 / 30;
   let rotationAngle = 0;
   const ROT_AXIS = (() => {
     const v = {x: 0.25, y: 0.92, z: 0.30}; const m = Math.hypot(v.x, v.y, v.z); return {x: v.x / m, y: v.y / m, z: v.z / m};
@@ -180,8 +185,14 @@ export function createStarfield(
   }
 
   function tick(ts: number) {
+    requestAnimationFrame(tick);
+    // 0.9 absorbs rAF timestamp jitter so 60Hz keeps every other frame
+    if (lastFrameTs && ts - lastFrameTs < FRAME_INTERVAL * 0.9) return;
     const dt = lastFrameTs ? Math.min(0.05, (ts - lastFrameTs) / 1000) : 0;
     lastFrameTs = ts;
+    // Shooting stars were tuned in 60fps frames; scale their steps to real time
+    const frameScale = dt * 60;
+    const maxTrail = Math.max(2, Math.round(18 / Math.max(1, frameScale)));
     t = ts * 0.001;
     rotationAngle += (state.starSpeed || 0) * dt;
     ctx.clearRect(0, 0, W, H);
@@ -239,9 +250,9 @@ export function createStarfield(
       spawnShootingStar(); lastShoot = ts;
     }
     shootingStars = shootingStars.filter(ss => {
-      ss.x += ss.vx; ss.y += ss.vy; ss.life++;
+      ss.x += ss.vx * frameScale; ss.y += ss.vy * frameScale; ss.life += frameScale;
       ss.trail.push({x: ss.x, y: ss.y});
-      if (ss.trail.length > 18) ss.trail.shift();
+      while (ss.trail.length > maxTrail) ss.trail.shift();
       const alpha = 1 - (ss.life / ss.maxLife);
       for (let i = 0; i < ss.trail.length; i++) {
         const p = ss.trail[i];
@@ -263,7 +274,6 @@ export function createStarfield(
       ctx.globalCompositeOperation = `source-over`;
     }
     ctx.restore();
-    requestAnimationFrame(tick);
   }
 
   window.addEventListener(`resize`, resize);
