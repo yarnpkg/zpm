@@ -12,11 +12,16 @@ use crate::{
 use super::PackageData;
 
 /// Finds the artifact to download. Locators produced by the platform
-/// variants embed the artifact URL; parent locators pick the artifact
-/// matching the current environment.
+/// variants embed the artifact URL (relative to the index when it serves
+/// the artifact); parent locators pick the artifact matching the current
+/// environment.
 async fn resolve_artifact_url(context: &InstallContext<'_>, params: &PypiRegistryReference) -> Result<String, Error> {
     if let Some(url) = &params.url {
-        return Ok(url.0.clone());
+        let project
+            = context.project
+                .expect("The project is required for fetching PyPI packages");
+
+        return pypi::resolve_artifact_locator_url(&project.config, &params.ident, &url.0);
     }
 
     let index_project

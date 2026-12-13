@@ -10,6 +10,7 @@ use zpm_primitives::{Ident, Locator, Reference};
 use zpm_utils::ToFileString;
 
 use crate::{
+    archive_url,
     error::Error,
     fetchers::{self, PackageData, SyncFetchAttempt},
     http_npm,
@@ -17,6 +18,7 @@ use crate::{
     lazy,
     manifest::Manifest,
     project::{Project, Workspace},
+    pypi,
     resolvers::Resolution,
 };
 
@@ -309,6 +311,25 @@ fn sanitize_url(url: &str) -> Option<String> {
     Some(url.to_string())
 }
 
+/// The URL of the archive of an npm package stored at an unconventional
+/// location, as its locator stores it (relative to its registry when the
+/// registry serves it).
+fn npm_locator_archive_url(project: &Project, ident: &Ident, url: &str) -> Option<String> {
+    let registry
+        = http_npm::get_registry_for_ident(&project.config, Some(ident), false).ok()?;
+
+    sanitize_url(&archive_url::resolve_locator_url(registry, url).ok()?)
+}
+
+/// The URL of a PyPI artifact pinned by a locator, without the hash its
+/// fragment may carry.
+fn pypi_locator_archive_url(project: &Project, ident: &Ident, url: &str) -> Option<String> {
+    let url
+        = pypi::resolve_artifact_locator_url(&project.config, ident, url).ok()?;
+
+    sanitize_url(url.split('#').next()?)
+}
+
 /// The URL of the archive of an npm package, on the registry Yarn gets it
 /// from. It's written the way registries list it (`dist.tarball`), which
 /// Yarn requests with an encoded slash for scoped packages.
@@ -352,19 +373,19 @@ fn identify_package(project: &Project, locator: &Locator) -> (Option<String>, Op
         Reference::Registry(params) => (
             npm_purl(&params.ident, &params.version.to_file_string()),
             match &params.url {
-                Some(url) => sanitize_url(&url.0),
+                Some(url) => npm_locator_archive_url(project, &params.ident, &url.0),
                 None => npm_archive_url(project, &params.ident, &params.version),
             }.map(Source::Registry),
         ),
 
         Reference::PypiShorthand(params) => (
             purl("pypi", None, locator.ident.as_str(), &params.version.to_file_string()),
-            params.url.as_ref().and_then(|url| sanitize_url(url.0.split('#').next()?)).map(Source::Registry),
+            params.url.as_ref().and_then(|url| pypi_locator_archive_url(project, &locator.ident, &url.0)).map(Source::Registry),
         ),
 
         Reference::PypiRegistry(params) => (
             purl("pypi", None, params.ident.as_str(), &params.version.to_file_string()),
-            params.url.as_ref().and_then(|url| sanitize_url(url.0.split('#').next()?)).map(Source::Registry),
+            params.url.as_ref().and_then(|url| pypi_locator_archive_url(project, &params.ident, &url.0)).map(Source::Registry),
         ),
 
         Reference::Git(params) => match &params.git.repo {

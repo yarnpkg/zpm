@@ -3,6 +3,7 @@ use zpm_primitives::{Locator, RegistryReference};
 use zpm_utils::Hash64;
 
 use crate::{
+    archive_url,
     error::Error,
     http_npm::{self, AuthorizationMode, GetAuthorizationOptions},
     install::{FetchResult, InstallContext},
@@ -61,9 +62,10 @@ pub async fn fetch_locator<'a>(context: &InstallContext<'a>, locator: &Locator, 
     let registry_base
         = http_npm::get_registry_for_ident(&project.config, Some(&params.ident), false)?;
 
-    // When a custom archive URL is provided, use it directly; otherwise build from registry + path
+    // When a custom archive URL is provided (relative to the registry when
+    // the registry serves it), use it; otherwise build from registry + path
     let (fetch_registry, fetch_path) = match &params.url {
-        Some(url) => ("".to_string(), url.0.clone()),
+        Some(url) => ("".to_string(), archive_url::resolve_locator_url(registry_base, &url.0)?),
         None => (registry_base.to_string(), npm::registry_url_for_package_data(&params.ident, &params.version)),
     };
 

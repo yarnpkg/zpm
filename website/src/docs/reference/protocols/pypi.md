@@ -116,6 +116,7 @@ systemSet:
 
 - Requirements whose markers are false on every platform are dropped; those true on every platform are regular dependencies; the others keep their marker and are only installed where it evaluates to true.
 - Releases shipping platform-specific wheels are locked with one variant per platform (`pkg@pypi:==1.0#platform=linux-x64-glibc`), each pinned to its wheel. The variant matching the current machine is downloaded and installed; the other variants matching `systemSet` are downloaded according to `systemFetch`, for the lockfile to record their checksums. A single lockfile therefore works on macOS and Linux.
+- When the index serves the wheel from its own host, the variant stores the wheel URL relative to the index (`../packages/…` for an index at `https://example.com/pypi/simple/`), so the lockfile keeps working with another index that has the same layout, such as a mirror or another instance of the same product. Wheels hosted elsewhere keep their absolute URL; for example, pypi.org serves its wheels from `files.pythonhosted.org`.
 
 Wheel compatibility follows `packaging.tags`: `cpXY`, `abi3`, `pyX-none-any`, `manylinux_2_N` / `musllinux_1_N` / `macosx_X_Y`. The newest platform versions wheels may require are set by `pypiManylinuxTarget` (default `2.34`) and `pypiMacosTarget` (default `14.0`).
 

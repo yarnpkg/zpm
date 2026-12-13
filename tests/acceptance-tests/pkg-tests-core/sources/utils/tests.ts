@@ -1523,13 +1523,18 @@ export const startPackageServer = ({type}: {type: keyof typeof packageServerUrls
         return;
       }
 
-      const serverUrl = await startPackageServer();
+      // Indexes list their artifacts on the host they're queried through
+      // (`localhost` or `127.0.0.1`, which tests use as two registries)
+      const serverUrl = new URL(await startPackageServer());
+      if (request.headers.host)
+        serverUrl.host = request.headers.host;
+
       const authPrefix = parsedRequest.flavor === `simple-auth` ? `/auth` : ``;
       const withMetadata = parsedRequest.flavor !== `simple-nometa`;
 
       const files = await Promise.all(Object.values(project).flatMap(release => release.files.map(async file => ({
         filename: file.filename,
-        url: `${serverUrl}${authPrefix}${file.path}`,
+        url: `${serverUrl.origin}${authPrefix}${file.path}`,
         requiresPython: file.requiresPython ?? null,
         uploadTime: file.uploadTime,
         yanked: file.yanked ?? false,

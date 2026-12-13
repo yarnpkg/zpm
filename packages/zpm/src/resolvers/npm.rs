@@ -10,6 +10,7 @@ use zpm_primitives::{AnonymousSemverRange, Descriptor, Ident, Locator, Range, Re
 use zpm_utils::UrlEncoded;
 
 use crate::{
+    archive_url,
     error::Error,
     http_npm,
     install::{InstallContext, IntoResolutionResult, ResolutionResult},
@@ -84,7 +85,7 @@ fn registry_reference_for_manifest(
     let url = if npm::is_conventional_tarball_url(&registry_base, &package_ident, version, dist_manifest.tarball.clone()) {
         None
     } else {
-        Some(UrlEncoded::new(dist_manifest.tarball.clone()))
+        Some(UrlEncoded::new(archive_url::to_locator_url(registry_base, &dist_manifest.tarball)))
     };
 
     Ok(RegistryReference {
@@ -665,7 +666,7 @@ pub async fn resolve_locator(context: &InstallContext<'_>, locator: &Locator, pa
             Locator::new(locator.ident.clone(), RegistryReference {
                 ident: params.ident.clone(),
                 version: params.version.clone(),
-                url: Some(UrlEncoded::new(dist.tarball.clone())),
+                url: Some(UrlEncoded::new(archive_url::to_locator_url(registry_base, &dist.tarball))),
             }.into())
         },
 

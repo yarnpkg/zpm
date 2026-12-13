@@ -404,6 +404,10 @@ pub async fn resolve_release(context: &InstallContext<'_>, locator: Locator, ide
 /// Resolution of a platform variant: the artifact for one platform, with
 /// the platform requirements.
 pub async fn resolve_variant(context: &InstallContext<'_>, descriptor: &Descriptor, ident: &Ident, version: &PypiVersion, platform_key: &str) -> Result<ResolutionResult, Error> {
+    let project
+        = context.project
+            .expect("The project is required for resolving PyPI packages");
+
     let targets
         = context_targets(context);
 
@@ -431,7 +435,7 @@ pub async fn resolve_variant(context: &InstallContext<'_>, descriptor: &Descript
         = descriptor.resolve_with(PypiRegistryReference {
             ident: ident.clone(),
             version: version.clone(),
-            url: Some(UrlEncoded::new(file.url.clone())),
+            url: Some(UrlEncoded::new(pypi::artifact_locator_url(&project.config, ident, &file.url))),
         }.into());
 
     let requires_dist

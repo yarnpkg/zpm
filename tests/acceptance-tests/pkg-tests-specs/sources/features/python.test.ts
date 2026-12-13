@@ -66,6 +66,44 @@ describe(`Features`, () => {
       }
     }));
 
+    test(`it should store the urls of the artifacts relative to the index serving them`, makeTemporaryEnv({
+      dependencies: {[`pypi-platform-specific`]: `pypi:1.0.0`},
+    }, async ({path, run}) => {
+      const registryUrl = await tests.startPackageServer();
+      const otherRegistryUrl = registryUrl.replace(`//localhost:`, `//127.0.0.1:`);
+
+      const config = {
+        pythonVersion: `3.12`,
+        supportedArchitectures: [{os: [`darwin`], cpu: [`arm64`]}, {os: [`linux`], cpu: [`x64`], libc: [`glibc`]}],
+      };
+
+      await yarn.writeConfiguration(path, {...config, pypiRegistryServer: `${registryUrl}/simple/`});
+      await run(`install`, `--mode=update-lockfile`);
+
+      // Platform-specific wheels are pinned by url, relative to the index
+      const lockfile = await xfs.readFilePromise(ppath.join(path, `yarn.lock`), `utf8`);
+      expect(lockfile).toContain(`#${encodeURIComponent(`../repositories/pypi/pypi_platform_specific-1.0.0-cp312-cp312-macosx_11_0_arm64.whl`)}`);
+      expect(lockfile).toContain(`#${encodeURIComponent(`../repositories/pypi/pypi_platform_specific-1.0.0-cp312-cp312-manylinux_2_17_x86_64.whl`)}`);
+      expect(lockfile).not.toContain(`localhost`);
+
+      // Another index with the same layout serves the same artifacts: the
+      // lockfile stays the same, and the artifacts come from there
+      await xfs.removePromise(ppath.join(path, `.yarn/cache`));
+      tests.pypiWheelRequests.length = 0;
+
+      await yarn.writeConfiguration(path, {
+        ...config,
+        pypiRegistryServer: `${otherRegistryUrl}/simple/`,
+        networkSettings: {[`localhost`]: {enableNetwork: false}},
+      });
+
+      await run(`install`, `--mode=update-lockfile`, {registryUrl: otherRegistryUrl});
+
+      await expect(xfs.readFilePromise(ppath.join(path, `yarn.lock`), `utf8`)).resolves.toEqual(lockfile);
+      expect(tests.pypiWheelRequests).toContain(`pypi_platform_specific-1.0.0-cp312-cp312-macosx_11_0_arm64.whl`);
+      expect(tests.pypiWheelRequests).toContain(`pypi_platform_specific-1.0.0-cp312-cp312-manylinux_2_17_x86_64.whl`);
+    }));
+
     test(`it should not fetch packages with platform variants outside islands`, makeTemporaryEnv({
       // A regular workspace reaches a platform-only
       // package (pywin32) through the greedy resolution

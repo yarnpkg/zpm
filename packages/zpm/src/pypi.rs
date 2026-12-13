@@ -18,6 +18,7 @@ use zpm_primitives::{Ident, PypiVersion, canonicalize_pypi_name};
 use zpm_utils::{FromFileString, Hash64, Path, ToFileString};
 
 use crate::{
+    archive_url,
     error::Error,
     http::HttpClient,
     http_npm,
@@ -134,6 +135,17 @@ pub fn get_registry(config: &Configuration, ident: &Ident) -> String {
     );
 
     normalize_index_url(registry)
+}
+
+/// The URL that locators store for an artifact of the package: relative to
+/// the index it comes from when the index serves it (cf `archive_url`).
+pub fn artifact_locator_url(config: &Configuration, ident: &Ident, url: &str) -> String {
+    archive_url::to_locator_url(&get_registry(config, ident), url)
+}
+
+/// The URL to download an artifact from, given the URL its locator stores.
+pub fn resolve_artifact_locator_url(config: &Configuration, ident: &Ident, url: &str) -> Result<String, Error> {
+    archive_url::resolve_locator_url(&get_registry(config, ident), url)
 }
 
 /// The credentials configured for an index (and package), as found in

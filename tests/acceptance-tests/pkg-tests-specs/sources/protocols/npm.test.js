@@ -1,4 +1,7 @@
-import {xfs} from '@yarnpkg/fslib';
+import {xfs}   from '@yarnpkg/fslib';
+import {tests} from 'pkg-tests-core';
+
+const {startPackageServer} = tests;
 
 describe(`Protocols`, () => {
   describe(`npm:`, () => {
@@ -225,6 +228,41 @@ describe(`Protocols`, () => {
         async ({run}) => {
           await run(`install`);
           await run(`install`, `--check-resolutions`);
+        },
+      ),
+    );
+
+    test(
+      `it should store the url of unconventional tarballs relative to their registry`,
+      makeTemporaryEnv(
+        {
+          dependencies: {[`unconventional-tarball`]: `1.0.0`},
+        },
+        async ({path, run, source}) => {
+          await run(`install`);
+
+          const lockfile = await xfs.readFilePromise(`${path}/yarn.lock`, `utf8`);
+          expect(lockfile).toContain(`"unconventional-tarball@npm:unconventional-tarball@1.0.0#unconventional-tarball%2Ftralala%2Funconventional-tarball-1.0.0.tgz"`);
+          expect(lockfile).not.toContain(`localhost`);
+
+          // Another registry with the same layout serves the same tarball:
+          // the lockfile stays the same, and the tarball comes from there
+          const registryUrl = await startPackageServer();
+          const otherRegistryUrl = registryUrl.replace(`//localhost:`, `//127.0.0.1:`);
+
+          await xfs.removePromise(`${path}/.yarn/cache`);
+          await xfs.writeFilePromise(`${path}/.yarnrc.yml`, [
+            `networkSettings:`,
+            `  "localhost":`,
+            `    enableNetwork: false`,
+          ].join(`\n`));
+
+          await run(`install`, `--immutable`, {registryUrl: otherRegistryUrl});
+
+          await expect(source(`require('unconventional-tarball')`)).resolves.toMatchObject({
+            name: `unconventional-tarball`,
+            version: `1.0.0`,
+          });
         },
       ),
     );
