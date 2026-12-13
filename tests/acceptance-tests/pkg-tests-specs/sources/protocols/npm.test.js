@@ -242,7 +242,7 @@ describe(`Protocols`, () => {
           await run(`install`);
 
           const lockfile = await xfs.readFilePromise(`${path}/yarn.lock`, `utf8`);
-          expect(lockfile).toContain(`"unconventional-tarball@npm:unconventional-tarball@1.0.0#unconventional-tarball%2Ftralala%2Funconventional-tarball-1.0.0.tgz"`);
+          expect(lockfile).toContain(`"unconventional-tarball@npm:unconventional-tarball@1.0.0#unconventional-tarball/tralala/unconventional-tarball-1.0.0.tgz"`);
           expect(lockfile).not.toContain(`localhost`);
 
           // Another registry with the same layout serves the same tarball:
@@ -251,6 +251,7 @@ describe(`Protocols`, () => {
           const otherRegistryUrl = registryUrl.replace(`//localhost:`, `//127.0.0.1:`);
 
           await xfs.removePromise(`${path}/.yarn/cache`);
+          await xfs.removePromise(`${path}/.yarn/global/cache`);
           await xfs.writeFilePromise(`${path}/.yarnrc.yml`, [
             `networkSettings:`,
             `  "localhost":`,
