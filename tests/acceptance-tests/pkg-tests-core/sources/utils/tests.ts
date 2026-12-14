@@ -427,6 +427,9 @@ export enum RequestType {
   OtelTraces = `otelTraces`,
   YarnSwitchInfo = `yarnSwitchInfo`,
   YarnSwitchTarball = `yarnSwitchTarball`,
+  CargoIndexConfig = `cargoIndexConfig`,
+  CargoIndexFile = `cargoIndexFile`,
+  CargoCrateDownload = `cargoCrateDownload`,
 }
 
 export type Request = {
@@ -562,6 +565,15 @@ export type Request = {
 } | {
   type: RequestType.YarnSwitchTarball;
   platform: string;
+  version: string;
+} | {
+  type: RequestType.CargoIndexConfig;
+} | {
+  type: RequestType.CargoIndexFile;
+  name: string;
+} | {
+  type: RequestType.CargoCrateDownload;
+  name: string;
   version: string;
 };
 
@@ -758,6 +770,129 @@ type PypiFixtureRelease = {
   metadata?: Array<string>;
   files: Array<PypiFixtureDistribution>;
 };
+
+type CargoFixtureDependency = {
+  name: string;
+  req: string;
+  features?: Array<string>;
+  optional?: boolean;
+  defaultFeatures?: boolean;
+  target?: string;
+  kind?: `normal` | `build` | `dev`;
+  package?: string;
+};
+
+type CargoFixtureVersion = {
+  deps?: Array<CargoFixtureDependency>;
+  features?: Record<string, Array<string>>;
+  yanked?: boolean;
+};
+
+// The crates of the mock crates.io: their index files are generated from
+// this table, and their archives hold a manifest and an empty library.
+const CARGO_FIXTURES: Record<string, Record<string, CargoFixtureVersion>> = {
+  [`cargo-no-deps`]: {
+    [`1.0.0`]: {},
+    [`1.1.0`]: {},
+    [`1.2.0`]: {yanked: true},
+    [`2.0.0-beta.1`]: {},
+  },
+  [`cargo-one-dep`]: {
+    [`1.0.0`]: {
+      deps: [
+        {name: `cargo-no-deps`, req: `^1.0`, features: [`std`], defaultFeatures: false},
+        {name: `cargo-no-deps`, req: `^1.0`, kind: `build`},
+        {name: `cargo-dev-only`, req: `^1.0`, kind: `dev`},
+        {name: `cargo-optional`, req: `^1.0`, optional: true},
+      ],
+      features: {
+        extra: [`dep:cargo-optional`],
+      },
+    },
+  },
+  [`cargo-renamed-dep`]: {
+    [`1.0.0`]: {
+      deps: [
+        {name: `renamed`, package: `cargo-no-deps`, req: `=1.0.0`, target: `cfg(unix)`},
+      ],
+    },
+  },
+  [`cargo-build-metadata`]: {
+    [`300.5.0+3.5.0`]: {},
+  },
+  [`cargo-dev-only`]: {
+    [`1.0.0`]: {},
+  },
+  [`cargo-optional`]: {
+    [`1.0.0`]: {},
+  },
+};
+
+export const cargoDownloadRequests: Array<string> = [];
+
+const cargoCrateCache = new Map<string, Promise<Buffer>>();
+
+function getCargoCrate(name: string, version: string) {
+  const key = `${name}@${version}`;
+
+  let crate = cargoCrateCache.get(key);
+  if (typeof crate === `undefined`)
+    cargoCrateCache.set(key, crate = buildCargoCrate(name, version));
+
+  return crate;
+}
+
+// Crates are generated on the fly, the same each time so that their
+// checksum is stable
+async function buildCargoCrate(name: string, version: string) {
+  const root = `${name}-${version}`;
+
+  const tar = tarStream.pack();
+  tar.entry({name: `${root}/Cargo.toml`, mode: 0o644, mtime: ZIP_FIXED_DATE}, `[package]\nname = "${name}"\nversion = "${version}"\nedition = "2021"\n`);
+  tar.entry({name: `${root}/src/lib.rs`, mode: 0o644, mtime: ZIP_FIXED_DATE}, `pub const NAME: &str = "${name}@${version}";\n`);
+  tar.finalize();
+
+  const chunks: Array<Buffer> = [];
+  await new Promise((resolve, reject) => {
+    tar.on(`data`, (chunk: Buffer) => chunks.push(chunk));
+    tar.on(`end`, resolve);
+    tar.on(`error`, reject);
+  });
+
+  return zlib.gzipSync(Buffer.concat(chunks));
+}
+
+async function generateCargoIndexFile(name: string) {
+  const versions = CARGO_FIXTURES[name];
+  if (typeof versions === `undefined`)
+    return null;
+
+  const lines = await Promise.all(Object.entries(versions).map(async ([version, release]) => {
+    const cksum = crypto.createHash(`sha256`).update(await getCargoCrate(name, version)).digest(`hex`);
+
+    return JSON.stringify({
+      name,
+      vers: version,
+      deps: (release.deps ?? []).map(dep => ({
+        name: dep.name,
+        req: dep.req,
+        features: dep.features ?? [],
+        optional: dep.optional ?? false,
+        default_features: dep.defaultFeatures ?? true,
+        target: dep.target ?? null,
+        kind: dep.kind ?? `normal`,
+        registry: null,
+        package: dep.package ?? null,
+      })),
+      cksum,
+      features: release.features ?? {},
+      yanked: release.yanked ?? false,
+      links: null,
+    });
+  }));
+
+  return `${lines.join(`\n`)}\n`;
+}
 
 const PYPI_FIXTURES: Record<string, Record<string, PypiFixtureRelease>> = {
   [`pypi-no-deps`]: {
@@ -2150,6 +2285,52 @@ export const startPackageServer = ({type}: {type: keyof typeof packageServerUrls
       }));
     },
 
+    async [RequestType.CargoIndexConfig](parsedRequest, request, response) {
+      if (parsedRequest.type !== RequestType.CargoIndexConfig)
+        throw new Error(`Assertion failed: Invalid request type`);
+
+      const serverUrl = await startPackageServer();
+
+      response.writeHead(200, {[`Content-Type`]: `application/json`});
+      response.end(JSON.stringify({dl: `${serverUrl}/cargo/api/v1/crates`, api: serverUrl}));
+    },
+
+    async [RequestType.CargoIndexFile](parsedRequest, request, response) {
+      if (parsedRequest.type !== RequestType.CargoIndexFile)
+        throw new Error(`Assertion failed: Invalid request type`);
+
+      const indexFile = await generateCargoIndexFile(parsedRequest.name);
+      if (indexFile === null) {
+        processError(response, 404, `Crate not found: ${parsedRequest.name}`);
+        return;
+      }
+
+      const etag = `"${crypto.createHash(`sha256`).update(indexFile).digest(`hex`)}"`;
+      if (request.headers[`if-none-match`] === etag) {
+        response.writeHead(304, {[`ETag`]: etag});
+        response.end();
+        return;
+      }
+
+      response.writeHead(200, {[`Content-Type`]: `text/plain`, [`ETag`]: etag});
+      response.end(indexFile);
+    },
+
+    async [RequestType.CargoCrateDownload](parsedRequest, request, response) {
+      if (parsedRequest.type !== RequestType.CargoCrateDownload)
+        throw new Error(`Assertion failed: Invalid request type`);
+
+      if (typeof CARGO_FIXTURES[parsedRequest.name]?.[parsedRequest.version] === `undefined`) {
+        processError(response, 404, `Crate not found: ${parsedRequest.name}@${parsedRequest.version}`);
+        return;
+      }
+
+      cargoDownloadRequests.push(`${parsedRequest.name}@${parsedRequest.version}`);
+
+      response.writeHead(200, {[`Content-Type`]: `application/gzip`});
+      response.end(await getCargoCrate(parsedRequest.name, parsedRequest.version));
+    },
+
     async [RequestType.PythonSums](parsedRequest, request, response) {
       if (parsedRequest.type !== RequestType.PythonSums)
         throw new Error(`Assertion failed: Invalid request type`);
@@ -2377,6 +2558,21 @@ export const startPackageServer = ({type}: {type: keyof typeof packageServerUrls
         type: RequestType.PythonTarball,
         tag: match[1]!,
         filename: match[2]!,
+      };
+    } else if (url === `/cargo/config.json`) {
+      return {
+        type: RequestType.CargoIndexConfig,
+      };
+    } else if ((match = url.match(/^\/cargo\/api\/v1\/crates\/([^/]+)\/([^/]+)\/download$/))) {
+      return {
+        type: RequestType.CargoCrateDownload,
+        name: decodeURIComponent(match[1]!),
+        version: decodeURIComponent(match[2]!),
+      };
+    } else if ((match = url.match(/^\/cargo\/(?:1|2|3\/[^/]|[^/]{2}\/[^/]{2})\/([^/]+)$/))) {
+      return {
+        type: RequestType.CargoIndexFile,
+        name: match[1]!,
       };
     } else if (url === `/v1/traces`) {
       return {

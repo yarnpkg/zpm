@@ -278,6 +278,17 @@ impl ContentFlags {
     }
 
     fn extract_zip(locator: &Locator, archive_path: &Path) -> Result<Self, Error> {
+        // Crates have neither a manifest Yarn reads nor scripts it runs:
+        // Cargo builds them
+        if matches!(locator.reference, Reference::CargoShorthand(_) | Reference::CargoRegistry(_)) {
+            return Ok(Self {
+                binaries: BTreeMap::new(),
+                build_commands: vec![],
+                prefer_extracted: None,
+                suggest_extracted: false,
+            });
+        }
+
         if matches!(locator.reference, Reference::PypiShorthand(_) | Reference::PypiRegistry(_)) {
             let package_bytes
                 = archive_path.fs_read()?;
