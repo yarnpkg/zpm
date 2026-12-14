@@ -281,11 +281,12 @@ impl<'a> HttpRequest<'a> {
         self
     }
 
-    /// Overrides the client-wide timeout for this specific request. It covers
-    /// the whole exchange (connection included), which makes it suitable to
-    /// bound requests that must not stall the command they're part of. Note
-    /// that the request timeout is never allowed to exceed the global
-    /// `httpTimeout` setting.
+    /// Bounds how long this specific request can take. Unlike the client-wide
+    /// `httpTimeout` setting, which only bounds how long a request can go
+    /// without receiving anything, it covers the whole exchange (connection
+    /// included), which makes it suitable to bound requests that must not
+    /// stall the command they're part of. Note that the request timeout is
+    /// never allowed to exceed the `httpTimeout` setting.
     pub fn timeout(mut self, timeout: Duration) -> Self {
         let bounded_timeout
             = std::cmp::min(timeout, self.client.config.http_timeout);
@@ -489,10 +490,12 @@ impl HttpClient {
             .pool_max_idle_per_host(options.network_concurrency)
             .pool_idle_timeout(Duration::from_secs(30))
 
-            // Timeout settings
+            // Timeout settings; `httpTimeout` bounds how long a request can
+            // go without receiving anything (as in Yarn 4) rather than how
+            // long it takes, which large downloads (Node.js, ...) can't
+            // keep below a minute on slow connections
             .connect_timeout(Duration::from_secs(30))
-            .read_timeout(Duration::from_secs(30))
-            .timeout(options.http_timeout)
+            .read_timeout(options.http_timeout)
 
             // HTTP/2 settings (helps with connection reuse)
             .http2_keep_alive_interval(Duration::from_secs(30))

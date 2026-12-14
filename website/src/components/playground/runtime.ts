@@ -393,12 +393,17 @@ export function mergeManifests(generated: Record<string, unknown>, tutorial: Rec
 const WRITE_FILE = `mkdir -p "$(dirname "$0")" && cat > "$0"`;
 const WRITE_EMPTY_FILE = `mkdir -p "$(dirname "$0")" && : > "$0"`;
 
+// Yarn downloads the packages of the other systems the project is installed
+// on (Linux x64 by default) for the lockfile to record their checksums. The
+// sandbox only downloads its own: the others are of no use there, and
+// nodeRoute only serves the Node.js builds it runs.
 const SHELL_ENV = {
   SHELL: `/bin/bash`,
   YARN_NODE_DIST_URL: `http://${NODE_DIST_HOST}`,
   YARN_NODE_UNOFFICIAL_DIST_URL: `http://${NODE_DIST_HOST}`,
   YARN_NPM_AUDIT_REGISTRY: `http://${AUDIT_HOST}`,
   YARN_NPM_REGISTRY_SERVER: `http://${REGISTRY_HOST}`,
+  YARN_SYSTEM_FETCH: `lazy`,
   YARN_UNSAFE_HTTP_WHITELIST: `*.playground`,
 };
 
