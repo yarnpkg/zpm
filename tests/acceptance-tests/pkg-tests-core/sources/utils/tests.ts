@@ -181,6 +181,71 @@ function buildZipFromEntries(entries: Array<ZipEntry>) {
   }
 }
 
+// Node.js can't write xz archives, but the format lets the data be stored
+// as is (in uncompressed LZMA2 chunks), which is all the tests need: one
+// stream, with one block and a CRC32 check.
+// https://tukaani.org/xz/xz-file-format.txt
+function buildXzFromBuffer(data: Buffer) {
+  const crc32 = (buffer: Buffer) => {
+    const out = Buffer.alloc(4);
+    out.writeUInt32LE(zlib.crc32(buffer));
+    return out;
+  };
+
+  const varint = (value: number) => {
+    const bytes: Array<number> = [];
+    for (; value >= 0x80; value = Math.floor(value / 0x80))
+      bytes.push((value % 0x80) | 0x80);
+
+    bytes.push(value);
+    return Buffer.from(bytes);
+  };
+
+  const padTo4 = (buffer: Buffer) => {
+    return Buffer.concat([buffer, Buffer.alloc((4 - buffer.length % 4) % 4)]);
+  };
+
+  // No flags, and a CRC32 check
+  const streamFlags = Buffer.from([0x00, 0x01]);
+
+  const streamHeader = Buffer.concat([Buffer.from([0xfd, 0x37, 0x7a, 0x58, 0x5a, 0x00]), streamFlags, crc32(streamFlags)]);
+
+  // One filter (LZMA2, with a 64 KiB dictionary) and no optional sizes
+  const blockHeaderFields = padTo4(Buffer.from([0x00, 0x00, 0x21, 0x01, 0x08]));
+  blockHeaderFields[0] = (blockHeaderFields.length + 4) / 4 - 1;
+
+  const blockHeader = Buffer.concat([blockHeaderFields, crc32(blockHeaderFields)]);
+
+  // Uncompressed chunks of up to 64 KiB, the first one resetting the dictionary
+  const chunks: Array<Buffer> = [];
+  for (let offset = 0; offset < data.length; offset += 0x10000) {
+    const chunk = data.subarray(offset, offset + 0x10000);
+
+    const chunkHeader = Buffer.alloc(3);
+    chunkHeader.writeUInt8(offset === 0 ? 0x01 : 0x02, 0);
+    chunkHeader.writeUInt16BE(chunk.length - 1, 1);
+
+    chunks.push(chunkHeader, chunk);
+  }
+
+  const compressedData = Buffer.concat([...chunks, Buffer.from([0x00])]);
+  const check = crc32(data);
+
+  const block = Buffer.concat([blockHeader, padTo4(compressedData), check]);
+  const unpaddedSize = blockHeader.length + compressedData.length + check.length;
+
+  const indexFields = padTo4(Buffer.concat([Buffer.from([0x00]), varint(1), varint(unpaddedSize), varint(data.length)]));
+  const index = Buffer.concat([indexFields, crc32(indexFields)]);
+
+  const backwardSize = Buffer.alloc(4);
+  backwardSize.writeUInt32LE(index.length / 4 - 1);
+
+  const footerFields = Buffer.concat([backwardSize, streamFlags]);
+  const streamFooter = Buffer.concat([crc32(footerFields), footerFields, Buffer.from([0x59, 0x5a])]);
+
+  return Buffer.concat([streamHeader, block, index, streamFooter]);
+}
+
 function findPypiFixtureFile(filename: string) {
   for (const [name, releases] of Object.entries(PYPI_FIXTURES)) {
     for (const [version, release] of Object.entries(releases)) {
@@ -2132,9 +2197,15 @@ export const startPackageServer = ({type}: {type: keyof typeof packageServerUrls
       tar.entry({name: `${parsedRequest.name}/bin/node`, mode: 0o755}, `#!/usr/bin/env bash\necho "${parsedRequest.name}"\n`);
       tar.finalize();
 
-      const gzip = zlib.createGzip();
+      const data = await new Promise<Buffer>((resolve, reject) => {
+        const chunks: Array<Buffer> = [];
 
-      stream.pipeline(tar, gzip, response, () => {});
+        tar.on(`data`, (chunk: Buffer) => chunks.push(Buffer.from(chunk)));
+        tar.on(`end`, () => resolve(Buffer.concat(chunks)));
+        tar.on(`error`, reject);
+      });
+
+      response.end(buildXzFromBuffer(data));
     },
 
     async [RequestType.PythonLatestRelease](parsedRequest, request, response) {
@@ -2355,7 +2426,7 @@ export const startPackageServer = ({type}: {type: keyof typeof packageServerUrls
         type: RequestType.NodeDistIndex,
         unofficial: match[1] === `unofficial`,
       };
-    } else if ((match = url.match(/^\/node\/(dist|unofficial)\/v([0-9]+\.[0-9]+\.[0-9]+)\/(node-v(\2)-[a-z0-9-]+)\.(tar\.gz|zip)$/))) {
+    } else if ((match = url.match(/^\/node\/(dist|unofficial)\/v([0-9]+\.[0-9]+\.[0-9]+)\/(node-v(\2)-[a-z0-9-]+)\.(tar\.xz|zip)$/))) {
       return {
         type: RequestType.NodeDistTarball,
         name: match[3]!,
