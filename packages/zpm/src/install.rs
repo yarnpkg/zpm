@@ -50,6 +50,13 @@ pub struct InstallContext<'a> {
     pub lazy_policy: Option<Arc<crate::lazy::LazyPolicy>>,
     /// The lazy packages to download anyway.
     pub fetch_lazy: crate::lazy::FetchLazy,
+    /// The workspaces whose dependencies this resolution leaves to the tree
+    /// they belong to: the Node.js linkers install the dependencies of a
+    /// workspace next to it, from its own tree, so whoever depends on it
+    /// gets the workspace alone. Those are the workspaces of the islands
+    /// when resolving the project, and the workspaces outside of the island
+    /// when resolving an island linked with Node.js (cf `island_context`).
+    pub leaf_workspaces: BTreeSet<Ident>,
 }
 
 /// What one field of a `packageExtensions` rule did to the packages the
@@ -136,6 +143,7 @@ impl<'a> Default for InstallContext<'a> {
             ecosystems: EcosystemInputs::default(),
             lazy_policy: None,
             fetch_lazy: crate::lazy::FetchLazy::None,
+            leaf_workspaces: BTreeSet::new(),
         }
     }
 }
@@ -1771,6 +1779,12 @@ impl<'a> InstallManager<'a> {
 
         self.result.roots.retain(|d| !island_workspace_idents.contains(&d.ident));
         let roots = self.result.roots.clone();
+
+        // The islands install the dependencies of their workspaces
+        // themselves; the workspaces outside of them that depend on one get
+        // it without what it depends on
+        self.context.leaf_workspaces
+            = island_workspace_idents.clone();
 
         async_section("Installing packages", async {
             let greedy_future = resolve_all(roots, &self.context, &lockfile, &maps, resolution_rx);
