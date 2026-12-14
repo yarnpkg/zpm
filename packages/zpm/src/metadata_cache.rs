@@ -11,7 +11,9 @@ use tokio::task::JoinHandle;
 use zpm_utils::Path;
 
 /// A disk cache entry: a registry response along with what's needed to ask
-/// the registry whether it changed since.
+/// the registry whether it changed since. Its layout is part of the keys of
+/// the caches using it (`METADATA_CACHE_LAYOUT` for npm, `INDEX_CACHE_LAYOUT`
+/// for Cargo), which must change along with it.
 #[derive(rkyv::Archive, rkyv::Serialize, rkyv::Deserialize)]
 pub struct CachedMetadataDisk {
     pub metadata: Vec<u8>,
