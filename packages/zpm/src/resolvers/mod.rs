@@ -253,13 +253,12 @@ pub async fn resolve_descriptor(context: InstallContext<'_>, descriptor: Descrip
             panic!("Those ranges should never end up being passed to a resolver");
         }
 
-        // The other ranges ask for a package of a registry
-        range => {
-            let range = EcosystemRange::of(range)
-                .expect("Assertion failed: Every range that isn't resolved above should belong to an ecosystem");
-
-            range.resolve_descriptor(&context, &descriptor).await
-        }
+        // The other ranges ask for a package of a registry, if this
+        // version knows of its ecosystem (cf `Range::Cargo`)
+        range => match EcosystemRange::of(range) {
+            Some(range) => range.resolve_descriptor(&context, &descriptor).await,
+            None => Err(Error::UnsupportedDescriptor(descriptor.clone())),
+        },
     }
 }
 
@@ -302,12 +301,10 @@ pub async fn resolve_locator(context: InstallContext<'_>, locator: Locator, depe
             => workspace::resolve_locator_path(&context, &locator, params),
 
         // The other references are packages of a registry
-        _ => {
-            let reference = EcosystemReference::of(&locator)
-                .expect("Assertion failed: Every reference that isn't resolved above should belong to an ecosystem");
-
-            reference.resolve_locator(&context, &locator).await
-        }
+        _ => match EcosystemReference::of(&locator) {
+            Some(reference) => reference.resolve_locator(&context, &locator).await,
+            None => Err(Error::UnsupportedLocator(locator.clone())),
+        },
     }
 }
 

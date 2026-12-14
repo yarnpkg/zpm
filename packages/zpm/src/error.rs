@@ -830,6 +830,12 @@ pub enum Error {
     #[error("Missing resolution for descriptor: {0:?}")]
     MissingResolution(Descriptor),
 
+    #[error("This version of Yarn can't install {}: it doesn't support its protocol", .0.to_print_string())]
+    UnsupportedDescriptor(Descriptor),
+
+    #[error("This version of Yarn can't install {}: it doesn't support its protocol", .0.to_print_string())]
+    UnsupportedLocator(Locator),
+
     #[error("Island resolution failed for island '{}': {}", .island_id, .message)]
     IslandResolutionFailed {
         island_id: String,

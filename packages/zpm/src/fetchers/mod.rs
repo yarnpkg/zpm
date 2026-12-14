@@ -202,11 +202,14 @@ pub async fn fetch_locator<'a>(context: InstallContext<'a>, locator: &Locator, i
         Reference::WorkspacePath(params)
             => workspace::fetch_locator_path(&context, locator, params),
 
-        // The other references are either packages of a registry, or
-        // can't be fetched at all
+        Reference::Virtual(_)
+            => panic!("This reference ({}) should never end up being passed to a fetcher", locator.reference.to_print_string()),
+
+        // The other references are packages of a registry, if this version
+        // knows of its ecosystem (cf `Reference::CargoShorthand`)
         _ => match EcosystemReference::of(locator) {
             Some(reference) => reference.fetch_locator(&context, locator, is_mock_request).await,
-            None => panic!("This reference ({}) should never end up being passed to a fetcher", locator.reference.to_print_string()),
+            None => Err(Error::UnsupportedLocator(locator.clone())),
         },
     }
 }
