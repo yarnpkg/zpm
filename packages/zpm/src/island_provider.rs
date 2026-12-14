@@ -183,8 +183,11 @@ impl<'a> IslandDependencyProvider<'a> {
                     continue;
                 }
 
+                // The island doesn't follow the workspaces it leaves to
+                // their own tree (cf `InstallContext::leaf_workspaces`)
                 let dependencies = match self.workspace_deps.get(&ident) {
                     Some(dependencies) => dependencies.clone(),
+                    None if self.ctx.leaf_workspaces.contains(&ident) => BTreeMap::new(),
                     None => self.ctx.project
                         .and_then(|project| project.workspace_by_ident(&ident).ok())
                         .map(|workspace| workspace.manifest.remote.dependencies.clone())
@@ -536,10 +539,16 @@ impl DependencyProvider for IslandDependencyProvider<'_> {
             return Ok(Dependencies::Available(deps.into_iter().collect()));
         }
 
-        // Workspaces from other islands (path dependencies between Python
+        // Workspaces from other trees (path dependencies between Python
         // projects) only contribute their regular dependencies, never their
-        // devDependencies - same as uv's editable path dependencies.
+        // devDependencies - same as uv's editable path dependencies. The
+        // islands linked with Node.js leave them to their own tree (cf
+        // `InstallContext::leaf_workspaces`).
         if version.0.reference.is_workspace_reference() {
+            if self.ctx.leaf_workspaces.contains(ident) {
+                return Ok(Dependencies::Available(Default::default()));
+            }
+
             if let Some(project) = self.ctx.project {
                 if let Ok(workspace) = project.workspace_by_ident(ident) {
                     let deps = self.descriptors_to_deps(&self.apply_overrides(&version.0, &workspace.manifest.remote.dependencies))?;

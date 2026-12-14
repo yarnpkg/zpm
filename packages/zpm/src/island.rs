@@ -10,7 +10,7 @@ use crate::island_provider::IslandDependencyProvider;
 use crate::island_types::{IslandPackage, IslandPackageKey, IslandVersion, IslandVersionSet};
 use crate::lockfile::{Lockfile, LockfileIsland};
 use crate::overrides::{OverrideAction, OverrideSet};
-use crate::project::Workspace;
+use crate::project::{Project, Workspace};
 use crate::resolvers::Resolution;
 
 /// A resolved island: config globs have been evaluated against the
@@ -167,8 +167,14 @@ pub async fn resolve_island(
 
     // Phase 1: lockfile fast path. The island is reused as-is when none of
     // its inputs changed since it was locked.
+    let island_ctx
+        = island_context(ctx, island);
+
+    let foreign_deps
+        = foreign_workspace_deps(project, &island_ctx, &workspace_deps);
+
     let input_hash
-        = island_input_hash(&island_context(ctx, island), island, &workspace_deps);
+        = island_input_hash(&island_ctx, island, &workspace_deps, &foreign_deps);
 
     let is_locked = lockfile.island_hashes.get(&island.id)
         .is_some_and(|locked_hash| is_locked_island_hash(locked_hash, &input_hash));
@@ -195,12 +201,8 @@ pub async fn resolve_island(
                         continue;
                     }
 
-                    let deps = match workspace_deps.get(&ident) {
-                        Some(deps) => deps.clone(),
-                        None => match project.workspace_by_ident(&ident) {
-                            Ok(workspace) => workspace.manifest.remote.dependencies.clone(),
-                            Err(_) => continue,
-                        },
+                    let Some(deps) = workspace_deps.get(&ident).or_else(|| foreign_deps.get(&ident)).cloned() else {
+                        continue;
                     };
 
                     let locator = Locator::new(ident.clone(), WorkspaceIdentReference {ident: ident.clone()}.into());
@@ -245,9 +247,6 @@ pub async fn resolve_island(
     let handle = tokio::runtime::Handle::current();
     let island_id = island.id.clone();
     let enforced_resolutions = ctx.enforced_resolutions.clone();
-
-    let island_ctx
-        = island_context(ctx, island);
 
     let ctx = &island_ctx;
 
@@ -299,14 +298,15 @@ pub async fn resolve_island(
     })??;
 
     // Phase 5: Convert pubgrub solution to descriptor_to_locator + resolutions
-    // Workspaces from other islands appear in the solution with their
-    // regular dependencies only
+    // Workspaces from other trees appear in the solution with their regular
+    // dependencies only, or none at all when the island leaves them to
+    // their own tree
     let mut all_workspace_deps
         = workspace_deps.clone();
 
     for workspace in &project.workspaces {
         all_workspace_deps.entry(workspace.name.clone())
-            .or_insert_with(|| workspace.manifest.remote.dependencies.clone());
+            .or_insert_with(|| foreign_dependencies(ctx, workspace));
     }
 
     let mut result
@@ -351,9 +351,51 @@ fn is_locked_island_hash(locked_hash: &zpm_utils::Hash64, input_hash: &zpm_utils
     locked_hash == input_hash || locked_hash == &locked_island_hash(input_hash, true)
 }
 
+/// The dependencies an island resolves for a workspace of another tree:
+/// none when the island leaves it to its own tree (cf
+/// `InstallContext::leaf_workspaces`), its regular dependencies otherwise
+/// (never its development ones, as for uv's editable path dependencies).
+fn foreign_dependencies(ctx: &InstallContext<'_>, workspace: &Workspace) -> BTreeMap<Ident, Descriptor> {
+    match ctx.leaf_workspaces.contains(&workspace.name) {
+        true => BTreeMap::new(),
+        false => workspace.manifest.remote.dependencies.clone(),
+    }
+}
+
+/// The workspaces of other trees an island reaches through the dependencies
+/// on workspaces, starting from its own workspaces (whose dependencies are
+/// the given ones), with what the island resolves for each of them (cf
+/// `foreign_dependencies`).
+fn foreign_workspace_deps(project: &Project, ctx: &InstallContext<'_>, workspace_deps: &BTreeMap<Ident, BTreeMap<Ident, Descriptor>>) -> BTreeMap<Ident, BTreeMap<Ident, Descriptor>> {
+    let mut foreign_deps
+        = BTreeMap::new();
+
+    let mut queue = workspace_deps.values()
+        .flat_map(|deps| deps.values().cloned())
+        .collect::<Vec<_>>();
+
+    while let Some(dependency) = queue.pop() {
+        let Some(workspace) = project.try_workspace_by_descriptor(&dependency).ok().flatten() else {
+            continue;
+        };
+
+        if workspace_deps.contains_key(&workspace.name) || foreign_deps.contains_key(&workspace.name) {
+            continue;
+        }
+
+        let deps
+            = foreign_dependencies(ctx, workspace);
+
+        queue.extend(deps.values().cloned());
+        foreign_deps.insert(workspace.name.clone(), deps);
+    }
+
+    foreign_deps
+}
+
 /// Hash of everything an island's resolution depends on, besides the
 /// registry content itself.
-fn island_input_hash(ctx: &InstallContext<'_>, island: &ResolvedIsland, workspace_deps: &BTreeMap<Ident, BTreeMap<Ident, Descriptor>>) -> zpm_utils::Hash64 {
+fn island_input_hash(ctx: &InstallContext<'_>, island: &ResolvedIsland, workspace_deps: &BTreeMap<Ident, BTreeMap<Ident, Descriptor>>, foreign_deps: &BTreeMap<Ident, BTreeMap<Ident, Descriptor>>) -> zpm_utils::Hash64 {
     use zpm_utils::ToFileString;
 
     let mut parts
@@ -361,6 +403,22 @@ fn island_input_hash(ctx: &InstallContext<'_>, island: &ResolvedIsland, workspac
 
     for (ident, deps) in workspace_deps {
         parts.push(format!("ws:{}", ident.to_file_string()));
+
+        for descriptor in deps.values() {
+            parts.push(descriptor.to_file_string());
+        }
+    }
+
+    // What the island resolves for the workspaces of other trees it reaches
+    // (cf `foreign_workspace_deps`); nothing for an island without any, so
+    // that its hash stays the same
+    for (ident, deps) in foreign_deps {
+        let kind = match ctx.leaf_workspaces.contains(ident) {
+            true => "leaf",
+            false => "foreign",
+        };
+
+        parts.push(format!("{}:{}", kind, ident.to_file_string()));
 
         for descriptor in deps.values() {
             parts.push(descriptor.to_file_string());
@@ -403,7 +461,9 @@ fn island_input_hash(ctx: &InstallContext<'_>, island: &ResolvedIsland, workspac
 ///   PyPI);
 /// - the `resolutions` of the island's workspaces apply to the island (on
 ///   top of the root workspace's), which lets each Python project keep its
-///   own overrides (uv's `override-dependencies`).
+///   own overrides (uv's `override-dependencies`);
+/// - the islands linked with Node.js leave the dependencies of the
+///   workspaces of other trees to those trees.
 fn island_context<'a>(ctx: &InstallContext<'a>, island: &ResolvedIsland) -> InstallContext<'a> {
     let mut island_ctx
         = ctx.clone();
@@ -414,6 +474,18 @@ fn island_context<'a>(ctx: &InstallContext<'a>, island: &ResolvedIsland) -> Inst
 
     island_ctx.ecosystems
         = ctx.ecosystems.for_island(project, island);
+
+    // A Python environment holds everything its workspaces reach, whichever
+    // tree the workspaces they depend on belong to; the Node.js linkers
+    // install the dependencies of the workspaces of other trees from those
+    // trees (cf `InstallContext::leaf_workspaces`)
+    island_ctx.leaf_workspaces = match island.linker {
+        zpm_config::IslandLinker::Venv => BTreeSet::new(),
+        _ => project.workspaces.iter()
+            .filter(|workspace| !island.workspace_idents.contains(&workspace.name))
+            .map(|workspace| workspace.name.clone())
+            .collect(),
+    };
 
     let root_ident
         = project.root_workspace().name.clone();

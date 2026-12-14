@@ -1006,10 +1006,11 @@ pub fn get_package_internal_info(project: &Project, install: &Install, tree: &Re
 }
 
 /// The part of the project's tree the main (node) linkers are responsible for.
-/// The islands have their own trees and link themselves; the workspaces of
-/// the venv islands are only in the tree of the project when a workspace
-/// outside of the islands depends on them, and are then linked like any
-/// other dependency, minus the packages that have nothing to link.
+/// The islands have their own trees and link themselves; their workspaces are
+/// only in the tree of the project when a workspace outside of the islands
+/// depends on them, and then without their dependencies (cf
+/// `InstallContext::leaf_workspaces`). The packages that have nothing to
+/// link are left out.
 pub fn main_linker_tree(install: &Install) -> std::borrow::Cow<'_, ResolutionTree> {
     let tree
         = &install.install_state.resolution_tree;
