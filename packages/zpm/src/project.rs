@@ -21,6 +21,7 @@ use crate::{
     git::{GitOperation, detect_git_operation},
     http::HttpClient,
     http_npm,
+    metadata_cache,
     install::{InstallContext, InstallManager, InstallResult, InstallState},
     lockfile::{Lockfile, LockfileMetadata, LockfileProject, from_legacy_berry_lockfile, from_lockfile_import},
     lockfile_migration::{LockfileMigration, migrate_legacy_lockfile_settings},
@@ -2194,7 +2195,7 @@ impl Project {
             = crate::system_fetch::SystemFetchPolicy::from_config(&self.config);
 
         let background_writes
-            = Arc::new(http_npm::BackgroundWrites::new());
+            = Arc::new(metadata_cache::BackgroundWrites::new());
 
         let drain_background_writes
             = background_writes.clone();

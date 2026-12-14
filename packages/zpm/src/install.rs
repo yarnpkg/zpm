@@ -13,7 +13,7 @@ use serde::{Deserialize, Serialize};
 use zpm_utils::{FromFileString, ToFileString};
 
 use crate::{
-    build, cache::CompositeCache, constraints::check_constraints, content_flags::ContentFlags, ecosystems::EcosystemInputs, error::Error, fetchers::{PackageData, SyncFetchAttempt, fetch_locator, patch::has_builtin_patch, try_fetch_locator_sync}, graph::WaitMap, http_npm, linker, lockfile::{Lockfile, LockfileCatalogs, LockfileEntry, LockfileIsland, LockfileMetadata, LockfilePackageExtension, LockfileProject, LockfileWorkspaceProfiles, catalogs_from_config, workspace_profiles_from_config}, overrides::{OverrideAction, OverrideMatcher, OverrideSet}, primitives_exts::{InnerDependencyKind, RangeExt}, project::{InstallMode, Project}, report::{self, ReportContext, async_section, current_report, with_context_result}, resolvers::{Resolution, SyncResolutionAttempt, catalog::{catalog_name, lookup_catalog_entry_in, lookup_catalog_peer_range_in}, resolve_descriptor, resolve_locator, try_resolve_descriptor_sync}, tree_resolver::{ResolutionTree, TreeResolver}
+    build, cache::CompositeCache, constraints::check_constraints, content_flags::ContentFlags, ecosystems::EcosystemInputs, error::Error, fetchers::{PackageData, SyncFetchAttempt, fetch_locator, patch::has_builtin_patch, try_fetch_locator_sync}, graph::WaitMap, http_npm, linker, metadata_cache, lockfile::{Lockfile, LockfileCatalogs, LockfileEntry, LockfileIsland, LockfileMetadata, LockfilePackageExtension, LockfileProject, LockfileWorkspaceProfiles, catalogs_from_config, workspace_profiles_from_config}, overrides::{OverrideAction, OverrideMatcher, OverrideSet}, primitives_exts::{InnerDependencyKind, RangeExt}, project::{InstallMode, Project}, report::{self, ReportContext, async_section, current_report, with_context_result}, resolvers::{Resolution, SyncResolutionAttempt, catalog::{catalog_name, lookup_catalog_entry_in, lookup_catalog_peer_range_in}, resolve_descriptor, resolve_locator, try_resolve_descriptor_sync}, tree_resolver::{ResolutionTree, TreeResolver}
 };
 
 #[derive(Clone)]
@@ -42,7 +42,7 @@ pub struct InstallContext<'a> {
     /// Off-thread tracker for metadata cache writes. The owner must
     /// call `drain` before returning so pending writes aren't dropped
     /// when the runtime shuts down.
-    pub background_writes: Option<Arc<http_npm::BackgroundWrites>>,
+    pub background_writes: Option<Arc<metadata_cache::BackgroundWrites>>,
     /// What each ecosystem resolves its packages with; islands have
     /// their own.
     pub ecosystems: EcosystemInputs,
@@ -230,7 +230,7 @@ impl<'a> InstallContext<'a> {
         self
     }
 
-    pub fn with_background_writes(mut self, background_writes: Option<Arc<http_npm::BackgroundWrites>>) -> Self {
+    pub fn with_background_writes(mut self, background_writes: Option<Arc<metadata_cache::BackgroundWrites>>) -> Self {
         self.background_writes = background_writes;
         self
     }

@@ -14,6 +14,7 @@ use crate::{
 
 pub mod alias;
 pub mod builtin;
+pub mod cargo;
 pub mod catalog;
 pub mod exec;
 pub mod folder;

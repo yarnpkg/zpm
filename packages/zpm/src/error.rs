@@ -830,6 +830,15 @@ pub enum Error {
     #[error("Missing resolution for descriptor: {0:?}")]
     MissingResolution(Descriptor),
 
+    #[error("Crate {} isn't in the index", DataType::Code.colorize(.0))]
+    CrateNotFound(String),
+
+    #[error("Version {} of crate {} isn't in the index", DataType::Code.colorize(.1), DataType::Code.colorize(.0))]
+    CrateVersionNotFound(String, String),
+
+    #[error("The Cargo index at {0} can't be read: {1}")]
+    InvalidCargoIndex(String, String),
+
     // The install reports name the package already
     #[error("This version of Yarn doesn't support the protocol of this range")]
     UnsupportedDescriptor(Descriptor),

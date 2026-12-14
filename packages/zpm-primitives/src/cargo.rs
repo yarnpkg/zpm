@@ -60,6 +60,29 @@ impl CargoVersion {
         !self.parse().pre.is_empty()
     }
 
+    /// The same version, as npm's semver understands it, for what reads the
+    /// version of any package (constraints, `yarn info`, ...). The build
+    /// metadata is left out.
+    pub fn to_lossy_semver(&self) -> Result<zpm_semver::Version, CargoError> {
+        let version
+            = self.parse();
+
+        let to_component = |n: u64| match n <= zpm_semver::MAX_SAFE_INTEGER {
+            true => Ok(n),
+            false => Err(CargoError::InvalidVersion(self.raw.clone(), "too large for a semver version".to_string())),
+        };
+
+        let rc = match version.pre.is_empty() {
+            true => None,
+            false => Some(version.pre.as_str().split('.').map(|segment| match segment.parse::<u64>() {
+                Ok(number) if number <= zpm_semver::MAX_SAFE_INTEGER => zpm_semver::VersionRc::Number(number),
+                _ => zpm_semver::VersionRc::String(segment.into()),
+            }).collect::<Vec<_>>().into()),
+        };
+
+        Ok(zpm_semver::Version::new_from_components(to_component(version.major)?, to_component(version.minor)?, to_component(version.patch)?, rc))
+    }
+
     pub fn satisfies(&self, requirement: &CargoRequirement) -> bool {
         requirement.matches(self)
     }
@@ -420,6 +443,14 @@ mod tests {
             = CargoVersion::from_file_string(right).unwrap();
 
         assert_eq!(left.cmp_semver(&right), expected);
+    }
+
+    #[rstest]
+    #[case("1.2.3", "1.2.3")]
+    #[case("300.5.0+3.5.0", "300.5.0")]
+    #[case("1.0.0-alpha.1+build", "1.0.0-alpha.1")]
+    fn test_lossy_semver(#[case] version: &str, #[case] expected: &str) {
+        assert_eq!(CargoVersion::from_file_string(version).unwrap().to_lossy_semver().unwrap().to_file_string(), expected);
     }
 
     #[rstest]

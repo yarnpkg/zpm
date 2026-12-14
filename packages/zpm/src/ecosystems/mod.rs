@@ -24,9 +24,11 @@ use crate::{
     project::Project,
 };
 
+pub mod cargo;
 pub mod npm;
 pub mod pypi;
 
+use cargo::CargoEcosystem;
 use npm::NpmEcosystem;
 use pypi::PypiEcosystem;
 
@@ -146,6 +148,11 @@ macro_rules! dispatch {
                 type $ecosystem = PypiEcosystem;
                 $body
             },
+
+            $enum::Cargo $(($binding))? => {
+                type $ecosystem = CargoEcosystem;
+                $body
+            },
         }
     };
 }
@@ -155,28 +162,31 @@ macro_rules! dispatch {
 pub struct EcosystemInputs {
     pub npm: <NpmEcosystem as Ecosystem>::Inputs,
     pub pypi: <PypiEcosystem as Ecosystem>::Inputs,
+    pub cargo: <CargoEcosystem as Ecosystem>::Inputs,
 }
 
 impl EcosystemInputs {
     pub fn for_island(&self, project: &Project, island: &ResolvedIsland) -> EcosystemInputs {
         // Destructured so that the inputs of a new ecosystem can't be
         // left out
-        let EcosystemInputs {npm, pypi} = self;
+        let EcosystemInputs {npm, pypi, cargo} = self;
 
         EcosystemInputs {
             npm: NpmEcosystem::island_inputs(project, npm, island),
             pypi: PypiEcosystem::island_inputs(project, pypi, island),
+            cargo: CargoEcosystem::island_inputs(project, cargo, island),
         }
     }
 
     pub fn fingerprint(&self, project: Option<&Project>) -> Vec<String> {
-        let EcosystemInputs {npm, pypi} = self;
+        let EcosystemInputs {npm, pypi, cargo} = self;
 
         let mut parts
             = Vec::new();
 
         parts.extend(NpmEcosystem::fingerprint(project, npm));
         parts.extend(PypiEcosystem::fingerprint(project, pypi));
+        parts.extend(CargoEcosystem::fingerprint(project, cargo));
 
         parts
     }
@@ -203,7 +213,7 @@ macro_rules! ecosystem_ids {
     };
 }
 
-ecosystem_ids!(Npm, Pypi);
+ecosystem_ids!(Npm, Pypi, Cargo);
 
 impl EcosystemId {
     /// The ecosystem of the dependencies that don't ask for another one.
@@ -228,6 +238,7 @@ impl EcosystemId {
 pub enum EcosystemRange<'a> {
     Npm(<NpmEcosystem as Ecosystem>::Range<'a>),
     Pypi(<PypiEcosystem as Ecosystem>::Range<'a>),
+    Cargo(<CargoEcosystem as Ecosystem>::Range<'a>),
 }
 
 impl<'a> EcosystemRange<'a> {
@@ -237,6 +248,7 @@ impl<'a> EcosystemRange<'a> {
         EcosystemId::ALL.iter().find_map(|ecosystem| match ecosystem {
             EcosystemId::Npm => NpmEcosystem::range(range).map(EcosystemRange::Npm),
             EcosystemId::Pypi => PypiEcosystem::range(range).map(EcosystemRange::Pypi),
+            EcosystemId::Cargo => CargoEcosystem::range(range).map(EcosystemRange::Cargo),
         })
     }
 
@@ -269,6 +281,7 @@ impl<'a> EcosystemRange<'a> {
 pub enum EcosystemReference<'a> {
     Npm(Cow<'a, <NpmEcosystem as Ecosystem>::Reference>),
     Pypi(Cow<'a, <PypiEcosystem as Ecosystem>::Reference>),
+    Cargo(Cow<'a, <CargoEcosystem as Ecosystem>::Reference>),
 }
 
 impl<'a> EcosystemReference<'a> {
@@ -277,6 +290,7 @@ impl<'a> EcosystemReference<'a> {
         EcosystemId::ALL.iter().find_map(|ecosystem| match ecosystem {
             EcosystemId::Npm => NpmEcosystem::reference(locator).map(EcosystemReference::Npm),
             EcosystemId::Pypi => PypiEcosystem::reference(locator).map(EcosystemReference::Pypi),
+            EcosystemId::Cargo => CargoEcosystem::reference(locator).map(EcosystemReference::Cargo),
         })
     }
 
@@ -320,6 +334,8 @@ mod tests {
             ("jsr:latest", Some(EcosystemId::Npm)),
             ("pypi:>=1.0", Some(EcosystemId::Pypi)),
             ("pypi:other@>=1.0", Some(EcosystemId::Pypi)),
+            ("cargo:^1.0", Some(EcosystemId::Cargo)),
+            ("cargo:other@1.2", Some(EcosystemId::Cargo)),
             ("workspace:^", None),
             ("workspace:^1.0.0", None),
             ("workspace:packages/foo", None),
@@ -353,6 +369,8 @@ mod tests {
             ("foo@npm:other@1.0.0", Some(EcosystemId::Npm)),
             ("foo@pypi:1.0.0", Some(EcosystemId::Pypi)),
             ("foo@pypi:other@1.0.0", Some(EcosystemId::Pypi)),
+            ("foo@cargo:1.0.0", Some(EcosystemId::Cargo)),
+            ("foo@cargo:other@1.0.0+meta", Some(EcosystemId::Cargo)),
             ("foo@workspace:foo", None),
             ("foo@workspace:packages/foo", None),
             ("foo@link:./foo", None),
@@ -369,6 +387,7 @@ mod tests {
             let ecosystem = match EcosystemReference::of(&locator) {
                 Some(EcosystemReference::Npm(_)) => Some(EcosystemId::Npm),
                 Some(EcosystemReference::Pypi(_)) => Some(EcosystemId::Pypi),
+                Some(EcosystemReference::Cargo(_)) => Some(EcosystemId::Cargo),
                 None => None,
             };
 
