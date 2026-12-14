@@ -14,9 +14,11 @@ export type PlaygroundTerminalHandle = {
   /**
    * Types a command into the shell, as soon as there is one. With
    * `interrupt`, the command keeps running until stopped, which is then
-   * done with Ctrl+C (see watchForInterrupt).
+   * done with Ctrl+C (see watchForInterrupt). With `settle`, it's typed once
+   * the shell stopped printing (see whenSettled): right after a command
+   * ended, its prompt isn't on the screen yet.
    */
-  run(command: string, options?: {interrupt?: {until: string | null} | null}): void;
+  run(command: string, options?: {interrupt?: {until: string | null} | null, settle?: boolean}): void;
 };
 
 interface Props {
@@ -327,6 +329,13 @@ function describeStage(stage: BootStage, versionLabel: string) {
   }
 }
 
+// What's typed ahead of the prompt is echoed, then printed again once the
+// prompt shows up. Commands typed for the user wait for the shell to have
+// printed something, then for it to be quiet for a moment; for a while at
+// most, should it keep printing.
+const SETTLE_QUIET_MS = 150;
+const SETTLE_MAX_MS = 3000;
+
 // Asks for a blinking bar cursor, like a program would: the shell doesn't,
 // and the terminal shows a block until something does.
 const BAR_CURSOR = `\x1b[5 q`;
@@ -341,6 +350,9 @@ export const PlaygroundTerminal = forwardRef<PlaygroundTerminalHandle, Props>(({
   const pendingCommandsRef = useRef<Array<string>>([]);
   const interruptRef = useRef<InterruptWatcher | null>(null);
 
+  // When the current shell last printed something, if it did.
+  const lastOutputRef = useRef<number | null>(null);
+
   // Whether a shell ever took over the screen; the boot progress isn't
   // reported past that point.
   const shellAttachedRef = useRef(false);
@@ -353,6 +365,23 @@ export const PlaygroundTerminal = forwardRef<PlaygroundTerminalHandle, Props>(({
   const stopInterrupt = () => {
     interruptRef.current?.dispose();
     interruptRef.current = null;
+  };
+
+  const whenSettled = (callback: () => void) => {
+    const start = performance.now();
+
+    const check = () => {
+      const now = performance.now();
+      const last = lastOutputRef.current;
+
+      if ((last !== null && now - last >= SETTLE_QUIET_MS) || now - start >= SETTLE_MAX_MS) {
+        callback();
+      } else {
+        setTimeout(check, SETTLE_QUIET_MS / 3);
+      }
+    };
+
+    check();
   };
 
   useImperativeHandle(ref, () => ({
@@ -381,7 +410,11 @@ export const PlaygroundTerminal = forwardRef<PlaygroundTerminalHandle, Props>(({
       // The command is typed at the top of the screen, so that its output
       // has the whole of it. That's worked out once the terminal has its
       // final size: it may just have been given more room.
-      requestAnimationFrame(() => {
+      const type = () => requestAnimationFrame(() => {
+        // The shell may have been restarted in the meantime.
+        if (shellRef.current !== shell)
+          return;
+
         term.fit();
         bringPromptToTop(term, core);
 
@@ -391,6 +424,12 @@ export const PlaygroundTerminal = forwardRef<PlaygroundTerminalHandle, Props>(({
 
         shell.write(`${command}\r`).catch(() => {});
       });
+
+      if (options?.settle) {
+        whenSettled(type);
+      } else {
+        type();
+      }
     },
   }), []);
 
@@ -455,8 +494,16 @@ export const PlaygroundTerminal = forwardRef<PlaygroundTerminalHandle, Props>(({
       // The terminal may have been resized while the shell was starting.
       shell.resize(term.cols, term.rows);
 
-      for (const command of pendingCommandsRef.current.splice(0))
-        shell.write(`${command}\r`).catch(() => {});
+      // Typed once the prompt is there.
+      lastOutputRef.current = null;
+      whenSettled(() => {
+        if (shellRef.current !== shell)
+          return;
+
+        for (const command of pendingCommandsRef.current.splice(0)) {
+          shell.write(`${command}\r`).catch(() => {});
+        }
+      });
 
       const filter = createReportFilter(bytes => {
         term?.write(bytes);
@@ -466,6 +513,7 @@ export const PlaygroundTerminal = forwardRef<PlaygroundTerminalHandle, Props>(({
       shell.output.pipeTo(new WritableStream({
         write(bytes) {
           if (!disposed && current === generation) {
+            lastOutputRef.current = performance.now();
             filter(bytes);
           }
         },

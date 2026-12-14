@@ -29,14 +29,14 @@ export function DownloadsCard({downloads}: {downloads: Array<DownloadDay> | null
       <div className={`text-[28px] font-medium text-[var(--fg)] tracking-[-0.02em] tabular-nums mb-1`}>
         {formatNumberFull(lastWeek)}
         {pctChange !== 0 && (
-          <span className={`text-xs ml-2 font-normal ${pctChange > 0 ? `text-[oklch(0.78_0.16_145)]` : `text-[oklch(0.78_0.16_25)]`}`}>
+          <span title={`Compared to the 7 days before`} className={`text-xs ml-2 font-normal ${pctChange > 0 ? `text-[oklch(0.78_0.16_145)]` : `text-[oklch(0.78_0.16_25)]`}`}>
             {pctChange > 0 ? `+` : ``}{pctChange.toFixed(1)}%
           </span>
         )}
       </div>
 
-      <div className={`mono text-[10.5px] text-[var(--fg-mute)] mb-3`}>
-        {startDate} → {endDate}
+      <div className={`text-[11.5px] text-[var(--fg-mute)] mb-3`}>
+        Last 7 days{pctChange !== 0 ? `, compared to the 7 days before` : ``}
       </div>
 
       {line && (

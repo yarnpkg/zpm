@@ -16,20 +16,26 @@ export function MaintainersCard({maintainers}: {maintainers: Array<{name: string
         <span className={`mono text-[10.5px] tracking-[0.12em] text-[var(--fg-mute)] uppercase`}>Maintainers</span>
         <span className={`text-[11.5px] text-[var(--fg-mute)]`}>{maintainers.length}</span>
       </div>
-      {maintainers.map((m, i) => {
+      {maintainers.map(m => {
         const h = hueForName(m.name);
         const initials = m.name.slice(0, 2).toLowerCase();
         return (
-          <div key={i} className={`flex items-center gap-2.5 py-2 border-b border-dashed border-[var(--line)] last:border-b-0`}>
+          <a
+            key={m.name}
+            href={`https://www.npmjs.com/~${encodeURIComponent(m.name)}`}
+            target={`_blank`}
+            rel={`noopener noreferrer`}
+            className={`flex items-center gap-2.5 py-2 border-b border-dashed border-[var(--line)] last:border-b-0 no-underline text-[var(--fg-dim)] hover:text-[var(--fg)] transition-colors`}
+          >
             <div
-              className={`w-7 h-7 rounded-full inline-flex items-center justify-center text-[var(--fg)] text-[11px] font-semibold shrink-0`}
+              className={`w-7 h-7 rounded-full inline-flex items-center justify-center text-white text-[11px] font-semibold shrink-0`}
               style={{background: `linear-gradient(135deg, oklch(0.55 0.16 ${h}), oklch(0.4 0.14 ${h}))`}}
+              aria-hidden={`true`}
             >
               {initials}
             </div>
-            <span className={`mono text-[12.5px] text-[var(--fg-dim)]`}>{m.name}</span>
-            {i === 0 && <span className={`mono text-[10px] text-[var(--fg-mute)] ml-auto`}>owner</span>}
-          </div>
+            <span className={`mono text-[12.5px]`}>{m.name}</span>
+          </a>
         );
       })}
     </div>
