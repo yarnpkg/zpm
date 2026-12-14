@@ -830,6 +830,9 @@ pub enum Error {
     #[error("Missing resolution for descriptor: {0:?}")]
     MissingResolution(Descriptor),
 
+    #[error("Invalid Cargo manifest {}: {}", .0.to_print_string(), .1)]
+    InvalidCargoManifest(Path, String),
+
     // The install reports name the package already
     #[error("This version of Yarn doesn't support the protocol of this range")]
     UnsupportedDescriptor(Descriptor),
