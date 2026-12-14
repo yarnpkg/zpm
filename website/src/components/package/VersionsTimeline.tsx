@@ -1,86 +1,173 @@
-import {useState}                                                       from 'react';
+import {useMemo, useState}                                             from 'react';
 
-import {useIcons}                                                       from './contexts';
-import {OctIcon}                                                        from './icons';
-import {formatDate, versionLabel, compareSemverDesc, isNoisyPrerelease} from './utils';
+import {useIcons}                                                      from './contexts';
+import {OctIcon}                                                       from './icons';
+import {PackageLink}                                                   from './router';
+import type {RegistryData}                                             from './types';
+import {getVersionInfos, isListedByDefault, packagePath, relativeTime} from './utils';
+import type {VersionInfo}                                              from './utils';
 
-export function VersionsTimeline({versions, distTags, time}: {
-  versions: Array<string>; distTags: Record<string, string>; time: Record<string, string>;
+const PAGE_SIZE = 40;
+
+const KIND_LABELS: Record<VersionInfo[`kind`], string> = {
+  initial: `initial release`,
+  major: `major`,
+  minor: `minor`,
+  patch: `patch`,
+  prerelease: `pre-release`,
+};
+
+function formatDay(date: string) {
+  return new Date(date).toLocaleDateString(`en-US`, {month: `short`, day: `numeric`});
+}
+
+/**
+ * Every version of the package, in the order they were published (most
+ * recent first), along a single line broken down by year. Each one tells
+ * what kind of release it was compared to the one it follows.
+ */
+export function VersionsTimeline({registry, name, version}: {
+  registry: RegistryData;
+  name: string;
+  /** The version being viewed. */
+  version: string;
 }) {
   const {oct} = useIcons();
 
-  const [showAll, setShowAll] = useState(false);
-  const [includeNoisy, setIncludeNoisy] = useState(false);
+  const [showPrereleases, setShowPrereleases] = useState(false);
+  const [filter, setFilter] = useState(``);
+  const [limit, setLimit] = useState(PAGE_SIZE);
 
-  const sorted = (includeNoisy ? versions.slice() : versions.filter(v => !isNoisyPrerelease(v))).sort(compareSemverDesc);
-  const displayed = showAll ? sorted : sorted.slice(0, 15);
+  const infos = getVersionInfos(registry);
+  const hiddenCount = useMemo(() => infos.filter(info => !isListedByDefault(info)).length, [infos]);
+
+  const listed = useMemo(() => {
+    const query = filter.trim();
+
+    return infos.filter(info => query
+      ? info.version.includes(query)
+      : showPrereleases || isListedByDefault(info) || info.version === version);
+  }, [infos, filter, showPrereleases, version]);
+
+  const shown = listed.slice(0, limit);
+
+  const years = useMemo(() => {
+    const groups: Array<{year: string, items: Array<VersionInfo>}> = [];
+
+    for (const info of shown) {
+      const year = info.date ? String(new Date(info.date).getFullYear()) : `Unknown date`;
+      const last = groups[groups.length - 1];
+
+      if (last?.year === year) {
+        last.items.push(info);
+      } else {
+        groups.push({year, items: [info]});
+      }
+    }
+
+    return groups;
+  }, [shown]);
 
   return (
     <article className={`border border-[var(--line-strong)] rounded-[14px] bg-[var(--card)] backdrop-blur-lg`}>
-      <header className={`flex items-center gap-2.5 py-3.5 px-[18px] border-b border-[var(--line)]`}>
+      <header className={`flex items-center gap-2.5 py-3 px-[18px] border-b border-[var(--line)] flex-wrap`}>
         <span className={`w-6 h-6 inline-flex items-center justify-center border border-[var(--line-strong)] rounded-md text-[var(--fg-mute)]`}>
           <OctIcon icon={oct.versions} size={12}/>
         </span>
         <span className={`mono text-[11.5px] tracking-[0.1em] text-[var(--fg-dim)] uppercase`}>Release timeline</span>
-        <div
-          className={`ml-auto flex items-center gap-[6px] cursor-pointer text-[11px] text-[var(--fg-mute)] select-none`}
-          onClick={() => setIncludeNoisy(!includeNoisy)}
-        >
-          <span className={`inline-flex items-center justify-center w-[14px] h-[14px] rounded border text-[9px] leading-none flex-shrink-0 ${
-            includeNoisy
-              ? `border-[var(--accent)] bg-[var(--accent)] text-[var(--bg-0)]`
-              : `border-[var(--fg-mute)] bg-transparent text-transparent`
-          }`}>
-            {includeNoisy && `\u2713`}
-          </span>
-          Show all versions
+        <span className={`mono text-[11px] text-[var(--fg-mute)]`}>{infos.length} versions</span>
+
+        <div className={`ml-auto flex items-center gap-3`}>
+          {hiddenCount > 0 && (
+            <label className={`flex items-center gap-1.5 cursor-pointer text-[12px] text-[var(--fg-mute)] select-none`}>
+              <input type={`checkbox`} className={`pkg-checkbox`} checked={showPrereleases} onChange={event => setShowPrereleases(event.target.checked)}/>
+              Pre-releases ({hiddenCount})
+            </label>
+          )}
+
+          <input
+            type={`search`}
+            className={`pkg-input w-[150px]`}
+            value={filter}
+            placeholder={`Filter versions`}
+            aria-label={`Filter versions`}
+            onChange={event => setFilter(event.target.value)}
+          />
         </div>
       </header>
-      <div className={`py-3.5`}>
-        {displayed.map((v, i) => {
-          const prev = i < displayed.length - 1 ? displayed[i + 1] : null;
-          const label = versionLabel(v, prev);
-          const isMajor = label === `major` || label === `initial`;
-          const tag = Object.entries(distTags).find(([, ver]) => ver === v)?.[0];
 
-          return (
-            <div key={v} className={`grid grid-cols-[100px_18px_1fr] gap-4 py-3.5 px-4 border-b border-[var(--line)] last:border-b-0`}>
-              <div className={`mono text-[11px] text-[var(--fg-mute)] pt-0.5`}>
-                {time[v] ? formatDate(time[v]) : ``}
+      {years.length === 0 ? (
+        <div className={`py-10 text-center text-sm text-[var(--fg-mute)]`}>No version matches “{filter}”</div>
+      ) : (
+        <ol className={`pkg-timeline`}>
+          {years.map(group => (
+            <li key={group.year} className={`pkg-timeline-year`}>
+              <div className={`pkg-timeline-year-label`}>
+                <span className={`pkg-timeline-year-name`}>{group.year}</span>
+                <span className={`pkg-timeline-marker`} aria-hidden={`true`}/>
+                <span className={`pkg-timeline-year-count`}>
+                  {group.items.length} release{group.items.length === 1 ? `` : `s`}
+                </span>
               </div>
-              <div className={`flex flex-col items-center`}>
-                <div className={`w-2.5 h-2.5 rounded-full mt-1.5 ${
-                  isMajor ? `bg-[var(--accent)] shadow-[0_0_0_4px_var(--accent-soft)]` : `bg-[var(--fg-mute)]`
-                }`}/>
-                {i < displayed.length - 1 && <div className={`flex-1 w-px bg-[var(--line)] mt-1.5`}/>}
-              </div>
-              <div>
-                <div className={`mono text-sm text-[var(--fg)] mb-1 flex items-center gap-2.5`}>
-                  {v}
-                  {tag && (
-                    <span className={`font-sans text-[9.5px] tracking-[0.1em] uppercase py-0.5 px-1 rounded bg-[var(--accent-soft)] text-[var(--accent)]`}>{tag}</span>
-                  )}
-                </div>
-                <div className={`text-[13px] text-[var(--fg-dim)] leading-relaxed`}>
-                  <span className={`mono text-[10.5px] uppercase tracking-[0.06em] mr-1.5 ${
-                    label === `major` || label === `initial` ? `text-[oklch(0.78_0.15_25)]`
-                      : label === `minor` ? `text-[oklch(0.78_0.13_145)]`
-                        : `text-[var(--fg-mute)]`
-                  }`}>{label}</span>
-                </div>
-              </div>
-            </div>
-          );
-        })}
-        {!showAll && sorted.length > 15 && (
+
+              <ol className={`pkg-timeline-items`}>
+                {group.items.map(info => {
+                  const isCurrent = info.version === version;
+
+                  return (
+                    <li key={info.version} className={`pkg-timeline-item`} data-kind={info.kind} data-current={isCurrent || undefined}>
+                      <time className={`pkg-timeline-date`} dateTime={info.date ?? undefined} title={info.date ? new Date(info.date).toLocaleString(`en-US`) : undefined}>
+                        {info.date ? formatDay(info.date) : `—`}
+                      </time>
+
+                      <span className={`pkg-timeline-marker`} aria-hidden={`true`}/>
+
+                      <div className={`pkg-timeline-body`}>
+                        <div className={`pkg-timeline-heading`}>
+                          <PackageLink className={`pkg-timeline-version`} to={packagePath(name, {version: info.version})} aria-current={isCurrent ? `page` : undefined}>
+                            {info.version}
+                          </PackageLink>
+
+                          {info.tags.map(tag => <span key={tag} className={`pkg-tag`} data-tag={tag}>{tag}</span>)}
+                          {info.deprecated && <span className={`pkg-tag`} data-tag={`deprecated`} title={info.deprecated}>deprecated</span>}
+                          {isCurrent && <span className={`pkg-timeline-viewing`}>viewing</span>}
+                        </div>
+
+                        <div className={`pkg-timeline-meta`}>
+                          <span className={`pkg-timeline-kind`}>{KIND_LABELS[info.kind]}</span>
+                          {info.previous && <span>after {info.previous}</span>}
+                          {info.date && <span>{relativeTime(info.date)}</span>}
+                        </div>
+                      </div>
+
+                      <div className={`pkg-timeline-actions`}>
+                        <PackageLink to={packagePath(name, {version: info.version, tab: `files`})}>Files</PackageLink>
+                        {info.previous && (
+                          <PackageLink to={packagePath(name, {version: info.version, tab: `compare`, base: {name: null, version: info.previous}})}>
+                            Changes
+                          </PackageLink>
+                        )}
+                      </div>
+                    </li>
+                  );
+                })}
+              </ol>
+            </li>
+          ))}
+        </ol>
+      )}
+
+      {listed.length > shown.length && (
+        <div className={`px-4 pb-4`}>
           <button
-            onClick={() => setShowAll(true)}
-            className={`w-[calc(100%-32px)] mx-4 mt-3 py-[7px] border border-dashed border-[var(--line-strong)] rounded-lg bg-transparent text-[var(--fg-dim)] mono text-[11px] cursor-pointer transition-colors hover:text-[var(--fg)] hover:border-[var(--fg-mute)]`}
+            type={`button`}
+            onClick={() => setLimit(limit + PAGE_SIZE * 2)}
+            className={`w-full py-[7px] border border-dashed border-[var(--line-strong)] rounded-lg bg-transparent text-[var(--fg-dim)] mono text-[11px] cursor-pointer transition-colors hover:text-[var(--fg)] hover:border-[var(--fg-mute)]`}
           >
-            show all {sorted.length} versions →
+            Show older versions ({listed.length - shown.length} more)
           </button>
-        )}
-      </div>
+        </div>
+      )}
     </article>
   );
 }
