@@ -218,6 +218,13 @@ export function getRepoUrl(repo: RegistryData[`repository`]): string | null {
   return url;
 }
 
+const IMAGE_EXTENSIONS = new Set([`png`, `jpg`, `jpeg`, `gif`, `webp`, `avif`, `svg`, `ico`, `bmp`]);
+
+/** Whether a file is better looked at than read. */
+export function isImage(path: string) {
+  return IMAGE_EXTENSIONS.has(path.slice(path.lastIndexOf(`.`) + 1).toLowerCase());
+}
+
 // ── File Tree Builder ──
 
 export function buildFileTree(files: Array<FileEntry>, packageName: string): TreeNode {

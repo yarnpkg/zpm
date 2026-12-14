@@ -15,7 +15,7 @@ import {OctIcon}                                                                
 import {PackageLink, usePackageNavigate}                                                                  from './router';
 import type {CompareBase, FileEntry, RegistryData, TreeNode}                                              from './types';
 import {buildFileTree, canPrettify, formatBytes, formatWithPrettier, getVersionInfos, isListedByDefault}  from './utils';
-import {langFromPath, packagePath, timeAgo}                                                               from './utils';
+import {isImage, langFromPath, packagePath, timeAgo}                                                      from './utils';
 
 const MonacoEditor = lazy(() => import(`@monaco-editor/react`).then(m => ({default: m.default})));
 const MonacoDiffEditor = lazy(() => import(`@monaco-editor/react`).then(m => ({default: m.DiffEditor})));
@@ -32,14 +32,8 @@ const CHANGE_LETTERS: Record<Change, string> = {
   removed: `D`,
 };
 
-const IMAGE_EXTENSIONS = new Set([`png`, `jpg`, `jpeg`, `gif`, `webp`, `avif`, `svg`, `ico`, `bmp`]);
-
 // Past that, the editor would struggle; the file is better read elsewhere.
 const MAX_DISPLAYED_SIZE = 4 * 1024 * 1024;
-
-function isImage(path: string) {
-  return IMAGE_EXTENSIONS.has(path.slice(path.lastIndexOf(`.`) + 1).toLowerCase());
-}
 
 function basename(path: string) {
   return path.slice(path.lastIndexOf(`/`) + 1);

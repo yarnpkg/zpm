@@ -98,12 +98,15 @@ export type OcticonName =
   | `diff`
   | `file`
   | `file-directory`
+  | `fold`
   | `law`
   | `link-external`
   | `package`
+  | `play`
   | `repo`
   | `search`
   | `terminal`
+  | `unfold`
   | `versions`
   | `x`;
 

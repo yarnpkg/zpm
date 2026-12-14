@@ -21,6 +21,9 @@ import {PackageLink, usePackageNavigate}                      from './router';
 import type {CompareBase, PmTab, RegistryData, Tab}           from './types';
 import {getLicense, getRepoUrl, getVersionInfos, packagePath} from './utils';
 
+// The way to the terminal stands out from the links around it.
+const RUN_PILL = `inline-flex items-center gap-1.5 py-1 px-2.5 rounded-full border border-[var(--accent-line)] text-[var(--accent)] no-underline transition-colors hover:border-[var(--accent)] hover:bg-[var(--accent-soft)]`;
+
 const PILL = `inline-flex items-center gap-1.5 py-1 px-2.5 rounded-full border border-[var(--line-strong)] text-[var(--fg-dim)] no-underline transition-colors hover:text-[var(--fg)] hover:border-[var(--fg-mute)]`;
 
 // What the registry stores when a package was published without a readme.
@@ -159,6 +162,11 @@ export function PackageOverview({registry, name, version, urlVersion, base, tab}
               <OctIcon icon={oct[`link-external`]} size={11}/>
               npm
             </a>
+
+            <PackageLink to={pathTo(`playground`)} className={RUN_PILL} title={`Try ${name} in a terminal, in a sandbox running in your browser`}>
+              <OctIcon icon={oct.play} size={11}/>
+              Run
+            </PackageLink>
           </div>
         </div>
 

@@ -629,6 +629,149 @@ a.pkg-diff-name:hover { color: var(--fg); }
   .pkg-manifest-row { grid-template-columns: minmax(0, 1fr); }
 }
 
+/* The changed files of a comparison, each one unfolding into its diff. */
+.pkg-diff-file + .pkg-diff-file { border-top: 1px dashed var(--line); }
+.pkg-diff-toggle {
+  grid-template-columns: 12px 16px minmax(0, 1fr) auto;
+  width: 100%;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  cursor: pointer;
+  text-align: left;
+  transition: background 0.15s;
+}
+.pkg-diff-toggle:hover { background: color-mix(in oklch, var(--fg) 4%, transparent); }
+.pkg-diff-toggle:hover .pkg-diff-name { color: var(--fg); }
+.pkg-diff-toggle:focus-visible { outline: 2px solid var(--accent-line); outline-offset: -2px; }
+.pkg-diff-toggle[aria-expanded="true"] { background: color-mix(in oklch, var(--fg) 3%, transparent); }
+.pkg-diff-toggle[aria-expanded="true"] .pkg-diff-name { color: var(--fg); }
+.pkg-diff-chevron {
+  display: inline-flex;
+  color: var(--fg-mute);
+  transition: transform 0.15s;
+}
+.pkg-diff-toggle[aria-expanded="true"] .pkg-diff-chevron { transform: rotate(90deg); }
+
+.pkg-fd {
+  border-top: 1px solid var(--line);
+  border-bottom: 1px solid var(--line);
+  background: color-mix(in oklch, var(--bg-1, #0c0f20) 55%, transparent);
+}
+.pkg-diff-file:last-child .pkg-fd { border-bottom: 0; }
+.pkg-fd-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 6px 18px;
+  border-bottom: 1px solid var(--line);
+  font-size: 11.5px;
+}
+.pkg-fd-stats {
+  display: inline-flex;
+  gap: 8px;
+  font-family: 'JetBrains Mono', monospace;
+}
+.pkg-fd-stats [data-kind="add"] { color: var(--pkg-success); }
+.pkg-fd-stats [data-kind="remove"] { color: var(--pkg-danger); }
+.pkg-fd-open {
+  color: var(--fg-dim);
+  text-decoration: none;
+}
+.pkg-fd-open:hover { color: var(--accent); }
+.pkg-fd-message {
+  padding: 14px 18px;
+  color: var(--fg-mute);
+  font-size: 12.5px;
+  text-align: center;
+}
+.pkg-fd-body + .pkg-fd-message { border-top: 1px solid var(--line); }
+.pkg-fd-body {
+  overflow-x: auto;
+  padding: 4px 0;
+  font-family: 'JetBrains Mono', monospace;
+  font-size: 12px;
+  line-height: 1.65;
+  scrollbar-width: thin;
+}
+.pkg-fd-lines {
+  display: inline-block;
+  min-width: 100%;
+}
+.pkg-fd-line,
+.pkg-fd-hunk {
+  display: flex;
+}
+.pkg-fd-num {
+  flex: none;
+  width: 46px;
+  padding-right: 10px;
+  color: var(--fg-mute);
+  text-align: right;
+  user-select: none;
+  opacity: 0.75;
+}
+.pkg-fd-code {
+  flex: 1;
+  padding-right: 18px;
+  color: var(--fg-dim);
+  white-space: pre;
+}
+.pkg-fd-code::before {
+  display: inline-block;
+  width: 2ch;
+  content: "";
+  user-select: none;
+}
+.pkg-fd-line[data-kind="add"] { background: color-mix(in oklch, var(--pkg-success) 13%, transparent); }
+.pkg-fd-line[data-kind="add"] .pkg-fd-code { color: var(--fg); }
+.pkg-fd-line[data-kind="add"] .pkg-fd-code::before { content: "+"; color: var(--pkg-success); }
+.pkg-fd-line[data-kind="remove"] { background: color-mix(in oklch, var(--pkg-danger) 13%, transparent); }
+.pkg-fd-line[data-kind="remove"] .pkg-fd-code { color: var(--fg); }
+.pkg-fd-line[data-kind="remove"] .pkg-fd-code::before { content: "−"; color: var(--pkg-danger); }
+.pkg-fd-hunk {
+  margin: 4px 0;
+  background: color-mix(in oklch, var(--accent) 7%, transparent);
+}
+.pkg-fd-hunk:first-child { margin-top: 0; }
+.pkg-fd-hunk .pkg-fd-code { color: var(--fg-mute); }
+.pkg-fd-images {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 16px;
+  padding: 16px 18px;
+}
+.pkg-fd-images figure {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+  max-width: calc(50% - 8px);
+  margin: 0;
+}
+.pkg-fd-images img {
+  max-width: 100%;
+  max-height: 280px;
+  padding: 8px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  object-fit: contain;
+  background-image:
+    linear-gradient(45deg, color-mix(in oklch, var(--fg) 6%, transparent) 25%, transparent 25%, transparent 75%, color-mix(in oklch, var(--fg) 6%, transparent) 75%),
+    linear-gradient(45deg, color-mix(in oklch, var(--fg) 6%, transparent) 25%, transparent 25%, transparent 75%, color-mix(in oklch, var(--fg) 6%, transparent) 75%);
+  background-position: 0 0, 8px 8px;
+  background-size: 16px 16px;
+}
+.pkg-fd-images figure[data-side="before"] img { border-color: color-mix(in oklch, var(--pkg-danger) 45%, transparent); }
+.pkg-fd-images figure[data-side="after"] img { border-color: color-mix(in oklch, var(--pkg-success) 45%, transparent); }
+.pkg-fd-images figcaption {
+  color: var(--fg-mute);
+  font-family: 'JetBrains Mono', monospace;
+  font-size: 11px;
+}
+
 /* ─── Files workbench (on top of the playground's) ─── */
 
 .pkg-titlebar-back {

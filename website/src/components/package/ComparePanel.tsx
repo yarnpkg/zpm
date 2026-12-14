@@ -1,5 +1,6 @@
 import {useEffect, useMemo, useState}                                                     from 'react';
 
+import {FileDiff}                                                                         from './FileDiff';
 import {fetchPackument}                                                                   from './api';
 import {useIcons}                                                                         from './contexts';
 import {useFileList, usePackument}                                                        from './hooks';
@@ -203,6 +204,27 @@ export function ComparePanel({registry, name, version, base}: {
 
   const [showAllFiles, setShowAllFiles] = useState(false);
 
+  // The files whose diff is shown, for the comparison they were opened in.
+  const comparisonKey = `${name}@${version}..${effectiveBase ? `${baseName}@${effectiveBase.version}` : ``}`;
+  const [expandedState, setExpandedState] = useState<{key: string, paths: Set<string>}>({key: comparisonKey, paths: new Set()});
+  const expanded = expandedState.key === comparisonKey ? expandedState.paths : new Set<string>();
+
+  const setExpanded = (paths: Set<string>) => {
+    setExpandedState({key: comparisonKey, paths});
+  };
+
+  const toggleFile = (path: string) => {
+    const next = new Set(expanded);
+
+    if (!next.delete(path))
+      next.add(path);
+
+    setExpanded(next);
+  };
+
+  const listedFiles = fileRows ? (showAllFiles ? fileRows : fileRows.slice(0, MAX_LISTED_FILES)) : [];
+  const allExpanded = listedFiles.length > 0 && listedFiles.every(row => expanded.has(row.path));
+
   const dependencyRows = baseManifest
     ? DEPENDENCY_FIELDS.map(([field, label]) => ({field, label, rows: diffRecords(baseManifest[field], manifest?.[field])})).filter(group => group.rows.length > 0)
     : [];
@@ -327,13 +349,9 @@ export function ComparePanel({registry, name, version, base}: {
             />
           </div>
 
-          <Section title={`Dependencies`} meta={baseManifest && dependencyRows.length > 0 ? `${dependencyRows.reduce((sum, group) => sum + group.rows.length, 0)} changed` : undefined}>
-            {!baseManifest ? (
-              <div className={`py-6 text-center text-sm text-[var(--fg-mute)]`}>Loading…</div>
-            ) : dependencyRows.length === 0 ? (
-              <div className={`py-6 text-center text-sm text-[var(--fg-mute)]`}>No change in the dependencies</div>
-            ) : (
-              dependencyRows.map(group => (
+          {dependencyRows.length > 0 && (
+            <Section title={`Dependencies`} meta={`${dependencyRows.reduce((sum, group) => sum + group.rows.length, 0)} changed`}>
+              {dependencyRows.map(group => (
                 <div key={group.field} className={`pkg-diff-group`}>
                   <div className={`pkg-diff-group-title`}>{group.label}</div>
                   {group.rows.map(row => (
@@ -348,9 +366,9 @@ export function ComparePanel({registry, name, version, base}: {
                     </div>
                   ))}
                 </div>
-              ))
-            )}
-          </Section>
+              ))}
+            </Section>
+          )}
 
           {manifestRows.length > 0 && (
             <Section title={`Manifest`} meta={`${manifestRows.length} field${manifestRows.length === 1 ? `` : `s`} changed`}>
@@ -368,10 +386,21 @@ export function ComparePanel({registry, name, version, base}: {
             title={`Files`}
             meta={fileRows ? `${fileRows.length} changed` : undefined}
             actions={fileRows && fileRows.length > 0 && (
-              <PackageLink className={`pkg-small-button`} to={packagePath(name, {version, tab: `files`, base: workspaceBase})}>
-                <OctIcon icon={oct.diff} size={12}/>
-                Open in the editor
-              </PackageLink>
+              <>
+                <button
+                  type={`button`}
+                  className={`pkg-small-button`}
+                  aria-pressed={allExpanded}
+                  onClick={() => setExpanded(allExpanded ? new Set() : new Set(listedFiles.map(row => row.path)))}
+                >
+                  <OctIcon icon={allExpanded ? oct.fold : oct.unfold} size={12}/>
+                  {allExpanded ? `Shrink all` : `Expand all`}
+                </button>
+                <PackageLink className={`pkg-small-button`} to={packagePath(name, {version, tab: `files`, base: workspaceBase})}>
+                  <OctIcon icon={oct.diff} size={12}/>
+                  Open in the editor
+                </PackageLink>
+              </>
             )}
           >
             {!fileRows ? (
@@ -380,17 +409,44 @@ export function ComparePanel({registry, name, version, base}: {
               <div className={`py-6 text-center text-sm text-[var(--fg-mute)]`}>{baseTitle} and {name}@{version} have the same files</div>
             ) : (
               <>
-                {(showAllFiles ? fileRows : fileRows.slice(0, MAX_LISTED_FILES)).map(row => (
-                  <div key={row.path} className={`pkg-diff-row`} data-change={row.change}>
-                    <span className={`pkg-diff-letter`}>{CHANGE_LETTERS[row.change]}</span>
-                    <PackageLink className={`pkg-diff-name`} to={packagePath(name, {version, tab: `files`, filePath: row.path, base: workspaceBase})}>{row.path}</PackageLink>
-                    <span className={`pkg-diff-values`}>
-                      {row.change === `changed`
-                        ? <span className={`pkg-diff-size`}>{formatDelta(row.after! - row.before!, formatBytes)}</span>
-                        : <span className={`pkg-diff-size`}>{formatBytes((row.after ?? row.before)!)}</span>}
-                    </span>
-                  </div>
-                ))}
+                {listedFiles.map(row => {
+                  const isExpanded = expanded.has(row.path);
+
+                  return (
+                    <div key={row.path} className={`pkg-diff-file`}>
+                      <button
+                        type={`button`}
+                        className={`pkg-diff-row pkg-diff-toggle`}
+                        data-change={row.change}
+                        aria-expanded={isExpanded}
+                        onClick={() => toggleFile(row.path)}
+                      >
+                        <span className={`pkg-diff-chevron`}><OctIcon icon={oct[`chevron-right`]} size={12}/></span>
+                        <span className={`pkg-diff-letter`}>{CHANGE_LETTERS[row.change]}</span>
+                        <span className={`pkg-diff-name`}>{row.path}</span>
+                        <span className={`pkg-diff-values`}>
+                          {row.change === `changed`
+                            ? <span className={`pkg-diff-size`}>{formatDelta(row.after! - row.before!, formatBytes)}</span>
+                            : <span className={`pkg-diff-size`}>{formatBytes((row.after ?? row.before)!)}</span>}
+                        </span>
+                      </button>
+
+                      {isExpanded && effectiveBase && (
+                        <FileDiff
+                          name={name}
+                          version={version}
+                          baseName={baseName}
+                          baseVersion={effectiveBase.version}
+                          path={row.path}
+                          change={row.change}
+                          size={row.after}
+                          baseSize={row.before}
+                          editorPath={packagePath(name, {version, tab: `files`, filePath: row.path, base: workspaceBase})}
+                        />
+                      )}
+                    </div>
+                  );
+                })}
 
                 {!showAllFiles && fileRows.length > MAX_LISTED_FILES && (
                   <div className={`p-3`}>
