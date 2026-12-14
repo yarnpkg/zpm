@@ -35,6 +35,7 @@ use crate::{
     project::Project,
     python_env::{PythonEnv, PythonTargets, PythonVersion, evaluate_marker_str},
     python_interpreter::{Interpreter, ensure_interpreter},
+    resolvers::Resolution,
 };
 
 fn edge_applies(range: &Range, env: &PythonEnv) -> bool {
@@ -68,9 +69,9 @@ struct VenvPackages {
     builtins: BTreeSet<Locator>,
 }
 
-/// Walks the island's own resolution maps (the project-wide tree merges
-/// every island, and two islands may resolve the same descriptor to
-/// different versions).
+/// Walks the island's own resolution maps: the edges are evaluated against
+/// the Python environment of the island, which its resolution tree doesn't
+/// know about.
 fn collect_venv_packages(install: &Install, island_id: &str, workspace_locator: &Locator, env: &PythonEnv) -> Result<VenvPackages, Error> {
     let empty_d2l
         = BTreeMap::new();
@@ -623,8 +624,10 @@ fn engine_interpreter(project: &Project, install: &Install, main_packages_by_loc
         return Ok(None);
     }
 
+    // The root workspace gets the engines from its own tree, which is the
+    // one of an island if it's part of one
     let resolution_tree
-        = &install.install_state.resolution_tree;
+        = install.install_state.workspace_resolution_tree(&root_workspace.name);
 
     // Production installs don't install the engines
     let Some(descriptor) = resolution_tree.locator_resolutions.get(&root_workspace.locator())
@@ -641,12 +644,13 @@ fn engine_interpreter(project: &Project, install: &Install, main_packages_by_loc
         return Ok(None);
     };
 
-    Ok(interpreter_at(project, install, locator, location))
+    Ok(interpreter_at(project, install, &resolution_tree.locator_resolutions, locator, location))
 }
 
 /// The interpreter of a `@yarnpkg/python` package installed at the given
-/// location (relative to the project).
-fn interpreter_at(project: &Project, install: &Install, locator: &Locator, location: &Path) -> Option<Interpreter> {
+/// location (relative to the project). The package is looked for in the
+/// resolutions of whoever depends on it (the project, or an island).
+fn interpreter_at(project: &Project, install: &Install, resolutions: &BTreeMap<Locator, Resolution>, locator: &Locator, location: &Path) -> Option<Interpreter> {
     let binary = install.install_state.content_flags.get(&locator.physical_locator())
         .and_then(|content_flags| content_flags.binaries.get("python"));
 
@@ -654,7 +658,7 @@ fn interpreter_at(project: &Project, install: &Install, locator: &Locator, locat
         return None;
     };
 
-    let version = install.install_state.resolution_tree.locator_resolutions.get(locator)
+    let version = resolutions.get(locator)
         .and_then(|resolution| PythonVersion::parse(&resolution.version.to_file_string()))?;
 
     let executable
@@ -739,9 +743,12 @@ pub async fn link_island_venv(project: &Project, install: &Install, island: &cra
     let engine_interpreter = match (island_own_python_version(project, &island.id), &island.engine_python_version) {
         (Some(_), _) => None,
 
-        (None, Some(_)) => builtin_locations.iter()
-            .filter(|(locator, _)| locator.ident.as_str().starts_with("@yarnpkg/python-"))
-            .find_map(|(locator, location)| interpreter_at(project, install, locator, location)),
+        (None, Some(_)) => install.install_state.island_normalized_resolutions.get(&island.id)
+            .and_then(|island_resolutions| {
+                builtin_locations.iter()
+                    .filter(|(locator, _)| locator.ident.as_str().starts_with("@yarnpkg/python-"))
+                    .find_map(|(locator, location)| interpreter_at(project, install, island_resolutions, locator, location))
+            }),
 
         (None, None) => engine_interpreter(project, install, main_packages_by_location)?,
     };

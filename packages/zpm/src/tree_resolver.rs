@@ -22,6 +22,15 @@ pub struct ResolutionTree {
 }
 
 impl ResolutionTree {
+    pub const fn new() -> Self {
+        Self {
+            roots: BTreeSet::new(),
+            descriptor_to_locator: BTreeMap::new(),
+            locator_resolutions: BTreeMap::new(),
+            optional_builds: BTreeSet::new(),
+        }
+    }
+
     /// Yields every distinct physical locator in the tree (each virtual is
     /// collapsed to its underlying locator and yielded once). Use this
     /// when a diagnostic or build pass cares about packages-as-they-live-

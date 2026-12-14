@@ -1,4 +1,4 @@
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use clipanion::cli;
 use indexmap::IndexMap;
@@ -10,7 +10,13 @@ use crate::{
     error::Error,
     install::InstallState,
     project::Project,
+    tree_resolver::ResolutionTree,
 };
+
+/// A package as it is in one of the trees of the project (the index is the
+/// one of the tree in `InstallState::resolution_trees`); the same package
+/// can depend on other things from a tree to the next.
+type Instance = (usize, Locator);
 
 /// Display the reason why a package is needed
 ///
@@ -102,8 +108,8 @@ impl Why {
     /// variants is replaced in the tree by the variant for this system
     /// (`@yarnpkg/node` by `@yarnpkg/node-linux-x64`), and the name the
     /// project depends on would never match.
-    fn is_target(&self, descriptor: Option<&Descriptor>, locator: &Locator, install_state: &InstallState) -> bool {
-        let Some(resolution) = install_state.resolution_tree.locator_resolutions.get(locator) else {
+    fn is_target(&self, descriptor: Option<&Descriptor>, locator: &Locator, resolution_tree: &ResolutionTree) -> bool {
+        let Some(resolution) = resolution_tree.locator_resolutions.get(locator) else {
             return false;
         };
 
@@ -123,57 +129,47 @@ impl Why {
     }
 
     fn why_simple(&self, project: &Project, install_state: &InstallState) -> Result<tree::Node<'_>, Error> {
-        let mut root_children
-            = vec![];
+        // The dependents are sorted by locator; a package that's in
+        // several trees lists what depends on the target in each of them
+        let mut dependents: BTreeMap<&Locator, IndexMap<String, tree::Node<'_>>>
+            = BTreeMap::new();
 
-        let mut sorted_locators
-            = install_state.resolution_tree.locator_resolutions.keys()
-                .collect_vec();
-
-        sorted_locators.sort();
-
-        for locator in sorted_locators {
-            let resolution
-                = &install_state.resolution_tree.locator_resolutions[locator];
-
-            let mut children_map
-                = IndexMap::new();
-
+        // What a tree knows of the workspaces of another one isn't what
+        // they're installed with, so they aren't dependents there
+        for (_, resolution_tree, resolution) in install_state.owned_resolutions() {
             for (ident, descriptor) in &resolution.dependencies {
                 if !self.peers && resolution.peer_dependencies.contains_key(ident) {
                     continue;
                 }
 
                 let dep_locator
-                    = install_state.resolution_tree.descriptor_to_locator
+                    = resolution_tree.descriptor_to_locator
                         .get(descriptor);
 
                 if let Some(dep_locator) = dep_locator {
-                    if self.is_target(Some(descriptor), dep_locator, install_state) {
+                    if self.is_target(Some(descriptor), dep_locator, resolution_tree) {
                         let display_dep_locator
                             = project.displayable_locator(dep_locator);
 
                         let descriptor_resolution
                             = DescriptorResolution::new(descriptor.clone(), display_dep_locator.clone());
 
-                        children_map.insert(
+                        dependents.entry(&resolution.locator).or_default().insert(
                             display_dep_locator.to_file_string(),
                             tree::Node::new_value(descriptor_resolution),
                         );
                     }
                 }
             }
-
-            if !children_map.is_empty() {
-                let display_locator = project.displayable_locator(locator);
-
-                root_children.push(tree::Node {
-                    label: None,
-                    value: Some(AbstractValue::new(display_locator)),
-                    children: Some(tree::TreeNodeChildren::Map(children_map)),
-                });
-            }
         }
+
+        let root_children = dependents.into_iter()
+            .map(|(locator, children_map)| tree::Node {
+                label: None,
+                value: Some(AbstractValue::new(project.displayable_locator(locator))),
+                children: Some(tree::TreeNodeChildren::Map(children_map)),
+            })
+            .collect_vec();
 
         Ok(tree::Node {
             label: None,
@@ -188,18 +184,21 @@ impl Why {
         let mut dependents
             = BTreeSet::new();
 
-        let resolution_tree
-            = &install_state.resolution_tree;
+        let resolution_trees
+            = install_state.resolution_trees().collect_vec();
 
         // The packages that match by themselves (which is the only way for
         // a workspace nothing depends on), then those that match through
         // the name a dependent declares them under.
-        let targets: BTreeSet<Locator> = resolution_tree.locator_resolutions.keys()
-            .filter(|locator| self.is_target(None, locator, install_state))
-            .chain(resolution_tree.descriptor_to_locator.iter()
-                .filter(|(descriptor, locator)| self.is_target(Some(descriptor), locator, install_state))
-                .map(|(_, locator)| locator))
-            .cloned()
+        let targets: BTreeSet<Instance> = resolution_trees.iter().enumerate()
+            .flat_map(|(tree_idx, resolution_tree)| {
+                resolution_tree.locator_resolutions.keys()
+                    .filter(|locator| self.is_target(None, locator, resolution_tree))
+                    .chain(resolution_tree.descriptor_to_locator.iter()
+                        .filter(|(descriptor, locator)| self.is_target(Some(descriptor), locator, resolution_tree))
+                        .map(|(_, locator)| locator))
+                    .map(move |locator| (tree_idx, locator.clone()))
+            })
             .collect();
 
         if targets.is_empty() {
@@ -210,10 +209,16 @@ impl Why {
             });
         }
 
-        for workspace in &project.workspaces {
+        // Each workspace is followed in the tree it gets its dependencies from
+        let workspace_instances = project.workspaces.iter()
+            .map(|workspace| (install_state.workspace_resolution_tree_index(&workspace.name), workspace.locator()))
+            .collect_vec();
+
+        for instance in &workspace_instances {
             self.mark_all_dependents(
-                &workspace.locator(),
+                instance,
                 install_state,
+                &resolution_trees,
                 &targets,
                 &mut seen,
                 &mut dependents,
@@ -225,14 +230,12 @@ impl Why {
         let mut root_children
             = IndexMap::new();
 
-        for workspace in &project.workspaces {
-            let workspace_locator
-                = workspace.locator();
-
+        for instance in &workspace_instances {
             self.print_all_dependents(
-                &workspace_locator,
+                instance,
                 None,
                 install_state,
+                &resolution_trees,
                 project,
                 &dependents,
                 &mut printed,
@@ -253,19 +256,38 @@ impl Why {
         })
     }
 
-    fn mark_all_dependents(&self, locator: &Locator, install_state: &InstallState, targets: &BTreeSet<Locator>, seen: &mut BTreeSet<Locator>, dependents: &mut BTreeSet<Locator>) -> bool {
-        if seen.contains(locator) {
-            return dependents.contains(locator);
+    fn mark_all_dependents(&self, instance: &Instance, install_state: &InstallState, resolution_trees: &[&ResolutionTree], targets: &BTreeSet<Instance>, seen: &mut BTreeSet<Instance>, dependents: &mut BTreeSet<Instance>) -> bool {
+        if seen.contains(instance) {
+            return dependents.contains(instance);
         }
 
-        seen.insert(locator.clone());
+        seen.insert(instance.clone());
 
-        if targets.contains(locator) {
-            dependents.insert(locator.clone());
+        if targets.contains(instance) {
+            dependents.insert(instance.clone());
             return true;
         }
 
-        let resolution = match install_state.resolution_tree.locator_resolutions.get(locator) {
+        let (tree_idx, locator)
+            = instance;
+
+        // A workspace of another tree depends on what it has there, rather
+        // than on what this tree resolved for it
+        if install_state.is_foreign_workspace(*tree_idx, locator) {
+            let depends
+                = self.mark_all_dependents(&install_state.followed_instance(*tree_idx, locator), install_state, resolution_trees, targets, seen, dependents);
+
+            if depends {
+                dependents.insert(instance.clone());
+            }
+
+            return depends;
+        }
+
+        let resolution_tree
+            = resolution_trees[*tree_idx];
+
+        let resolution = match resolution_tree.locator_resolutions.get(locator) {
             Some(res) => res,
             None => return false,
         };
@@ -279,44 +301,53 @@ impl Why {
             }
 
             let dep_locator =
-                install_state.resolution_tree.descriptor_to_locator.get(descriptor);
+                resolution_tree.descriptor_to_locator.get(descriptor);
 
             if let Some(dep_locator) = dep_locator {
-                if self.mark_all_dependents(dep_locator, install_state, targets, seen, dependents) {
+                if self.mark_all_dependents(&(*tree_idx, dep_locator.clone()), install_state, resolution_trees, targets, seen, dependents) {
                     depends = true;
                 }
             }
         }
 
         if depends {
-            dependents.insert(locator.clone());
+            dependents.insert(instance.clone());
         }
 
         depends
     }
 
-    fn print_all_dependents(&self, locator: &Locator, descriptor: Option<&zpm_primitives::Descriptor>, install_state: &InstallState, project: &Project, dependents: &BTreeSet<Locator>, printed: &mut BTreeSet<Locator>, parent_children: &mut IndexMap<String, tree::Node<'_>>) {
-        if !dependents.contains(locator) {
+    fn print_all_dependents(&self, instance: &Instance, descriptor: Option<&zpm_primitives::Descriptor>, install_state: &InstallState, resolution_trees: &[&ResolutionTree], project: &Project, dependents: &BTreeSet<Instance>, printed: &mut BTreeSet<Instance>, parent_children: &mut IndexMap<String, tree::Node<'_>>) {
+        if !dependents.contains(instance) {
             return;
         }
 
+        let (tree_idx, locator)
+            = instance;
+
+        let resolution_tree
+            = resolution_trees[*tree_idx];
+
         let resolution
-            = install_state.resolution_tree.locator_resolutions
+            = resolution_tree.locator_resolutions
                 .get(locator)
                 .expect("Locator not found in resolution tree; where does it come from?");
 
+        // However another tree names them (a virtual instance, an alias),
+        // its workspaces are printed with the rest of their own tree: this
+        // one doesn't know what they depend on
         let is_workspace
-            = project.workspaces.iter()
-                .any(|ws| ws.locator() == *locator);
+            = install_state.is_foreign_workspace(*tree_idx, locator)
+                || project.workspaces.iter().any(|ws| ws.locator() == *locator);
 
         let mut node_children
             = IndexMap::new();
 
-        let should_print_children = (!printed.contains(locator) || is_workspace)
+        let should_print_children = (!printed.contains(instance) || is_workspace)
             && !(descriptor.is_some() && is_workspace);
 
         if should_print_children {
-            printed.insert(locator.clone());
+            printed.insert(instance.clone());
 
             for (ident, dep_descriptor) in &resolution.dependencies {
                 if !self.peers && resolution.peer_dependencies.contains_key(ident) {
@@ -324,11 +355,11 @@ impl Why {
                 }
 
                 let dep_locator
-                    = install_state.resolution_tree.descriptor_to_locator
+                    = resolution_tree.descriptor_to_locator
                         .get(dep_descriptor);
 
                 if let Some(dep_locator) = dep_locator {
-                    self.print_all_dependents(dep_locator, Some(dep_descriptor), install_state, project, dependents, printed, &mut node_children);
+                    self.print_all_dependents(&(*tree_idx, dep_locator.clone()), Some(dep_descriptor), install_state, resolution_trees, project, dependents, printed, &mut node_children);
                 }
             }
         }
