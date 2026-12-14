@@ -1176,11 +1176,18 @@ impl InstallState {
         }
     }
 
+    /// The island a tree (an index in `resolution_trees`) belongs to;
+    /// `None` for the tree of the workspaces outside of the islands.
+    pub fn resolution_tree_island_id(&self, tree_idx: usize) -> Option<&str> {
+        tree_idx.checked_sub(1)
+            .and_then(|island_idx| self.island_resolution_trees.keys().nth(island_idx))
+            .map(|island_id| island_id.as_str())
+    }
+
     /// Whether a tree (an index in `resolution_trees`) is the one of an
     /// island linked as Python environments (cf `venv_islands`).
     fn is_venv_tree(&self, tree_idx: usize) -> bool {
-        tree_idx.checked_sub(1)
-            .and_then(|island_idx| self.island_resolution_trees.keys().nth(island_idx))
+        self.resolution_tree_island_id(tree_idx)
             .is_some_and(|island_id| self.venv_islands.contains(island_id))
     }
 

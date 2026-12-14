@@ -2653,6 +2653,98 @@ describe(`Features`, () => {
     );
 
     test(
+      `it should tell in which island a package depends on another one`,
+      makeTemporaryMonorepoEnv(
+        {
+          workspaces: [`packages/*`],
+          dependencies: {
+            [`no-deps`]: `1.1.0`,
+            [`one-fixed-dep`]: `1.0.0`,
+          },
+        },
+        {
+          [`packages/workspace-a`]: {
+            name: `workspace-a`,
+            version: `1.0.0`,
+            dependencies: {
+              [`no-deps`]: `2.0.0`,
+            },
+          },
+          [`packages/workspace-b`]: {
+            name: `workspace-b`,
+            version: `1.0.0`,
+            dependencies: {
+              [`one-fixed-dep`]: `1.0.0`,
+            },
+            resolutions: {
+              [`one-fixed-dep/no-deps`]: `2.0.0`,
+            },
+          },
+          [`packages/workspace-c`]: {
+            name: `workspace-c`,
+            version: `1.0.0`,
+            dependencies: {
+              [`one-fixed-dep`]: `1.0.0`,
+            },
+          },
+        },
+        async ({path, run}) => {
+          await yarn.writeConfiguration(path, {
+            unstableIslands: {
+              a: {
+                workspaces: [`workspace-a`],
+                linker: `node-modules`,
+              },
+              b: {
+                workspaces: [`workspace-b`],
+                linker: `node-modules`,
+              },
+            },
+          });
+
+          await run(`install`);
+
+          const getDependents = async (ident: string) => {
+            const {stdout} = await run(`info`, `-A`, `-R`, ident, `--dependents`, `--json`);
+            return Object.fromEntries(misc.parseJsonStream(stdout).map((entry: any) => [entry.value, entry.children.Dependents]));
+          };
+
+          // The same package depends on another version of `no-deps` in the
+          // island that has a resolution for it
+          await expect(getDependents(`no-deps`)).resolves.toEqual({
+            [`no-deps@npm:1.0.0`]: [
+              {locator: `one-fixed-dep@npm:1.0.0`},
+            ],
+            [`no-deps@npm:1.1.0`]: [
+              {locator: `root-workspace@workspace:root-workspace`},
+            ],
+            [`no-deps@npm:2.0.0`]: [
+              {locator: `one-fixed-dep@npm:1.0.0`, island: `b`},
+              {locator: `workspace-a@workspace:workspace-a`, island: `a`},
+            ],
+          });
+
+          await expect(getDependents(`one-fixed-dep`)).resolves.toEqual({
+            [`one-fixed-dep@npm:1.0.0`]: [
+              {locator: `root-workspace@workspace:root-workspace`},
+              {locator: `workspace-b@workspace:workspace-b`, island: `b`},
+              {locator: `workspace-c@workspace:workspace-c`},
+            ],
+          });
+
+          // Nothing is said for the tree of the workspaces outside of the
+          // islands
+          const {stdout} = await run(`info`, `-A`, `-R`, `no-deps`, `--dependents`);
+
+          expect(stdout).toContain(`one-fixed-dep@npm:1.0.0 (island b)\n`);
+          expect(stdout).toContain(`workspace-a@workspace:workspace-a (island a)\n`);
+          expect(stdout).toContain(`root-workspace@workspace:root-workspace\n`);
+          expect(stdout.match(/\(island/g)).toHaveLength(2);
+        },
+      ),
+    );
+
+    test(
       `it should build a package once for the project and once for the island that also installs it`,
       makeTemporaryMonorepoEnv(
         {

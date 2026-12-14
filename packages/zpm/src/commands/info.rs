@@ -2,12 +2,34 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use clipanion::cli;
 use indexmap::IndexMap;
+use serde::Serialize;
 use zpm_primitives::{DescriptorResolution, IdentResolution, Locator, Reference, ReferenceFilter};
-use zpm_utils::{tree, AbstractValue, Unit, ToFileString};
+use zpm_utils::{tree, AbstractValue, ToFileString, ToHumanString, Unit};
 
 use crate::{
     cache::CompositeCache, error::Error, install::InstallState, project::{Project, Workspace}, resolvers::Resolution, sbom::{self, SbomFormat}, tree_resolver::ResolutionTree
 };
+
+/// A package that depends on the one described, along with the island it
+/// does so in: each island has its own tree, in which a package can have
+/// other dependencies (cf `InstallState::resolution_trees`). Nothing is said
+/// for the tree of the workspaces outside of the islands.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize)]
+struct Dependent {
+    locator: Locator,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    island: Option<String>,
+}
+
+impl ToHumanString for Dependent {
+    fn to_print_string(&self) -> String {
+        match &self.island {
+            Some(island) => format!("{} (island {})", self.locator.to_print_string(), island),
+            None => self.locator.to_print_string(),
+        }
+    }
+}
 
 /// The packages each tree of the project is responsible for (cf
 /// `InstallState::owned_resolutions`), by locator. A package can be in
@@ -105,6 +127,8 @@ By default, if the locator reference is missing, Yarn prints information about m
 Some fields will be hidden by default in order to keep the output readable, but can be selectively displayed by using additional options (`--dependents`, `--manifest`, `--virtuals`, ...) described in the option descriptions.
 
 With `--virtuals`, each instance of a package lists what it gets for its peer dependencies: the package that provides it, `✘` when nothing provides a peer dependency the package requires, and `not provided (optional)` when nothing provides an optional one. The latter includes the `@types` package of each peer dependency, which Yarn adds as an optional peer dependency so that the package can use those types when its parent has them.
+
+With `--dependents`, a dependent found in the tree of an island (`unstableIslands`) is followed by the name of that island: each island resolves its dependencies on its own, so a package can depend on another version in each.
 
 Note that this command will only print the information directly related to the selected packages - if you wish to know why the package is there in the first place, use `yarn why` which will do just that (it also provides a `-R,--recursive` flag that may be of some help).
 
@@ -275,7 +299,7 @@ impl Info {
         Ok(())
     }
 
-    fn generate_info_node(&self, package_cache: &CompositeCache, install_state: &InstallState, owned_resolutions: &OwnedResolutions<'_>, preferred_tree_idx: usize, dependent_map: &BTreeMap<Locator, BTreeSet<Locator>>, virtual_map: &BTreeMap<Locator, BTreeSet<Locator>>, locator: Locator) -> tree::Node<'_> {
+    fn generate_info_node(&self, package_cache: &CompositeCache, install_state: &InstallState, owned_resolutions: &OwnedResolutions<'_>, preferred_tree_idx: usize, dependent_map: &BTreeMap<Locator, BTreeSet<Dependent>>, virtual_map: &BTreeMap<Locator, BTreeSet<Locator>>, locator: Locator) -> tree::Node<'_> {
         let mut children
             = IndexMap::new();
 
@@ -397,7 +421,7 @@ impl Info {
         }
     }
 
-    fn generate_vinfo_virtual_node(&self, owned_resolutions: &OwnedResolutions<'_>, preferred_tree_idx: usize, dependent_map: &BTreeMap<Locator, BTreeSet<Locator>>, virtual_instance: &Locator) -> tree::Node<'_> {
+    fn generate_vinfo_virtual_node(&self, owned_resolutions: &OwnedResolutions<'_>, preferred_tree_idx: usize, dependent_map: &BTreeMap<Locator, BTreeSet<Dependent>>, virtual_instance: &Locator) -> tree::Node<'_> {
         let mut children
             = IndexMap::new();
 
@@ -647,7 +671,7 @@ impl Info {
         })
     }
 
-    fn build_dependent_map(&self, project: &Project, selection: &BTreeSet<Locator>) -> Result<BTreeMap<Locator, BTreeSet<Locator>>, Error> {
+    fn build_dependent_map(&self, project: &Project, selection: &BTreeSet<Locator>) -> Result<BTreeMap<Locator, BTreeSet<Dependent>>, Error> {
         let install_state
             = project.install_state.as_ref()
                 .ok_or(Error::InstallStateNotFound)?;
@@ -658,6 +682,9 @@ impl Info {
         // What a tree knows of the workspaces of another one isn't what
         // they're installed with, so they aren't dependents there
         for (tree_idx, resolution_tree, resolution) in install_state.owned_resolutions() {
+            let island
+                = install_state.resolution_tree_island_id(tree_idx);
+
             for descriptor in resolution.dependencies.values() {
                 let dependency = resolution_tree.descriptor_to_locator
                     .get(descriptor)
@@ -678,7 +705,10 @@ impl Info {
 
                     dependent_map.entry(relevant_dependency)
                         .or_insert_with(BTreeSet::new)
-                        .insert(resolution.locator.clone());
+                        .insert(Dependent {
+                            locator: resolution.locator.clone(),
+                            island: island.map(str::to_string),
+                        });
                 }
             }
         }
