@@ -225,9 +225,7 @@ pub async fn fetch_nodejs_locator<'a>(context: &InstallContext<'a>, locator: &Lo
     let version_str
         = version.to_file_string();
 
-    // The Windows builds are only distributed as zip archives (and 7z ones,
-    // which we don't read); the others also come as tar.xz archives, about
-    // half the size of their tar.gz counterparts
+    // The Windows builds are only distributed as zip archives
     let is_zip_dist
         = system.os == Some(Os::Windows);
 
@@ -237,7 +235,7 @@ pub async fn fetch_nodejs_locator<'a>(context: &InstallContext<'a>, locator: &Lo
     };
 
     let url
-        = format!("{}/v{}/node-v{}-{}.{}", dist_url, version_str, version_str, file_name, if is_zip_dist {"zip"} else {"tar.xz"});
+        = format!("{}/v{}/node-v{}-{}.{}", dist_url, version_str, version_str, file_name, if is_zip_dist {"zip"} else {"tar.gz"});
 
     let package_cache = context.package_cache
         .expect("The package cache is required for fetching npm packages");
@@ -283,7 +281,7 @@ pub async fn fetch_nodejs_locator<'a>(context: &InstallContext<'a>, locator: &Lo
                 },
 
                 false => {
-                    tar_data = zpm_formats::tar::unpack_txz(&bytes)?;
+                    tar_data = zpm_formats::tar::unpack_tgz(&bytes)?;
                     zpm_formats::tar::entries_from_tar(&tar_data)?
                 },
             };

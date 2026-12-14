@@ -58,8 +58,7 @@ const AUDIT_HOST = `audit.playground`;
 // `nodeUnofficialDistUrl` points. Releases up to 6.0.0-rc.23 don't know
 // about them and ask for the glibc build instead, which nodeRoute answers
 // with the musl one; that translation can go once no such release is run
-// anymore. Releases up to 6.0.0-rc.24 also download the tar.gz archives of
-// the builds rather than their tar.xz ones, which are half the size.
+// anymore.
 const NODE_DIST_HOST = `nodejs.playground`;
 const NODE_PLATFORM = `linux-arm64`;
 const NODE_MIRROR_PLATFORM = `${NODE_PLATFORM}-musl`;
@@ -894,11 +893,11 @@ async function nodeRoute(request: Request) {
     return Response.json(releases.filter(release => release.files.includes(NODE_MIRROR_PLATFORM)));
   }
 
-  const archive = pathname.match(/^\/(v[^/]+)\/node-\1-(.+)\.(tar\.gz|tar\.xz)$/);
+  const archive = pathname.match(/^\/(v[^/]+)\/node-\1-(.+)\.tar\.gz$/);
   if (!archive || (archive[2] !== NODE_PLATFORM && archive[2] !== NODE_MIRROR_PLATFORM))
     return new Response(`Not available in the playground`, {status: 404});
 
-  return await fetch(`${mirrorUrl}/${archive[1]}/node-${archive[1]}-${NODE_MIRROR_PLATFORM}.${archive[3]}`);
+  return await fetch(`${mirrorUrl}/${archive[1]}/node-${archive[1]}-${NODE_MIRROR_PLATFORM}.tar.gz`);
 }
 
 function resolveGuestPath(cwd: string, target: string) {

@@ -6,7 +6,6 @@ edition = "2024"
 crc32fast = { workspace = true }
 flate2 = { workspace = true, features = ["zlib-rs"] }
 libdeflater = { workspace = true }
-lzma-rust2 = { workspace = true }
 itertools = { workspace = true }
 pnp = { workspace = true }
 serde = { workspace = true, features = ["derive"] }
