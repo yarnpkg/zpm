@@ -4087,12 +4087,25 @@ function heavens(){
  for(let [radius,thick,c] of [[1.50,.017,'ffe5a7'],[1.594,.009,'fff0b1'],[1.84,.006,'f5d490']]){
   b.strip(arc(x,y,-5.93,radius,0,TAU,192),thick,c,0,.78)
  }
- for(let i=0;i<120;i++){
-  let a=TAU*i/120,d=i%5===0?r(.12,.23):r(.025,.081)
-  const tip=(rr)=>[x+rr*cos(a),y+rr*sin(a),-5.8]
-  b.strip([tip(1.63),tip(1.63+d)],t=>.012-.009*t,'ffdc8c',0,.78)
-  if(i%10==0)b.disc(...tip(1.92),.022,.022,'fff2bc',.9,10)
+ // Twelve gold sectors turn clockwise, advancing one sector per loop.
+ // Each uses the same cuts and grain so the seam is invisible.
+ const sectors=12, step=TAU/sectors
+ const dial=layer(x,y,-5.8,moonLayer), marks=sheet(dial,[.23,.57,.34])
+ // Keep the 120 original random draws so later scenery stays in place.
+ const cuts=Array.from({length:120},()=>r(.035,.082))
+ for(let i=0;i<10;i++){
+  const a=step*i/10, length=i===0 ? .19 : i===5 ? .137 : cuts[i]
+  const tip=radius=>[radius*cos(a),radius*sin(a),0]
+  marks.strip([tip(1.63),tip(1.63+length)],t=>.014-.009*t,'ffdc8c',0,.78)
  }
+ marks.disc(1.92,0,0,.024,.024,'fff2bc',.9,10)
+ const sector=marks.finish()
+ for(let i=1;i<sectors;i++){
+  const copy=sector.clone()
+  copy.rotation.z=i*step
+  dial.add(copy)
+ }
+ animate((t,a)=>{dial.rotation.z=-a/sectors})
  for(let [rad,z,c] of [[1.466,-5.66,'efa556'],[1.432,-5.55,'ffd378'],[1.394,-5.455,'ffe6a9']]){
   b.disc(x,y,z,rad,rad,c,.96,160,.07)
  }
