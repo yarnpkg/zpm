@@ -4870,20 +4870,31 @@ function bridge(){
 bridge()
 function boat(){
  const g=boatLayer=layer(0,0,1.3),b=sheet(g)
- const left=[-.854,.366,.1],right=[.884,.384,.102],keel=[.074,.039,.41]
- b.poly([left,[-.39,.036,.105],[.496,.028,.102],right,[.063,.15,.21]],'e08539',.037)
- b.poly([[-.52,.04,.22],[-.023,.559,.03],[.517,.072,.16]],'cc692e',.036)
- b.tri(left,keel,[-.517,.034,.2],'ecac67')
- b.tri(right,[.522,.032,.17],keel,'fff4bf')
- b.poly([left,[-.002,.214,.37],keel],cream,.038)
- b.poly([right,[.04,.214,.376],[-.252,.062,.386],keel],'ffdc8c',.034)
- b.strip([left,[-.037,.241,.383],right],.018,'fffcdd',.015,.15)
- b.strip([[-.563,.076,.25],[.075,.061,.434],[.55,.074,.244]],.033,'d14d32',.022)
+ // The four hull panels meet along the same creases. The stripe starts
+ // on their lower edge, so neither flap can poke through the paint.
+ const stern=[-.854,.359,.092], fold=[-.037,.221,.291], bow=[.884,.373,.085]
+ const aft=[-.558,.081,.162], keel=[-.159,.072,.317], fore=[.56,.082,.157]
+ b.tri(stern,fold,keel,cream)
+ b.tri(stern,keel,aft,'ecac67')
+ b.tri(fold,bow,keel,'ffdc8c')
+ b.tri(bow,fore,keel,'fff4bf')
+ const rail=p=>[p[0],p[1]+.021,p[2]+.01]
+ const lip=p=>[p[0],p[1]+.005,p[2]+.012]
+ const stripe=p=>[p[0]*.928,p[1]-.036,p[2]-.008]
+ const base=p=>[p[0]*.905,p[1]-.047,p[2]-.038]
+ for(const [tip,foot] of [[stern,aft],[bow,fore]]){
+  b.quad(tip,fold,lip(fold),lip(tip),'ad6836')
+  b.quad(lip(tip),lip(fold),rail(fold),rail(tip),'fffcdd',.15)
+  b.quad(foot,keel,stripe(keel),stripe(foot),'d14d32')
+  b.quad(stripe(foot),stripe(keel),base(keel),base(foot),'863322')
+ }
+ b.edge([rail(stern),rail(fold),rail(bow),lip(bow),bow,fore,stripe(fore),base(fore),base(keel),base(aft),stripe(aft),aft,stern,lip(stern)],'ae683d',.021)
+ b.cut([[-.52,.083],[-.023,.559],[.383,.17]],.049,'cc692e',.021)
  b.strip([[-.169,.058,-.006],[-.169,1.291,-.006]],.028,'ffc964',.024)
  b.cut([[-.16,1.285],[-.54,1.231],[-.448,1.174],[-.505,1.105],[-.16,1.132]],-.031,'e64127',.039)
  b.cut([[-.16,1.285],[-.54,1.231],[-.16,1.227]],-.016,'ff7144',.025)
  b.finish()
- const sailor=pilgrim(g,.324,.113,.083,.9,false)
+ const sailor=pilgrim(g,.324,.155,.083,.9,false)
  const sail=sheet(g)
  animate((t,a)=>{
   g.position.set(1.944-portrait*.603+(1.53-portrait*1.04)*sin(a+.24),-3.608-.52*portrait+.332*sin(a*2-.5)+.055*cos(a*8),1.31)
