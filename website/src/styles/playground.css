@@ -123,6 +123,16 @@ body:has(.pg-shell) {
   }
 }
 
+/*
+  Otherwise, while a software keyboard is shown, the navigation bar makes
+  room for the workbench, which then has little of it (see Nav.astro).
+*/
+@media (min-height: 521px) {
+  html[data-keyboard]:has(.pg-shell) .site-nav {
+    display: none;
+  }
+}
+
 .pg-ide {
   display: flex;
   flex-direction: column;

@@ -1,24 +1,13 @@
-import {useEffect, useState}   from 'react';
-import type {RefObject}        from 'react';
+import {useEffect, useState} from 'react';
+import type {RefObject}      from 'react';
 
-import {watchKeyboardViewport} from '../../scripts/keyboard';
+import {getKeyboardViewport} from '../../scripts/keyboard';
 
 /*
   What the workbenches (the playground, and the files view of the package
   pages) do while a software keyboard is shown: they get shorter so as to
   stay above it (see .pg-shell), and keep in view what's being typed.
 */
-
-/** How much of the bottom of the window a software keyboard covers. */
-export function useKeyboardInset() {
-  const [inset, setInset] = useState(0);
-
-  useEffect(() => {
-    return watchKeyboardViewport(keyboard => setInset(Math.round(keyboard?.inset ?? 0)));
-  }, []);
-
-  return inset;
-}
 
 /**
  * The height to give the panel under the editor. The workbench gets shorter
@@ -27,10 +16,9 @@ export function useKeyboardInset() {
  * the editor giving up all of the room.
  */
 export function useFittedPanelHeight(panelHeight: number, workbenchRef: RefObject<HTMLElement | null>) {
-  const inset = useKeyboardInset();
-
-  // The height of what the editor and the panel share, under the tabs.
-  const [areaHeight, setAreaHeight] = useState(0);
+  // The height of what the editor and the panel share, under the tabs: as it
+  // is, and as it is without a keyboard.
+  const [area, setArea] = useState<{current: number, full: number} | null>(null);
 
   useEffect(() => {
     const workbench = workbenchRef.current;
@@ -39,7 +27,12 @@ export function useFittedPanelHeight(panelHeight: number, workbenchRef: RefObjec
 
     const observer = new ResizeObserver(() => {
       const tabs = workbench.querySelector<HTMLElement>(`:scope > .pg-tabs`);
-      setAreaHeight(workbench.clientHeight - (tabs?.offsetHeight ?? 0));
+      const height = workbench.clientHeight - (tabs?.offsetHeight ?? 0);
+
+      setArea(previous => ({
+        current: height,
+        full: previous === null || getKeyboardViewport() === null ? height : previous.full,
+      }));
     });
 
     observer.observe(workbench);
@@ -47,13 +40,13 @@ export function useFittedPanelHeight(panelHeight: number, workbenchRef: RefObjec
     return () => observer.disconnect();
   }, [workbenchRef]);
 
-  // Pages too short for the workbench scroll instead of fitting it in the
-  // window (see .pg-shell), keyboard or not.
-  if (inset === 0 || areaHeight <= 0 || getComputedStyle(document.documentElement).overflowY !== `hidden`)
+  // Without a keyboard the area is as tall as it gets; with one, it may stay
+  // as tall still (pages too short for the workbench scroll to what's typed
+  // in instead, see .pg-shell) or get taller (the navigation bar went away).
+  if (area === null || area.full <= 0 || area.current >= area.full)
     return panelHeight;
 
-  // The area was as much taller before the keyboard took its bottom.
-  return Math.round(panelHeight * areaHeight / (areaHeight + inset));
+  return Math.round(panelHeight * area.current / area.full);
 }
 
 /**
