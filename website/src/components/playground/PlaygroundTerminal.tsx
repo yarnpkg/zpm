@@ -4,6 +4,8 @@ import type {WTerm}                                                   from '@wte
 import ghosttyWasmUrl                                                 from '@wterm/ghostty/ghostty-vt.wasm?url';
 import {forwardRef, useEffect, useImperativeHandle, useRef, useState} from 'react';
 
+import {getKeyboardViewport}                                          from '../../scripts/keyboard';
+
 import {COMMAND_REPORT_OSC}                                           from './runtime';
 import type {BootStage, PlaygroundRuntime, PlaygroundShell}           from './runtime';
 
@@ -131,6 +133,46 @@ function createReportFilter(onOutput: (bytes: Uint8Array) => void, onReport: (re
     }
 
     output(data.subarray(flushed));
+  };
+}
+
+/**
+ * Keeps the cursor in view when the terminal changes size: wterm follows the
+ * end of the output only when it's still scrolled to it by the time it gets
+ * resized, which it isn't anymore when it got shorter (as when a software
+ * keyboard shows up). The end is brought back into view once the screen is
+ * redrawn at its new size, if it was shown before, or if the terminal is
+ * being typed in. Returns what stops it.
+ */
+function followEndOnResize(term: WTerm) {
+  const element = term.element;
+
+  let wasAtEnd = true;
+  let frame = 0;
+
+  const onScroll = () => {
+    wasAtEnd = element.scrollHeight - element.scrollTop - element.clientHeight < 5;
+  };
+
+  const observer = new ResizeObserver(() => {
+    const isTyping = element.contains(document.activeElement) && getKeyboardViewport() !== null;
+    if (!wasAtEnd && !isTyping)
+      return;
+
+    // wterm redraws on the next frame, before this runs.
+    cancelAnimationFrame(frame);
+    frame = requestAnimationFrame(() => {
+      element.scrollTop = element.scrollHeight;
+    });
+  });
+
+  element.addEventListener(`scroll`, onScroll, {passive: true});
+  observer.observe(element);
+
+  return () => {
+    cancelAnimationFrame(frame);
+    observer.disconnect();
+    element.removeEventListener(`scroll`, onScroll);
   };
 }
 
@@ -441,6 +483,7 @@ export const PlaygroundTerminal = forwardRef<PlaygroundTerminalHandle, Props>(({
     let disposed = false;
     let term: WTerm | null = null;
     let core: (TerminalCore & {dispose(): void}) | null = null;
+    let stopFollowingEnd: (() => void) | null = null;
 
     // Bumped whenever a shell is started, so that whatever a previous one
     // still has in flight (its spawn, its output, its exit) gets ignored.
@@ -571,6 +614,8 @@ export const PlaygroundTerminal = forwardRef<PlaygroundTerminalHandle, Props>(({
       term.fit();
       term.write(BAR_CURSOR);
 
+      stopFollowingEnd = followEndOnResize(term);
+
       termRef.current = term;
       coreRef.current = core;
       startShellRef.current = startShell;
@@ -597,6 +642,7 @@ export const PlaygroundTerminal = forwardRef<PlaygroundTerminalHandle, Props>(({
       coreRef.current = null;
       startShellRef.current = null;
 
+      stopFollowingEnd?.();
       term?.destroy();
       core?.dispose();
     };

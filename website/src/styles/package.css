@@ -233,6 +233,15 @@ html[data-theme="light"] {
 }
 .pkg-select option { background: var(--bg-1, #0c0f20); color: var(--fg); }
 
+/* iOS zooms into the fields under 16px that get the focus. */
+@supports (-webkit-touch-callout: none) {
+  .pkg-input,
+  .pkg-select {
+    height: 34px;
+    font-size: 16px;
+  }
+}
+
 .pkg-checkbox {
   width: 13px;
   height: 13px;

@@ -57,7 +57,8 @@ export function VersionSelector({registry, version, versionsPath, onVersionChang
   const shown = listed.slice(0, MAX_SHOWN);
 
   return (
-    <div className={`flex flex-col gap-2 items-end shrink-0 pt-1.5 relative`} ref={ref}>
+    // On narrow screens, it gets a line of its own under the description.
+    <div className={`flex flex-col gap-2 items-end shrink-0 pt-1.5 relative max-sm:w-full max-sm:flex-row max-sm:items-center max-sm:gap-3 max-sm:pt-0`} ref={ref}>
       <span className={`mono text-[10px] tracking-[0.12em] text-[var(--fg-mute)] uppercase`}>version</span>
 
       <button
@@ -65,17 +66,17 @@ export function VersionSelector({registry, version, versionsPath, onVersionChang
         onClick={() => setOpen(!open)}
         aria-expanded={open}
         aria-haspopup={`listbox`}
-        className={`inline-flex items-center gap-2.5 py-2 px-3 border border-[var(--line-strong)] rounded-[10px] bg-[var(--card)] cursor-pointer mono text-[13px] text-[var(--fg)] transition-colors hover:border-[var(--fg-mute)]`}
+        className={`inline-flex items-center gap-2.5 py-2 px-3 border border-[var(--line-strong)] rounded-[10px] bg-[var(--card)] cursor-pointer mono text-[13px] text-[var(--fg)] transition-colors hover:border-[var(--fg-mute)] max-sm:flex-1 max-sm:min-w-0`}
       >
-        <span>{version}</span>
+        <span className={`truncate`}>{version}</span>
         {current?.tags.map(tag => <span key={tag} className={`pkg-tag`} data-tag={tag}>{tag}</span>)}
-        {current?.date && <span className={`text-[var(--fg-mute)] text-[11.5px]`}>{timeAgo(current.date)}</span>}
-        <OctIcon icon={oct[`chevron-down`]} size={10}/>
+        {current?.date && <span className={`text-[var(--fg-mute)] text-[11.5px] whitespace-nowrap`}>{timeAgo(current.date)}</span>}
+        <OctIcon icon={oct[`chevron-down`]} size={10} className={`shrink-0 max-sm:ml-auto`}/>
       </button>
 
       {open && (
         <div
-          className={`absolute top-full right-0 mt-2 w-[300px] bg-[color-mix(in_oklch,var(--bg-1)_92%,transparent)] border border-[var(--line-strong)] rounded-xl shadow-[0_20px_60px_-12px_rgba(0,0,0,0.5)] backdrop-blur-xl z-30 overflow-hidden`}
+          className={`absolute top-full right-0 mt-2 w-[300px] max-sm:left-0 max-sm:w-auto bg-[color-mix(in_oklch,var(--bg-1)_92%,transparent)] border border-[var(--line-strong)] rounded-xl shadow-[0_20px_60px_-12px_rgba(0,0,0,0.5)] backdrop-blur-xl z-30 overflow-hidden`}
           style={{animation: `pkg-dropdown-in 0.15s ease-out`}}
         >
           <div className={`p-2 border-b border-[var(--line)]`}>

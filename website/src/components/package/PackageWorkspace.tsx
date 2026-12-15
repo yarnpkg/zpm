@@ -2,6 +2,7 @@ import {lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState}      
 
 import {FileIcon}                                                                                         from '../playground/Explorer';
 import type {PlaygroundIcons}                                                                             from '../playground/icons';
+import {useFittedPanelHeight}                                                                             from '../playground/keyboard';
 import type {BootStage}                                                                                   from '../playground/runtime';
 import {useSiteTheme}                                                                                     from '../playground/theme';
 import {IconButton, LANGUAGE_LABELS, NARROW_QUERY, describeStage, setupMonaco, useMediaQuery, useResizer} from '../playground/workbench';
@@ -351,6 +352,9 @@ export default function PackageWorkspace({registry, name, version, urlVersion, b
   const versionsResizer = useResizer({axis: `x`, direction: 1, min: 180, max: 420, value: versionsWidth, onChange: setVersionsWidth});
   const explorerResizer = useResizer({axis: `x`, direction: 1, min: 160, max: 480, value: explorerWidth, onChange: setExplorerWidth});
   const panelResizer = useResizer({axis: `y`, direction: -1, min: 100, max: 640, value: panelHeight, onChange: setPanelHeight});
+
+  const workbenchRef = useRef<HTMLDivElement>(null);
+  const fittedPanelHeight = useFittedPanelHeight(panelHeight, workbenchRef);
 
   // ── Tabs ──
 
@@ -728,6 +732,7 @@ export default function PackageWorkspace({registry, name, version, urlVersion, b
           </aside>
 
           <div
+            ref={workbenchRef}
             className={`pg-workbench`}
             data-terminal-maximized={isTerminalMaximized || undefined}
             style={{[`--pg-explorer-width` as string]: isExplorerShown && !isNarrow ? `${explorerWidth}px` : `0px`}}
@@ -838,7 +843,7 @@ export default function PackageWorkspace({registry, name, version, urlVersion, b
                 around in the DOM: it's laid out under the editor, or in place
                 of it. */}
             {terminalStarted && (
-              <section className={`pg-panel`} hidden={!showPanel && !isTerminalMaximized} style={{height: panelHeight}} aria-label={`Terminal`}>
+              <section className={`pg-panel`} hidden={!showPanel && !isTerminalMaximized} style={{height: fittedPanelHeight}} aria-label={`Terminal`}>
                 <div {...panelResizer} data-edge={`top`}/>
 
                 <header className={`pg-panel-header`}>
