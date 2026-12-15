@@ -13,6 +13,7 @@ import {WelcomeDialog}                                                          
 import {basename, evaluateCheck, isSameBuffer, languageForPath, readEditorBuffer, readProjectText}        from './files';
 import type {EditorBuffer}                                                                                from './files';
 import type {PlaygroundIcons}                                                                             from './icons';
+import {keepCursorInView, useFittedPanelHeight}                                                           from './keyboard';
 import {diffLines}                                                                                        from './lineDiff';
 import type {LineDiff}                                                                                    from './lineDiff';
 import {createPlaygroundRuntime}                                                                          from './runtime';
@@ -657,6 +658,8 @@ export function PlaygroundWorkspace({icons, tutorials, yarn}: Props) {
     setMonacoReady(true);
     setEditorGeneration(generation => generation + 1);
 
+    keepCursorInView(instance, monaco);
+
     instance.onDidChangeCursorPosition((event: any) => {
       setCursor({column: event.position.column, line: event.position.lineNumber});
     });
@@ -666,6 +669,9 @@ export function PlaygroundWorkspace({icons, tutorials, yarn}: Props) {
   const tutorialResizer = useResizer({axis: `x`, direction: 1, min: 260, max: 640, value: tutorialWidth, onChange: setTutorialWidth});
   const explorerResizer = useResizer({axis: `x`, direction: 1, min: 140, max: 420, value: explorerWidth, onChange: setExplorerWidth});
   const panelResizer = useResizer({axis: `y`, direction: -1, min: 100, max: 640, value: panelHeight, onChange: setPanelHeight});
+
+  const workbenchRef = useRef<HTMLDivElement>(null);
+  const fittedPanelHeight = useFittedPanelHeight(panelHeight, workbenchRef);
 
   const activePath = editor.active;
   const activeBuffer = activePath === null ? null : editor.buffers[activePath] ?? null;
@@ -884,6 +890,7 @@ export function PlaygroundWorkspace({icons, tutorials, yarn}: Props) {
         </aside>
 
         <div
+          ref={workbenchRef}
           className={`pg-workbench`}
           data-terminal-maximized={isTerminalMaximized || undefined}
           style={{[`--pg-explorer-width` as string]: isExplorerShown && !isNarrow ? `${explorerWidth}px` : `0px`}}
@@ -1010,7 +1017,7 @@ export function PlaygroundWorkspace({icons, tutorials, yarn}: Props) {
 
           {/* The terminal is never unmounted or moved around in the DOM: the
               panel is either laid out under the editor, or in place of it. */}
-          <section className={`pg-panel`} hidden={!showPanel && !isTerminalMaximized} style={{height: panelHeight}} aria-label={`Terminal`}>
+          <section className={`pg-panel`} hidden={!showPanel && !isTerminalMaximized} style={{height: fittedPanelHeight}} aria-label={`Terminal`}>
             <div {...panelResizer} data-edge={`top`} />
 
             <header className={`pg-panel-header`}>
