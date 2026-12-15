@@ -90,7 +90,7 @@ function formatValue(value: unknown) {
 function Section({title, meta, actions, children}: {title: string, meta?: React.ReactNode, actions?: React.ReactNode, children: React.ReactNode}) {
   return (
     <section className={`border border-[var(--line-strong)] rounded-[14px] bg-[var(--card)] backdrop-blur-lg overflow-hidden`}>
-      <header className={`flex items-center gap-2.5 py-3 px-[18px] border-b border-[var(--line)]`}>
+      <header className={`flex items-center flex-wrap gap-x-2.5 gap-y-2 py-3 px-[18px] max-sm:px-4 border-b border-[var(--line)]`}>
         <span className={`mono text-[11.5px] tracking-[0.1em] text-[var(--fg-dim)] uppercase`}>{title}</span>
         {meta && <span className={`mono text-[11px] text-[var(--fg-mute)]`}>{meta}</span>}
         {actions && <div className={`ml-auto flex items-center gap-2`}>{actions}</div>}
