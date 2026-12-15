@@ -4,16 +4,12 @@ import SimpleIcon from './SimpleIcon.astro';
 import SearchModal from './SearchModal.tsx';
 
 interface Props {
-  variant?: 'index' | 'docs';
   activePage?: string;
 }
 
 import navigation from '../../config/navigation.json';
 
-const { variant = `index`, activePage } = Astro.props;
-
-const isDocs = variant === `docs`;
-const navBgOpacity = isDocs ? `55%` : `25%`;
+const { activePage } = Astro.props;
 
 const links = navigation.topbar;
 
@@ -23,13 +19,16 @@ const inactiveClass = `hover:text-[var(--fg)] transition-colors no-underline tex
 const socialLinkClass = `text-[var(--fg-dim)] inline-flex items-center justify-center w-8 h-8 rounded-lg transition-colors no-underline hover:text-[var(--fg)] hover:bg-[color-mix(in_oklch,var(--fg)_8%,transparent)]`;
 ---
 
-<nav class={`sticky top-0 z-20 backdrop-blur-xl backdrop-saturate-150 bg-[color-mix(in_oklch,var(--bg-0)_${navBgOpacity},transparent)] border-b border-[var(--line)]`}>
-  <div class="max-w-[1400px] mx-auto px-7 py-[18px] flex items-center gap-6">
-    <a class="flex items-center gap-2.5 font-semibold text-[17px] tracking-[-0.01em] no-underline text-[var(--fg)]" href="/">
+<nav class="sticky top-0 z-20 backdrop-blur-xl backdrop-saturate-150 bg-[color-mix(in_srgb,var(--bg-0)_92%,transparent)] border-b border-[var(--line)]">
+  <div class="max-w-[1400px] mx-auto px-7 py-[18px] max-[700px]:px-5 max-[700px]:py-3 flex items-center gap-6">
+    <a class="flex items-center gap-[7px] py-1.5 font-semibold no-underline text-[var(--fg)]" href="/">
       <Logo width="20" height="20" fill="currentColor"/>
 
-      <span>
-        yarn
+      <!-- The name is set on a line of the links' size, so it shares their baseline -->
+      <span class="text-sm">
+        <span class="text-[21px] leading-[0] tracking-[-0.05em]">
+          yarn
+        </span>
       </span>
     </a>
 
@@ -128,7 +127,7 @@ const socialLinkClass = `text-[var(--fg-dim)] inline-flex items-center justify-c
 <style is:global>
   .hide-on-md-narrow { }
   .show-on-md-narrow { display: none; }
-  @media (max-width: 960px) {
+  @media (max-width: 1140px) {
     .hide-on-md-narrow { display: none !important; }
     .show-on-md-narrow { display: inline-flex !important; }
   }

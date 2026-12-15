@@ -18,53 +18,7 @@ const installFullCold = benchmarkSummary
 
 <BaseLayout title="Yarn — the modern JavaScript package manager" description="Fast, reliable, and secure JavaScript package manager. Install dependencies in seconds with deterministic installs, workspaces, and plug-and-play support.">
 <style is:global slot="head">
-:root {
-  --brand: #2c8ebb;
-  --accent: color-mix(in srgb, var(--brand) 48%, #caf5ff);
-  --accent-soft: color-mix(in srgb, var(--brand) 24%, transparent);
-  --accent-line: color-mix(in srgb, var(--accent) 45%, transparent);
-  --bg-0: #07142a;
-  --bg-1: #0c203a;
-  --fg: #f6f9ff;
-  --fg-dim: #c2d4e9;
-  --fg-mute: #92acc6;
-  --line: #a4d5ff24;
-  --line-strong: #acd9ff4d;
-  --card: #0c203acf;
-  --card-border: #8db4df47;
-}
-html[data-theme="light"] {
-  --bg-0: #f4f9fc;
-  --bg-1: #f8fcff;
-  --accent: #096992;
-  --accent-soft: #2c8ebb1c;
-  --fg: #092544;
-  --fg-dim: #334e6c;
-  --fg-mute: #456581;
-  --line: #072a4b20;
-  --line-strong: #10427243;
-  --card: #ffffffcf;
-  --card-border: #17426338;
-}
-
-body {
-  font-family: 'Space Grotesk', system-ui, -apple-system, sans-serif;
-  background: var(--bg-0);
-  color: var(--fg);
-  transition: background 0.6s ease, color 0.6s ease;
-}
-
-.mono, code, pre { font-family: 'JetBrains Mono', ui-monospace, monospace; }
-
-nav.sticky {background: color-mix(in srgb, var(--bg-0) 92%, transparent)}
-nav.sticky > div > a {font-size: 21px; gap: 7px; letter-spacing: -.05em}
-nav.sticky > div > a svg {height:29px; width:29px}
-@media (max-width: 1140px) {
-  nav .hide-on-md-narrow {display:none!important}
-  nav .show-on-md-narrow {display:inline-flex!important}
-}
 @media (max-width: 700px) {
-  nav.sticky > div {padding: 12px 20px}
   #features, #performance, #ecosystem {padding: 68px 22px}
   #performance .mono {overflow-wrap:anywhere}
   #chart > div {grid-template-columns: 90px 1fr 54px;gap:8px}

@@ -12,7 +12,7 @@ interface Props {
 const { title, description } = Astro.props;
 ---
 
-<BaseLayout title={title} variant="docs" activePage="blog" description={description}>
+<BaseLayout title={title} activePage="blog" description={description}>
   <slot />
 
   <script is:inline src="/docs/docs.js"></script>
