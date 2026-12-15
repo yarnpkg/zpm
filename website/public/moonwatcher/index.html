@@ -3984,10 +3984,10 @@ const stock=new T.ShaderMaterial({side:T.DoubleSide,uniforms:{pulp:{value:fibre}
  }`})
 // Each batch is a stack of die cuts. Faces have independent normals and a
 // common grain direction across creases, with a second ink for exposed stock.
-function sheet(parent=stage){
+function sheet(parent=stage,grain=[rand(),rand(),r(0,PI)]){
  let mesh=new T.Mesh(new T.BufferGeometry(),stock)
  parent.add(mesh);mesh.frustumCulled=false
- let p=[],n=[],c=[],u=[],e=[], ox=rand(),oy=rand(), angle=r(0,PI),ca=cos(angle)/4,sa=sin(angle)/4
+ let p=[],n=[],c=[],u=[],e=[], [ox,oy,angle]=grain,ca=cos(angle)/4,sa=sin(angle)/4
  const pt=new T.Vector3(),scratch=new T.Vector3(),v=new T.Vector3(),w=new T.Vector3()
  function tri(a,b,d,col,em=0){
   scratch.crossVectors(v.fromArray(b).sub(w.fromArray(a)),w.fromArray(d).sub(pt.fromArray(a))).normalize()
@@ -4289,124 +4289,298 @@ function bank(z,points,c,n,treeCol,treeMax,thick=.09){
 bank(-1.92,[[-16,1.9],[-8,.16],[-4,-.17],[.8,-1.02],[2,-1.1],[4,-.68],[8,.11],[15,1]],'235476',235,'275f7b',.42)
 bank(-1.51,[[-14,2],[-8,.04],[-5,-.51],[-2,-.69],[1.75,-1.32],[3.12,-1.2],[6,-.71],[9,.36],[14,2.4]],'173d60',195,'19506b',.61)
 
-// The watcher. The shell panels meet on shared ridges. Coat markings
-// are cut in the same planes as the panels, then shimmed forward a little.
-const ginger='eb8730',amber='ffac41',burnt='ad481f',honey='ffd376',cream='ffedc5'
+// The Moonwatcher. A mirrored, upward-looking adaptation of Kyohei
+// Katsuta's Cat (Origami Tanteidan 124, pp. 22–33). The saffron side of
+// the paper forms the back. The ivory reverse shows at each turned flap.
+const cream='ffedc5'
 function panel(b,outline,ridge,colors,thick=.05){
  b.fan(outline,ridge,i=>colors[i%colors.length],thick)
 }
+
+// A hinge moves the free corner rigidly around a real 3D crease. Its
+// endpoints are shared by both leaves, including through the ear flicks.
+function hinge(a,b,angle){
+ const pin=new T.Vector3(...a),line=new T.Vector3(...b).sub(pin).normalize()
+ return point=>new T.Vector3(...point).sub(pin).applyAxisAngle(line,angle).add(pin).toArray()
+}
 function watcher(){
  const root=layer(-1.99,-3.39,4.2),body=layer(0,0,0,root)
+ const saffron='f39132', tangerine='e97825', light='ffb64b', rust='be521e'
+ const ivory='fff0cc', buff='f6d29a', white='fff8e4'
+ const up=(p,z)=>[p[0],p[1],p[2]+z]
+ // A paper edge doubles back underneath. Leave a line of undyed
+ // fibres on the cut, and a narrow wedge of shadow in the pocket.
+ function hem(b,chain,ink,gauge=.027){
+   const below=(p,t)=>[p[0]-.21*gauge*t,p[1]-.49*gauge*t,p[2]-gauge*t]
+   for(let i=1;i<chain.length;i++){
+    const a=chain[i-1],d=chain[i]
+    b.quad(a,d,below(d,.34),below(a,.34),blend(ink,'ffeccc',.54))
+    b.quad(below(a,.34),below(d,.34),below(d,1),below(a,1),tint(ink,.52))
+   }
+ }
+ // Paper shiny from the pressure of the bone folder, tapered at both ends.
+ // Keep it on the actual plane on either side of the crease.
+ function score(b,p,q,toward,ink,width=.011){
+   const n=hypot(q[0]-p[0],q[1]-p[1])
+   const distance=abs((toward[0]-p[0])*(q[1]-p[1])-(toward[1]-p[1])*(q[0]-p[0]))/n
+   if(distance<.03)return
+   const pt=(t,w)=>up(lerp(lerp(p,q,t),toward,min(.15,w*width/distance)),.002)
+   b.tri(pt(0,0),pt(.22,0),pt(.22,.9),ink)
+   b.quad(pt(.22,0),pt(.22,.9),pt(.79,.8),pt(.79,0),ink)
+   b.tri(pt(.79,0),pt(.79,.8),pt(1,0),ink)
+ }
  const b=sheet(body)
- const outline=[[-.90,.12,.02],[-1.02,.52,.06],[-.94,.97,.08],[-.65,1.64,.08],[-.54,2.1,0],[.57,2.16,0],[.75,1.64,.06],[.77,.91,.08],[.85,.13,.06],[.54,-.01,.04],[-.42,-.01,.06]]
- const mid=[-.1,.94,.46]
- panel(b,outline,mid,['c45f28','de712b','e7802d','ef8b32',ginger,amber,'ffd27c','f8b45a','e07d30','c75b20','bc5920'])
- // Back stripes wrapped across the haunch
- function tabby(p,q,m,start,end,len,color,batch=b){
-  let a=lerp(p,q,start),d=lerp(p,q,end),tip=lerp(lerp(p,q,(start+end)*.5),m,len)
-  let rise=([x,y,z])=>[x,y,z+.016]
-  batch.poly([a,lerp(a,tip,.45),tip,lerp(d,tip,.21),d].map(rise),color,.012)
- }
- tabby(outline[2],outline[3],mid,.52,.86,.55,'a84919')
- tabby(outline[2],outline[3],mid,.12,.32,.4,'b14b1d')
- tabby(outline[1],outline[2],mid,.36,.83,.68,'a7451b')
- tabby(outline[6],outline[7],mid,.36,.66,.29,'cf611d')
- // chest, front legs and slippers
- b.poly([[.48,2,.19],[.71,1.86,.18],[.89,1.29,.19],[.79,1.38,.22],[.8,1.04,.22],[.59,.66,.32],[.36,1.22,.42]],cream,.06)
- b.poly([[.65,.21,.23],[.48,1.11,.36],[.78,1.3,.24],[.79,.65,.24],[.87,.21,.21]],'ffbf64',.06)
- b.poly([[.22,.15,.41],[.26,1.42,.41],[.52,.98,.44],[.55,.14,.42]],amber,.05)
- for(const [x,z] of [[.81,.26],[.47,.5]]){
-  panel(b,[[x-.23,0,z],[x-.2,.24,z],[x+.08,.28,z],[x+.21,.17,z],[x+.24,.03,z],[x+.17,-.017,z]],[x,.104,z+.058],[cream,'fff1c9',cream,'f9d99d','efc383'])
- }
- const thigh=[[-.781,.048,.29],[-.604,.636,.351],[-.37,.96,.46],[.006,.95,.48],[.29,.68,.45],[.33,.16,.44],[.13,.027,.41]]
- panel(b,thigh,[-.17,.43,.58],['da6524','ea8029','ff9e38','ffad47','f29130','d9792a','b45321'])
+ const nape=[-.48,2.159,.176], shoulder=[-1.03,1.984,.143], back=[-1.550,1.586,.097]
+ const hip=[-1.737,.852,.222], knee=[-.773,.723,.412], gusset=[-1.431,.224,.52]
+ const throat=[.553,2.25,.192],arm=[-.624,1.138,.321]
+ const band=[-1.302,1.798,.179],edge=[-1.124,1.56,.225],open=[-1.035,1.596,.252]
+ const spine=[-.964,1.656,.239], lock=[-.462,1.806,.214],foot=[-.651,.071,.38]
+ // 94–108. Lock the shoulder into a diagonal pocket. Its long rolled
+ // edge runs from the top of the back to the corner of the hind leg.
+ b.tri(nape,shoulder,spine,light)
+ b.tri(nape,spine,lock,tangerine)
+ b.tri(nape,lock,throat,tangerine)
+ b.tri(shoulder,spine,band,saffron)
+ b.tri(band,edge,spine,saffron)
+ b.tri(back,band,edge,'fb9730')
+ b.tri(back,edge,hip,'f18625')
+ b.tri(edge,hip,knee,'ec7a1d')
+ b.tri(edge,knee,arm,'f18d23')
+ b.tri(arm,knee,foot,'e77a25')
+ b.tri(edge,arm,spine,tangerine)
+ b.tri(arm,spine,lock,light)
+ hem(b,[nape,shoulder,band,back,hip],tangerine)
+ const roll=[-.526,1.144,.399]
+ b.quad(edge,open,roll,arm,saffron)
+ hem(b,[spine,edge,arm],tangerine,.054)
+ score(b,edge,arm,open,'ffba55',.021)
+ score(b,back,edge,hip,'ffae3e')
+ score(b,spine,edge,band,'ffbe59',.018)
+ score(b,edge,hip,knee,'dc651b',.009)
+ score(b,hip,knee,edge,'ffae41',.013)
+ // White chest and the far foot behind it.
+ const stern=[.962,1.554,.227], bibTop=[.793,1.91,.191]
+ const point=[.584,.456,.26], crease=[.604,1.628,.33]
+ const heel=[.578,.179,.172], toe=[.872,.068,.134], heelBase=[.458,.068,.169]
+ b.quad(throat,bibTop,stern,crease,ivory)
+ b.tri(crease,stern,point,white)
+ b.poly([point,heel,toe,heelBase,[.234,.09,.16],[.475,.602,.16]],ivory,.034)
+ hem(b,[bibTop,stern,point,heel,toe,heelBase],ivory,.04)
+ score(b,point,crease,stern,'fff8de',.021)
+ score(b,crease,stern,bibTop,'f7c788')
+ b.tri([-.483,2.44,.076],throat,nape,tangerine)
+ // 59–64, 109–112. Turn the front leg back on itself twice. Its
+ // original centre crease carries down into a short, flattened paw.
+ const pit=[-.427,1.476,.474],paw=[.421,.196,.446], ankle=[-.073,.232,.516]
+ const cuff=[-.202,.125,.432], low=[.092,.014,.57], end=[.63,.036,.492]
+ const leg=[.363,1.484,.528],seam=[.219,1.388,.55]
+ const pawBack=[-.108,.053,.431]
+ b.tri(arm,foot,cuff,ivory)
+ b.tri(foot,pawBack,cuff,buff)
+ b.tri(lock,pit,arm,tangerine)
+ b.tri(arm,pit,roll,saffron)
+ b.tri(roll,pit,ankle,ivory)
+ b.tri(roll,ankle,cuff,buff)
+ b.tri(roll,arm,cuff,'f3bf80')
+ b.tri(cuff,pawBack,low,ivory)
+ b.quad(pit,leg,seam,ankle,ivory)
+ b.tri(leg,seam,paw,white)
+ b.tri(leg,crease,paw,'ffe5b4')
+ b.tri(crease,paw,point,'f5ce92')
+ b.tri(seam,paw,ankle,'ffebc5')
+ b.tri(cuff,ankle,low,buff)
+ b.quad(ankle,paw,end,low,white)
+ hem(b,[leg,paw,end,low,cuff,ankle,roll],ivory,.051)
+ score(b,ankle,paw,low,'db9a62',.014)
+ score(b,ankle,seam,pit,white)
+ score(b,leg,paw,seam,white,.014)
+ score(b,foot,cuff,arm,'f4c38e')
+ // 66–71. Two white points pull out of the side of the neck.
+ const notch=[.085,1.974,.564],tab=[-.309,1.29,.52], tip=[-.638,1.449,.604]
+ const cross=[-.12,1.649,.635], fold=[-.402,1.89,.531], endBib=[.347,1.587,.551]
+ b.tri(throat,lock,notch,saffron)
+ b.tri(lock,pit,notch,buff)
+ b.tri(throat,crease,notch,ivory)
+ b.tri(notch,pit,endBib,ivory)
+ b.tri(tab,endBib,tip,'ffe6b9')
+ b.tri(tip,cross,endBib,white)
+ b.tri(tip,fold,cross,ivory)
+ b.tri(fold,notch,cross,'f8d69f')
+ b.tri(notch,endBib,cross,'fff2ce')
+ b.tri(notch,crease,endBib,ivory)
+ b.tri(leg,endBib,crease,white)
+ b.tri(pit,leg,endBib,buff)
+ hem(b,[notch,fold,tip,tab,endBib],ivory,.034)
+ hem(b,[tip,endBib],buff,.033)
+ score(b,tip,cross,fold,white)
+ // 110–112. Turn the underside out below the triangular haunch.
+ const seat=[-1.308,.061,.419], hock=[-1.068,.046,.452], heelBack=[-.634,.099,.465]
+ b.tri(hip,knee,gusset,saffron)
+ b.tri(foot,heelBack,knee,ivory)
+ b.tri(gusset,knee,heelBack,ivory)
+ b.tri(gusset,heelBack,hock,buff)
+ b.tri(gusset,hock,seat,'f8d197')
+ hem(b,[hip,knee,gusset,seat,hock,heelBack],tangerine,.035)
+ score(b,knee,gusset,hip,'ffc465',.018)
+ score(b,hip,knee,gusset,'ffb555',.015)
+ score(b,gusset,heelBack,hock,ivory)
  b.finish()
- const head=layer(.145,2.72,.38,body)
- const face=sheet(head)
- const shape=[[-.93,-.04,.07],[-.903,.113,.096],[-.394,.586,.12],[-.08,.676,.1],[.31,.659,.07],[.67,.52,.06],[.926,.205,.05],[1.016,-.117,.04],[.92,-.401,.06],[.44,-.69,.06],[-.24,-.747,.07],[-.68,-.54,.08],[-.96,-.32,.08]]
- const crown=[-.055,-.117,.449]
- // The near ear replaces a sector of the head. Its lower fold shares
- // the temple ridge, so the shell stays closed when the tip flicks.
- const temple=lerp(shape[2],crown,.365)
- const coat=['e87b2c','fc9433','ffb444','ffbc4c','ffc558','ffbd4b','ffac39','fca139','f89331','e3782b','da6222','c9521d','e87726']
- const cutEdge=([x,y,z])=>[x-.014,y-.029,z-.084]
- shape.forEach((p,i)=>{
-  const q=shape[(i+1)%shape.length]
-  if(i===1){
-   face.tri(p,temple,crown,coat[i])
-   return
-  }
-  face.tri(p,q,crown,coat[i])
-  face.quad(p,q,cutEdge(q),cutEdge(p),tint(coat[i],.67))
- })
- function marking(i,a,d,l,c){tabby(shape[i],shape[i+1],crown,a,d,l,c,face)}
- marking(2,.13,.8,.565,'c25c1f');marking(3,.09,.63,.77,'b95620');marking(4,.056,.67,.5,'cb6521')
- marking(0,.01,.44,.55,'ae431a');marking(0,.63,.92,.4,'c95a1b')
- marking(11,.11,.73,.61,'b74819')
- // Muzzle folded under the little ink-black nose
- panel(face,[[.25,-.61,.26],[.43,-.35,.32],[.86,-.096,.18],[1.115,-.09,.088],[1.054,-.308,.119],[.77,-.534,.177],[.49,-.695,.17]],[.78,-.31,.31],[cream,'ffe7b0','fff4d8','ffe3ad','ffda92','ffeab4','f7bd78'],.045)
- face.poly([[1.011,-.084,.188],[1.151,-.082,.159],[1.099,-.187,.166],[1.042,-.171,.177]],'351627',.032)
- // profile
- face.poly([[.719,.177,.223],[.80,.212,.211],[.89,.181,.159],[.932,.067,.148],[.882,.009,.169],[.803,.027,.208],[.74,.07,.222]],'301623',.037)
- face.disc(.855,.147,.245,.031,.034,'ffface',.96,12,.006)
- face.disc(.78,.087,.257,.012,.013,'ffbe4a',.61,8)
- face.strip([[.69,.293,.23],[.767,.332,.198],[.84,.319,.161]],t=>.022*sin(PI*t),'b44c1f',.006)
+ // 15–22, 72–93. The little pinched corner made at the start of the
+ // pattern reappears between the cheeks as the nose.
+ const head=layer(.1,2.735,.208,body), face=sheet(head)
+ head.scale.set(.936,.894,.93)
+ const a=[-.901,.109,.115], d=[-.379,.648,.173], f=[.211,.624,.143], g=[.736,.336,.106]
+ const temple=[-.082,-.244,.29], stop=[.593,-.065,.322], nose=[1.077,-.141,.272]
+ const bridge=[.93,.115,.203], jaw=[.839,-.408,.267], beard=[.441,-.652,.217]
+ const base=[-.111,-.807,.148], n=[-.681,-.598,.157], cheek=[-.943,-.236,.134]
+ face.tri(a,cheek,temple,'d26b20')
+ face.tri(cheek,n,temple,'eb7528')
+ face.tri(n,base,temple,'d57123')
+ face.tri(base,beard,temple,'e9882a')
+ face.tri(temple,beard,stop,light)
+ face.tri(stop,beard,jaw,saffron)
+ face.tri(stop,jaw,nose,ivory)
+ face.tri(stop,nose,bridge,white)
+ face.tri(stop,bridge,g,light)
+ face.tri(d,a,temple,'f78c2b')
+ face.tri(d,temple,stop,'ff9e38')
+ face.tri(d,f,stop,saffron)
+ face.tri(f,stop,g,'ffb848')
+ hem(face,[a,cheek,n,base,beard,jaw,nose,bridge,g,f,d],saffron,.033)
+ score(face,a,temple,d,'ffbb56',.016)
+ score(face,d,temple,stop,'ffca62',.013)
+ score(face,f,stop,d,'ffba54')
+ // A pair of tapered tabby marks in the dyed face of the paper.
+ function stripe(p,q,toward,u,v,depth,ink){
+   const on=t=>up(lerp(p,q,t),.003)
+   face.tri(on(u),on(v),up(lerp(lerp(p,q,(u+v)/2),toward,depth),.003),ink)
+ }
+ stripe(d,f,stop,.04,.325,.637,'b95518')
+ stripe(d,f,stop,.476,.72,.502,'c25c1f')
+ score(face,d,f,stop,'ffdd86',.015)
+ // The underside folds up along the jaw. Darts of cream are continuous
+ // with its two forward creases and stop underneath the eye pocket.
+ const chinFold=up(beard,.024), cheekTurn=[-.016,-.352,.337]
+ const snout=[.863,-.212,.431], ridge=[.908,.076,.298], lip=[1.027,-.252,.346]
+ const cleft=[.894,-.318,.374], noseFold=[1.074,-.125,.36]
+ face.tri(chinFold,cheekTurn,snout,ivory)
+ face.tri(snout,cleft,chinFold,buff)
+ face.tri(cleft,lip,snout,white)
+ face.tri(lip,noseFold,snout,ivory)
+ face.tri(snout,ridge,noseFold,white)
+ face.tri(snout,ridge,[.606,-.158,.363],ivory)
+ face.tri(snout,[.606,-.158,.363],cheekTurn,'fff5d8')
+ face.tri(chinFold,jaw,cleft,'ffd597')
+ hem(face,[chinFold,cheekTurn,[.606,-.158,.363],ridge,noseFold,lip,cleft,chinFold],ivory,.026)
+ score(face,snout,cheekTurn,chinFold,white,.012)
+ score(face,ridge,snout,noseFold,'ffffff',.01)
+ const noseBase=[.929,-.124,.411], nostril=[1.024,-.219,.395]
+ const lipTurn=up(lerp(lip,cleft,.77),.011)
+ face.tri(lipTurn,nostril,up(lerp(nostril,snout,.134),.004),'8e5236')
+ face.tri(lipTurn,up(lerp(snout,cleft,.63),.004),up(lerp(lip,lipTurn,.265),.003),'89442e')
+ face.tri(noseBase,noseFold,nostril,'482333')
+ face.tri(noseBase,[1.046,-.097,.382],noseFold,'9d4c44')
+ hem(face,[noseBase,nostril,noseFold],'632a2a',.017)
+ // The eyelid is folded back over an inky paper recess. Two small
+ // pieces of the ivory stock catch the light of the moon.
+ face.strip([[.561,.237,.342],[.649,.271,.341],[.716,.248,.313]],t=>.023*sin(PI*t),'b44c1f',.006)
+ const eye=[[.524,.092,.383],[.633,.194,.363],[.735,.181,.35],[.806,.107,.342],
+  [.824,.026,.338],[.741,-.028,.356],[.642,-.023,.378]]
+ face.poly(eye,'351828',.011)
+ face.tri(eye[5],eye[6],up([.741,-.002,.363],.001),'955030')
+ face.disc(.728,.121,.386,.034,.034,'fffde1',.96,10,.003)
+ face.disc(.66,.036,.399,.01,.01,'ffce72',.57,6)
  for(let j=0;j<3;j++){
-  const path=spline([[.742,-.238-j*.052,.342],[.995,-.22-j*.084,.31],[1.292,-.185-j*.124,.25],[1.60-.04*j,-.193-j*.186,.20]],10)
-  face.strip(path,q=>.018*(1-.67*q),'fff4cc',.006,.48)
-  face.disc(path[0][0]-.042,path[0][1],.361,.014,.014,'ad6429',0,8)
+   const origin=[.698-.042*j,-.237-.041*j,.433-.01*j]
+   const elbow=[1.142,-.234-.089*j,.421],end=[1.492-.038*j,-.204-.174*j,.349]
+   face.disc(origin[0]-.035,origin[1]-.004,origin[2],.013,.013,'bb743e',0,7)
+   face.strip([origin,elbow,end],q=>.0175*(1-.83*q),'fff4d0',.005,.34)
  }
  face.finish()
- // Both ears are folded from the crown. Fix the roots in head space,
- // let the tips flex, and carry a little of the motion into each pleat.
+ // 119–121. Open the ears around two creases of the head. The inner
+ // edge bows slightly as the pocket opens. Each apex is a doubled point.
  function ear(far){
-  const fold=sheet(head)
-  const left=far?lerp(shape[4],shape[5],.15):shape[1]
-  const right=far?lerp(shape[5],shape[6],.38):shape[2]
-  const seam=far?shape[5]:temple
-  const rest=far?[.764,1.218,-.044]:[-.877,1.165,.178]
-  const crease=far?[.64,.747,.081]:[-.604,.349,.329]
-  const pivot=lerp(left,right,.5)
-  function flex(p,angle){
-   const x=p[0]-pivot[0],y=p[1]-pivot[1]
-   return [pivot[0]+x*cos(angle)-y*sin(angle),pivot[1]+x*sin(angle)+y*cos(angle),p[2]]
-  }
-  animate((t,a)=>{
-   const f=mod(t+(far?1.047:.88),8)
-   const flick=sm(1,1.16,f)-sm(1.16,1.51,f)+.54*(sm(1.57,1.71,f)-sm(1.71,2,f))
-   const angle=(far?-.157:.183)*flick+.024*cos(a*3)
-   const tip=flex(rest,angle), ridge=flex(crease,angle*.32)
-   fold.tri(left,tip,ridge,far?'e8882c':'c0501e')
-   fold.tri(tip,right,ridge,far?'ffc254':'ffad41')
-   fold.tri(right,seam,ridge,far?'ffb943':'efa432')
-   fold.tri(seam,left,ridge,far?'f89738':'e88129')
-   fold.quad(left,tip,cutEdge(tip),cutEdge(left),'a44720')
-   fold.quad(tip,right,cutEdge(right),cutEdge(tip),'c36a23')
-   // The pink lining follows the plane of the inner fold.
-   const lip=far?left:right
-   const inset=(u,v)=>lerp(lerp(tip,lip,u),ridge,v)
-   const lining=[inset(.085,.18),inset(.9,.13),inset(.77,.76),inset(.19,.89)]
-   fold.poly(lining.map(([x,y,z])=>[x,y,z+.012]),far?'e1773e':'e57043',.009)
-   fold.strip([left,lerp(left,tip,.30),tip,lerp(right,tip,.33),right].map(
-    ([x,y,z])=>[x,y,z+.009]),u=>.005+.021*sin(PI*u),'ffd87b',.009,.12)
-   fold.finish()
-  })
+   const b=sheet(head),left=far?f:a,right=far?g:d
+   const outer=far?right:left,inner=far?left:right
+   const peak=far?[.748,1.26,-.013]:[-1.116,1.166,.315]
+   const fold=far?[.677,.531,.197]:[-.724,.411,.392]
+   animate((t,angle)=>{
+     const v=mod(t+(far?1.047:.88),8)
+     const flick=sm(1,1.16,v)-sm(1.16,1.51,v)+.54*(sm(1.57,1.71,v)-sm(1.71,2,v))
+     const turn=hinge(left,right,(far?-.36:.324)*flick+.048*cos(angle*3))
+     const tip=turn(peak), ridge=turn(fold)
+     b.tri(left,right,ridge,far?tangerine:'ed8724')
+     b.tri(outer,ridge,tip,far?saffron:'e66e24')
+     const rim=list(11,q=>{
+       const bow=sin(PI*q)
+       const p=lerp(lerp(tip,inner,q),ridge,.066*bow)
+       return up(p,.048*bow)
+     })
+     const lining=rim.map((p,j)=>lerp(p,ridge,.09+.07*sin(PI*j/10)))
+     const seat=lerp(ridge,inner,.195)
+     for(let i=1;i<rim.length;i++){
+       const u=rim[i-1],v=rim[i],a=lining[i-1],d=lining[i]
+       b.quad(u,v,d,a,far?light:'ffb13c')
+       b.tri(seat,a,d,far?'ffe4b2':ivory)
+     }
+     b.tri(seat,tip,ridge,far?'df8431':'f18e49')
+     hem(b,[outer,...rim],light,.032)
+     hem(b,lining,'e89043',.018)
+     score(b,outer,tip,ridge,'ffbe52',.017)
+     score(b,ridge,tip,outer,'ff9930',.016)
+     b.finish()
+   })
  }
  ear(true);ear(false)
- animate((t,a)=>{
-  body.scale.y=1+.009*sin(a*7)
-  const glance=sm(5.96,7.44,t)-sm(8.27,10.48,t)+sm(14.9,17.1,t)-sm(18.14,20.33,t)
-  head.rotation.z=.379+.028*sin(3*a)+.113*glance
-  head.rotation.y=-.104+.096*cos(2*a)+.094*glance
-  head.position.x=.124+.042*cos(2*a)
+ // A double pleat draws the eyelid over the eye between comets. The two
+ // halves have fixed lengths and lie folded behind the brow when open.
+ const lid=sheet(head,[.083,.552,1.1])
+ const upper=[eye[0],eye[1],eye[2],eye[3],eye[4]].map(([x,y])=>[x,y,.408])
+ const shut=[upper[0],[.633,.004,.408],[.735,-.006,.408],[.806,.038,.408],upper[4]]
+ animate(t=>{
+   const blink=(time,span)=>sm(time,time+.145*span,t)-sm(time+.238*span,time+.463*span,t)
+   const q=blink(3.64,1)+blink(11.02,1.32)+blink(20.64,.86)
+   lid.mesh.visible=q>0
+   if(!lid.mesh.visible)return
+   const edge=upper.map((p,j)=>lerp(p,shut[j],q))
+   const ridge=upper.map((p,j)=>up(lerp(p,edge[j],.5),.5*(p[1]-shut[j][1])*sqrt(1-q*q)))
+   for(let j=1;j<edge.length;j++){
+    lid.quad(upper[j-1],upper[j],ridge[j],ridge[j-1],light)
+    lid.quad(ridge[j-1],ridge[j],edge[j],edge[j-1],'f7a037')
+   }
+   lid.strip(edge,q=>.016*sin(PI*q),'632b26',.005)
+   lid.finish()
  })
+ animate((t,a)=>{
+  body.scale.y=1.054+.009*sin(a*7)
+  const glance=sm(5.96,7.44,t)-sm(8.27,10.48,t)+sm(14.9,17.1,t)-sm(18.14,20.33,t)
+  head.rotation.z=.388+.027*sin(3*a)+.11*glance
+  head.rotation.y=-.104+.096*cos(2*a)+.094*glance
+  head.position.x=.155+.042*cos(2*a)
+ })
+
  // Bias-cut silk paper. Two loose ends are a series of hinged trapezoids.
  const tie=sheet(body)
  tie.poly([[-.694,2.09,.46],[-.337,2.08,.47],[.63,2.061,.42],[.698,1.921,.44],[.068,1.764,.59],[-.483,1.813,.555],[-.76,1.908,.47]],'be1726',.091)
  tie.poly([[-.72,2.137,.623],[.59,2.138,.622],[.681,2.029,.56],[.137,1.874,.65],[-.421,1.928,.668]],'f03926',.054)
  tie.strip([[-.617,1.931,.609],[.058,1.815,.638],[.699,1.972,.523]],.026,'ff9945',.016)
- panel(tie,[[-.886,2.088,.613],[-.602,2.191,.69],[-.398,1.96,.71],[-.492,1.78,.662],[-.785,1.788,.592]],[-.659,1.947,.854],['e82c26','ff542d','e42c21','971127','ba1d27'])
- tie.finish()
+ // One end turns over the other through a broad square knot.
+ const left=[-.889,2.079,.602], tuck=[-.625,2.196,.699], right=[-.401,1.974,.641]
+ const loop=[-.493,1.786,.685], bottom=[-.786,1.791,.595]
+ tie.quad(left,tuck,right,bottom,'bc1525')
+ tie.tri(bottom,loop,right,'8a1621')
+ const edgeA=[-.828,2.105,.772],edgeB=[-.639,2.178,.81]
+ const corner=[-.48,1.89,.792],creaseK=[-.648,1.824,.827]
+ tie.tri(left,edgeA,creaseK,'e92923')
+ tie.tri(creaseK,left,bottom,'a01224')
+ tie.tri(edgeB,corner,right,'ff4423')
+ tie.tri(edgeB,right,tuck,'ee3823')
+ tie.quad(edgeA,edgeB,corner,creaseK,'f72f24')
+ tie.quad(creaseK,corner,loop,bottom,'b41524')
+ hem(tie,[left,tuck,right,loop,bottom,left],'b41820',.049)
+ hem(tie,[edgeA,creaseK,corner,edgeB],'e52821',.052)
+ score(tie,edgeA,edgeB,corner,'ff6241',.018)
+ tie.finish().position.z=.165
  for(let j=0;j<2;j++){
   const cloth=sheet(body)
   animate((t,a)=>{
@@ -4427,36 +4601,51 @@ function watcher(){
    cloth.edge([...upper,center[15],...lower.reverse()],'8f1021',.046);cloth.finish()
   })
  }
- // Pin the first cross-section to the haunch crease. The folded paper
- // opens into a rounded tail over the next few sections.
+
+ // 113–118. Pinch the back crease at the hip and reverse the long tip
+ // twice so that the tail lies flat across the foreground.
  const tail=sheet(body)
- const hipTop=lerp(thigh[0],thigh[1],.87),hipBottom=thigh[0]
- const joint=lerp(hipTop,hipBottom,.5)
  animate((t,a)=>{
-  const wave=sin(a*3),bend=cos(a*3)
-  let path=spline([joint,[-1.243,.229,.397],[-1.97,.2,.622],[-2.63,.357+.154*bend,.61],[-2.84+.131*wave,.803+.18*bend,.57],[-2.646+.22*wave,1.05+.14*bend,.531],[-2.281+.293*wave,1.14+.15*bend,.502]],27)
-  let prev
-  path.forEach(([x,y,z],i)=>{
-    let a=path[max(i-1,0)],b=path[min(i+1,27)],angle=atan2(b[1]-a[1],b[0]-a[0])
-    let width=.225*(1-.19*i/27)*(i==27?.065:i==26?.76:1)
-    const ring=list(5,q=>{
-     const side=cos(PI*q), hinge=lerp(hipTop,hipBottom,.5-.5*side)
-     const point=[x+width*sin(angle)*side,y-width*cos(angle)*side,z+width*sin(PI*q)]
-     return [
-      mix(x+hinge[0]-joint[0],point[0],sm(0,3,i)),
-      mix(hinge[1],point[1],sm(0,4,i)),
-      mix(z+hinge[2]-joint[2],point[2],sm(0,4,i))
-     ]
-    })
-    if(i){
-     const c=i>22?cream:i<5?blend('913b19',ginger,sm(.4,3.8,i)):(i+2)%6<2?'b64a20':ginger
-     for(let j=0;j<4;j++)tail.quad(prev[j],prev[j+1],ring[j+1],ring[j],tint(c,[1.02,1.04,.94,.78][j]))
-     if([4,6,10,12,16,18,22].includes(i))tail.strip(ring.map(([x,y,z])=>[x,y,z+.009]),.016,tint(c,.83),.016)
-    }
-    prev=ring
-  })
-  tail.finish()
+   const open=hinge(hip,gusset,.12*sin(3*a))
+   const bend=open([-2.193,.312,.474]), tuck=open([-1.908,.04,.565])
+   const fold=open([-1.586,.208,.589]), pleat=open([-1.89,.767,.299])
+   tail.tri(hip,gusset,pleat,rust)
+   const valley=open([-1.617,.367,.414])
+   tail.tri(pleat,gusset,valley,'d8631d')
+   tail.tri(valley,gusset,fold,'da681c')
+   tail.tri(pleat,valley,fold,'ffa038')
+   score(tail,pleat,valley,gusset,'ba4a13',.016)
+   tail.tri(pleat,bend,fold,'f7932a')
+   tail.tri(bend,fold,tuck,tangerine)
+   hem(tail,[hip,pleat,bend,tuck,fold],tangerine,.039)
+   score(tail,pleat,fold,bend,'ffc45b',.022)
+   score(tail,hip,gusset,pleat,'ffae3c',.015)
+   score(tail,bend,fold,tuck,'d65b21',.011)
+   const waft=hinge(fold,tuck,.158*cos(3*a))
+   const fold2=waft(open([-1.404,.058,.731])), low=waft(open([-1.607,-.071,.75]))
+   tail.tri(gusset,fold,fold2,ivory)
+   tail.tri(gusset,fold2,seat,buff)
+   tail.tri(fold,tuck,low,'d8631e')
+   tail.tri(fold,low,fold2,saffron)
+   hem(tail,[tuck,low,fold2,fold],tangerine)
+   score(tail,fold,low,fold2,'ffad4e')
+   const swish=hinge(low,fold2,.29*sin(3*a-.7)+.086*sin(6*a))
+   const high=swish(waft(open([-.822,.178,.82])))
+   const mid=swish(waft(open([-.953,-.15,.86])))
+   const wave=hinge(high,mid,-.145*cos(3*a))
+   const tip=wave(swish(waft(open([.127,-.101,.922]))))
+   tail.tri(high,fold2,low,saffron)
+   tail.tri(low,mid,high,'ffab38')
+   tail.tri(high,mid,tip,light)
+   const pigment=t=>up(lerp(high,tip,t),.004)
+   tail.tri(pigment(.185),pigment(.343),up(lerp(mid,tip,.093),.004),'df7120')
+   tail.tri(pigment(.471),pigment(.615),up(lerp(mid,tip,.396),.004),'e67920')
+   hem(tail,[low,mid,tip,high,fold2],saffron,.033)
+   score(tail,high,mid,tip,'ffe096',.018)
+   score(tail,tip,mid,high,'ffce72',.02)
+   tail.finish()
  })
+
  return root
 }
 const cat=watcher()
@@ -4743,8 +4932,8 @@ function ledge(){
   const x=r(-6.07,-.39),y=r(-3.57,-3.342),w=r(.031,.158)
   b.cut([[x-w,y-.013],[x+w*.21,y+.022],[x+w,y],[x+w*.36,y-.032]],3.81,pick(['316278','477780','213955','244454']),.021)
  }
- b.disc(-2.688,-3.357,3.86,1.821,.153,'121f35',0,36,.036)
- b.disc(-2.159,-3.385,3.93,1.232,.119,'07152c',0,36,.028)
+ b.disc(-2.508,-3.38,3.86,1.772,.185,'121f35',0,36,.036)
+ b.disc(-2.359,-3.405,3.93,1.446,.156,'07152c',0,36,.028)
  b.finish()
 }
 ledge()
