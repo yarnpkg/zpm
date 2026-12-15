@@ -135,5 +135,31 @@ describe(`Protocols`, () => {
         });
       }),
     );
+
+    // Other platforms default to case-insensitive filesystems, where
+    // the fixture itself couldn't be written
+    if (process.platform === `linux`) {
+      test(
+        `it should reject packages with paths that only differ by case`,
+        makeTemporaryEnv({
+          dependencies: {
+            [`pkg`]: `file:./folder`,
+          },
+        }, async ({path, run}) => {
+          await xfs.mkdirPromise(`${path}/folder/lib` as PortablePath, {recursive: true});
+          await xfs.mkdirPromise(`${path}/folder/Lib` as PortablePath);
+
+          await xfs.writeJsonPromise(`${path}/folder/package.json` as PortablePath, {
+            name: `pkg`,
+            version: `1.0.0`,
+          });
+
+          await xfs.writeFilePromise(`${path}/folder/lib/a.js` as PortablePath, ``);
+          await xfs.writeFilePromise(`${path}/folder/Lib/b.js` as PortablePath, ``);
+
+          await expect(run(`install`)).rejects.toThrow(/contains paths that only differ by case/);
+        }),
+      );
+    }
   });
 });

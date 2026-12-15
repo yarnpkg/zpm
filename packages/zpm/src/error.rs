@@ -519,6 +519,9 @@ pub enum Error {
     #[error("Invalid tar file path ({0})")]
     InvalidTarFilePath(String),
 
+    #[error("The package contains paths that only differ by case ({} and {}); they would conflict on case-insensitive filesystems, which macOS and Windows use by default", .0.to_print_string(), .1.to_print_string())]
+    CaseConflictingPaths(Path, Path),
+
     #[error("Missing package manifest")]
     MissingPackageManifest,
 

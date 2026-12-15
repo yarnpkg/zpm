@@ -14,11 +14,32 @@ use zpm_utils::{Path, ToFileString};
 use crate::{error::Error, manifest::BinManifest};
 
 pub trait NpmEntryExt<'a> {
+    /// Turns the files of a package into the entries of its archive.
+    /// Packages whose paths only differ by case are rejected: they can't
+    /// be installed on case-insensitive filesystems.
     fn prepare_npm_entries(self, subdir: &Path) -> Result<Vec<Entry<'a>>, Error>;
+
+    /// Same as [`NpmEntryExt::prepare_npm_entries`], for distributions
+    /// built for the current platform only (the Node.js and CPython
+    /// builtins), which don't have to be portable: the Linux builds of
+    /// python-build-standalone ship a terminfo database that has both
+    /// `E/Eterm` and `e/eterm`.
+    fn prepare_platform_entries(self, subdir: &Path) -> Result<Vec<Entry<'a>>, Error>;
 }
 
 impl<'a, T> NpmEntryExt<'a> for T where T: Iterator<Item = Entry<'a>> {
     fn prepare_npm_entries(self, subdir: &Path) -> Result<Vec<Entry<'a>>, Error> {
+        let entries
+            = self.collect::<Vec<_>>();
+
+        if let Some((first, second)) = zpm_formats::find_case_conflict(&entries) {
+            return Err(Error::CaseConflictingPaths(first, second));
+        }
+
+        entries.into_iter().prepare_platform_entries(subdir)
+    }
+
+    fn prepare_platform_entries(self, subdir: &Path) -> Result<Vec<Entry<'a>>, Error> {
         let mut entries
             = self.collect::<Vec<_>>();
 
@@ -503,6 +524,24 @@ mod tests {
 
         assert_eq!(bin_entry.mode, 0o755);
         assert_eq!(regular_entry.mode, 0o644);
+    }
+
+    #[test]
+    pub fn should_reject_paths_only_differing_by_case() {
+        let entries = || vec![
+            Entry::new_file(Path::try_from("package.json").unwrap(), Cow::Borrowed(br#"{}"#)),
+            Entry::new(Path::try_from("lib/a.js").unwrap()),
+            Entry::new(Path::try_from("Lib/b.js").unwrap()),
+        ];
+
+        let error = entries().into_iter()
+            .prepare_npm_entries(&Path::try_from("foo").unwrap())
+            .unwrap_err();
+
+        assert!(matches!(error, crate::error::Error::CaseConflictingPaths(first, second) if first.as_str() == "lib" && second.as_str() == "Lib"));
+
+        // Platform builds are installed where they were built for
+        assert!(entries().into_iter().prepare_platform_entries(&Path::try_from("foo").unwrap()).is_ok());
     }
 
     #[derive(serde::Deserialize)]
