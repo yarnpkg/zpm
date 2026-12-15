@@ -704,11 +704,12 @@ fn is_same_file(target: &Path, source: &Path) -> bool {
     }
 }
 
-/// Writes `data` at `target` with `mode_bits` permissions, overwriting
-/// if present.
+/// Writes `data` at `target` with `mode_bits` permissions, replacing
+/// whatever was there. A link there is replaced rather than written
+/// through: it may point outside the project, or be dangling.
 fn write_canonical(target: &Path, data: &[u8], mode_bits: u32) -> Result<(), Error> {
-    if target.fs_exists() {
-        target.fs_rm_file().ok();
+    if target.fs_symlink_metadata_if_exists()?.is_some() {
+        target.fs_rm()?;
     }
 
     target
@@ -1431,6 +1432,24 @@ mod tests {
         assert_eq!(ensure_with_link(&target, &source, b"hello", &real_link).unwrap(), LinkOutcome::Copied(CopyFallbackReason::ReplaceFailed));
         assert!(!is_same_file(&target, &source));
         assert_eq!(probe.fs_read_text().unwrap(), "hello");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn replaces_dangling_links_when_writing_canonical_copies() {
+        let (dir, _source, target)
+            = setup();
+
+        let outside = dir
+            .with_join_str("outside");
+
+        target.fs_symlink(&outside).unwrap();
+
+        write_canonical(&target, b"hello", 0o644).unwrap();
+
+        assert!(!target.fs_is_symlink());
+        assert_eq!(target.fs_read_text().unwrap(), "hello");
+        assert!(!outside.fs_exists());
     }
 
     #[test]
