@@ -13,7 +13,6 @@
   align-items:center;
   min-height:var(--stage-height);
   padding:54px var(--inset);
-  background:var(--bg-0);
 }
 [data-theme=light] .paper-hero {
   --sheet-1:#d2e6ee;
@@ -21,14 +20,12 @@
   --sheet-3:#5996bb;
   --foil:#9a6930;
 }
+/* The page's sky (theme.css) shows through; only the foil stars are drawn here. */
 .night-stock {
   pointer-events:none;
   position:absolute;
   inset:0;
   z-index:-1;
-  background:
-    url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='213' height='197'%3E%3Cfilter id='g'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='.61' numOctaves='3' stitchTiles='stitch'/%3E%3CfeColorMatrix type='saturate' values='0'/%3E%3C/filter%3E%3Cpath fill='%23fff' filter='url(%23g)' opacity='.052' d='M0 0h213v197H0z'/%3E%3C/svg%3E"),
-    url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='298' height='263' fill='%239bd9ff' opacity='.34'%3E%3Ccircle cx='11' cy='38' r='1'/%3E%3Ccircle cx='122' cy='15' r='.7'/%3E%3Ccircle cx='79' cy='91' r='.5'/%3E%3Ccircle cx='240' cy='63' r='.8'/%3E%3Ccircle cx='194' cy='206' r='1'/%3E%3Ccircle cx='161' cy='163' r='.6'/%3E%3Ccircle cx='70' cy='226' r='.8'/%3E%3Ccircle cx='270' cy='163' r='1'/%3E%3C/svg%3E");
 }
 .night-stock i, .orbit-star::before {
   position:absolute;display:block;aspect-ratio:3/4;background:var(--foil);

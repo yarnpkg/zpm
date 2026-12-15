@@ -1,4 +1,56 @@
 /* Deck presentation styles — CSS custom properties */
+
+/* The decks keep the palette and the sky the site had when they were given */
+:root {
+  --bg-0: #05060f;
+  --bg-1: #0a0e28;
+  --fg: #e8ecff;
+  --fg-dim: #a8b0d4;
+  --fg-mute: #6872a0;
+  --line: rgba(168, 176, 212, 0.14);
+  --line-strong: rgba(168, 176, 212, 0.28);
+  --card: rgba(12, 16, 44, 0.55);
+  --card-border: rgba(120, 130, 180, 0.18);
+}
+html[data-theme="light"] {
+  --bg-0: #eef3ff;
+  --bg-1: #dce7fb;
+  --fg: #0c1030;
+  --fg-dim: #252d50;
+  --fg-mute: #515a7a;
+  --line: rgba(12, 16, 48, 0.12);
+  --line-strong: rgba(12, 16, 48, 0.28);
+  --card: rgba(255, 255, 255, 0.72);
+  --card-border: rgba(12, 16, 48, 0.14);
+}
+.sky {
+  background:
+    radial-gradient(ellipse 60% 35% at 78% 18%, oklch(0.42 0.18 290 / 0.45) 0%, transparent 60%),
+    radial-gradient(ellipse 80% 40% at 20% 92%, oklch(0.38 0.14 220 / 0.35) 0%, transparent 55%),
+    radial-gradient(ellipse 55% 45% at 8% 55%, oklch(0.40 0.14 235 / 0.30) 0%, transparent 60%),
+    radial-gradient(ellipse 100% 70% at 50% 30%, oklch(0.28 0.12 270) 0%, transparent 65%),
+    radial-gradient(ellipse 120% 100% at 50% 50%, transparent 40%, oklch(0.10 0.04 265 / 0.55) 100%),
+    linear-gradient(180deg in oklch,
+      oklch(0.12 0.05 265) 0%,
+      oklch(0.18 0.09 270) 22%,
+      oklch(0.22 0.11 275) 48%,
+      oklch(0.16 0.08 272) 78%,
+      oklch(0.09 0.04 265) 100%);
+  transition: background 0.6s ease;
+}
+html[data-theme="light"] .sky {
+  background:
+    radial-gradient(ellipse 50% 35% at 82% 12%, oklch(0.97 0.06 85 / 0.85) 0%, transparent 55%),
+    radial-gradient(ellipse 110% 35% at 50% 98%, oklch(0.92 0.08 65) 0%, transparent 60%),
+    radial-gradient(ellipse 80% 50% at 20% 40%, oklch(0.95 0.04 240 / 0.6) 0%, transparent 60%),
+    radial-gradient(ellipse 140% 100% at 50% 50%, transparent 55%, oklch(0.75 0.06 240 / 0.25) 100%),
+    linear-gradient(180deg in oklch,
+      oklch(0.96 0.03 240) 0%,
+      oklch(0.92 0.05 240) 35%,
+      oklch(0.88 0.06 230) 65%,
+      oklch(0.92 0.06 70) 100%);
+}
+
 .deck-root {
   --accent-h: 38;
   --accent: oklch(0.78 0.16 var(--accent-h));
