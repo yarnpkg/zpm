@@ -10,6 +10,7 @@ use crate::{
     install::InstallState,
     manifest_update::ManifestUpdate,
     project,
+    tree_resolver::ResolutionTree,
 };
 
 /// Mark packages to be unpacked on disk
@@ -167,7 +168,10 @@ impl Unplug {
         let mut selected
             = Vec::new();
 
-        for (locator, resolution) in &install_state.resolution_tree.locator_resolutions {
+        for (_, _, resolution) in install_state.owned_resolutions() {
+            let locator
+                = &resolution.locator;
+
             if locator.reference.is_workspace_reference() {
                 continue;
             }
@@ -195,14 +199,20 @@ impl Unplug {
         install_state: &InstallState,
         matches_any: &dyn Fn(&zpm_primitives::Ident, &zpm_semver::Version) -> bool,
     ) -> Vec<(Locator, zpm_semver::Version)> {
-        let mut seen
-            = HashSet::new();
-
         let mut selected
             = Vec::new();
 
+        let resolution_trees
+            = install_state.resolution_trees().collect::<Vec<_>>();
+
+        let mut seen
+            = HashSet::new();
+
         for root in roots {
-            self.traverse(root, 0, &mut seen, install_state, matches_any, &mut selected);
+            let tree_idx
+                = install_state.workspace_resolution_tree_index(&root.ident);
+
+            self.traverse(root, tree_idx, 0, &mut seen, install_state, &resolution_trees, matches_any, &mut selected);
         }
 
         selected.sort();
@@ -213,15 +223,30 @@ impl Unplug {
     fn traverse(
         &self,
         locator: &Locator,
+        tree_idx: usize,
         depth: usize,
-        seen: &mut HashSet<Locator>,
+        seen: &mut HashSet<(usize, Locator)>,
         install_state: &InstallState,
+        resolution_trees: &[&ResolutionTree],
         matches_any: &dyn Fn(&zpm_primitives::Ident, &zpm_semver::Version) -> bool,
         selected: &mut Vec<(Locator, zpm_semver::Version)>,
     ) {
-        if seen.contains(locator) {
+        // A package may depend on other things from a tree to the next, so
+        // it's traversed in each tree that reaches it; a workspace is
+        // traversed in the tree it gets its dependencies from, which is
+        // what it's installed with
+        let instance
+            = install_state.followed_instance(tree_idx, locator);
+
+        if seen.contains(&instance) {
             return;
         }
+
+        let (tree_idx, locator)
+            = &instance;
+
+        let tree
+            = resolution_trees[*tree_idx];
 
         let is_workspace
             = locator.reference.is_workspace_reference();
@@ -232,10 +257,10 @@ impl Unplug {
             return;
         }
 
-        seen.insert(locator.clone());
+        seen.insert(instance.clone());
 
         if !is_workspace {
-            if let Some(resolution) = install_state.resolution_tree.locator_resolutions.get(locator) {
+            if let Some(resolution) = tree.locator_resolutions.get(locator) {
                 let ident
                     = package_ident(locator);
 
@@ -249,10 +274,10 @@ impl Unplug {
             return;
         }
 
-        if let Some(resolution) = install_state.resolution_tree.locator_resolutions.get(locator) {
+        if let Some(resolution) = tree.locator_resolutions.get(locator) {
             for descriptor in resolution.dependencies.values() {
-                if let Some(dep_locator) = install_state.resolution_tree.descriptor_to_locator.get(descriptor) {
-                    self.traverse(dep_locator, depth + 1, seen, install_state, matches_any, selected);
+                if let Some(dep_locator) = tree.descriptor_to_locator.get(descriptor) {
+                    self.traverse(dep_locator, *tree_idx, depth + 1, seen, install_state, resolution_trees, matches_any, selected);
                 }
             }
         }

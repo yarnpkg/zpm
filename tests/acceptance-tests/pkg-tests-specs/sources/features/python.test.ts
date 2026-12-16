@@ -232,6 +232,33 @@ describe(`Features`, () => {
       await expect(pythonEval(run, path, `import pypi_local_lib; print(pypi_local_lib.VALUE)`)).resolves.toEqual(`local`);
     }));
 
+    testIf(`venvLinker`, `it should solve the island again when a workspace of the project it depends on changes`, makeTemporaryMonorepoEnv({
+      workspaces: [`app`, `lib`],
+    }, {
+      // The environment of the island holds what the workspaces of other
+      // trees depend on as well
+      [`app`]: {name: `app`, version: `1.0.0`, dependencies: {[`lib`]: `workspace:^`}},
+      [`lib`]: {name: `lib`, version: `1.0.0`, dependencies: {[`pypi-no-deps`]: `pypi:==1.0.0`}},
+    }, async ({path, run}) => {
+      await setupVenvProject(path);
+      await run(`install`);
+
+      const hasLockedPackage = async () => {
+        const lockfile = JSON.parse(await xfs.readFilePromise(ppath.join(path, Filename.lockfile), `utf8`));
+        return Object.keys(lockfile.islands.main).some(key => key.startsWith(`pypi-no-deps@`));
+      };
+
+      await expect(pythonEval(run, path, `import pypi_no_deps; print(pypi_no_deps.VALUE)`)).resolves.toEqual(`1.0.0`);
+      await expect(hasLockedPackage()).resolves.toEqual(true);
+
+      // Nothing the island locked tells it that the package isn't needed
+      // anymore; the dependencies of the workspace are part of its inputs
+      await xfs.writeJsonPromise(ppath.join(path, `lib/package.json` as PortablePath), {name: `lib`, version: `1.0.0`});
+      await run(`install`);
+
+      await expect(hasLockedPackage()).resolves.toEqual(false);
+    }));
+
     testIf(`venvLinker`, `it should evaluate markers for the current platform`, makeTemporaryMonorepoEnv({
       workspaces: [`app`],
     }, {

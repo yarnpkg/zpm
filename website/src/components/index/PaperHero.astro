@@ -1,0 +1,132 @@
+---
+import VersionPill from './VersionPill.astro';
+import '../../styles/paper-hero.css';
+
+interface Props {
+  variant: 'storybook' | 'orbit' | 'panorama';
+  stableVersion: string;
+  canaryVersion: string;
+}
+
+const {variant, stableVersion, canaryVersion} = Astro.props;
+const stars = [[8, 8, 8], [32, 13, 4], [4, 69, 6], [24, 91, 6], [39, 77, 9], [42, 30, 7], [58, 9, 6], [76, 80, 8], [93, 26, 10], [96, 91, 6]];
+
+// Radii are percentages of the artwork diameter. The phase is measured
+// clockwise from twelve o'clock, keeping each star upright as it moves.
+const rings = [
+  {radius: 56, seconds: 96, stars: [[322, 22], [108, 13], [198, 6], [48, 4]]},
+  {radius: 61.6, seconds: 144, stars: [[40, 16], [219, 13], [290, 6], [137, 7]]},
+  {radius: 68.3, seconds: 192, stars: [[75, 9], [164, 6], [248, 9], [338, 6]]},
+];
+const travellers = variant === 'orbit' ? rings.flatMap(({radius, seconds, stars}) =>
+  stars.map(([phase, size]) => ({radius, seconds, phase, size}))
+) : [];
+// A sparse field beyond the engraved rings. Keep repeat visits deterministic.
+const distant = variant === 'orbit' ? Array.from({length: 48}, (_, i) => ({
+  radius: 73 + (i * 43 % 119),
+  seconds: 288,
+  phase: (i * 137.508) % 360,
+  size: 3 + (i * 5 % 7),
+})) : [];
+
+---
+
+<section class:list={['paper-hero', variant]} aria-labelledby="paper-title">
+  <div class="night-stock" aria-hidden="true">
+    {variant !== 'orbit' && stars.map(([x, y, d]) => <i style={`left:${x}%;top:${y}%;width:${d}px`}/>)}
+  </div>
+  <div class="paper-copy">
+    <div class="releases">
+      <VersionPill label="stable" title="Stable" version={`v${stableVersion}`} accent />
+      {stableVersion !== canaryVersion && (
+        <VersionPill label="canary" title="Canary" version={`v${canaryVersion}`} href="/concepts/yarn-6" />
+      )}
+    </div>
+    <h1 id="paper-title">Ship with <em>confidence.</em></h1>
+    <p>Deterministic, offline-first package management for JavaScript. Built for monorepos.</p>
+    <div class="paper-actions">
+      <div class="paper-links">
+        <a href="/getting-started/">Install
+          <svg width="17" height="17" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true">
+            <path d="M2 8h12M9 3l5 5-5 5"/>
+          </svg>
+        </a>
+        <a href="/welcome/">Why Yarn?</a>
+      </div>
+      <div id="install-box" role="group" aria-label="Install command" class="mono">
+        <span aria-hidden="true">$</span>
+        <code><b>curl</b> -sS https://repo.yarnpkg.com/install <span>| <b>bash</b></span></code>
+        <button id="copy-btn" aria-label="Copy install command">
+          <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" aria-hidden="true">
+            <rect x="5" y="5" width="9" height="9" rx="1.5"/>
+            <path d="M2 11V3a1 1 0 011-1h8"/>
+          </svg>
+          <span id="copy-label" aria-live="polite">Copy</span>
+        </button>
+      </div>
+    </div>
+  </div>
+
+  <div class="theatre">
+    {variant === 'orbit' && (
+      <div class="paper-rings" aria-hidden="true">
+        {[...travellers, ...distant].map(({radius, seconds, phase, size}) => (
+          <i class:list={['orbit-star', {distant: radius > 70}]}
+            style={`--radius:-${radius}cqi;--period:${seconds}s;--start:-${(phase * seconds / 360).toFixed(3)}s;--size:${size}px`} />
+        ))}
+      </div>
+    )}
+    <div class="paper-frame">
+      <iframe src="/moonwatcher/index.html" title="A paper cat watches comets over a moonlit village" tabindex="-1" allow="autoplay"></iframe>
+    </div>
+    {variant === 'storybook' && (
+      <svg class="deckle" viewBox="0 0 160 800" preserveAspectRatio="none" aria-hidden="true">
+        <path fill="var(--sheet-3)" d="M0 0H142C35 187 154 239 70 427S204 665 123 800H0Z"/>
+        <path fill="var(--sheet-2)" d="M0 0H113C43 93 141 222 55 386S150 654 104 800H0Z"/>
+        <path fill="var(--sheet-1)" d="M0 0H95C30 158 120 213 47 361S126 680 88 800H0Z"/>
+        <path fill="var(--bg-0)" d="M0 0H76C24 124 105 232 33 353S107 679 68 800H0Z"/>
+        <path fill="none" stroke="var(--foil)" opacity=".6" stroke-width=".8" vector-effect="non-scaling-stroke" d="M57 0C11 125 86 230 20 349S88 662 47 800"/>
+      </svg>
+    )}
+    <button class="film-toggle" aria-label="Pause animation" title="Pause animation" type="button">
+      <svg width="16" height="16" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true">
+        <path class="play" d="M4 2L14 8 4 14Z"/>
+        <path class="pause" d="M3.5 2h3v12h-3zm6 0h3v12h-3z"/>
+      </svg>
+    </button>
+  </div>
+</section>
+<script>
+  const frame = document.querySelector<HTMLIFrameElement>('.paper-frame iframe')!;
+  const button = document.querySelector<HTMLButtonElement>('.film-toggle')!;
+  const preference = matchMedia('(prefers-reduced-motion: reduce)');
+  const sky = document.querySelector<HTMLElement>('.paper-rings');
+  let play = !preference.matches;
+  let visible = true;
+
+  function updateSky() {
+    sky?.classList.toggle('moving', play && visible && !document.hidden);
+  }
+
+  if (sky) {
+    new IntersectionObserver(([entry]) => {
+      visible = entry.isIntersecting;
+      updateSky();
+    }).observe(sky);
+    document.addEventListener('visibilitychange', updateSky);
+  }
+
+  function update() {
+    const label = play ? 'Pause animation' : 'Play animation';
+    button.title = label;
+    button.setAttribute('aria-label', label);
+    button.classList.toggle('paused', !play);
+    updateSky();
+    frame.contentWindow?.postMessage({type:'paper:play', play}, location.origin);
+  }
+
+  button.addEventListener('click', () => { play = !play; update(); });
+  preference.addEventListener('change', () => { play = !preference.matches; update(); });
+  frame.addEventListener('load', update);
+  update();
+</script>

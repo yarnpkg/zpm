@@ -5944,6 +5944,7 @@ dependencies = [
  "zpm-parsers",
  "zpm-primitives",
  "zpm-semver",
+ "zpm-shell",
  "zpm-switch",
  "zpm-sync",
  "zpm-tasks",
@@ -6085,6 +6086,16 @@ dependencies = [
  "thiserror 2.0.18",
  "version-ranges",
  "zpm-utils",
+]
+
+[[package]]
+name = "zpm-shell"
+version = "0.0.0"
+dependencies = [
+ "fancy-regex",
+ "libc",
+ "thiserror 2.0.18",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

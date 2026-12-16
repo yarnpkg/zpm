@@ -1,21 +1,23 @@
-/* Shared theme tokens — mirrors Yarn.html */
+/* Shared theme tokens, for every page of the site (the deck overrides some
+   of them in deck.css) */
 html { scroll-behavior: smooth; }
 :root {
-  --accent-h: 280;
-  --accent: oklch(0.78 0.16 var(--accent-h));
-  --accent-soft: oklch(0.78 0.16 var(--accent-h) / 0.14);
-  --accent-line: oklch(0.78 0.16 var(--accent-h) / 0.35);
+  --brand: #2c8ebb;
+  /* The hue of the brand, for the tints derived from it (playground.css) */
+  --accent-h: 233;
+  --accent: color-mix(in srgb, var(--brand) 48%, #caf5ff);
+  --accent-soft: color-mix(in srgb, var(--brand) 24%, transparent);
+  --accent-line: color-mix(in srgb, var(--accent) 45%, transparent);
 
-  --bg-0: #05060f;
-  --bg-1: #0a0e28;
-  --bg-2: #141552;
-  --fg: #e8ecff;
-  --fg-dim: #a8b0d4;
-  --fg-mute: #6872a0;
-  --line: rgba(168, 176, 212, 0.14);
-  --line-strong: rgba(168, 176, 212, 0.28);
-  --card: rgba(12, 16, 44, 0.55);
-  --card-border: rgba(120, 130, 180, 0.18);
+  --bg-0: #07142a;
+  --bg-1: #0c203a;
+  --fg: #f6f9ff;
+  --fg-dim: #c2d4e9;
+  --fg-mute: #92acc6;
+  --line: #a4d5ff24;
+  --line-strong: #acd9ff4d;
+  --card: #0c203acf;
+  --card-border: #8db4df47;
 
   /* Admonition colors (dark) */
   --adm-note-bg: oklch(0.30 0.09 240 / 0.28);
@@ -78,19 +80,17 @@ html { scroll-behavior: smooth; }
 }
 
 html[data-theme="light"] {
-  --accent: oklch(0.45 0.18 var(--accent-h));
-  --accent-soft: oklch(0.45 0.18 var(--accent-h) / 0.10);
-  --accent-line: oklch(0.45 0.18 var(--accent-h) / 0.30);
-  --bg-0: #eef3ff;
-  --bg-1: #dce7fb;
-  --bg-2: #c5d5f2;
-  --fg: #0c1030;
-  --fg-dim: #252d50;
-  --fg-mute: #515a7a;
-  --line: rgba(12, 16, 48, 0.12);
-  --line-strong: rgba(12, 16, 48, 0.28);
-  --card: rgba(255, 255, 255, 0.72);
-  --card-border: rgba(12, 16, 48, 0.14);
+  --accent: #096992;
+  --accent-soft: #2c8ebb1c;
+  --bg-0: #f4f9fc;
+  --bg-1: #f8fcff;
+  --fg: #092544;
+  --fg-dim: #334e6c;
+  --fg-mute: #456581;
+  --line: #072a4b20;
+  --line-strong: #10427243;
+  --card: #ffffffcf;
+  --card-border: #17426338;
 
   --adm-note-bg: oklch(0.96 0.04 240 / 0.7);
   --adm-note-border: oklch(0.60 0.14 240 / 0.6);
@@ -205,31 +205,11 @@ body {
   font-family: 'JetBrains Mono', ui-monospace, monospace;
 }
 
-/* Sky — dimmed for docs reading */
+/* The night sky behind every page: paper stock with a sparse field of stars */
 .sky {
   background:
-    radial-gradient(ellipse 60% 35% at 78% 18%, oklch(0.42 0.18 290 / 0.45) 0%, transparent 60%),
-    radial-gradient(ellipse 80% 40% at 20% 92%, oklch(0.38 0.14 220 / 0.35) 0%, transparent 55%),
-    radial-gradient(ellipse 55% 45% at 8% 55%, oklch(0.40 0.14 235 / 0.30) 0%, transparent 60%),
-    radial-gradient(ellipse 100% 70% at 50% 30%, oklch(0.28 0.12 270) 0%, transparent 65%),
-    radial-gradient(ellipse 120% 100% at 50% 50%, transparent 40%, oklch(0.10 0.04 265 / 0.55) 100%),
-    linear-gradient(180deg in oklch,
-      oklch(0.12 0.05 265) 0%,
-      oklch(0.18 0.09 270) 22%,
-      oklch(0.22 0.11 275) 48%,
-      oklch(0.16 0.08 272) 78%,
-      oklch(0.09 0.04 265) 100%);
-  transition: background 0.6s ease;
-}
-html[data-theme="light"] .sky {
-  background:
-    radial-gradient(ellipse 50% 35% at 82% 12%, oklch(0.97 0.06 85 / 0.85) 0%, transparent 55%),
-    radial-gradient(ellipse 110% 35% at 50% 98%, oklch(0.92 0.08 65) 0%, transparent 60%),
-    radial-gradient(ellipse 80% 50% at 20% 40%, oklch(0.95 0.04 240 / 0.6) 0%, transparent 60%),
-    radial-gradient(ellipse 140% 100% at 50% 50%, transparent 55%, oklch(0.75 0.06 240 / 0.25) 100%),
-    linear-gradient(180deg in oklch,
-      oklch(0.96 0.03 240) 0%,
-      oklch(0.92 0.05 240) 35%,
-      oklch(0.88 0.06 230) 65%,
-      oklch(0.92 0.06 70) 100%);
+    url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='213' height='197'%3E%3Cfilter id='g'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='.61' numOctaves='3' stitchTiles='stitch'/%3E%3CfeColorMatrix type='saturate' values='0'/%3E%3C/filter%3E%3Cpath fill='%23fff' filter='url(%23g)' opacity='.052' d='M0 0h213v197H0z'/%3E%3C/svg%3E"),
+    url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='298' height='263' fill='%239bd9ff' opacity='.34'%3E%3Ccircle cx='11' cy='38' r='1'/%3E%3Ccircle cx='122' cy='15' r='.7'/%3E%3Ccircle cx='79' cy='91' r='.5'/%3E%3Ccircle cx='240' cy='63' r='.8'/%3E%3Ccircle cx='194' cy='206' r='1'/%3E%3Ccircle cx='161' cy='163' r='.6'/%3E%3Ccircle cx='70' cy='226' r='.8'/%3E%3Ccircle cx='270' cy='163' r='1'/%3E%3C/svg%3E"),
+    var(--bg-0);
+  transition: background-color 0.6s ease;
 }

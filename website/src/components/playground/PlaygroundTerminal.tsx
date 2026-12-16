@@ -4,6 +4,8 @@ import type {WTerm}                                                   from '@wte
 import ghosttyWasmUrl                                                 from '@wterm/ghostty/ghostty-vt.wasm?url';
 import {forwardRef, useEffect, useImperativeHandle, useRef, useState} from 'react';
 
+import {getKeyboardViewport}                                          from '../../scripts/keyboard';
+
 import {COMMAND_REPORT_OSC}                                           from './runtime';
 import type {BootStage, PlaygroundRuntime, PlaygroundShell}           from './runtime';
 
@@ -14,9 +16,11 @@ export type PlaygroundTerminalHandle = {
   /**
    * Types a command into the shell, as soon as there is one. With
    * `interrupt`, the command keeps running until stopped, which is then
-   * done with Ctrl+C (see watchForInterrupt).
+   * done with Ctrl+C (see watchForInterrupt). With `settle`, it's typed once
+   * the shell stopped printing (see whenSettled): right after a command
+   * ended, its prompt isn't on the screen yet.
    */
-  run(command: string, options?: {interrupt?: {until: string | null} | null}): void;
+  run(command: string, options?: {interrupt?: {until: string | null} | null, settle?: boolean}): void;
 };
 
 interface Props {
@@ -129,6 +133,46 @@ function createReportFilter(onOutput: (bytes: Uint8Array) => void, onReport: (re
     }
 
     output(data.subarray(flushed));
+  };
+}
+
+/**
+ * Keeps the cursor in view when the terminal changes size: wterm follows the
+ * end of the output only when it's still scrolled to it by the time it gets
+ * resized, which it isn't anymore when it got shorter (as when a software
+ * keyboard shows up). The end is brought back into view once the screen is
+ * redrawn at its new size, if it was shown before, or if the terminal is
+ * being typed in. Returns what stops it.
+ */
+function followEndOnResize(term: WTerm) {
+  const element = term.element;
+
+  let wasAtEnd = true;
+  let frame = 0;
+
+  const onScroll = () => {
+    wasAtEnd = element.scrollHeight - element.scrollTop - element.clientHeight < 5;
+  };
+
+  const observer = new ResizeObserver(() => {
+    const isTyping = element.contains(document.activeElement) && getKeyboardViewport() !== null;
+    if (!wasAtEnd && !isTyping)
+      return;
+
+    // wterm redraws on the next frame, before this runs.
+    cancelAnimationFrame(frame);
+    frame = requestAnimationFrame(() => {
+      element.scrollTop = element.scrollHeight;
+    });
+  });
+
+  element.addEventListener(`scroll`, onScroll, {passive: true});
+  observer.observe(element);
+
+  return () => {
+    cancelAnimationFrame(frame);
+    observer.disconnect();
+    element.removeEventListener(`scroll`, onScroll);
   };
 }
 
@@ -327,6 +371,13 @@ function describeStage(stage: BootStage, versionLabel: string) {
   }
 }
 
+// What's typed ahead of the prompt is echoed, then printed again once the
+// prompt shows up. Commands typed for the user wait for the shell to have
+// printed something, then for it to be quiet for a moment; for a while at
+// most, should it keep printing.
+const SETTLE_QUIET_MS = 150;
+const SETTLE_MAX_MS = 3000;
+
 // Asks for a blinking bar cursor, like a program would: the shell doesn't,
 // and the terminal shows a block until something does.
 const BAR_CURSOR = `\x1b[5 q`;
@@ -341,6 +392,9 @@ export const PlaygroundTerminal = forwardRef<PlaygroundTerminalHandle, Props>(({
   const pendingCommandsRef = useRef<Array<string>>([]);
   const interruptRef = useRef<InterruptWatcher | null>(null);
 
+  // When the current shell last printed something, if it did.
+  const lastOutputRef = useRef<number | null>(null);
+
   // Whether a shell ever took over the screen; the boot progress isn't
   // reported past that point.
   const shellAttachedRef = useRef(false);
@@ -353,6 +407,23 @@ export const PlaygroundTerminal = forwardRef<PlaygroundTerminalHandle, Props>(({
   const stopInterrupt = () => {
     interruptRef.current?.dispose();
     interruptRef.current = null;
+  };
+
+  const whenSettled = (callback: () => void) => {
+    const start = performance.now();
+
+    const check = () => {
+      const now = performance.now();
+      const last = lastOutputRef.current;
+
+      if ((last !== null && now - last >= SETTLE_QUIET_MS) || now - start >= SETTLE_MAX_MS) {
+        callback();
+      } else {
+        setTimeout(check, SETTLE_QUIET_MS / 3);
+      }
+    };
+
+    check();
   };
 
   useImperativeHandle(ref, () => ({
@@ -381,7 +452,11 @@ export const PlaygroundTerminal = forwardRef<PlaygroundTerminalHandle, Props>(({
       // The command is typed at the top of the screen, so that its output
       // has the whole of it. That's worked out once the terminal has its
       // final size: it may just have been given more room.
-      requestAnimationFrame(() => {
+      const type = () => requestAnimationFrame(() => {
+        // The shell may have been restarted in the meantime.
+        if (shellRef.current !== shell)
+          return;
+
         term.fit();
         bringPromptToTop(term, core);
 
@@ -391,6 +466,12 @@ export const PlaygroundTerminal = forwardRef<PlaygroundTerminalHandle, Props>(({
 
         shell.write(`${command}\r`).catch(() => {});
       });
+
+      if (options?.settle) {
+        whenSettled(type);
+      } else {
+        type();
+      }
     },
   }), []);
 
@@ -402,6 +483,7 @@ export const PlaygroundTerminal = forwardRef<PlaygroundTerminalHandle, Props>(({
     let disposed = false;
     let term: WTerm | null = null;
     let core: (TerminalCore & {dispose(): void}) | null = null;
+    let stopFollowingEnd: (() => void) | null = null;
 
     // Bumped whenever a shell is started, so that whatever a previous one
     // still has in flight (its spawn, its output, its exit) gets ignored.
@@ -455,8 +537,16 @@ export const PlaygroundTerminal = forwardRef<PlaygroundTerminalHandle, Props>(({
       // The terminal may have been resized while the shell was starting.
       shell.resize(term.cols, term.rows);
 
-      for (const command of pendingCommandsRef.current.splice(0))
-        shell.write(`${command}\r`).catch(() => {});
+      // Typed once the prompt is there.
+      lastOutputRef.current = null;
+      whenSettled(() => {
+        if (shellRef.current !== shell)
+          return;
+
+        for (const command of pendingCommandsRef.current.splice(0)) {
+          shell.write(`${command}\r`).catch(() => {});
+        }
+      });
 
       const filter = createReportFilter(bytes => {
         term?.write(bytes);
@@ -466,6 +556,7 @@ export const PlaygroundTerminal = forwardRef<PlaygroundTerminalHandle, Props>(({
       shell.output.pipeTo(new WritableStream({
         write(bytes) {
           if (!disposed && current === generation) {
+            lastOutputRef.current = performance.now();
             filter(bytes);
           }
         },
@@ -523,6 +614,8 @@ export const PlaygroundTerminal = forwardRef<PlaygroundTerminalHandle, Props>(({
       term.fit();
       term.write(BAR_CURSOR);
 
+      stopFollowingEnd = followEndOnResize(term);
+
       termRef.current = term;
       coreRef.current = core;
       startShellRef.current = startShell;
@@ -549,6 +642,7 @@ export const PlaygroundTerminal = forwardRef<PlaygroundTerminalHandle, Props>(({
       coreRef.current = null;
       startShellRef.current = null;
 
+      stopFollowingEnd?.();
       term?.destroy();
       core?.dispose();
     };

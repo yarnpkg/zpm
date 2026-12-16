@@ -1,11 +1,54 @@
-import type {FileEntry, PmTab, ParsedUrl, RegistryData, Tab, TreeNode} from './types';
+import type {CompareBase, FileEntry, License, PmTab, ParsedUrl, RegistryData, Tab, TreeNode} from './types';
 
-// ── URL Parsing ──
+// ── URLs ──
+//
+//   /package/<name>[/<version>[..<base>]][/<view>]
+//   /package/<name>[/<version>[..<base>]]/file/<path>
+//
+// The base is what the version is compared with: another version of the
+// package, or `<other-name>@<version>`.
 
-const TAB_NAMES = new Set<string>([`versions`, `files`, `file`, `audit`]);
+const VIEW_SEGMENTS = new Set<string>([`versions`, `compare`, `files`, `file`, `playground`]);
 
-export function parseSplat(splat: string): ParsedUrl {
-  const parts = splat.split(`/`).map(decodeURIComponent).filter(Boolean);
+// Views that went away; their links still lead to the package.
+const RETIRED_VIEW_SEGMENTS = new Set<string>([`audit`]);
+
+function decodeSegment(segment: string) {
+  try {
+    return decodeURIComponent(segment);
+  } catch {
+    return segment;
+  }
+}
+
+/** Splits `name@version`, minding the `@` scoped names start with. */
+export function splitLocator(locator: string): {name: string, version: string} | null {
+  const at = locator.lastIndexOf(`@`);
+  if (at <= 0)
+    return null;
+
+  return {name: locator.slice(0, at), version: locator.slice(at + 1)};
+}
+
+export function parseCompareBase(spec: string): CompareBase | null {
+  if (!spec)
+    return null;
+
+  if (spec.includes(`@`)) {
+    const locator = splitLocator(spec);
+    return locator && locator.version ? locator : null;
+  }
+
+  return {name: null, version: spec};
+}
+
+/**
+ * Reads the path of a package page. It's given as the browser has it,
+ * reserved characters still encoded, so that a scoped base (`@scope%2Fname`)
+ * stays in its segment.
+ */
+export function parsePackagePath(pathname: string): ParsedUrl {
+  const parts = pathname.replace(/^\/package\/?/, ``).split(`/`).filter(Boolean).map(decodeSegment);
   if (!parts.length)
     return {name: ``};
 
@@ -21,23 +64,23 @@ export function parseSplat(splat: string): ParsedUrl {
   }
 
   let version: string | undefined;
-  let compareVersion: string | undefined;
+  let base: CompareBase | undefined;
   let tab: Tab | undefined;
   let filePath: string | undefined;
 
-  if (idx < parts.length && !TAB_NAMES.has(parts[idx])) {
+  if (idx < parts.length && !VIEW_SEGMENTS.has(parts[idx]) && !RETIRED_VIEW_SEGMENTS.has(parts[idx])) {
     const segment = parts[idx];
     const dotdot = segment.indexOf(`..`);
     if (dotdot !== -1) {
-      version = segment.slice(0, dotdot);
-      compareVersion = segment.slice(dotdot + 2);
+      version = segment.slice(0, dotdot) || undefined;
+      base = parseCompareBase(segment.slice(dotdot + 2)) ?? undefined;
     } else {
       version = segment;
     }
     idx++;
   }
 
-  if (idx < parts.length && TAB_NAMES.has(parts[idx])) {
+  if (idx < parts.length && VIEW_SEGMENTS.has(parts[idx])) {
     const segment = parts[idx];
     idx++;
     if (segment === `file`) {
@@ -48,24 +91,36 @@ export function parseSplat(splat: string): ParsedUrl {
     }
   }
 
-  return {name, version, compareVersion, tab, filePath};
+  return {name, version, base, tab, filePath};
 }
 
-export function packagePath(name: string, version?: string, tab?: Tab, filePath?: string, compareVersion?: string): string {
+export function formatCompareBase(base: CompareBase) {
+  return base.name === null ? base.version : `${base.name}@${base.version}`;
+}
+
+export function packagePath(name: string, {version, tab, filePath, base}: {
+  version?: string;
+  tab?: Tab;
+  filePath?: string | null;
+  base?: CompareBase | null;
+} = {}): string {
   let p = `/package/${name}`;
+
   if (version) {
-    p += `/${version}`;
-    if (compareVersion) {
-      p += `..${compareVersion}`;
+    p += `/${encodeURIComponent(version)}`;
+    if (base) {
+      p += `..${encodeURIComponent(formatCompareBase(base)).replace(/%40/g, `@`)}`;
     }
   }
+
   if (tab && tab !== `readme`) {
     if (tab === `files` && filePath) {
-      p += `/file/${filePath}`;
+      p += `/file/${filePath.split(`/`).map(encodeURIComponent).join(`/`)}`;
     } else {
       p += `/${tab}`;
     }
   }
+
   return p;
 }
 
@@ -115,7 +170,32 @@ export function timeAgo(dateStr: string): string {
   return `${years}y`;
 }
 
-export function getLicense(license: RegistryData[`license`]): string {
+/** How long a duration is, in the largest unit that fits ("3 days", "8 months"). */
+export function formatDuration(ms: number): string {
+  const days = Math.floor(Math.abs(ms) / 86400000);
+  if (days < 1) return `less than a day`;
+  if (days < 30) return days === 1 ? `1 day` : `${days} days`;
+
+  const months = Math.floor(days / 30.44);
+  if (months < 12) return months === 1 ? `1 month` : `${months} months`;
+
+  const years = Math.floor(days / 365.25);
+  return years === 1 ? `1 year` : `${years} years`;
+}
+
+export function relativeTime(dateStr: string): string {
+  const ms = Date.now() - new Date(dateStr).getTime();
+  if (ms < 86400000) return `today`;
+  return `${formatDuration(ms)} ago`;
+}
+
+/** A difference between two sizes or counts, with its sign. */
+export function formatDelta(delta: number, format: (n: number) => string = n => n.toLocaleString(`en-US`)): string {
+  if (delta === 0) return `±0`;
+  return `${delta > 0 ? `+` : `−`}${format(Math.abs(delta))}`;
+}
+
+export function getLicense(license: License | undefined): string {
   if (!license) return `Unknown`;
   if (typeof license === `string`) return license;
   return license.type || `Unknown`;
@@ -138,110 +218,11 @@ export function getRepoUrl(repo: RegistryData[`repository`]): string | null {
   return url;
 }
 
-export function getBugsUrl(bugs: RegistryData[`bugs`]): string | null {
-  if (!bugs) return null;
-  return typeof bugs === `string` ? bugs : bugs.url || null;
-}
+const IMAGE_EXTENSIONS = new Set([`png`, `jpg`, `jpeg`, `gif`, `webp`, `avif`, `svg`, `ico`, `bmp`]);
 
-// ── Markdown Renderer ──
-
-function escapeHtml(str: string): string {
-  return str
-    .replace(/&/g, `&amp;`)
-    .replace(/</g, `&lt;`)
-    .replace(/>/g, `&gt;`)
-    .replace(/"/g, `&quot;`);
-}
-
-function isSafeUrl(url: string): boolean {
-  const decoded = url.replace(/&amp;/g, `&`);
-  if (decoded.startsWith(`/`) || decoded.startsWith(`#`)) return true;
-  try {
-    const parsed = new URL(decoded);
-    return [`https:`, `http:`, `mailto:`].includes(parsed.protocol);
-  } catch {
-    return false;
-  }
-}
-
-export function renderMarkdown(md: string): string {
-  if (!md)
-    return ``;
-
-  const codeBlocks: Array<string> = [];
-
-  let html = md.replace(/```(\w*)\n([\s\S]*?)```/g, (_, lang, code) => {
-    codeBlocks.push(`<pre><code>${escapeHtml(code.trimEnd())}</code></pre>`);
-    return `\x00CB${codeBlocks.length - 1}\x00`;
-  });
-
-  html = escapeHtml(html);
-
-  html = html
-    .replace(/!\[([^\]]*)\]\(([^)]+)\)/g, (_, alt, src) => {
-      const safeSrc = isSafeUrl(src) ? src : ``;
-      return safeSrc ? `<img src="${safeSrc}" alt="${alt}" loading="lazy"/>` : alt;
-    });
-
-  html = html
-    .replace(/\[([^\]]+)\]\(([^)]+)\)/g, (_, text, url) => {
-      const safe = isSafeUrl(url) ? url : `#`;
-      return `<a href="${safe}" target="_blank" rel="noopener noreferrer">${text}</a>`;
-    });
-
-  html = html
-    .replace(/^######\s+(.+)$/gm, `<h6>$1</h6>`)
-    .replace(/^#####\s+(.+)$/gm, `<h5>$1</h5>`)
-    .replace(/^####\s+(.+)$/gm, `<h4>$1</h4>`)
-    .replace(/^###\s+(.+)$/gm, `<h3>$1</h3>`)
-    .replace(/^##\s+(.+)$/gm, `<h2>$1</h2>`)
-    .replace(/^#\s+(.+)$/gm, `<h1>$1</h1>`);
-
-  html = html
-    .replace(/\*\*\*(.+?)\*\*\*/g, `<strong><em>$1</em></strong>`)
-    .replace(/\*\*(.+?)\*\*/g, `<strong>$1</strong>`)
-    .replace(/(?<!\w)\*(.+?)\*(?!\w)/g, `<em>$1</em>`);
-
-  html = html
-    .replace(/`([^`]+)`/g, `<code>$1</code>`);
-
-  html = html
-    .replace(/^&gt;\s+(.+)$/gm, `<blockquote><p>$1</p></blockquote>`);
-
-  html = html
-    .replace(/^---+$/gm, `<hr/>`);
-
-  html = html
-    .replace(/^[*-]\s+(.+)$/gm, `<li>$1</li>`)
-    .replace(/((?:<li>[\s\S]*?<\/li>\s*)+)/g, `<ul>$1</ul>`);
-
-  html = html
-    .replace(/^\d+\.\s+(.+)$/gm, `<li>$1</li>`);
-
-  const lines = html.split(`\n`);
-  const result: Array<string> = [];
-  let inBlock = false;
-  for (const line of lines) {
-    const trimmed = line.trim();
-    if (!trimmed) {
-      if (inBlock) {
-        result.push(``); inBlock = false;
-      }
-      continue;
-    }
-    if (trimmed.startsWith(`<`) || trimmed.startsWith(`\x00`)) {
-      result.push(trimmed);
-      inBlock = false;
-    } else {
-      result.push(`<p>${trimmed}</p>`);
-      inBlock = true;
-    }
-  }
-  html = result.join(`\n`);
-
-  html = html.replace(/\x00CB(\d+)\x00/g, (_, idx) => codeBlocks[parseInt(idx)]);
-
-  return html;
+/** Whether a file is better looked at than read. */
+export function isImage(path: string) {
+  return IMAGE_EXTENSIONS.has(path.slice(path.lastIndexOf(`.`) + 1).toLowerCase());
 }
 
 // ── File Tree Builder ──
@@ -284,7 +265,7 @@ function sortTree(node: TreeNode): void {
     const aDir = !!a.children;
     const bDir = !!b.children;
     if (aDir !== bDir) return aDir ? -1 : 1;
-    return a.name.localeCompare(b.name);
+    return a.name.localeCompare(b.name, `en`, {numeric: true});
   });
   node.children.forEach(sortTree);
 }
@@ -307,48 +288,146 @@ export function sparklinePath(data: Array<number>, w: number, h: number): string
   }).join(` `);
 }
 
-// ── Semver helpers ──
+// ── Versions ──
 
-function parseVersion(v: string): {major: number, minor: number, patch: number, pre: string} {
-  const match = v.match(/^(\d+)\.(\d+)\.(\d+)(.*)$/);
-  if (!match) return {major: 0, minor: 0, patch: 0, pre: v};
-  return {major: +match[1], minor: +match[2], patch: +match[3], pre: match[4]};
+type ParsedSemver = {major: number, minor: number, patch: number, pre: Array<string | number>};
+
+function parseSemver(v: string): ParsedSemver | null {
+  const match = v.match(/^v?(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z.-]+))?(?:\+[0-9A-Za-z.-]+)?$/);
+  if (!match)
+    return null;
+
+  const pre = match[4]
+    ? match[4].split(`.`).map(id => /^\d+$/.test(id) ? Number(id) : id)
+    : [];
+
+  return {major: +match[1], minor: +match[2], patch: +match[3], pre};
 }
 
-export function isNoisyPrerelease(v: string): boolean {
-  const pre = v.replace(/^\d+\.\d+\.\d+[-.]?/, ``);
-  if (!pre)
-    return false;
+/** Orders versions by precedence, lowest first. */
+export function compareSemver(a: string, b: string): number {
+  const pa = parseSemver(a);
+  const pb = parseSemver(b);
 
-  for (const seg of pre.split(/[.-]/)) {
-    if (/[a-f0-9]{6,}/i.test(seg) && /[a-f]/i.test(seg) && /\d/.test(seg))
-      return true;
+  if (!pa || !pb)
+    return pa ? 1 : pb ? -1 : a.localeCompare(b);
 
-    if (/^\d{8}$/.test(seg)) {
-      return true;
-    }
+  if (pa.major !== pb.major) return pa.major - pb.major;
+  if (pa.minor !== pb.minor) return pa.minor - pb.minor;
+  if (pa.patch !== pb.patch) return pa.patch - pb.patch;
+
+  // A release comes after its pre-releases.
+  if (!pa.pre.length || !pb.pre.length)
+    return pb.pre.length - pa.pre.length;
+
+  for (let i = 0; i < Math.max(pa.pre.length, pb.pre.length); i++) {
+    const x = pa.pre[i];
+    const y = pb.pre[i];
+
+    if (x === undefined) return -1;
+    if (y === undefined) return 1;
+    if (x === y) continue;
+
+    if (typeof x === `number` && typeof y === `number`) return x - y;
+    if (typeof x === `number`) return -1;
+    if (typeof y === `number`) return 1;
+
+    return x < y ? -1 : 1;
   }
-  return false;
+
+  return 0;
 }
 
 export function compareSemverDesc(a: string, b: string): number {
-  const pa = parseVersion(a);
-  const pb = parseVersion(b);
-  if (pa.major !== pb.major) return pb.major - pa.major;
-  if (pa.minor !== pb.minor) return pb.minor - pa.minor;
-  if (pa.patch !== pb.patch) return pb.patch - pa.patch;
-  if (!pa.pre && pb.pre) return -1;
-  if (pa.pre && !pb.pre) return 1;
-  return pa.pre < pb.pre ? 1 : pa.pre > pb.pre ? -1 : 0;
+  return compareSemver(b, a);
 }
 
-export function versionLabel(v: string, prev: string | null): string {
-  if (!prev) return `initial`;
-  const cur = parseVersion(v);
-  const prv = parseVersion(prev);
+export function isPrerelease(v: string): boolean {
+  return parseSemver(v)?.pre.length ? true : v.includes(`-`);
+}
+
+export type ReleaseKind = `major` | `minor` | `patch` | `prerelease` | `initial`;
+
+export interface VersionInfo {
+  version: string;
+  /** When it was published, if the registry says. */
+  date: string | null;
+  tags: Array<string>;
+  deprecated: string | null;
+  kind: ReleaseKind;
+  /** The version it follows: the release before it, or for a pre-release whatever came before it. */
+  previous: string | null;
+  prerelease: boolean;
+}
+
+function releaseKind(version: string, previous: string | null): ReleaseKind {
+  if (!previous)
+    return `initial`;
+
+  const cur = parseSemver(version);
+  const prv = parseSemver(previous);
+  if (!cur || !prv)
+    return `patch`;
+
   if (cur.major !== prv.major) return `major`;
   if (cur.minor !== prv.minor) return `minor`;
   return `patch`;
+}
+
+const versionInfoCache = new WeakMap<RegistryData, Array<VersionInfo>>();
+
+/** The versions of a package, the most recently published first. */
+export function getVersionInfos(registry: RegistryData): Array<VersionInfo> {
+  const cached = versionInfoCache.get(registry);
+  if (cached)
+    return cached;
+
+  const tagsByVersion = new Map<string, Array<string>>();
+  for (const [tag, version] of Object.entries(registry[`dist-tags`] ?? {}))
+    tagsByVersion.set(version, [...tagsByVersion.get(version) ?? [], tag]);
+
+  const ascending = Object.keys(registry.versions).sort(compareSemver);
+
+  let lastRelease: string | null = null;
+  let lastVersion: string | null = null;
+
+  const infos = ascending.map((version): VersionInfo => {
+    const prerelease = isPrerelease(version);
+    const previous = prerelease ? lastVersion : lastRelease;
+
+    lastVersion = version;
+    if (!prerelease)
+      lastRelease = version;
+
+    return {
+      version,
+      date: registry.time?.[version] ?? null,
+      tags: tagsByVersion.get(version) ?? [],
+      deprecated: registry.versions[version]?.deprecated ?? null,
+      kind: prerelease ? `prerelease` : releaseKind(version, previous),
+      previous,
+      prerelease,
+    };
+  });
+
+  infos.sort((a, b) => {
+    if (a.date && b.date && a.date !== b.date)
+      return a.date < b.date ? 1 : -1;
+
+    return compareSemverDesc(a.version, b.version);
+  });
+
+  versionInfoCache.set(registry, infos);
+  return infos;
+}
+
+/** Whether a version is worth listing when pre-releases are hidden. */
+export function isListedByDefault(info: VersionInfo) {
+  return !info.prerelease || info.tags.length > 0;
+}
+
+export function getVersionInfo(registry: RegistryData, version: string) {
+  return getVersionInfos(registry).find(info => info.version === version) ?? null;
 }
 
 // ── PM install commands ──
@@ -384,63 +463,6 @@ const EXT_LANG: Record<string, string> = {
 export function langFromPath(filepath: string): string {
   const ext = filepath.split(`.`).pop()?.toLowerCase() ?? ``;
   return EXT_LANG[ext] ?? `plaintext`;
-}
-
-export function setupMonacoTheme(monaco: any) {
-  monaco.editor.defineTheme(`pkg-dark`, {
-    base: `vs-dark`,
-    inherit: true,
-    rules: [
-      {token: `comment`, foreground: `6872a0`},
-      {token: `keyword`, foreground: `c4a0f5`},
-      {token: `string`, foreground: `a0dbb0`},
-      {token: `number`, foreground: `d4c080`},
-      {token: `type`, foreground: `90c8e8`},
-      {token: `function`, foreground: `90c8e8`},
-    ],
-    colors: {
-      'editor.background': `#0a0e28`,
-      'editor.foreground': `#d6daf5`,
-      'editor.lineHighlightBackground': `#ffffff08`,
-      'editorLineNumber.foreground': `#6872a0`,
-      'editorLineNumber.activeForeground': `#a8b0d4`,
-      'editor.selectionBackground': `#ffffff18`,
-      'editor.inactiveSelectionBackground': `#ffffff0d`,
-      'editorIndentGuide.background': `#ffffff0a`,
-      'editorIndentGuide.activeBackground': `#ffffff18`,
-      'editorWidget.background': `#0a0e28`,
-      'editorWidget.border': `#a8b0d424`,
-      'scrollbarSlider.background': `#a8b0d428`,
-      'scrollbarSlider.hoverBackground': `#a8b0d440`,
-    },
-  });
-  monaco.editor.defineTheme(`pkg-light`, {
-    base: `vs`,
-    inherit: true,
-    rules: [
-      {token: `comment`, foreground: `7a84a8`},
-      {token: `keyword`, foreground: `7030b0`},
-      {token: `string`, foreground: `286840`},
-      {token: `number`, foreground: `885510`},
-      {token: `type`, foreground: `205878`},
-      {token: `function`, foreground: `205878`},
-    ],
-    colors: {
-      'editor.background': `#f2f5fc`,
-      'editor.foreground': `#0c1030`,
-      'editor.lineHighlightBackground': `#00000005`,
-      'editorLineNumber.foreground': `#515a7a`,
-      'editorLineNumber.activeForeground': `#252d50`,
-      'editor.selectionBackground': `#0c103018`,
-      'editor.inactiveSelectionBackground': `#0c10300d`,
-      'editorIndentGuide.background': `#0c103010`,
-      'editorIndentGuide.activeBackground': `#0c103020`,
-      'editorWidget.background': `#f2f5fc`,
-      'editorWidget.border': `#0c10301c`,
-      'scrollbarSlider.background': `#0c103018`,
-      'scrollbarSlider.hoverBackground': `#0c103028`,
-    },
-  });
 }
 
 // ── Prettier formatting ──

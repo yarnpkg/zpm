@@ -8,9 +8,9 @@ use std::collections::{BTreeMap, BTreeSet};
 use zpm_primitives::{Descriptor, Ident, Locator, PeerRange, Reference};
 use zpm_utils::{Hash64, ToFileString, ToHumanString};
 
-use crate::{install::InstallState, project::Project};
+use crate::{install::InstallState, project::Project, resolvers::Resolution, tree_resolver::ResolutionTree};
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct PeerRequestNode {
     pub requester: Locator,
     pub range: zpm_semver::Range,
@@ -18,7 +18,7 @@ pub struct PeerRequestNode {
     pub children: BTreeMap<Locator, PeerRequestNode>,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct PeerRequirementNode {
     pub hash: String,
     /// The package supposed to provide the peer dep. For a workspace's
@@ -58,10 +58,82 @@ pub struct PeerData {
 }
 
 pub fn compute(project: &Project, install_state: &InstallState) -> PeerData {
-    let tree = &install_state.resolution_tree;
+    let mut data = PeerData {
+        nodes: BTreeMap::new(),
+        warnings: Vec::new(),
+    };
+
+    // Peer dependencies are provided within a tree: each island has its
+    // own, along with the packages it resolved
+    let island_trees = install_state.island_resolution_trees.iter()
+        .filter_map(|(island_id, tree)| Some((Some(island_id), tree, install_state.island_normalized_resolutions.get(island_id)?)));
+
+    let trees
+        = std::iter::once((None, &install_state.resolution_tree, &install_state.normalized_resolutions))
+            .chain(island_trees);
+
+    for (tree_idx, (island_id, tree, normalized_resolutions)) in trees.enumerate() {
+        let tree_data
+            = compute_tree(project, install_state, tree_idx, tree, normalized_resolutions);
+
+        let mut tree_warnings = tree_data.warnings.into_iter()
+            .map(|warning| (warning.hash.clone(), warning))
+            .collect::<BTreeMap<_, _>>();
+
+        for (hash, mut node) in tree_data.nodes {
+            let mut warning
+                = tree_warnings.remove(&hash);
+
+            // The same packages can be in several trees. When they request
+            // and get the same thing everywhere, the requirement is only
+            // reported once; otherwise each tree reports its own, under a
+            // hash of its own
+            if let Some(existing) = data.nodes.get(&hash) {
+                if existing == &node {
+                    continue;
+                }
+
+                let mut tree_hash
+                    = hash.clone();
+
+                while data.nodes.contains_key(&tree_hash) {
+                    let hash_input
+                        = format!("{}|{}", tree_hash, island_id.map_or("", |island_id| island_id.as_str()));
+
+                    tree_hash = format!("p{}", Hash64::from_data(&hash_input).mini());
+                }
+
+                node.hash = tree_hash.clone();
+
+                if let Some(warning) = &mut warning {
+                    warning.hash = tree_hash;
+                }
+            }
+
+            data.warnings.extend(warning);
+            data.nodes.insert(node.hash.clone(), node);
+        }
+    }
+
+    data
+}
+
+/// Computes the peer requirements of one of the trees of the project (cf
+/// `InstallState::resolution_trees`).
+fn compute_tree(project: &Project, install_state: &InstallState, tree_idx: usize, tree: &ResolutionTree, normalized_resolutions: &BTreeMap<Locator, Resolution>) -> PeerData {
+    // The workspaces left to another tree are requesters like any other
+    // package (whoever depends on them has to provide what they ask for),
+    // but what this tree resolved under them isn't what they run with:
+    // their own tree is the one reporting on it.
+    let owned
+        = install_state.reachable_locators(tree_idx);
 
     let mut reverse_deps: BTreeMap<Locator, BTreeSet<Locator>> = BTreeMap::new();
     for (parent, resolution) in &tree.locator_resolutions {
+        if !owned.contains(parent) || install_state.is_foreign_workspace(tree_idx, parent) {
+            continue;
+        }
+
         for desc in resolution.dependencies.values() {
             if let Some(loc) = tree.descriptor_to_locator.get(desc) {
                 reverse_deps.entry(loc.clone()).or_default().insert(parent.clone());
@@ -114,12 +186,12 @@ pub fn compute(project: &Project, install_state: &InstallState) -> PeerData {
     let mut rows: Vec<Row> = Vec::new();
 
     for (virtual_locator, resolution) in &tree.locator_resolutions {
-        if !virtual_locator.reference.is_virtual_reference() {
+        if !virtual_locator.reference.is_virtual_reference() || !owned.contains(virtual_locator) {
             continue;
         }
 
         let physical = virtual_locator.physical_locator();
-        let Some(phys_resolution) = install_state.normalized_resolutions.get(&physical) else {
+        let Some(phys_resolution) = normalized_resolutions.get(&physical) else {
             continue;
         };
 

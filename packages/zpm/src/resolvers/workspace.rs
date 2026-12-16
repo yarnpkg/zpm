@@ -1,4 +1,4 @@
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use itertools::Itertools;
 use zpm_primitives::{Descriptor, Ident, Locator, Reference, WorkspaceIdentRange, WorkspaceIdentReference, WorkspacePathRange, WorkspacePathReference};
@@ -161,8 +161,28 @@ fn resolve_workspace(context: &InstallContext<'_>, locator: Locator, manifest: M
     let engines
         = is_root_workspace.then_some(&project.engines);
 
-    workspace_resolution(&context.workspace_profiles, locator, manifest, engines, !context.prune_dev_dependencies)?
-        .into_resolution_result(context)
+    let mut resolution
+        = workspace_resolution(&context.workspace_profiles, locator, manifest, engines, !context.prune_dev_dependencies)?;
+
+    // The workspaces of another tree get their dependencies from that tree
+    // (cf `InstallContext::leaf_workspaces`); what this one would resolve
+    // for them wouldn't be installed
+    let is_leaf = project.try_workspace_by_locator(&resolution.locator).ok().flatten()
+        .is_some_and(|workspace| context.leaf_workspaces.contains(&workspace.name));
+
+    if is_leaf {
+        resolution = Resolution {
+            dependencies: BTreeMap::new(),
+            peer_dependencies: BTreeMap::new(),
+            optional_dependencies: BTreeSet::new(),
+            optional_peer_dependencies: BTreeSet::new(),
+            missing_peer_dependencies: BTreeSet::new(),
+            variants: Vec::new(),
+            ..resolution
+        };
+    }
+
+    resolution.into_resolution_result(context)
 }
 
 pub fn resolve_name_descriptor(context: &InstallContext<'_>, descriptor: &Descriptor, params: &WorkspaceIdentRange) -> Result<ResolutionResult, Error> {

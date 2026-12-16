@@ -4,12 +4,6 @@ import {delimiter}                       from 'path';
 import {interrupt, spawnInterruptible}   from '../../../../pkg-tests-core/sources/utils/exec';
 import {testIf}                          from '../../../../pkg-tests-core/sources/utils/tests';
 
-// Prints the pid of the shell running a script. The `$$` of the MSYS bash
-// is a pid from its own namespace, that the system knows nothing about.
-const ECHO_PID = process.platform === `win32`
-  ? `cat /proc/$$/winpid`
-  : `echo $$`;
-
 const getYarnBinBinaryPath = () =>
   process.env.TEST_BINARY
     ?? require.resolve(`${__dirname}/../../../../../../target/release/yarn-bin${process.platform === `win32` ? `.exe` : ``}`);
@@ -73,7 +67,7 @@ describe(`Commands`, () => {
         workspaces: [`packages/*`],
       }, {
         [`packages/lib`]: {name: `lib`, scripts: {build: `sleep 0.3 && echo built > out.txt && echo build-lib`}},
-        [`packages/app`]: {name: `app`, scripts: {dev: `cat ../lib/out.txt && ${ECHO_PID} > ../../dev.pid && echo dev-started && sleep 60`}, dependencies: {[`lib`]: `workspace:*`}},
+        [`packages/app`]: {name: `app`, scripts: {dev: `cat ../lib/out.txt && echo $$ > ../../dev.pid && echo dev-started && sleep 60`}, dependencies: {[`lib`]: `workspace:*`}},
       }, async ({path, run}) => {
         await xfs.writeFilePromise(ppath.join(path, `taskfile` as PortablePath), [
           `@defaultTask`,

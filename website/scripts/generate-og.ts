@@ -84,6 +84,11 @@ async function run() {
 
   let completed = 0;
 
+  // Chrome only draws a tab in the background when something in it changes,
+  // and a screenshot waits for the next frame: one of a still page would
+  // wait forever. The pages thus take turns in front for their screenshot.
+  let frontTurn: Promise<void> = Promise.resolve();
+
   async function screenshot(htmlFile: string) {
     const route = htmlFile
       .replace(/\.html$/, ``)
@@ -100,7 +105,14 @@ async function run() {
     const url = `${server.url}/${htmlFile}`;
     await page.goto(url, {waitUntil: `networkidle2`, timeout: 30_000});
 
-    await page.screenshot({path: outPath, type: `png`});
+    const shot = frontTurn.then(async () => {
+      await page.bringToFront();
+      await page.screenshot({path: outPath, type: `png`});
+    });
+
+    frontTurn = shot.catch(() => {});
+    await shot;
+
     await page.close();
 
     completed++;
