@@ -151,217 +151,6 @@ fn scan(input: &[char]) -> ScanResult {
     result
 }
 
-/// Simplified port of the `braces` compilation step that micromatch applies
-/// before parsing a pattern: we only care about the characters that affect
-/// whether the result can be parsed (brackets, parentheses, and braces).
-fn braces_compile(input: &[char]) -> Vec<char> {
-    if input.len() < 3 {
-        return input.to_vec();
-    }
-
-    #[derive(Debug)]
-    enum Node {
-        Text(Vec<char>),
-        Comma,
-        Dots,
-        Block(Block),
-    }
-
-    #[derive(Debug, Default)]
-    struct Block {
-        open: Option<char>,
-        dollar: bool,
-        closed: bool,
-        commas: usize,
-        dots: bool,
-        nodes: Vec<Node>,
-    }
-
-    impl Block {
-        fn push_text(&mut self, text: &[char]) {
-            if let Some(Node::Text(prev)) = self.nodes.last_mut() {
-                prev.extend_from_slice(text);
-            } else {
-                self.nodes.push(Node::Text(text.to_vec()));
-            }
-        }
-
-        fn last_char(&self) -> Option<char> {
-            match self.nodes.last() {
-                Some(Node::Text(text)) => text.last().copied(),
-                _ => None,
-            }
-        }
-    }
-
-    let mut stack = vec![Block {closed: true, ..Block::default()}];
-    let mut depth = 0;
-    let mut index = 0;
-
-    while index < input.len() {
-        let value = input[index];
-        index += 1;
-
-        let block_open = stack.last().unwrap().open;
-
-        match value {
-            '\u{a0}' | '\u{feff}' => {},
-
-            '\\' => {
-                let next = input.get(index).copied();
-                index += 1;
-
-                match next {
-                    Some(c) => stack.last_mut().unwrap().push_text(&[c]),
-                    None => stack.last_mut().unwrap().push_text(&"undefined".chars().collect::<Vec<_>>()),
-                }
-            },
-
-            ']' => {
-                stack.last_mut().unwrap().push_text(&['\\', ']']);
-            },
-
-            '[' => {
-                let mut text = vec!['['];
-                let mut brackets = 1;
-
-                while index < input.len() {
-                    let next = input[index];
-                    index += 1;
-                    text.push(next);
-
-                    if next == '[' {
-                        brackets += 1;
-                        continue;
-                    }
-
-                    if next == '\\' {
-                        if let Some(c) = input.get(index) {
-                            text.push(*c);
-                        }
-
-                        index += 1;
-                        continue;
-                    }
-
-                    if next == ']' {
-                        brackets -= 1;
-
-                        if brackets == 0 {
-                            break;
-                        }
-                    }
-                }
-
-                stack.last_mut().unwrap().push_text(&text);
-            },
-
-            '(' => {
-                stack.push(Block {open: Some('('), ..Block::default()});
-            },
-
-            ')' if block_open == Some('(') => {
-                let mut block = stack.pop().unwrap();
-                block.closed = true;
-                stack.last_mut().unwrap().nodes.push(Node::Block(block));
-            },
-
-            '{' => {
-                depth += 1;
-
-                let dollar = stack.last().unwrap().last_char() == Some('$');
-                stack.push(Block {open: Some('{'), dollar, ..Block::default()});
-            },
-
-            '}' if block_open == Some('{') => {
-                depth -= 1;
-
-                let mut block = stack.pop().unwrap();
-                block.closed = true;
-                stack.last_mut().unwrap().nodes.push(Node::Block(block));
-            },
-
-            ',' if depth > 0 => {
-                let block = stack.last_mut().unwrap();
-                block.commas += 1;
-                block.nodes.push(Node::Comma);
-            },
-
-            '.' if depth > 0 && stack.last().unwrap().commas == 0 && input.get(index) == Some(&'.') => {
-                index += 1;
-
-                let block = stack.last_mut().unwrap();
-                block.dots = true;
-                block.nodes.push(Node::Dots);
-            },
-
-            c => {
-                stack.last_mut().unwrap().push_text(&[c]);
-            },
-        }
-    }
-
-    // Unclosed blocks get attached to their parents as-is
-    while stack.len() > 1 {
-        let block = stack.pop().unwrap();
-        stack.last_mut().unwrap().nodes.push(Node::Block(block));
-    }
-
-    fn compile(node: &Node, parent_is_valid_brace: bool, out: &mut Vec<char>) {
-        match node {
-            Node::Text(text) => out.extend_from_slice(text),
-            Node::Comma => out.push(if parent_is_valid_brace {'|'} else {','}),
-            Node::Dots => out.extend_from_slice(&['.', '.']),
-            Node::Block(block) => compile_block(block, out),
-        }
-    }
-
-    fn compile_block(block: &Block, out: &mut Vec<char>) {
-        match block.open {
-            None => {
-                for child in &block.nodes {
-                    compile(child, false, out);
-                }
-            },
-
-            Some('(') => {
-                out.push('(');
-
-                for child in &block.nodes {
-                    compile(child, true, out);
-                }
-
-                if block.closed {
-                    out.push(')');
-                }
-            },
-
-            Some(_) => {
-                let is_valid = block.closed && !block.dollar && (block.commas > 0 || block.dots);
-
-                if is_valid && block.dots && block.commas == 0 {
-                    out.extend_from_slice(&['(', 'R', ')']);
-                    return;
-                }
-
-                out.push(if is_valid {'('} else {'{'});
-
-                for child in &block.nodes {
-                    compile(child, is_valid, out);
-                }
-
-                if block.closed {
-                    out.push(if is_valid {')'} else {'}'});
-                }
-            },
-        }
-    }
-
-    let mut out = vec![];
-    compile_block(&stack[0], &mut out);
-    out
-}
-
 const POSIX_CLASSES: &[&str] = &[
     "alnum", "alpha", "ascii", "blank", "cntrl", "digit", "graph", "lower", "print", "punct", "space", "upper", "word", "xdigit",
 ];
@@ -369,6 +158,10 @@ const POSIX_CLASSES: &[&str] = &[
 /// Simplified port of `picomatch.parse` with the `strictBrackets` option: we
 /// only check whether parsing would throw.
 fn picomatch_strict_check(input: &[char]) -> bool {
+    if input.iter().map(|c| c.len_utf16()).sum::<usize>() > 64 * 1024 {
+        return false;
+    }
+
     let fast_path = !input.iter().any(|c| matches!(c, '/' | '(' | ')' | '[' | ']' | '{' | '}' | '"'))
         && !matches!(input.first(), Some('*' | '!'));
 
@@ -429,7 +222,7 @@ fn picomatch_strict_check(input: &[char]) -> bool {
 
                 if inner.contains(&'[') && inner.contains(&':') {
                     let idx = bracket.iter().rposition(|c| *c == '[').unwrap();
-                    let rest: String = bracket[idx + 2..].iter().collect();
+                    let rest: String = bracket.get(idx + 2..).unwrap_or_default().iter().collect();
 
                     if POSIX_CLASSES.contains(&rest.as_str()) {
                         bracket.truncate(idx);
@@ -510,7 +303,10 @@ pub fn is_glob_pattern(pattern: &str) -> bool {
         return false;
     }
 
-    picomatch_strict_check(&braces_compile(&chars))
+    match crate::braces::compile(pattern) {
+        Ok(compiled) => picomatch_strict_check(&compiled.chars().collect::<Vec<_>>()),
+        Err(_) => false,
+    }
 }
 
 /// Whether the pattern contains a brace expansion (`{a,b}`, `{1..3}`).
@@ -1531,6 +1327,14 @@ mod tests {
             ("src/**", true),
             ("{a,b}.js", true),
             ("{1..3}", true),
+
+            // Found by comparing with micromatch on generated patterns
+            ("${\\\\{*.js,*.ts}", true),
+            ("+9*`^u!]", false),
+            ("*`]`", false),
+            ("*[:[:", false),
+            ("*{a..b{x}c{y}d}", true),
+            ("*{-2..2}]", true),
         ];
 
         for (pattern, expected) in cases {

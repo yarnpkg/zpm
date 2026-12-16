@@ -7,6 +7,7 @@ pub mod glob;
 pub mod parser;
 pub mod stringify;
 
+mod braces;
 mod builtins;
 mod environment;
 mod error;
