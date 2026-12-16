@@ -3,6 +3,57 @@ import {fs as fsUtils}                      from 'pkg-tests-core';
 
 describe(`Features`, () => {
   describe(`Content-Addressed Index`, () => {
+    it(`should preserve unchanged hardlinks during a forced pnpm install`,
+      makeTemporaryEnv({
+        dependencies: {[`no-deps`]: `1.0.0`},
+      }, {nodeLinker: `pnpm`}, async ({path, run}) => {
+        await run(`install`);
+        const installed = ppath.join(path, `node_modules/no-deps/index.js`);
+        const before = await xfs.statPromise(installed);
+
+        await run(`install`, `--force`);
+
+        expect((await xfs.statPromise(installed)).ctimeMs).toEqual(before.ctimeMs);
+      }),
+    );
+
+    if (process.platform === `linux`) {
+      it(`should remove non-UTF-8 stale filenames during a forced pnpm install`,
+        makeTemporaryEnv({
+          dependencies: {[`no-deps`]: `1.0.0`},
+        }, {nodeLinker: `pnpm`}, async ({run, source}) => {
+          await run(`install`);
+          const stalePathExpression = `Buffer.concat([Buffer.from('node_modules/no-deps/stale-'), Buffer.from([0xff])])`;
+          await source(`require('fs').writeFileSync(${stalePathExpression}, 'extra')`);
+
+          await run(`install`, `--force`);
+
+          await expect(source(`require('fs').existsSync(${stalePathExpression})`)).resolves.toEqual(false);
+          await expect(source(`require('no-deps')`)).resolves.toEqual({name: `no-deps`, version: `1.0.0`});
+        }),
+      );
+    }
+
+    it(`should replace package directory symlinks without changing their targets`,
+      makeTemporaryEnv({
+        dependencies: {resolve: `1.9.0`},
+      }, {nodeLinker: `pnpm`}, async ({path, run}) => {
+        await run(`install`);
+        const library = ppath.join(path, `node_modules/resolve/lib`);
+        const originalContent = await xfs.readFilePromise(ppath.join(library, `sync.js`), `utf8`);
+        const outside = ppath.join(path, `outside`);
+        await xfs.mkdirPromise(outside);
+        await xfs.writeFilePromise(ppath.join(outside, `keep`), `untouched`);
+        await xfs.removePromise(library);
+        await xfs.symlinkPromise(outside, library, `junction`);
+
+        await run(`install`, `--force`);
+
+        await expect(xfs.readdirPromise(outside)).resolves.toEqual([`keep`]);
+        await expect(xfs.readFilePromise(ppath.join(library, `sync.js`), `utf8`)).resolves.toEqual(originalContent);
+      }),
+    );
+
     if (process.platform !== `win32`) {
       it(`should install and repair read-only files without changing their permissions`,
         makeTemporaryEnv({

@@ -211,7 +211,7 @@
     "httpTimeout": {
       "type": "std::time::Duration",
       "unit": "ms",
-      "description": "Amount of time to wait before cancelling pending HTTP requests. Values without unit are in milliseconds, as in Yarn 4.",
+      "description": "Amount of time an HTTP request can go without receiving any data before being cancelled. Values without unit are in milliseconds, as in Yarn 4.",
       "default": "1m"
     },
     "httpsCaFilePath": {

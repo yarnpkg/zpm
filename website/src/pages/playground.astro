@@ -4,6 +4,7 @@ import octIconData from '@iconify-json/octicon/icons.json';
 import simpleIconData from '@iconify-json/simple-icons/icons.json';
 
 import BaseLayout from '../layouts/BaseLayout.astro';
+import NavHeight from '../components/playground/NavHeight.astro';
 import {PlaygroundWorkspace} from '../components/playground/PlaygroundWorkspace';
 import {PLAYGROUND_OCTICONS} from '../components/playground/icons';
 import type {PlaygroundIcons} from '../components/playground/icons';
@@ -39,25 +40,8 @@ const icons = {
 } as PlaygroundIcons;
 ---
 
-<BaseLayout title="Playground — Yarn" variant="docs" activePage="playground" description="Learn Yarn through interactive tutorials running in a Linux sandbox, right in your browser.">
-  <script is:inline>
-    (function() {
-      var nav = document.querySelector(`nav`);
-
-      function syncNavHeight() {
-        document.documentElement.style.setProperty(
-          `--playground-nav-height`,
-          (nav ? nav.getBoundingClientRect().height : 73) + `px`,
-        );
-      }
-
-      syncNavHeight();
-      window.addEventListener(`resize`, syncNavHeight);
-
-      if (nav && `ResizeObserver` in window)
-        new ResizeObserver(syncNavHeight).observe(nav);
-    })();
-  </script>
+<BaseLayout title="Playground — Yarn" activePage="playground" description="Learn Yarn through interactive tutorials running in a Linux sandbox, right in your browser.">
+  <NavHeight />
 
   <main class="pg-shell" aria-label="Yarn playground">
     {/* client:only (rather than client:load) so the initial tutorial can be

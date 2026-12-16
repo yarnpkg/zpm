@@ -1,20 +1,30 @@
 ---
+import octIconData from '@iconify-json/octicon/icons.json';
+import simpleIconData from '@iconify-json/simple-icons/icons.json';
+
 import BaseLayout from '../../layouts/BaseLayout.astro';
 import PackagePage from '../../components/package/PackagePage';
+import type {Octicons, OcticonName} from '../../components/package/types';
+import NavHeight from '../../components/playground/NavHeight.astro';
+import {PLAYGROUND_OCTICONS} from '../../components/playground/icons';
+import type {PlaygroundIcons} from '../../components/playground/icons';
+import {describePlaygroundYarn} from '../../../plugins/playground-yarn.mjs';
 import '../../styles/theme.css';
 import '../../styles/package.css';
-import simpleIconData from '@iconify-json/simple-icons/icons.json';
-import octIconData from '@iconify-json/octicon/icons.json';
+import '../../styles/playground.css';
 
 export function getStaticPaths() {
   return [{params: {slug: undefined}}];
 }
 
+// The terminal of the files view runs the same sandbox as the playground.
+const yarn = await describePlaygroundYarn();
+
 function extractSimple(name: string) {
   const icon = (simpleIconData as any).icons[name];
   if (!icon) throw new Error(`Unknown simple-icon: ${name}`);
   const dw = (simpleIconData as any).width ?? 24;
-  return { body: icon.body, width: icon.width ?? dw, height: icon.height ?? (simpleIconData as any).height ?? dw };
+  return {body: icon.body, width: icon.width ?? dw, height: icon.height ?? (simpleIconData as any).height ?? dw};
 }
 
 function extractOct(name: string) {
@@ -22,7 +32,7 @@ function extractOct(name: string) {
   if (!icon) throw new Error(`Unknown octicon: ${name}`);
   const suffix = name.match(/-(\d+)$/)?.[1];
   const base = suffix ? Number(suffix) : 16;
-  return { body: icon.body, width: icon.width ?? base, height: icon.height ?? base };
+  return {body: icon.body, width: icon.width ?? base, height: icon.height ?? base};
 }
 
 const brandIcons = {
@@ -33,31 +43,41 @@ const brandIcons = {
   bun: extractSimple(`bun`),
 };
 
-const octicons = {
-  'package': extractOct(`package-16`),
-  'info': extractOct(`info-16`),
-  'globe': extractOct(`globe-16`),
-  'file-directory': extractOct(`file-directory-16`),
-  'file-directory-fill': extractOct(`file-directory-fill-16`),
-  'file-directory-open-fill': extractOct(`file-directory-open-fill-16`),
-  'versions': extractOct(`versions-16`),
-  'file': extractOct(`file-16`),
-  'file-code': extractOct(`file-code-16`),
-  'copy': extractOct(`copy-16`),
-  'chevron-down': extractOct(`chevron-down-16`),
-  'chevron-right': extractOct(`chevron-right-12`),
-  'shield': extractOct(`shield-16`),
-  'law': extractOct(`law-16`),
-  'repo': extractOct(`repo-16`),
-  'home': extractOct(`home-16`),
-  'diff': extractOct(`diff-16`),
-  'link-external': extractOct(`link-external-16`),
-  'x': extractOct(`x-16`),
+const OCTICONS: Record<OcticonName, string> = {
+  'alert': `alert-16`,
+  'arrow-left': `arrow-left-16`,
+  'arrow-switch': `arrow-switch-16`,
+  'chevron-down': `chevron-down-16`,
+  'chevron-right': `chevron-right-12`,
+  'copy': `copy-16`,
+  'diff': `diff-16`,
+  'file': `file-16`,
+  'file-directory': `file-directory-16`,
+  'fold': `fold-16`,
+  'law': `law-16`,
+  'link-external': `link-external-16`,
+  'package': `package-16`,
+  'play': `play-16`,
+  'repo': `repo-16`,
+  'search': `search-16`,
+  'terminal': `terminal-16`,
+  'unfold': `unfold-16`,
+  'versions': `versions-16`,
+  'x': `x-16`,
 };
+
+const octicons = Object.fromEntries(Object.entries(OCTICONS).map(([key, name]) => [key, extractOct(name)])) as Octicons;
+
+const playgroundIcons = {
+  ...Object.fromEntries(Object.entries(PLAYGROUND_OCTICONS).map(([key, name]) => [key, extractOct(name)])),
+  yarn: extractSimple(`yarn`),
+} as PlaygroundIcons;
 ---
 
-<BaseLayout title="Package — Yarn" variant="docs" description="Browse npm package details, versions, dependencies, and files.">
-  <PackagePage client:only="react" brandIcons={brandIcons} octicons={octicons} />
+<BaseLayout title="Package — Yarn" description="Browse npm package details, versions, dependencies, and files.">
+  <NavHeight />
+
+  <PackagePage client:only="react" brandIcons={brandIcons} octicons={octicons} playgroundIcons={playgroundIcons} yarn={yarn} />
 </BaseLayout>
 
 <!-- Theme wiring (window.__setTheme / #theme-toggle) is owned by Nav.astro. -->

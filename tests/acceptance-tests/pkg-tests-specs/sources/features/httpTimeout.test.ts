@@ -57,6 +57,51 @@ const startSlowRegistry = () => startServer((request, response) => {
   }, 500);
 });
 
+// A registry that answers the metadata request right away, but sends it bit
+// by bit, over more time than the timeouts the tests set allow without
+// receiving anything (as large downloads on slow connections do)
+const startTricklingRegistry = () => startServer((request, response) => {
+  if (request.url !== `/no-deps-delayed`) {
+    response.writeHead(404);
+    response.end();
+    return;
+  }
+
+  const metadata = JSON.stringify({
+    name: `no-deps-delayed`,
+    versions: {
+      [`1.0.0`]: {
+        name: `no-deps-delayed`,
+        version: `1.0.0`,
+      },
+    },
+    [`dist-tags`]: {
+      latest: `1.0.0`,
+    },
+  });
+
+  response.writeHead(200, {
+    [`Content-Length`]: Buffer.byteLength(metadata),
+    [`Content-Type`]: `application/json`,
+  });
+
+  const pieceCount = 6;
+  const pieceSize = Math.ceil(metadata.length / pieceCount);
+
+  let sent = 0;
+  const interval = setInterval(() => {
+    response.write(metadata.slice(sent, sent + pieceSize));
+    sent += pieceSize;
+
+    if (sent >= metadata.length) {
+      clearInterval(interval);
+      response.end();
+    }
+  }, 400);
+
+  response.on(`close`, () => clearInterval(interval));
+});
+
 // The stalled registry accepts connections, so a timeout is the only way for
 // the request to fail
 const TIMEOUT_ERROR = /Network error: error sending request for url \(http:\/\/127\.0\.0\.1:\d+\/no-deps\)/;
@@ -112,6 +157,29 @@ describe(`Features`, () => {
         }),
       );
     }
+
+    test(
+      `it should only give up on requests that stop receiving data`,
+      makeTemporaryEnv({}, {
+        httpTimeout: `1s`,
+        httpRetry: 0,
+        unsafeHttpWhitelist: [`127.0.0.1`],
+      }, async ({run}) => {
+        const server = await startTricklingRegistry();
+
+        try {
+          await expect(run(`npm`, `info`, `no-deps-delayed`, `--json`, {
+            env: {
+              YARN_NPM_REGISTRY_SERVER: server.url,
+            },
+          })).resolves.toMatchObject({
+            stdout: expect.stringContaining(`no-deps-delayed`),
+          });
+        } finally {
+          await server.close();
+        }
+      }),
+    );
 
     test(
       `it should read the unit form in its unit (environment variable)`,

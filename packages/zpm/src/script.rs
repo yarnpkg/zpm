@@ -3,8 +3,7 @@ use std::{collections::BTreeMap, ffi::OsStr, io::Read, ops::ControlFlow, process
 use serde::{Deserialize, Serialize};
 use zpm_parsers::JsonDocument;
 use zpm_primitives::Locator;
-use zpm_utils::{exit_status_from_code, FromFileString, Hash64, Path, ToFileString, PATH_LIST_SEPARATOR, shell_escape, to_shell_line};
-use itertools::Itertools;
+use zpm_utils::{exit_status_from_code, FromFileString, Hash64, Path, ToFileString, PATH_LIST_SEPARATOR, to_shell_line};
 use regex::Regex;
 use tokio::{io::{AsyncBufReadExt, BufReader}, process::{ChildStderr, ChildStdout, Command}};
 
@@ -790,7 +789,7 @@ impl ScriptEnvironment {
         let install_state = project.install_state.as_ref()
             .ok_or(Error::InstallStateNotFound)?;
 
-        let resolution = install_state.resolution_tree.locator_resolutions.get(locator)
+        let resolution = project.package_resolution_tree(locator)?.locator_resolutions.get(locator)
             .expect("Expected active package to have a resolution tree");
 
         // TODO (but do we really need to do this?): We may return the wrong
@@ -914,8 +913,9 @@ impl ScriptEnvironment {
         Ok(dir)
     }
 
-    /// Prepares a command with the current environment settings.
-    fn prepare_command(&mut self, program: &str, args: &[String]) -> Result<(Command, Path), Error> {
+    /// Installs the binaries, and returns the folder containing them along
+    /// with the `PATH` that lets the processes we spawn find them.
+    fn prepare_path(&mut self) -> Result<(Path, String), Error> {
         let bin_dir = self.install_binaries()?;
 
         let bin_dir_str
@@ -927,13 +927,24 @@ impl ScriptEnvironment {
             .unwrap_or_default();
 
         let mut next_env_path = match env_path.is_empty() {
-            true => bin_dir_str.clone(),
+            true => bin_dir_str,
             false => format!("{}{}{}", bin_dir_str, PATH_LIST_SEPARATOR, env_path),
         };
 
         if let Some(venv_bin) = &self.venv_bin {
             next_env_path = format!("{}{}{}", venv_bin.to_native_string(), PATH_LIST_SEPARATOR, next_env_path);
         }
+
+        Ok((bin_dir, next_env_path))
+    }
+
+    /// Prepares a command with the current environment settings.
+    fn prepare_command(&mut self, program: &str, args: &[String]) -> Result<(Command, Path), Error> {
+        let (bin_dir, next_env_path)
+            = self.prepare_path()?;
+
+        let bin_dir_str
+            = bin_dir.to_native_string();
 
         // Rust only looks for `.exe` files when resolving programs on Windows,
         // so we resolve them ourselves to also find `.cmd` files (our shims,
@@ -1153,18 +1164,153 @@ impl ScriptEnvironment {
         }
     }
 
+    /// Runs a script through the portable shell, which behaves the same on
+    /// every platform. The arguments are available as `$0`, `$1`, `$@`, ...;
+    /// scripts that don't reference them get them appended to their last
+    /// command instead.
     pub async fn run_script<I, S>(&mut self, script: &str, args: I) -> Result<ScriptResult, Error> where I: IntoIterator<Item = S>, S: AsRef<OsStr> + ToString {
-        let mut final_script = script.to_string();
+        self.ensure_trusted().await?;
 
-        for arg in args {
-            final_script.push(' ');
-            final_script.push_str(&shell_escape(arg.to_string().as_str()));
+        let args = args.into_iter()
+            .map(|arg| arg.to_string())
+            .collect::<Vec<_>>();
+
+        let (bin_dir, next_env_path)
+            = self.prepare_path()?;
+
+        // The options start from the environment of our process
+        let mut options
+            = zpm_shell::ExecuteOptions::new(self.cwd.to_path_buf());
+
+        for (key, value) in &self.env {
+            match value {
+                Some(value) => options.env.set(key, value),
+                None => { options.env.remove(key); },
+            }
         }
 
-        let shell
-            = get_script_shell()?;
+        options.env.set("PATH", next_env_path);
+        options.env.set("BERRY_BIN_FOLDER", bin_dir.to_native_string());
 
-        self.run_exec(&shell, ["-c", &final_script, "yarn-script"]).await
+        options.cwd
+            = get_logical_cwd(&self.cwd, options.env.get("PWD"));
+
+        let spawn_error = |error: std::io::Error| {
+            Error::SpawnFailed {name: script.to_string(), path: self.cwd.clone(), error: Arc::new(Box::new(error))}
+        };
+
+        #[cfg(windows)]
+        {
+            options = options
+                .with_command_factory(Arc::new(make_windows_command));
+        }
+
+        // Written from a thread of its own, since the script may only read its
+        // input as it writes its output (see `run_exec`)
+        let stdin_writer = match &self.stdin {
+            Some(input) => {
+                let (reader, writer)
+                    = zpm_shell::pipe().map_err(spawn_error)?;
+
+                options = options
+                    .with_stdin(reader);
+
+                let input
+                    = input.clone().into_bytes();
+
+                Some(std::thread::spawn(move || {
+                    // The script is free to exit without reading everything
+                    let _ = writer.write_all(&input);
+                }))
+            },
+
+            // The options default to our own streams
+            None => None,
+        };
+
+        let output_readers = match self.target_output {
+            TargetOutput::Inherit => None,
+
+            TargetOutput::Buffers => {
+                let (stdout_reader, stdout_writer)
+                    = zpm_shell::pipe().map_err(spawn_error)?;
+                let (stderr_reader, stderr_writer)
+                    = zpm_shell::pipe().map_err(spawn_error)?;
+
+                options = options
+                    .with_stdout(stdout_writer)
+                    .with_stderr(stderr_writer);
+
+                let read_all = |reader: zpm_shell::Handle| {
+                    std::thread::spawn(move || reader.read_to_end().unwrap_or_default())
+                };
+
+                Some((read_all(stdout_reader), read_all(stderr_reader)))
+            },
+        };
+
+        // The shell keeps running the commands it spawns even when we receive
+        // a signal, so they get the chance to exit gracefully; it only skips
+        // the commands that follow.
+        let signals
+            = self.signal_delegation.then(|| Arc::new(zpm_utils::InterceptSignals::new()));
+
+        if let Some(signals) = &signals {
+            let signals
+                = signals.clone();
+
+            options = options
+                .with_interrupt(Arc::new(move || signals.received().map(|signal| 128 + signal)));
+        }
+
+        let stderr
+            = options.stderr.clone();
+
+        let script_owned
+            = script.to_string();
+
+        let output = tokio::task::spawn_blocking(move || {
+            let exit_code = match zpm_shell::execute(&script_owned, &args, options) {
+                Ok(exit_code) => exit_code,
+
+                Err(error) => {
+                    let message = match error {
+                        zpm_shell::ShellError::Syntax(error) => format!("Syntax error in the script: {}\n", error),
+                        error => format!("{}\n", error),
+                    };
+
+                    let _ = stderr.write_str(&message);
+                    1
+                },
+            };
+
+            drop(signals);
+            drop(stderr);
+
+            if let Some(stdin_writer) = stdin_writer {
+                let _ = stdin_writer.join();
+            }
+
+            let (stdout, stderr) = match output_readers {
+                Some((stdout_reader, stderr_reader)) => (
+                    stdout_reader.join().unwrap_or_default(),
+                    stderr_reader.join().unwrap_or_default(),
+                ),
+
+                None => (Vec::new(), Vec::new()),
+            };
+
+            Output {
+                status: exit_status_from_code(exit_code),
+                stdout,
+                stderr,
+            }
+        }).await.map_err(|error| spawn_error(std::io::Error::other(error)))?;
+
+        Ok(match output.status.success() {
+            true => ScriptResult::Success(output),
+            false => ScriptResult::Failure(output, script.to_string(), script.to_string()),
+        })
     }
 
     /// Spawns a script and returns the running process with piped stdout/stderr.
@@ -1182,53 +1328,71 @@ impl ScriptEnvironment {
 
         self.spawn_exec(&shell, bash_args.iter().map(|s| s.as_str())).await
     }
+}
 
-    /// Runs a script with inherited stdio (output goes directly to terminal).
-    /// Use this when you want the script's output to go directly to the terminal without capturing.
-    pub async fn run_script_inherited<I, S>(&mut self, script: &str, args: I) -> Result<ExitStatus, Error> where I: IntoIterator<Item = S>, S: AsRef<OsStr> + ToString {
-        self.ensure_trusted().await?;
+/// The path to run a script from. POSIX shells keep the path that `$PWD`
+/// gives to their working directory, which may go through symlinks (unlike
+/// the one the system gives), as long as it points to that same directory.
+fn get_logical_cwd(cwd: &Path, pwd: Option<&str>) -> std::path::PathBuf {
+    let cwd
+        = cwd.to_path_buf();
 
-        let mut final_script
-            = script.to_string();
+    let Some(pwd) = pwd.filter(|_| cfg!(unix)).map(std::path::PathBuf::from) else {
+        return cwd;
+    };
 
-        for arg in args {
-            final_script.push(' ');
-            final_script.push_str(&shell_escape(arg.to_string().as_str()));
-        }
+    let is_normalized
+        = pwd.is_absolute() && pwd.components().all(|component| !matches!(component, std::path::Component::CurDir | std::path::Component::ParentDir));
 
-        let args
-            = ["-c", &final_script, "yarn-script"];
-
-        let bash_args
-            = args.iter()
-                .map(|s| s.to_string())
-                .collect_vec();
-
-        let shell
-            = get_script_shell()?;
-
-        let (mut cmd, _)
-            = self.prepare_command(&shell, &bash_args)?;
-
-        cmd.stdout(std::process::Stdio::inherit());
-        cmd.stderr(std::process::Stdio::inherit());
-        cmd.stdin(std::process::Stdio::inherit());
-
-        let mut child
-            = cmd.spawn()
-                .map_err(|e| Error::SpawnFailed { name: shell.clone(), path: self.cwd.clone(), error: Arc::new(Box::new(e)) })?;
-
-        #[cfg(any(unix, windows))]
-        let _guard = if self.signal_delegation {
-            Some(zpm_utils::IgnoreSignals::new())
-        } else {
-            None
-        };
-
-        let status
-            = child.wait().await
-                .map_err(|e| Error::SpawnFailed { name: shell.clone(), path: self.cwd.clone(), error: Arc::new(Box::new(e)) })?;
-
-        Ok(status)
+    match (is_normalized, std::fs::canonicalize(&pwd), std::fs::canonicalize(&cwd)) {
+        (true, Ok(pwd_target), Ok(cwd_target)) if pwd_target == cwd_target => pwd,
+        _ => cwd,
     }
+}
+
+/// Spawns the programs of the scripts on Windows, which knows neither our
+/// `.cmd` shims (Rust only looks for `.exe` files in the `PATH`) nor
+/// shebangs.
+#[cfg(windows)]
+fn make_windows_command(program: &str, args: &[String], context: &zpm_shell::CommandContext) -> std::process::Command {
+    use std::os::windows::process::CommandExt;
+
+    let path_env
+        = context.env.get("PATH").unwrap_or_default();
+
+    let resolve = |program: &str| {
+        crate::shims::windows::resolve_program(program, path_env)
+            .unwrap_or_else(|| std::path::PathBuf::from(program))
+    };
+
+    let mut resolved_program
+        = resolve(program);
+
+    let mut final_args
+        = Vec::new();
+
+    let interpreter = Path::try_from(resolved_program.clone()).ok()
+        .and_then(|path| crate::shims::get_windows_interpreter(&path).map(|interpreter| (interpreter, path)));
+
+    if let Some(((interpreter, interpreter_args), path)) = interpreter {
+        resolved_program = resolve(&interpreter);
+        final_args.extend(interpreter_args);
+        final_args.push(path.to_native_string());
+    }
+
+    final_args.extend(args.iter().cloned());
+
+    let mut command
+        = std::process::Command::new(&resolved_program);
+
+    // The MSYS bash doesn't parse its command line like other programs do
+    if crate::shims::is_posix_shell(&resolved_program) {
+        for arg in &final_args {
+            command.raw_arg(crate::shims::msys_quote_arg(arg));
+        }
+    } else {
+        command.args(&final_args);
+    }
+
+    command
 }

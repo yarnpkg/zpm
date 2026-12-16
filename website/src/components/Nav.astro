@@ -4,16 +4,12 @@ import SimpleIcon from './SimpleIcon.astro';
 import SearchModal from './SearchModal.tsx';
 
 interface Props {
-  variant?: 'index' | 'docs';
   activePage?: string;
 }
 
 import navigation from '../../config/navigation.json';
 
-const { variant = `index`, activePage } = Astro.props;
-
-const isDocs = variant === `docs`;
-const navBgOpacity = isDocs ? `55%` : `25%`;
+const { activePage } = Astro.props;
 
 const links = navigation.topbar;
 
@@ -23,13 +19,16 @@ const inactiveClass = `hover:text-[var(--fg)] transition-colors no-underline tex
 const socialLinkClass = `text-[var(--fg-dim)] inline-flex items-center justify-center w-8 h-8 rounded-lg transition-colors no-underline hover:text-[var(--fg)] hover:bg-[color-mix(in_oklch,var(--fg)_8%,transparent)]`;
 ---
 
-<nav class={`sticky top-0 z-20 backdrop-blur-xl backdrop-saturate-150 bg-[color-mix(in_oklch,var(--bg-0)_${navBgOpacity},transparent)] border-b border-[var(--line)]`}>
-  <div class="max-w-[1400px] mx-auto px-7 py-[18px] flex items-center gap-6">
-    <a class="flex items-center gap-2.5 font-semibold text-[17px] tracking-[-0.01em] no-underline text-[var(--fg)]" href="/">
+<nav class="site-nav sticky top-0 z-20 backdrop-blur-xl backdrop-saturate-150 bg-[color-mix(in_srgb,var(--bg-0)_92%,transparent)] border-b border-[var(--line)]">
+  <div class="max-w-[1400px] mx-auto px-7 py-[18px] max-[700px]:px-5 max-[700px]:py-3 flex items-center gap-6">
+    <a class="flex items-center gap-[7px] py-1.5 font-semibold no-underline text-[var(--fg)]" href="/">
       <Logo width="20" height="20" fill="currentColor"/>
 
-      <span>
-        yarn
+      <!-- The name is set on a line of the links' size, so it shares their baseline -->
+      <span class="text-sm">
+        <span class="text-[21px] leading-[0] tracking-[-0.05em]">
+          yarn
+        </span>
       </span>
     </a>
 
@@ -44,7 +43,7 @@ const socialLinkClass = `text-[var(--fg-dim)] inline-flex items-center justify-c
     <div class="flex-1"></div>
 
     <div class="flex items-center gap-2.5 text-[13px] text-[var(--fg-mute)]">
-      <div role="search" class="hide-on-md-narrow inline-flex items-center gap-2 pl-3 pr-2 py-1.5 bg-[color-mix(in_oklch,var(--fg)_4%,transparent)] border border-[var(--line-strong)] rounded-[10px] min-w-[170px] text-[var(--fg-mute)] transition-colors cursor-pointer hover:border-[var(--accent-line)] hover:bg-[color-mix(in_oklch,var(--fg)_7%,transparent)]">
+      <div role="search" data-search-trigger class="hide-on-md-narrow inline-flex items-center gap-2 pl-3 pr-2 py-1.5 bg-[color-mix(in_oklch,var(--fg)_4%,transparent)] border border-[var(--line-strong)] rounded-[10px] min-w-[170px] text-[var(--fg-mute)] transition-colors cursor-pointer hover:border-[var(--accent-line)] hover:bg-[color-mix(in_oklch,var(--fg)_7%,transparent)]">
         <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true">
           <circle cx="7" cy="7" r="4.5"/>
           <path d="M10.5 10.5 L14 14"/>
@@ -66,6 +65,13 @@ const socialLinkClass = `text-[var(--fg-dim)] inline-flex items-center justify-c
       <a href="http://github.com/yarnpkg/zpm" aria-label="GitHub" class={`hide-on-md-narrow ${socialLinkClass}`}>
         <SimpleIcon name="github" size={16} />
       </a>
+
+      <button type="button" data-search-trigger aria-label="Search docs, packages…" class="show-on-md-narrow bg-transparent border border-[var(--line-strong)] text-[var(--fg-dim)] w-9 h-9 rounded-[10px] cursor-pointer inline-flex items-center justify-center transition-all hover:text-[var(--fg)] hover:border-[var(--fg-dim)]">
+        <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" aria-hidden="true">
+          <circle cx="7" cy="7" r="4.5"/>
+          <path d="M10.5 10.5 L14 14"/>
+        </svg>
+      </button>
 
       <button id="theme-toggle" aria-label="Toggle theme" class="bg-transparent border border-[var(--line-strong)] text-[var(--fg-dim)] w-9 h-9 rounded-[10px] cursor-pointer inline-flex items-center justify-center transition-all hover:text-[var(--fg)] hover:border-[var(--fg-dim)]">
         <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4">
@@ -128,7 +134,7 @@ const socialLinkClass = `text-[var(--fg-dim)] inline-flex items-center justify-c
 <style is:global>
   .hide-on-md-narrow { }
   .show-on-md-narrow { display: none; }
-  @media (max-width: 960px) {
+  @media (max-width: 1140px) {
     .hide-on-md-narrow { display: none !important; }
     .show-on-md-narrow { display: inline-flex !important; }
   }
@@ -220,4 +226,35 @@ const socialLinkClass = `text-[var(--fg-dim)] inline-flex items-center justify-c
   close.addEventListener(`click`, shut);
   backdrop.addEventListener(`click`, shut);
 })();
+</script>
+
+<script>
+  /*
+    While a software keyboard is shown, marks the page with data-keyboard,
+    and tells what's left visible of the window through
+    --keyboard-viewport-top and --keyboard-viewport-height.
+  */
+  import {watchKeyboardViewport} from '../scripts/keyboard';
+
+  const root = document.documentElement;
+
+  watchKeyboardViewport(keyboard => {
+    if (!keyboard) {
+      delete root.dataset.keyboard;
+      root.style.removeProperty(`--keyboard-viewport-top`);
+      root.style.removeProperty(`--keyboard-viewport-height`);
+      return;
+    }
+
+    root.dataset.keyboard = ``;
+    root.style.setProperty(`--keyboard-viewport-top`, `${keyboard.top}px`);
+    root.style.setProperty(`--keyboard-viewport-height`, `${keyboard.height}px`);
+
+    // A page that doesn't scroll fits in what's left of the window (see the
+    // workbenches); the browser may still have scrolled it to bring what was
+    // focused into view, which would leave its top out of view.
+    if (getComputedStyle(root).overflowY === `hidden` && (window.scrollY !== 0 || keyboard.top !== 0)) {
+      window.scrollTo(0, 0);
+    }
+  });
 </script>

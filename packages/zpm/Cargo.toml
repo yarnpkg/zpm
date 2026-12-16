@@ -62,6 +62,7 @@ zpm-macro-enum = { workspace = true }
 zpm-parsers = { workspace = true }
 zpm-primitives = { workspace = true }
 zpm-semver = { workspace = true }
+zpm-shell = { workspace = true }
 zpm-switch = { workspace = true }
 zpm-sync = { workspace = true }
 zpm-tasks = { workspace = true }

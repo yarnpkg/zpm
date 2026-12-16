@@ -54,8 +54,12 @@
 
   --pg-mono: 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
 
+  /* The height of the window, less what a software keyboard covers of it
+     (see Nav.astro): the workbench stays above the keyboard. */
+  --pg-window-height: calc(var(--keyboard-viewport-top, 0px) + var(--keyboard-viewport-height, 100dvh));
+
   box-sizing: border-box;
-  height: calc(100dvh - var(--playground-nav-height, 73px));
+  height: calc(var(--pg-window-height) - var(--playground-nav-height, 73px));
   min-height: 0;
 }
 
@@ -113,7 +117,19 @@ body:has(.pg-shell) {
   }
 
   .pg-shell {
-    height: 520px;
+    /* A software keyboard doesn't make it shorter: the page scrolls to
+       what's typed in instead. */
+    --pg-window-height: calc(520px + var(--playground-nav-height, 73px));
+  }
+}
+
+/*
+  Otherwise, while a software keyboard is shown, the navigation bar makes
+  room for the workbench, which then has little of it (see Nav.astro).
+*/
+@media (min-height: 521px) {
+  html[data-keyboard]:has(.pg-shell) .site-nav {
+    display: none;
   }
 }
 
@@ -718,7 +734,7 @@ body:has(.pg-shell) {
   grid-column: 1 / -1;
   flex-direction: column;
   min-width: 0;
-  max-height: calc(100dvh - var(--playground-nav-height, 73px) - 180px);
+  max-height: calc(var(--pg-window-height) - var(--playground-nav-height, 73px) - 180px);
   border-top: 1px solid var(--line);
   background: var(--pg-editor);
 }
@@ -840,6 +856,18 @@ html[data-theme="light"] .pg-terminal.wterm {
   --term-color-13: #a32ebb;
   --term-color-14: #007e8f;
   --term-color-15: #0c1030;
+}
+
+/*
+  iOS zooms into the fields under 16px that get the focus, which the terminal
+  and the editor type through. Nothing typed shows in them (the screen of the
+  terminal and the lines of the editor do), so they can be that big.
+*/
+@supports (-webkit-touch-callout: none) {
+  .pg-terminal.wterm textarea,
+  .pg-editor-mount .monaco-editor textarea {
+    font-size: 16px !important;
+  }
 }
 
 .pg-terminal.wterm ::selection {
