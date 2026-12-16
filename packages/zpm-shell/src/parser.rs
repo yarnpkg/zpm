@@ -27,11 +27,28 @@ pub fn parse_shell(source: &str, is_glob_pattern: &dyn Fn(&str) -> bool) -> Resu
     parser.parse_start()
 }
 
+/// What the parser expected where it failed; only formatted when the parse
+/// fails, since parsing goes through many failures before succeeding.
+#[derive(Clone, Copy)]
+enum Expected {
+    Literal(&'static str),
+    Description(&'static str),
+}
+
+impl Expected {
+    fn describe(self) -> String {
+        match self {
+            Expected::Literal(text) => format!("\"{}\"", escape_literal(text)),
+            Expected::Description(description) => description.to_string(),
+        }
+    }
+}
+
 struct Parser<'a> {
     input: Vec<char>,
     pos: usize,
     max_fail_pos: usize,
-    max_fail_expected: Vec<String>,
+    max_fail_expected: Vec<Expected>,
     silent: usize,
     is_glob_pattern: &'a dyn Fn(&str) -> bool,
 }
@@ -80,7 +97,7 @@ fn escape_literal(text: &str) -> String {
 }
 
 impl<'a> Parser<'a> {
-    fn fail(&mut self, expected: &str) {
+    fn fail(&mut self, expected: Expected) {
         if self.silent > 0 || self.pos < self.max_fail_pos {
             return;
         }
@@ -90,19 +107,19 @@ impl<'a> Parser<'a> {
             self.max_fail_expected.clear();
         }
 
-        self.max_fail_expected.push(expected.to_string());
+        self.max_fail_expected.push(expected);
     }
 
     fn peek(&self) -> Option<char> {
         self.input.get(self.pos).copied()
     }
 
-    fn lit(&mut self, text: &str) -> bool {
+    fn lit(&mut self, text: &'static str) -> bool {
         let mut len = 0;
 
         for c in text.chars() {
             if self.input.get(self.pos + len) != Some(&c) {
-                self.fail(&format!("\"{}\"", escape_literal(text)));
+                self.fail(Expected::Literal(text));
                 return false;
             }
 
@@ -113,7 +130,7 @@ impl<'a> Parser<'a> {
         true
     }
 
-    fn class(&mut self, predicate: impl Fn(char) -> bool, description: &str) -> Option<char> {
+    fn class(&mut self, predicate: impl Fn(char) -> bool, description: &'static str) -> Option<char> {
         match self.peek() {
             Some(c) if predicate(c) => {
                 self.pos += 1;
@@ -121,7 +138,7 @@ impl<'a> Parser<'a> {
             },
 
             _ => {
-                self.fail(description);
+                self.fail(Expected::Description(description));
                 None
             },
         }
@@ -135,7 +152,7 @@ impl<'a> Parser<'a> {
             },
 
             None => {
-                self.fail("any character");
+                self.fail(Expected::Description("any character"));
                 None
             },
         }
@@ -146,7 +163,10 @@ impl<'a> Parser<'a> {
     }
 
     fn build_error(&self) -> SyntaxError {
-        let mut expected = self.max_fail_expected.clone();
+        let mut expected = self.max_fail_expected.iter()
+            .map(|expected| expected.describe())
+            .collect::<Vec<_>>();
+
         expected.sort();
         expected.dedup();
 
@@ -192,7 +212,7 @@ impl<'a> Parser<'a> {
             .unwrap_or_default();
 
         if self.pos != self.input.len() {
-            self.fail("end of input");
+            self.fail(Expected::Description("end of input"));
             return Err(self.build_error());
         }
 
@@ -426,7 +446,7 @@ impl<'a> Parser<'a> {
         None
     }
 
-    fn parse_command_block(&mut self, open: &str, close: &str) -> Option<(ShellLine, Vec<RedirectArgument>)> {
+    fn parse_command_block(&mut self, open: &'static str, close: &'static str) -> Option<(ShellLine, Vec<RedirectArgument>)> {
         self.parse_s_star();
 
         if !self.lit(open) {
@@ -1012,7 +1032,7 @@ impl<'a> Parser<'a> {
     fn parse_arithmetic_binary(
         &mut self,
         operand: fn(&mut Self) -> Option<ArithmeticExpression>,
-        operators: [(&str, ArithmeticOperator); 2],
+        operators: [(&'static str, ArithmeticOperator); 2],
     ) -> Option<ArithmeticExpression> {
         let mut left = operand(self)?;
 
@@ -1146,7 +1166,13 @@ impl<'a> Parser<'a> {
                                 None => continue,
                             }
                         } else {
-                            if !self.lit(&format!("{}}}", operator)) {
+                            let operator_and_close = match operator {
+                                ":-" => ":-}",
+                                ":=" => ":=}",
+                                _ => ":+}",
+                            };
+
+                            if !self.lit(operator_and_close) {
                                 continue;
                             }
 
@@ -1200,7 +1226,7 @@ impl<'a> Parser<'a> {
         }
 
         if self.peek().is_none() {
-            self.fail("any character");
+            self.fail(Expected::Description("any character"));
         }
 
         if self.pos == start {
