@@ -5944,6 +5944,7 @@ dependencies = [
  "zpm-parsers",
  "zpm-primitives",
  "zpm-semver",
+ "zpm-shell",
  "zpm-switch",
  "zpm-sync",
  "zpm-tasks",

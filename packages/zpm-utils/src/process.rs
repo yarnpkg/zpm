@@ -92,6 +92,156 @@ impl Drop for IgnoreSignals {
     }
 }
 
+/// Signal numbers, as reported by `InterceptSignals`. Windows has no
+/// signals; Ctrl-C and Ctrl-Break are reported as `SIGINT`.
+pub const SIGINT: i32 = 2;
+pub const SIGTERM: i32 = 15;
+
+static INTERCEPTED_SIGINT_COUNT: std::sync::atomic::AtomicUsize
+    = std::sync::atomic::AtomicUsize::new(0);
+static INTERCEPTED_SIGTERM_COUNT: std::sync::atomic::AtomicUsize
+    = std::sync::atomic::AtomicUsize::new(0);
+
+#[cfg(unix)]
+struct InterceptState {
+    guards: usize,
+    previous: Option<[libc::sigaction; 2]>,
+}
+
+#[cfg(windows)]
+struct InterceptState {
+    guards: usize,
+}
+
+static INTERCEPT_STATE: std::sync::Mutex<InterceptState> = std::sync::Mutex::new(InterceptState {
+    guards: 0,
+    #[cfg(unix)]
+    previous: None,
+});
+
+#[cfg(unix)]
+extern "C" fn record_signal(signal: libc::c_int) {
+    use std::sync::atomic::Ordering;
+
+    match signal {
+        libc::SIGINT => INTERCEPTED_SIGINT_COUNT.fetch_add(1, Ordering::SeqCst),
+        libc::SIGTERM => INTERCEPTED_SIGTERM_COUNT.fetch_add(1, Ordering::SeqCst),
+        _ => 0,
+    };
+}
+
+#[cfg(windows)]
+unsafe extern "system" fn record_console_ctrl_event(ctrl_type: u32) -> windows_sys::core::BOOL {
+    use windows_sys::Win32::System::Console::{CTRL_BREAK_EVENT, CTRL_C_EVENT};
+
+    if ctrl_type == CTRL_C_EVENT || ctrl_type == CTRL_BREAK_EVENT {
+        INTERCEPTED_SIGINT_COUNT.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        1
+    } else {
+        0
+    }
+}
+
+/// RAII guard that keeps SIGINT and SIGTERM (Ctrl-C and Ctrl-Break on
+/// Windows) from terminating the process, and records them instead.
+///
+/// It serves the same purpose as `IgnoreSignals`, for when we spawn
+/// processes while the guard is active: a signal we ignore stays ignored by
+/// the processes we spawn, while a signal we handle gets its default
+/// behavior back in them.
+///
+/// Guards can be nested; the previous handlers are restored once the last
+/// one is dropped.
+pub struct InterceptSignals {
+    sigint_count: usize,
+    sigterm_count: usize,
+}
+
+impl InterceptSignals {
+    pub fn new() -> Self {
+        let mut state = INTERCEPT_STATE.lock()
+            .unwrap_or_else(|error| error.into_inner());
+
+        if state.guards == 0 {
+            #[cfg(unix)]
+            {
+                // SAFETY: The handler only touches atomics, which is
+                // async-signal-safe; the structs are fully initialized
+                // before being passed to the system
+                unsafe {
+                    let mut action: libc::sigaction = std::mem::zeroed();
+                    action.sa_sigaction = record_signal as extern "C" fn(libc::c_int) as libc::sighandler_t;
+                    action.sa_flags = libc::SA_RESTART;
+                    libc::sigemptyset(&mut action.sa_mask);
+
+                    let mut previous: [libc::sigaction; 2] = std::mem::zeroed();
+                    libc::sigaction(libc::SIGINT, &action, &mut previous[0]);
+                    libc::sigaction(libc::SIGTERM, &action, &mut previous[1]);
+
+                    state.previous = Some(previous);
+                }
+            }
+
+            // SAFETY: The handler only touches atomics
+            #[cfg(windows)]
+            unsafe { windows_sys::Win32::System::Console::SetConsoleCtrlHandler(Some(record_console_ctrl_event), 1); }
+        }
+
+        state.guards += 1;
+
+        Self {
+            sigint_count: INTERCEPTED_SIGINT_COUNT.load(std::sync::atomic::Ordering::SeqCst),
+            sigterm_count: INTERCEPTED_SIGTERM_COUNT.load(std::sync::atomic::Ordering::SeqCst),
+        }
+    }
+
+    /// The signal received since the guard was created, if any (SIGINT
+    /// first, if we got both).
+    pub fn received(&self) -> Option<i32> {
+        if INTERCEPTED_SIGINT_COUNT.load(std::sync::atomic::Ordering::SeqCst) > self.sigint_count {
+            return Some(SIGINT);
+        }
+
+        if INTERCEPTED_SIGTERM_COUNT.load(std::sync::atomic::Ordering::SeqCst) > self.sigterm_count {
+            return Some(SIGTERM);
+        }
+
+        None
+    }
+}
+
+impl Default for InterceptSignals {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl Drop for InterceptSignals {
+    fn drop(&mut self) {
+        let mut state = INTERCEPT_STATE.lock()
+            .unwrap_or_else(|error| error.into_inner());
+
+        state.guards -= 1;
+
+        if state.guards > 0 {
+            return;
+        }
+
+        // SAFETY: We're restoring the handlers we replaced in `new`
+        #[cfg(unix)]
+        if let Some(previous) = state.previous.take() {
+            unsafe {
+                libc::sigaction(libc::SIGINT, &previous[0], std::ptr::null_mut());
+                libc::sigaction(libc::SIGTERM, &previous[1], std::ptr::null_mut());
+            }
+        }
+
+        // SAFETY: Unregisters the handler we registered in `new`
+        #[cfg(windows)]
+        unsafe { windows_sys::Win32::System::Console::SetConsoleCtrlHandler(Some(record_console_ctrl_event), 0); }
+    }
+}
+
 /// Prevents the standard handles we received from our parent from being
 /// inherited by the processes we spawn. Windows makes every inheritable
 /// handle available to children, so a detached process (like the daemon)
