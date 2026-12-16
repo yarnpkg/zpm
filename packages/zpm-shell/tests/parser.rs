@@ -89,6 +89,19 @@ fn syntax_error_message() {
     assert!(error.message.ends_with("but \";\" found (line 1, column 10)."), "{}", error.message);
 }
 
+#[test]
+fn syntax_error_expectations() {
+    // Taken from the error messages of the original parser
+    let tests = [
+        ("$'", "Expected \"'\", \"\\\\\", \"\\\\U\", \"\\\\a\", \"\\\\b\", \"\\\\f\", \"\\\\n\", \"\\\\r\", \"\\\\t\", \"\\\\u\", \"\\\\v\", \"\\\\x\", or [^'] but end of input found (line 1, column 3)."),
+        ("$'\\", "Expected \"'\", \"\\\\\", \"\\\\U\", \"\\\\a\", \"\\\\b\", \"\\\\f\", \"\\\\n\", \"\\\\r\", \"\\\\t\", \"\\\\u\", \"\\\\v\", \"\\\\x\", [0-7], [Ee], [\\\\'\"?], or [^'] but end of input found (line 1, column 4)."),
+    ];
+
+    for (source, message) in tests {
+        assert_eq!(parse_without_globs(source).unwrap_err().message, message, "{:?}", source);
+    }
+}
+
 fn command_args(line: &ShellLine) -> &Vec<Argument> {
     match &line[0].command.chain.command {
         Command::Command {args, ..} => args,
@@ -151,6 +164,10 @@ fn ansi_c_strings() {
         ("\\u0027", "'"),
         ("\\U0001F601", "😁"),
         ("\\z", "\\z"),
+
+        // Like JavaScript strings, `\u` escapes are UTF-16 code units
+        ("\\uD83D\\uDE00", "😀"),
+        ("\\uD83D", "\u{FFFD}"),
     ];
 
     for (original, raw) in tests {

@@ -809,24 +809,34 @@ impl<'a> Parser<'a> {
 
     // CQuoteStringText
     //   = chars:(CQuoteEscapedChar / [^'])* { return chars.join(``) }
+    //
+    // The escapes produce UTF-16 code units, like JavaScript strings, so that
+    // two `\u` escapes can form a surrogate pair (`$'\uD83D\uDE00'`).
     fn parse_cquote_string_text(&mut self) -> String {
-        let mut text = String::new();
+        let mut units: Vec<u16> = vec![];
 
         loop {
-            if let Some(c) = self.parse_cquote_escaped_char() {
-                text.push(c);
+            if let Some(code) = self.parse_cquote_escaped_char() {
+                match u16::try_from(code) {
+                    Ok(unit) => units.push(unit),
+                    Err(_) => {
+                        let c = char::from_u32(code).unwrap_or(char::REPLACEMENT_CHARACTER);
+                        units.extend(c.encode_utf16(&mut [0; 2]).iter());
+                    },
+                }
+
                 continue;
             }
 
             if let Some(c) = self.class(|c| c != '\'', "[^']") {
-                text.push(c);
+                units.extend(c.encode_utf16(&mut [0; 2]).iter());
                 continue;
             }
 
             break;
         }
 
-        text
+        String::from_utf16_lossy(&units)
     }
 
     // CQuoteEscapedChar
@@ -840,28 +850,33 @@ impl<'a> Parser<'a> {
     //   / '\\v' { return '\v' }
     //   / '\\' c:[\\'"?] { return c }
     //   / HexCodeString
-    fn parse_cquote_escaped_char(&mut self) -> Option<char> {
-        let simple = [
-            ("\\a", '\x07'),
-            ("\\b", '\x08'),
-            ("\\e", '\x1b'),
-            ("\\E", '\x1b'),
-            ("\\f", '\x0c'),
-            ("\\n", '\n'),
-            ("\\r", '\r'),
-            ("\\t", '\t'),
-            ("\\v", '\x0b'),
-            ("\\\\", '\\'),
-            ("\\'", '\''),
-            ("\\\"", '"'),
-            ("\\?", '?'),
-        ];
+    fn parse_cquote_escaped_char(&mut self) -> Option<u32> {
+        let start = self.pos;
 
-        for (text, c) in simple {
+        for (text, c) in [("\\a", '\x07'), ("\\b", '\x08')] {
             if self.lit(text) {
-                return Some(c);
+                return Some(c as u32);
             }
         }
+
+        if self.lit("\\") && self.class(|c| c == 'E' || c == 'e', "[Ee]").is_some() {
+            return Some(0x1b);
+        }
+
+        self.pos = start;
+
+        for (text, c) in [("\\f", '\x0c'), ("\\n", '\n'), ("\\r", '\r'), ("\\t", '\t'), ("\\v", '\x0b')] {
+            if self.lit(text) {
+                return Some(c as u32);
+            }
+        }
+
+        if self.lit("\\")
+            && let Some(c) = self.class(|c| matches!(c, '\\' | '\'' | '"' | '?'), "[\\\\'\"?]") {
+                return Some(c as u32);
+            }
+
+        self.pos = start;
 
         self.parse_hex_code_string()
     }
@@ -872,15 +887,15 @@ impl<'a> Parser<'a> {
     //   / utf8:('\\u' c:$(HexCodeChar HexCodeChar HexCodeChar HexCodeChar) { return String.fromCharCode(parseInt(c, 16)) })
     //   / utf16:('\\U' c:$(HexCodeChar HexCodeChar HexCodeChar HexCodeChar HexCodeChar HexCodeChar HexCodeChar HexCodeChar) { return String.fromCodePoint(parseInt(c, 16)) })
     //
-    // Note: the original grammar defines HexCodeChar as [0-9a-fA-f], which
-    // accidentally includes the [\]^_` characters; we only accept actual
-    // hexadecimal digits.
-    fn parse_hex_code_string(&mut self) -> Option<char> {
+    // Note: the original grammar defines HexCodeChar as [0-9a-fA-f], whose
+    // `A-f` range accidentally includes the G-Z and [\]^_` characters; we
+    // only accept actual hexadecimal digits.
+    fn parse_hex_code_string(&mut self) -> Option<u32> {
         let start = self.pos;
 
         if self.lit("\\")
             && let Some(c) = self.class(is_hex_char0, "[0-7]") {
-                return char::from_u32(c.to_digit(16).unwrap());
+                return c.to_digit(16);
             }
 
         self.pos = start;
@@ -893,11 +908,12 @@ impl<'a> Parser<'a> {
                     digits.push(second);
                 }
 
-                return char::from_u32(u32::from_str_radix(&digits, 16).unwrap());
+                return u32::from_str_radix(&digits, 16).ok();
             }
 
         self.pos = start;
 
+        // `\u` gives a UTF-16 code unit, `\U` a code point
         for (prefix, len) in [("\\u", 4), ("\\U", 8)] {
             if self.lit(prefix) {
                 let mut digits = String::new();
@@ -910,8 +926,7 @@ impl<'a> Parser<'a> {
                 }
 
                 if digits.len() == len {
-                    let code = u32::from_str_radix(&digits, 16).unwrap();
-                    return Some(char::from_u32(code).unwrap_or(char::REPLACEMENT_CHARACTER));
+                    return u32::from_str_radix(&digits, 16).ok();
                 }
             }
 
