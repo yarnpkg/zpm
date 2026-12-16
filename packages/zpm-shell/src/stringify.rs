@@ -282,8 +282,8 @@ pub fn stringify_arithmetic_expression(expression: &ArithmeticExpression) -> Str
     }
 }
 
-/// Formats a number the same way JavaScript's `String(number)` would for the
-/// values we care about.
+/// Formats a number the same way JavaScript's `String(number)` would
+/// (`Number::toString` in the specification).
 pub fn format_number(value: f64) -> String {
     if value.is_nan() {
         return "NaN".to_string();
@@ -297,9 +297,71 @@ pub fn format_number(value: f64) -> String {
         return "0".to_string();
     }
 
-    if value.fract() == 0.0 && value.abs() < 1e21 {
-        return format!("{:.0}", value);
-    }
+    // Rust gives us the shortest digits that round-trip, which is what
+    // JavaScript uses as well; we just need to lay them out the same way
+    let scientific
+        = format!("{:e}", value.abs());
+    let (mantissa, exponent)
+        = scientific.split_once('e').unwrap();
 
-    format!("{}", value)
+    let digits: String = mantissa.chars().filter(|c| *c != '.').collect();
+    let k = digits.len() as i32;
+    let n = exponent.parse::<i32>().unwrap() + 1;
+
+    let body = if k <= n && n <= 21 {
+        format!("{}{}", digits, "0".repeat((n - k) as usize))
+    } else if 0 < n && n <= 21 {
+        format!("{}.{}", &digits[..n as usize], &digits[n as usize..])
+    } else if -6 < n && n <= 0 {
+        format!("0.{}{}", "0".repeat(-n as usize), digits)
+    } else {
+        let exponent = match n - 1 {
+            e if e >= 0 => format!("+{}", e),
+            e => e.to_string(),
+        };
+
+        match k {
+            1 => format!("{}e{}", digits, exponent),
+            _ => format!("{}.{}e{}", &digits[..1], &digits[1..], exponent),
+        }
+    };
+
+    match value < 0.0 {
+        true => format!("-{}", body),
+        false => body,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn number_formatting() {
+        // Taken from `String(value)` in Node.js
+        let tests = [
+            (0.0, "0"),
+            (-0.0, "0"),
+            (100.0, "100"),
+            (-44.0, "-44"),
+            (123.456, "123.456"),
+            (1.0 / 3.0, "0.3333333333333333"),
+            (0.000001, "0.000001"),
+            (1e-7, "1e-7"),
+            (-1.5e-10, "-1.5e-10"),
+            (123e-20, "1.23e-18"),
+            (1e20, "100000000000000000000"),
+            (1e21, "1e+21"),
+            (9.99999999998e23, "9.99999999998e+23"),
+            (9007199254740992.0, "9007199254740992"),
+            (f64::MAX, "1.7976931348623157e+308"),
+            (5e-324, "5e-324"),
+            (f64::NAN, "NaN"),
+            (f64::NEG_INFINITY, "-Infinity"),
+        ];
+
+        for (value, expected) in tests {
+            assert_eq!(format_number(value), expected, "{:?}", value);
+        }
+    }
 }

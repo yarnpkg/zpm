@@ -945,6 +945,7 @@ mod calculations {
         sh("echo $(( 134 / 3 ))").expect_stdout("44\n");
         sh("echo $(( -134 / 3 ))").expect_stdout("-44\n");
         sh("echo $(( 4 * (2 + 3) * 5 ))").expect_stdout("100\n");
+        sh("echo $(( 999999999999 * 999999999999 ))").expect_stdout("9.99999999998e+23\n");
         sh("echo $(( 4 * 2 + 3 * 5 ))").expect_stdout("23\n");
         sh("echo $(( 1 / 0 )) && echo OK || echo KO").expect(0, "KO\n", "Division by zero\n");
     }
