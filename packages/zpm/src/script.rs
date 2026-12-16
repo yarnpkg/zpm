@@ -1178,28 +1178,26 @@ impl ScriptEnvironment {
         let (bin_dir, next_env_path)
             = self.prepare_path()?;
 
-        let mut env
-            = zpm_shell::Environment::from_process();
+        // The options start from the environment of our process
+        let mut options
+            = zpm_shell::ExecuteOptions::new(self.cwd.to_path_buf());
 
         for (key, value) in &self.env {
             match value {
-                Some(value) => env.set(key, value),
-                None => { env.remove(key); },
+                Some(value) => options.env.set(key, value),
+                None => { options.env.remove(key); },
             }
         }
 
-        env.set("PATH", next_env_path);
-        env.set("BERRY_BIN_FOLDER", bin_dir.to_native_string());
+        options.env.set("PATH", next_env_path);
+        options.env.set("BERRY_BIN_FOLDER", bin_dir.to_native_string());
+
+        options.cwd
+            = get_logical_cwd(&self.cwd, options.env.get("PWD"));
 
         let spawn_error = |error: std::io::Error| {
             Error::SpawnFailed {name: script.to_string(), path: self.cwd.clone(), error: Arc::new(Box::new(error))}
         };
-
-        let cwd
-            = get_logical_cwd(&self.cwd, env.get("PWD"));
-
-        let mut options = zpm_shell::ExecuteOptions::new(cwd)
-            .with_env(env);
 
         #[cfg(windows)]
         {
