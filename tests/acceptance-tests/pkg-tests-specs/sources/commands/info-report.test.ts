@@ -1,7 +1,7 @@
-import {PortablePath, ppath, xfs} from '@yarnpkg/fslib';
-import http                       from 'http';
-import {AddressInfo}              from 'net';
-import {exec, tests}              from 'pkg-tests-core';
+import {PortablePath, npath, ppath, xfs} from '@yarnpkg/fslib';
+import http                              from 'http';
+import {AddressInfo}                     from 'net';
+import {exec, tests}                     from 'pkg-tests-core';
 
 // The test runner rewrites the address of the mock registry in the outputs
 const REGISTRY_URL = `http://registry.example.org`;
@@ -148,7 +148,8 @@ async function makeWorkflowEnv({path, git}: {path: PortablePath, git: Git}, apiU
       GITHUB_ACTIONS: `true`,
       GITHUB_API_URL: apiUrl,
       GITHUB_EVENT_NAME: `pull_request`,
-      GITHUB_EVENT_PATH: eventPath,
+      // Workflows get a path of the system, which Yarn reads as is
+      GITHUB_EVENT_PATH: npath.fromPortablePath(eventPath),
       GITHUB_REPOSITORY: `yarnpkg/example`,
       GITHUB_TOKEN: `my-token`,
     },
