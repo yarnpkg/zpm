@@ -471,6 +471,21 @@ pub enum Error {
     #[error("No merge base could be found between any of HEAD and {args}", args = .0.join(", "))]
     NoMergeBaseFound(Vec<String>),
 
+    #[error("Can't find the commit to compare the project with ({0}); the history of the repository may need to be fetched first")]
+    ReportBaseNotFound(String),
+
+    #[error("Can't find the commit the branch forked from; fetch the history of the repository (with actions/checkout, by setting {} to 0), or use {} to tell which ref to compare the project with", DataType::Code.colorize("fetch-depth"), DataType::Code.colorize("--since"))]
+    ReportBaseUnknown,
+
+    #[error("Publishing a report on a pull request requires a GitHub token; set the {} environment variable", DataType::Code.colorize("GITHUB_TOKEN"))]
+    GithubTokenNotFound,
+
+    #[error("Publishing a report requires running from a GitHub Actions workflow triggered by a pull request")]
+    GithubPullRequestNotFound,
+
+    #[error("GitHub refused the pull request artifact (HTTP {status}): {message}")]
+    GithubArtifactError { status: u16, message: String },
+
     #[error("An error occurred while parsing the Yarn Berry lockfile: {0}")]
     LegacyLockfileParseError(Arc<serde_yaml::Error>),
 
@@ -506,6 +521,9 @@ pub enum Error {
 
     #[error("Invalid SBOM format ({0}); expected cyclonedx or spdx")]
     InvalidSbomFormat(String),
+
+    #[error("Invalid report export format ({0}); expected html")]
+    InvalidReportExportFormat(String),
 
     #[error("Invalid SOURCE_DATE_EPOCH ({0}); expected a number of seconds since the Unix epoch")]
     InvalidSourceDateEpoch(String),

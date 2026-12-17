@@ -161,3 +161,34 @@ jobs:
         if: github.event_name == 'pull_request'
         run: |
           echo "result=$(git merge-base ${{github.event.pull_request.base.sha}} ${{github.event.pull_request.head.sha}})" >> $GITHUB_OUTPUT
+
+  change-report:
+    name: Reporting project changes
+    needs: [build]
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+
+    permissions:
+      contents: read
+      pull-requests: write
+
+    steps:
+      - name: Checkout the repo
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6
+        with:
+          # The report compares the branch with the commit it forked from
+          fetch-depth: 0
+          ref: ${{github.event.pull_request.head.sha}}
+
+      - name: Download artifacts
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8
+        with:
+          name: yarn-x86_64-unknown-linux-musl
+          path: artifacts
+
+      - name: Publish the report on the pull request
+        env:
+          GITHUB_TOKEN: ${{github.token}}
+        run: |
+          chmod +x artifacts/yarn-bin
+          ./artifacts/yarn-bin info --report
