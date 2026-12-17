@@ -4,6 +4,7 @@ pub mod approved_sources;
 pub mod build;
 pub mod builtins;
 pub mod cache;
+pub mod change_report;
 pub mod commands;
 pub mod constraints;
 pub mod content_flags;
