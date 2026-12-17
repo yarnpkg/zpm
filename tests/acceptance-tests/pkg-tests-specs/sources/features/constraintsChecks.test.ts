@@ -20,6 +20,37 @@ describe(`Features`, () => {
     );
 
     test(
+      `should not check the constraints with --mode=update-lockfile, which doesn't update the install state`,
+      makeTemporaryEnv({
+        dependencies: {
+          [`no-deps`]: `1.0.0`,
+        },
+      }, {
+        enableConstraintsChecks: true,
+      }, async ({path, run}) => {
+        await xfs.writeFilePromise(ppath.join(path, `yarn.config.cjs`), [
+          `exports.constraints = () => {};\n`,
+        ].join(``));
+
+        await run(`install`);
+
+        // A dependency the previous install's resolution tree doesn't have
+        const manifestPath = ppath.join(path, Filename.manifest);
+        const manifest = await xfs.readJsonPromise(manifestPath);
+        manifest.dependencies[`one-fixed-dep`] = `1.0.0`;
+        await xfs.writeJsonPromise(manifestPath, manifest);
+
+        await run(`install`, `--mode=update-lockfile`);
+
+        const lockfile = await xfs.readFilePromise(ppath.join(path, Filename.lockfile), `utf8`);
+        expect(lockfile).toContain(`one-fixed-dep@npm:1.0.0`);
+
+        // The next full install checks them
+        await run(`install`);
+      }),
+    );
+
+    test(
       `should keep detecting constraints errors on the following installs`,
       makeTemporaryEnv({
         dependencies: {
