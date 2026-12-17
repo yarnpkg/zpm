@@ -724,7 +724,7 @@ describe(`Commands`, () => {
             },
           });
 
-          expect(api.requests[0].body.body).toContain(`yarnpkg/example <span class="dim">#12</span>`);
+          expect(api.requests[0]?.body.body).toContain(`yarnpkg/example <span class="dim">#12</span>`);
         } finally {
           await api.close();
         }
