@@ -522,6 +522,9 @@ pub enum Error {
     #[error("Invalid SBOM format ({0}); expected cyclonedx or spdx")]
     InvalidSbomFormat(String),
 
+    #[error("Invalid report export format ({0}); expected html")]
+    InvalidReportExportFormat(String),
+
     #[error("Invalid SOURCE_DATE_EPOCH ({0}); expected a number of seconds since the Unix epoch")]
     InvalidSourceDateEpoch(String),
 

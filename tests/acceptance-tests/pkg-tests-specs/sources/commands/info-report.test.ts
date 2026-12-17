@@ -56,7 +56,7 @@ function makeReportEnv(manifest: Record<string, any>, cb: (context: ReportContex
     await git(`checkout`, `-b`, `my-feature`);
 
     const report = async (...args: Array<any>) => {
-      const {stdout} = await run(`report`, `--json`, ...args);
+      const {stdout} = await run(`info`, `--report`, `--json`, ...args);
       return JSON.parse(stdout);
     };
 
@@ -156,7 +156,7 @@ async function makeWorkflowEnv({path, git}: {path: PortablePath, git: Git}, apiU
 }
 
 describe(`Commands`, () => {
-  describe(`report`, () => {
+  describe(`info --report`, () => {
     test(
       `it should report nothing for a branch that doesn't change anything`,
       makeReportEnv({
@@ -283,6 +283,98 @@ describe(`Commands`, () => {
           [`one-fixed-dep`]: [`my-project`],
           [`no-deps`]: [],
         });
+      }),
+    );
+
+    test(
+      `it should tell which workspaces each change reaches, and group the page by workspace`,
+      makeReportEnv({
+        workspaces: [`packages/*`],
+        dependencies: {
+          [`lib`]: `workspace:*`,
+        },
+      }, async ({path, run, report}) => {
+        await setDependencies(ppath.join(path, `packages/lib`), {
+          [`one-fixed-dep`]: `2.0.0`,
+        });
+
+        await run(`install`);
+
+        const {packages, exportPath} = await report(`--export=html`);
+
+        const workspacesByName = Object.fromEntries(packages.updated.map((update: any) => {
+          return [update.name, {dependents: update.dependents, workspaces: update.workspaces}];
+        }));
+
+        // The root workspace gets what `lib` depends on, and `standalone`
+        // isn't concerned
+        expect(workspacesByName).toEqual({
+          [`one-fixed-dep`]: {dependents: [`lib`], workspaces: [`lib`, `my-project`]},
+          [`no-deps`]: {dependents: [], workspaces: [`lib`, `my-project`]},
+        });
+
+        const html = await xfs.readFilePromise(exportPath, `utf8`);
+
+        expect(html).toContain(`id="view-workspaces"`);
+        expect(html).toContain(`<h2 class="ws-name">lib<span class="count">2</span></h2>`);
+        expect(html).toContain(`<h2 class="ws-name">my-project<span class="count">2</span></h2>`);
+        expect(html).not.toContain(`<h2 class="ws-name">standalone`);
+        expect(html).not.toMatch(/<script/i);
+      }, {
+        setup: async path => {
+          await xfs.mkdirPromise(ppath.join(path, `packages/lib`), {recursive: true});
+          await xfs.writeJsonPromise(ppath.join(path, `packages/lib/package.json`), {
+            name: `lib`,
+            dependencies: {
+              [`one-fixed-dep`]: `1.0.0`,
+            },
+          });
+
+          await xfs.mkdirPromise(ppath.join(path, `packages/standalone`), {recursive: true});
+          await xfs.writeJsonPromise(ppath.join(path, `packages/standalone/package.json`), {
+            name: `standalone`,
+            dependencies: {
+              [`no-deps`]: `1.0.0`,
+            },
+          });
+        },
+      }),
+    );
+
+    test(
+      `it should report the settings the branch changes in the configuration`,
+      makeReportEnv({
+        dependencies: {
+          [`no-deps`]: `1.0.0`,
+        },
+      }, async ({path, run, report}) => {
+        await xfs.writeFilePromise(ppath.join(path, `.yarnrc.yml`), `networkConcurrency: 4\nnpmAuthToken: my-secret-token\n`);
+
+        const {settings} = await report(`--export=html`, `--export-path=report.html`);
+
+        expect(settings).toEqual([{
+          name: `networkConcurrency`,
+          from: `8`,
+          to: `4`,
+        }, {
+          name: `npmAuthToken`,
+          from: null,
+          to: `"<redacted>"`,
+        }]);
+
+        const html = await xfs.readFilePromise(ppath.join(path, `report.html`), `utf8`);
+
+        expect(html).toContain(`<code class="setting-name">networkConcurrency</code>`);
+        expect(html).not.toContain(`my-secret-token`);
+
+        const {stdout} = await run(`info`, `--report`);
+
+        expect(stdout).toContain(`Configuration (2)`);
+        expect(stdout).not.toContain(`my-secret-token`);
+      }, {
+        setup: async path => {
+          await xfs.writeFilePromise(ppath.join(path, `.yarnrc.yml`), `networkConcurrency: 8\n`);
+        },
       }),
     );
 
@@ -534,7 +626,7 @@ describe(`Commands`, () => {
           packages: {updated: []},
         });
 
-        await expect(run(`report`, `--since`, `not-a-ref`)).rejects.toThrow(/Can't find the commit to compare the project with \(not-a-ref\)/);
+        await expect(run(`info`, `--report`, `--since`, `not-a-ref`)).rejects.toThrow(/Can't find the commit to compare the project with \(not-a-ref\)/);
       }),
     );
 
@@ -543,7 +635,7 @@ describe(`Commands`, () => {
       makeTemporaryEnv({}, async ({run}) => {
         await run(`install`);
 
-        await expect(run(`report`)).rejects.toThrow(/git root/);
+        await expect(run(`info`, `--report`)).rejects.toThrow(/git root/);
       }),
     );
 
@@ -560,10 +652,11 @@ describe(`Commands`, () => {
 
         await run(`install`);
 
-        const {stdout} = await run(`report`, `-o`, `reports/report.html`);
+        const {stdout} = await run(`info`, `--report`, `--export=html`, `--export-path=reports/report.html`);
 
-        expect(stdout).toContain(`Packages: 1 updated (1 major)`);
-        expect(stdout).toContain(`Report written to`);
+        expect(stdout).toContain(`Major upgrades (1)`);
+        expect(stdout).toMatch(/no-deps: 1\.0\.0 → 2\.0\.0 \(major\)/);
+        expect(stdout).toContain(`Report exported to`);
 
         const html = await xfs.readFilePromise(ppath.join(path, `reports/report.html`), `utf8`);
 
@@ -612,8 +705,8 @@ describe(`Commands`, () => {
 
           expect(output.artifact).toEqual(`https://github.com/yarnpkg/example/pull/12/artifacts/3`);
 
-          // Nobody needs a file when the page is on the pull request
-          expect(output.output).toBeNull();
+          // No file is written unless asked for
+          expect(output.exportPath).toBeNull();
 
           expect(api.requests).toHaveLength(1);
 
@@ -631,36 +724,7 @@ describe(`Commands`, () => {
             },
           });
 
-          expect(api.requests[0].body.body).toContain(`Pull request <span class="dim">#12</span>`);
-        } finally {
-          await api.close();
-        }
-      }),
-    );
-
-    test(
-      `it should publish the page under the name it's given`,
-      makeReportEnv({
-        dependencies: {
-          [`no-deps`]: `1.0.0`,
-        },
-      }, async ({path, run, git, report}) => {
-        await setDependencies(path, {
-          [`no-deps`]: `2.0.0`,
-        });
-
-        await run(`install`);
-
-        const api = await startGithubApi(() => ({status: 200, body: {id: 1, number: 3, name: `Dependency report`}}));
-
-        try {
-          const {env} = await makeWorkflowEnv({path, git}, api.url);
-
-          await report(`--name`, `Dependency report`, {env});
-
-          expect(api.requests.map(request => request.url)).toEqual([
-            `/repos/yarnpkg/example/pulls/12/artifacts/Dependency%20report`,
-          ]);
+          expect(api.requests[0].body.body).toContain(`yarnpkg/example <span class="dim">#12</span>`);
         } finally {
           await api.close();
         }
@@ -684,6 +748,69 @@ describe(`Commands`, () => {
 
           await expect(report(`--publish`, {env})).resolves.toMatchObject({artifact: expect.any(String)});
           expect(api.requests).toHaveLength(1);
+        } finally {
+          await api.close();
+        }
+      }),
+    );
+
+    test(
+      `it should only warn when the page can't be published, unless publishing was asked for`,
+      makeReportEnv({
+        dependencies: {
+          [`no-deps`]: `1.0.0`,
+        },
+      }, async ({path, run, git}) => {
+        await setDependencies(path, {
+          [`no-deps`]: `2.0.0`,
+        });
+
+        await run(`install`);
+
+        // What the workflows of forks get: their token can't write
+        const api = await startGithubApi(() => ({status: 403, body: {message: `Resource not accessible by integration`}}));
+
+        try {
+          const {env} = await makeWorkflowEnv({path, git}, api.url);
+
+          const {stdout} = await run(`info`, `--report`, `--export=html`, `--export-path=report.html`, {env});
+
+          expect(stdout).toContain(`The report couldn't be published on the pull request`);
+          expect(stdout).toContain(`Resource not accessible by integration`);
+
+          // The page is still there for the workflow to do something else with
+          expect(stdout).toContain(`Report exported to`);
+          await expect(xfs.existsPromise(ppath.join(path, `report.html`))).resolves.toEqual(true);
+
+          await expect(run(`info`, `--report`, `--publish`, {env})).rejects.toThrow(/Resource not accessible by integration/);
+        } finally {
+          await api.close();
+        }
+      }),
+    );
+
+    test(
+      `it should only warn when there's no token to publish the page with`,
+      makeReportEnv({
+        dependencies: {
+          [`no-deps`]: `1.0.0`,
+        },
+      }, async ({path, run, git}) => {
+        await setDependencies(path, {
+          [`no-deps`]: `2.0.0`,
+        });
+
+        await run(`install`);
+
+        const api = await startGithubApi(() => ({status: 201, body: {id: 1, number: 3, name: `yarn-report`}}));
+
+        try {
+          const {env} = await makeWorkflowEnv({path, git}, api.url);
+
+          const {stdout} = await run(`info`, `--report`, {env: {...env, GITHUB_TOKEN: ``}});
+
+          expect(stdout).toContain(`GITHUB_TOKEN`);
+          expect(api.requests).toHaveLength(0);
         } finally {
           await api.close();
         }
@@ -717,75 +844,50 @@ describe(`Commands`, () => {
     );
 
     test(
-      `it should only warn when the page can't be published, unless publishing was asked for`,
-      makeReportEnv({
-        dependencies: {
-          [`no-deps`]: `1.0.0`,
-        },
-      }, async ({path, run, git}) => {
-        await setDependencies(path, {
-          [`no-deps`]: `2.0.0`,
-        });
-
-        await run(`install`);
-
-        // What the workflows of forks get: their token can't write
-        const api = await startGithubApi(() => ({status: 403, body: {message: `Resource not accessible by integration`}}));
-
-        try {
-          const {env} = await makeWorkflowEnv({path, git}, api.url);
-
-          const {stdout} = await run(`report`, {env});
-
-          expect(stdout).toContain(`The report couldn't be published on the pull request`);
-          expect(stdout).toContain(`Resource not accessible by integration`);
-
-          // The page is still there for the workflow to do something else with
-          expect(stdout).toContain(`Report written to`);
-
-          await expect(run(`report`, `--publish`, {env})).rejects.toThrow(/Resource not accessible by integration/);
-        } finally {
-          await api.close();
-        }
-      }),
-    );
-
-    test(
-      `it should only warn when there's no token to publish the page with`,
-      makeReportEnv({
-        dependencies: {
-          [`no-deps`]: `1.0.0`,
-        },
-      }, async ({path, run, git}) => {
-        await setDependencies(path, {
-          [`no-deps`]: `2.0.0`,
-        });
-
-        await run(`install`);
-
-        const api = await startGithubApi(() => ({status: 201, body: {id: 1, number: 3, name: `yarn-report`}}));
-
-        try {
-          const {env} = await makeWorkflowEnv({path, git}, api.url);
-
-          const {stdout} = await run(`report`, {env: {...env, GITHUB_TOKEN: ``}});
-
-          expect(stdout).toContain(`GITHUB_TOKEN`);
-          expect(api.requests).toHaveLength(0);
-        } finally {
-          await api.close();
-        }
-      }),
-    );
-
-    test(
       `it should refuse to publish the page outside of a pull request workflow`,
       makeReportEnv({
         dependencies: {
           [`no-deps`]: `1.0.0`,
         },
       }, async ({run}) => {
-        await expect(run(`report`, `--publish`)).rejects.toThrow(/requires running from a GitHub Actions workflow triggered by a pull request/);
+        await expect(run(`info`, `--report`, `--publish`)).rejects.toThrow(/requires running from a GitHub Actions workflow triggered by a pull request/);
+      }),
+    );
+
+    test(
+      `it should only print the report unless asked to export it`,
+      makeReportEnv({
+        dependencies: {
+          [`no-deps`]: `1.0.0`,
+        },
+      }, async ({path, run}) => {
+        await setDependencies(path, {
+          [`no-deps`]: `2.0.0`,
+        });
+
+        await run(`install`);
+
+        const {stdout} = await run(`info`, `--report`);
+
+        expect(stdout).toMatch(/no-deps: 1\.0\.0 → 2\.0\.0 \(major\)/);
+        expect(stdout).not.toContain(`Report exported to`);
+      }),
+    );
+
+    test(
+      `it should reject the export options it doesn't understand`,
+      makeReportEnv({
+        dependencies: {
+          [`no-deps`]: `1.0.0`,
+        },
+      }, async ({run}) => {
+        await expect(run(`info`, `--report`, `--export=pdf`)).rejects.toThrow(/Invalid report export format \(pdf\); expected html/);
+        await expect(run(`info`, `--report`, `--export-path=report.html`)).rejects.toThrow(/--export-path requires --export/);
+        await expect(run(`info`, `--export=html`)).rejects.toThrow(/--export requires --report/);
+        await expect(run(`info`, `--since`, `master`)).rejects.toThrow(/--since requires --report/);
+        await expect(run(`info`, `--open`)).rejects.toThrow(/-o,--open requires --report/);
+        await expect(run(`info`, `--publish`)).rejects.toThrow(/--publish requires --report/);
+        await expect(run(`info`, `--report`, `no-deps`)).rejects.toThrow(/--report can't be combined with package patterns/);
       }),
     );
   });

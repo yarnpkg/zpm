@@ -191,4 +191,4 @@ jobs:
           GITHUB_TOKEN: ${{github.token}}
         run: |
           chmod +x artifacts/yarn-bin
-          ./artifacts/yarn-bin report
+          ./artifacts/yarn-bin info --report

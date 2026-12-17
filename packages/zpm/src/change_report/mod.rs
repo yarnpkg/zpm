@@ -2,14 +2,14 @@
 //! from its diff: the packages it installs, where they come from, and the
 //! workspaces it releases.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::{collections::{BTreeMap, BTreeSet}, str::FromStr};
 
 use futures::StreamExt;
 use serde::Serialize;
 use zpm_config::{Configuration, ConfigurationContext};
 use zpm_git::GitSource;
 use zpm_parsers::JsonDocument;
-use zpm_primitives::{Ident, Locator, Reference};
+use zpm_primitives::{Ident, Locator, Reference, Registry};
 use zpm_semver::Version;
 use zpm_utils::{LastModifiedAt, Path, ToFileString};
 
@@ -17,6 +17,7 @@ use crate::{
     error::Error,
     git_utils::{self, ChangesetRange},
     http_npm,
+    install::{self, InstallContext},
     lockfile::{from_legacy_berry_lockfile, Lockfile},
     project::{Project, LOCKFILE_NAME},
     script::ScriptEnvironment,
@@ -28,6 +29,7 @@ pub mod html;
 pub mod metadata;
 pub mod packages;
 pub mod releases;
+pub mod settings;
 pub mod sources;
 
 use self::{
@@ -55,6 +57,29 @@ const COMPARE_CONCURRENCY: usize = 4;
 
 /// How much room the diffs can take in the report, all packages together.
 const MAX_INLINE_DIFF_BYTES: usize = 512 * 1024;
+
+/// The formats `yarn info --report` can write the report in, besides
+/// printing it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ExportFormat {
+    /// A page that stands on its own (no scripts, nothing loaded from the
+    /// network); it's also what gets published on pull requests
+    Html,
+}
+
+impl FromStr for ExportFormat {
+    type Err = Error;
+
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        match s {
+            "html"
+                => Ok(Self::Html),
+
+            _
+                => Err(Error::InvalidReportExportFormat(s.to_string())),
+        }
+    }
+}
 
 #[derive(Debug, Clone, Default)]
 pub struct ReportOptions {
@@ -96,6 +121,10 @@ pub struct ReportProject {
 pub struct ChangeReport {
     pub project: ReportProject,
     pub packages: PackageChanges,
+
+    /// The settings the configuration of the project changed
+    pub settings: Vec<settings::SettingChange>,
+
     pub sources: SourceChanges,
     pub releases: ReleaseChanges,
 
@@ -107,6 +136,7 @@ impl ChangeReport {
     /// Whether the branch changes nothing of what the report is about.
     pub fn is_empty(&self) -> bool {
         self.packages.is_empty()
+            && self.settings.is_empty()
             && self.sources.added.is_empty()
             && self.releases.workspaces.is_empty()
             && self.notes.is_empty()
@@ -211,7 +241,10 @@ fn parse_lockfile(content: Option<&str>) -> ParsedLockfile {
 
 /// Loads the configuration the project had on the base commit, so that we
 /// can tell when a branch changes the registries the packages come from.
-async fn load_base_configuration(project: &Project, base: &str, changed_files: &BTreeSet<Path>) -> Option<Configuration> {
+/// Loads the configuration of the project as it was on the base, along with
+/// the folder it was loaded from; none when the configuration file didn't
+/// change.
+async fn load_base_configuration(project: &Project, base: &str, changed_files: &BTreeSet<Path>) -> Option<(Configuration, String)> {
     let rc_path
         = project.config.project_config_path.as_ref()?;
 
@@ -244,7 +277,7 @@ async fn load_base_configuration(project: &Project, base: &str, changed_files: &
 
     let _ = temp_dir.fs_rm();
 
-    configuration
+    configuration.map(|configuration| (configuration, temp_dir.to_file_string()))
 }
 
 fn locked_versions(lockfile: &Lockfile) -> impl Iterator<Item = (&Locator, &Version)> {
@@ -286,6 +319,88 @@ fn collect_dependents(project: &Project, lockfile: &Lockfile) -> BTreeMap<(Strin
     }
 
     dependents
+}
+
+/// The workspaces that install each package, directly or through other
+/// packages (including the ones of the workspaces they depend on), by
+/// package name and version.
+fn collect_impacted_workspaces(project: &Project, lockfile: &Lockfile) -> BTreeMap<(String, String), BTreeSet<String>> {
+    let context
+        = InstallContext::default()
+            .with_project(Some(project));
+
+    let workspace_dependencies
+        = project.workspace_dependencies_with(&context);
+
+    let workspace_dependencies_of = |name: &str| {
+        workspace_dependencies.iter()
+            .find(|(workspace_name, _)| workspace_name.as_str() == name)
+            .and_then(|(_, dependencies)| dependencies.as_ref().ok())
+    };
+
+    let mut impacted: BTreeMap<(String, String), BTreeSet<String>>
+        = BTreeMap::new();
+
+    for workspace_name in workspace_dependencies.keys() {
+        let mut seen_workspaces
+            = BTreeSet::from([workspace_name.as_str().to_string()]);
+        let mut seen_locators
+            = BTreeSet::new();
+
+        let mut queue
+            = workspace_dependencies_of(workspace_name.as_str())
+                .map(|dependencies| dependencies.values().cloned().collect::<Vec<_>>())
+                .unwrap_or_default();
+
+        while let Some(descriptor) = queue.pop() {
+            // The workspaces aren't in the lockfile; what they depend on is
+            // installed for their dependents too. The `workspace:` ranges
+            // that point to a path rather than to a name aren't followed.
+            if let Registry::Workspace(ident) = descriptor.range.registry(&descriptor.ident) {
+                let name
+                    = ident.as_str().to_string();
+
+                if let Some(dependencies) = workspace_dependencies_of(&name) {
+                    if seen_workspaces.insert(name) {
+                        queue.extend(dependencies.values().cloned());
+                    }
+                }
+
+                continue;
+            }
+
+            let Some(locator) = lockfile.recorded_resolution(&descriptor) else {
+                continue;
+            };
+
+            if !seen_locators.insert(locator) {
+                continue;
+            }
+
+            let Some(entry) = lockfile.recorded_entry(locator) else {
+                continue;
+            };
+
+            let key = (
+                package_name(locator).as_str().to_string(),
+                entry.resolution.version.to_file_string(),
+            );
+
+            impacted.entry(key)
+                .or_default()
+                .insert(workspace_name.as_str().to_string());
+
+            // The lockfile keeps the ranges as the packages declare them;
+            // the install normalizes them before looking them up, so we do
+            // the same (peer dependencies are left to the packages that
+            // provide them, which the walk reaches anyway)
+            if let Ok((dependencies, _, _)) = install::normalize_resolutions(&context, &entry.resolution) {
+                queue.extend(dependencies.into_values());
+            }
+        }
+    }
+
+    impacted
 }
 
 /// The name and the version a package is published under on its registry;
@@ -542,6 +657,18 @@ pub async fn generate(project: &Project, options: &ReportOptions) -> Result<Chan
     let changed_files
         = git_utils::fetch_changed_files(project, Some(&base)).await?;
 
+    let base_configuration
+        = load_base_configuration(project, &base, &changed_files).await;
+
+    let settings = match &base_configuration {
+        Some((configuration, cwd)) => settings::diff_settings(
+            &settings::LoadedConfiguration {configuration, cwd: cwd.clone()},
+            &settings::LoadedConfiguration {configuration: &project.config, cwd: project.project_cwd.to_file_string()},
+        ),
+
+        None => Vec::new(),
+    };
+
     let mut notes
         = Vec::new();
 
@@ -597,20 +724,30 @@ pub async fn generate(project: &Project, options: &ReportOptions) -> Result<Chan
             let dependents
                 = collect_dependents(project, &head_lockfile);
 
-            let dependents_of = |name: &str, version: &str| {
-                dependents.get(&(name.to_string(), version.to_string()))
+            let impacted_workspaces
+                = collect_impacted_workspaces(project, &head_lockfile);
+
+            let lookup = |map: &BTreeMap<(String, String), BTreeSet<String>>, name: &str, version: &str| {
+                map.get(&(name.to_string(), version.to_string()))
                     .map(|workspaces| workspaces.iter().cloned().collect::<Vec<_>>())
                     .unwrap_or_default()
             };
 
+            let dependents_of
+                = |name: &str, version: &str| lookup(&dependents, name, version);
+            let workspaces_of
+                = |name: &str, version: &str| lookup(&impacted_workspaces, name, version);
+
             for update in &mut packages.updated {
                 update.dependents = dependents_of(&update.name, &update.to.version);
+                update.workspaces = workspaces_of(&update.name, &update.to.version);
                 update.url = package_url(project, &update.to.locator, &update.to.version);
                 update.compare_url = compare_url(project, &update.from, &update.to);
             }
 
             for addition in &mut packages.added {
                 addition.dependents = dependents_of(&addition.name, &addition.locked.version);
+                addition.workspaces = workspaces_of(&addition.name, &addition.locked.version);
                 addition.url = package_url(project, &addition.locked.locator, &addition.locked.version);
             }
 
@@ -629,11 +766,8 @@ pub async fn generate(project: &Project, options: &ReportOptions) -> Result<Chan
                     .then_with(|| a.locked.version.cmp(&b.locked.version))
             });
 
-            let base_configuration
-                = load_base_configuration(project, &base, &changed_files).await;
-
             let base_sources = sources::collect_sources(
-                base_configuration.as_ref().unwrap_or(&project.config),
+                base_configuration.as_ref().map(|(configuration, _)| configuration).unwrap_or(&project.config),
                 locked_versions(&base_lockfile),
             );
 
@@ -683,6 +817,7 @@ pub async fn generate(project: &Project, options: &ReportOptions) -> Result<Chan
     Ok(ChangeReport {
         project: report_project,
         packages,
+        settings,
         sources,
         releases,
         notes,

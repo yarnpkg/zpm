@@ -35,7 +35,6 @@ mod patch;
 mod python;
 mod rebuild;
 mod remove;
-mod report;
 mod run;
 mod set_resolution;
 mod set_version;
@@ -132,7 +131,6 @@ pub enum YarnCli {
     Patch(patch::Patch),
     Rebuild(rebuild::Rebuild),
     Remove(remove::Remove),
-    Report(report::Report),
     RunList(run::RunList),
     Run(run::Run),
     TaskHistory(tasks::history::TaskHistory),

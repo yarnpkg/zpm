@@ -30,7 +30,7 @@ jobs:
 
 ## Reporting what a pull request changes
 
-The diff of a lockfile doesn't tell much to the people who review it. The [`yarn report`](/cli/report) command writes a page that does: which packages were updated (and whether each update is a patch, a minor, or a major), where the project now downloads packages from, and which workspaces the branch releases. When it runs in a workflow triggered by a pull request, the page is published as an [artifact of the pull request](https://blog.github.com/changelog/2026-12-15-pull-request-artifacts-public-preview/), where it can be read without leaving GitHub:
+The diff of a lockfile doesn't tell much to the people who review it. The [`yarn info --report`](/cli/info) command does: it prints which packages were updated (and whether each update is a patch, a minor, or a major), where the project now downloads packages from, and which workspaces the branch releases. With `--export=html` it also writes this report as a page (to the path given by `--export-path`), and when it runs in a workflow triggered by a pull request, the page is published as an [artifact of the pull request](https://blog.github.com/changelog/2026-12-15-pull-request-artifacts-public-preview/), where it can be read without leaving GitHub:
 
 ```yaml
 name: Report
@@ -58,7 +58,7 @@ jobs:
 
       - name: Publish the report
         run: |
-          yarn report
+          yarn info --report
         env:
           GITHUB_TOKEN: ${{github.token}}
 ```

@@ -268,6 +268,10 @@ pub struct PackageUpdate {
     /// The workspaces that depend on the new version themselves
     pub dependents: Vec<String>,
 
+    /// The workspaces that install the new version, directly or through
+    /// other packages
+    pub workspaces: Vec<String>,
+
     pub info: Option<PackageInfo>,
 
     /// The license of the previous version, when the new one changed it
@@ -290,6 +294,11 @@ pub struct PackageAddition {
     #[serde(flatten)]
     pub locked: LockedVersion,
     pub dependents: Vec<String>,
+
+    /// The workspaces that install the package, directly or through other
+    /// packages
+    pub workspaces: Vec<String>,
+
     pub info: Option<PackageInfo>,
     pub url: Option<String>,
 }
@@ -348,6 +357,7 @@ pub fn diff_packages(base: &LockedPackages, head: &LockedPackages) -> PackageCha
                         origin: origin_of(&primary_locator(locators).reference),
                         locked: LockedVersion::new(version, locators),
                         dependents: Vec::new(),
+                        workspaces: Vec::new(),
                         info: None,
                         url: None,
                     });
@@ -405,6 +415,7 @@ fn diff_versions(changes: &mut PackageChanges, name: &Ident, base_versions: &BTr
             to: LockedVersion::new(to, to_locators),
             from_kept: head_versions.contains_key(from),
             dependents: Vec::new(),
+            workspaces: Vec::new(),
             info: None,
             previous_license: None,
             diff: None,

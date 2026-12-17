@@ -2,14 +2,16 @@
 //! meant for (the pull request artifacts of GitHub, first of all) show it
 //! in a sandbox that doesn't run scripts and doesn't load anything from
 //! the network: the page ships its styles, and everything that reacts to
-//! the reader is made of `<details>`, checkboxes, and selectors.
+//! the reader is made of `<details>`, checkboxes, radio buttons, and
+//! selectors.
 
-use std::fmt::Write;
+use std::{collections::BTreeMap, fmt::Write};
 
 use super::{
     diff::{FileDiff, FileStatus, LineKind, PackageDiff},
-    packages::{Origin, PackageAddition, PackageRemoval, PackageUpdate, UpdateKind},
+    packages::{Origin, PackageAddition, PackageChanges, PackageRemoval, PackageUpdate, UpdateKind},
     releases::{ReleaseChanges, ReleaseDecision, WorkspaceRelease},
+    settings::SettingChange,
     sources::SourceChanges,
     ChangeReport,
 };
@@ -18,6 +20,11 @@ const STYLESHEET: &str = include_str!("assets/report.css");
 const LOGO: &str = include_str!("assets/logo.svg");
 
 const WEBSITE_URL: &str = "https://v6.yarnpkg.com";
+
+/// The icons of the buttons that end the rows; they take the color of the
+/// text, and are hidden from screen readers (the buttons have a label).
+const ICON_DIFF: &str = "<svg class=\"icon\" viewBox=\"0 0 16 16\" aria-hidden=\"true\"><path d=\"M8 2.5v6M5 5.5h6M5 12.5h6\"/></svg>";
+const ICON_EXTERNAL: &str = "<svg class=\"icon\" viewBox=\"0 0 16 16\" aria-hidden=\"true\"><path d=\"M9.5 2.5h4v4M13.5 2.5 8 8M11.5 9.5v3a1 1 0 0 1-1 1h-7a1 1 0 0 1-1-1v-7a1 1 0 0 1 1-1h3\"/></svg>";
 
 /// How many rows a list shows before folding the others away.
 const MAX_VISIBLE_ROWS: usize = 120;
@@ -132,34 +139,26 @@ fn render_header(html: &mut String, report: &ChangeReport) {
     let project
         = &report.project;
 
-    html.push_str("<header class=\"head\">\n");
-    let _ = write!(html, "<div class=\"brand\">{}<span class=\"brand-name\">yarn</span><span class=\"brand-tag\">report</span></div>\n", LOGO.trim());
+    html.push_str("<header class=\"bar\">");
+    let _ = write!(html, "<div class=\"brand\">{}<span class=\"brand-name\">yarn</span></div>", LOGO.trim());
 
-    let eyebrow = match &project.repository {
-        Some(repository) => escape(repository),
-        None => "Change report".to_string(),
-    };
-
-    let _ = write!(html, "<p class=\"eyebrow\">{}</p>\n", eyebrow);
-
-    let title = match project.pull_request {
-        Some(number) => {
+    let title = match (&project.repository, project.pull_request) {
+        (Some(repository), Some(number)) => {
             let label
-                = format!("Pull request <span class=\"dim\">#{}</span>", number);
+                = format!("{} <span class=\"dim\">#{}</span>", escape(repository), number);
 
             project.repository_url.as_ref()
                 .and_then(|repository_url| external_link(&format!("{}/pull/{}", repository_url, number), "", &label))
                 .unwrap_or(label)
         },
 
-        None => escape(&project.name),
+        (Some(repository), None) => escape(repository),
+        (None, _) => escape(&project.name),
     };
 
-    let _ = write!(html, "<h1>{}</h1>\n", title);
+    let _ = write!(html, "<span class=\"bar-title\">{}</span>", title);
 
-    html.push_str("<p class=\"lead\">What this branch changes that its diff doesn't make easy to read: the packages the project installs, where they are downloaded from, and the workspaces it releases.</p>\n");
-
-    html.push_str("<div class=\"range\">");
+    html.push_str("<span class=\"range\">");
     render_commit(html, report, "base", &project.base);
 
     if let Some(head) = &project.head {
@@ -172,124 +171,7 @@ fn render_header(html: &mut String, report: &ChangeReport) {
     }
 
     let _ = write!(html, "<span class=\"sep\">·</span><span>{}</span>", escape(&project.generated_at));
-    html.push_str("</div>\n</header>\n");
-}
-
-fn render_tile(html: &mut String, target: Option<&str>, tone: &str, label: &str, value: &str, note: &str) {
-    let (open, close) = match target {
-        Some(target) => (format!("<a class=\"tile\" href=\"#{}\" data-tone=\"{}\">", target, tone), "</a>"),
-        None => (format!("<div class=\"tile\" data-tone=\"{}\">", tone), "</div>"),
-    };
-
-    let _ = write!(
-        html,
-        "{}<span class=\"tile-label\">{}</span><span class=\"tile-value\">{}</span><span class=\"tile-note\">{}</span>{}\n",
-        open, label, value, note, close,
-    );
-}
-
-fn count_kind(updates: &[PackageUpdate], kind: UpdateKind) -> usize {
-    updates.iter()
-        .filter(|update| update.kind == kind)
-        .count()
-}
-
-fn render_tiles(html: &mut String, report: &ChangeReport) {
-    let packages
-        = &report.packages;
-
-    html.push_str("<nav class=\"tiles\" aria-label=\"Summary\">\n");
-
-    let kinds = [
-        UpdateKind::Major,
-        UpdateKind::Downgrade,
-        UpdateKind::Minor,
-        UpdateKind::Patch,
-        UpdateKind::Prerelease,
-        UpdateKind::Changed,
-    ];
-
-    let breakdown = kinds.iter()
-        .map(|kind| (kind, count_kind(&packages.updated, *kind)))
-        .filter(|(_, count)| *count > 0)
-        .map(|(kind, count)| format!("<span class=\"t-{}\">{} {}</span>", kind.label(), count, kind.label()))
-        .collect::<Vec<_>>();
-
-    match packages.updated.is_empty() {
-        true => render_tile(html, None, "quiet", "Updated", "0", "No package changed version"),
-        false => render_tile(html, Some("updated"), "", "Updated", &format_number(packages.updated.len() as u64), &breakdown.join(" · ")),
-    }
-
-    match packages.added.is_empty() && packages.removed.is_empty() {
-        true => render_tile(html, None, "quiet", "Added / removed", "0", "Same set of packages"),
-        false => {
-            let value = format!(
-                "<span class=\"t-add\">+{}</span> <span class=\"t-del\">−{}</span>",
-                format_number(packages.added.len() as u64),
-                format_number(packages.removed.len() as u64),
-            );
-
-            let target = match packages.added.is_empty() {
-                true => "removed",
-                false => "added",
-            };
-
-            render_tile(html, Some(target), "", "Added / removed", &value, "packages in the lockfile");
-        },
-    }
-
-    match report.sources.added.is_empty() {
-        true => render_tile(html, None, "quiet", "New sources", "0", "Nothing new to trust"),
-        false => {
-            let mut kinds: Vec<&str>
-                = Vec::new();
-
-            for source in &report.sources.added {
-                if !kinds.contains(&source.source.kind.label()) {
-                    kinds.push(source.source.kind.label());
-                }
-            }
-
-            render_tile(html, Some("sources"), "warning", "New sources", &format_number(report.sources.added.len() as u64), &escape(&kinds.join(", ")));
-        },
-    }
-
-    let releases
-        = &report.releases;
-
-    let released
-        = releases.count(ReleaseDecision::Release) + releases.count(ReleaseDecision::Bumped);
-    let undecided
-        = releases.count(ReleaseDecision::Undecided);
-    let declined
-        = releases.count(ReleaseDecision::Declined);
-
-    match releases.workspaces.is_empty() {
-        true => render_tile(html, None, "quiet", "Releases", "0", "No workspace released"),
-        false => {
-            let mut notes
-                = Vec::new();
-
-            if undecided > 0 {
-                notes.push(format!("<span class=\"t-minor\">{} undecided</span>", undecided));
-            }
-
-            if declined > 0 {
-                notes.push(format!("{} declined", declined));
-            }
-
-            if notes.is_empty() {
-                notes.push(match released {
-                    1 => "workspace to release".to_string(),
-                    _ => "workspaces to release".to_string(),
-                });
-            }
-
-            render_tile(html, Some("releases"), "", "Releases", &format_number(released as u64), &notes.join(" · "));
-        },
-    }
-
-    html.push_str("</nav>\n");
+    html.push_str("</span></header>\n");
 }
 
 fn render_notes(html: &mut String, report: &ChangeReport) {
@@ -308,58 +190,6 @@ fn render_package_name(html: &mut String, name: &str, url: Option<&str>) {
     match link {
         Some(link) => html.push_str(&link),
         None => { let _ = write!(html, "<span class=\"pkg-name\">{}</span>", name); },
-    }
-}
-
-fn render_dependents_pill(html: &mut String, dependents: &[String]) {
-    if dependents.is_empty() {
-        return;
-    }
-
-    let _ = write!(
-        html,
-        "<span class=\"pill\" data-tone=\"accent\" title=\"A dependency of {}\">direct</span>",
-        escape(&dependents.join(", ")),
-    );
-}
-
-fn render_deprecation_pill(html: &mut String, deprecated: Option<&String>) {
-    if let Some(message) = deprecated {
-        let _ = write!(html, "<span class=\"pill\" data-tone=\"danger\" title=\"{}\">deprecated</span>", escape(message));
-    }
-}
-
-/// What the registry says of a package: its license, who wrote it, and how
-/// many people download it.
-fn render_registry_meta(html: &mut String, license: Option<&String>, previous_license: Option<&String>, author: Option<&String>, weekly_downloads: Option<u64>) {
-    match (previous_license, license) {
-        (Some(previous_license), license) => {
-            let _ = write!(
-                html,
-                "<span class=\"license\" data-changed title=\"The license changed\">⚠ {} → {}</span>",
-                escape(previous_license),
-                escape(license.map(|license| license.as_str()).unwrap_or("none")),
-            );
-        },
-
-        (None, Some(license)) => {
-            let _ = write!(html, "<span class=\"license\" title=\"License\">{}</span>", escape(license));
-        },
-
-        (None, None) => {},
-    }
-
-    if let Some(author) = author {
-        let _ = write!(html, "<span title=\"Author\">{}</span>", escape(author));
-    }
-
-    if let Some(weekly_downloads) = weekly_downloads {
-        let _ = write!(
-            html,
-            "<span title=\"{} downloads last week\">↓ {} / week</span>",
-            format_number(weekly_downloads),
-            format_compact(weekly_downloads),
-        );
     }
 }
 
@@ -448,9 +278,219 @@ fn render_diff(html: &mut String, package_diff: &PackageDiff, files: &[FileDiff]
     html.push_str("</div>");
 }
 
-fn render_update(html: &mut String, update: &PackageUpdate) {
+/// Where `to` starts to differ from `from`, at the start of a component of
+/// the version: what's before it is shown as it is, the rest is colored
+/// after the kind of the update, the way `yarn upgrade-interactive` does.
+fn changed_offset(from: &str, to: &str) -> usize {
+    let from
+        = from.as_bytes();
+
+    let mut component_start
+        = 0;
+
+    for (index, byte) in to.bytes().enumerate() {
+        // A version that only adds components to the previous one (a
+        // prerelease of it, ...) only gets those colored
+        if index == from.len() && matches!(byte, b'.' | b'-' | b'+') {
+            return index + 1;
+        }
+
+        if from.get(index) != Some(&byte) {
+            return component_start;
+        }
+
+        if matches!(byte, b'.' | b'-' | b'+') {
+            component_start = index + 1;
+        }
+    }
+
+    match from.len() > to.len() {
+        true => component_start,
+        false => to.len(),
+    }
+}
+
+fn render_version_change(html: &mut String, from: &str, to: &str, kind: UpdateKind) {
+    if kind == UpdateKind::Changed {
+        let _ = write!(html, "<span class=\"ver\"><span class=\"to\">{}</span></span>", escape(to));
+        return;
+    }
+
+    let (same, changed)
+        = to.split_at(changed_offset(from, to));
+
+    let _ = write!(
+        html,
+        "<span class=\"ver\"><span class=\"from\">{}</span><span class=\"arrow\">→</span><span class=\"to\">{}<span class=\"chg\" data-kind=\"{}\">{}</span></span></span>",
+        escape(from),
+        escape(same),
+        kind.label(),
+        escape(changed),
+    );
+}
+
+/// What the button at the end of a row does.
+enum RowAction<'a> {
+    /// Unfolds the diff inlined below the row
+    Toggle,
+
+    Link {url: &'a str, title: &'static str},
+
+    /// Nothing; the button is still there, so that the rows look the same,
+    /// and tells why
+    Disabled {reason: &'static str},
+}
+
+fn render_action(html: &mut String, action: RowAction<'_>) {
+    let link = match &action {
+        RowAction::Link {url, title} => {
+            let content
+                = ICON_EXTERNAL;
+
+            let is_web_url
+                = url.starts_with("https://") || url.starts_with("http://");
+
+            is_web_url.then(|| format!(
+                "<a class=\"act\" href=\"{}\" target=\"_blank\" rel=\"noopener noreferrer\" title=\"{}\" aria-label=\"{}\">{}</a>",
+                escape(url), title, title, content,
+            ))
+        },
+
+        _ => None,
+    };
+
+    match (action, link) {
+        (_, Some(link)) => {
+            html.push_str(&link);
+        },
+
+        (RowAction::Toggle, _) => {
+            let _ = write!(html, "<span class=\"act\" title=\"Show the diff\" aria-label=\"Show the diff\">{}</span>", ICON_DIFF);
+        },
+
+        (RowAction::Link {..}, None) => {
+            render_action(html, RowAction::Disabled {reason: "The link doesn't lead to a website"});
+        },
+
+        (RowAction::Disabled {reason}, _) => {
+            let _ = write!(html, "<span class=\"act\" data-disabled title=\"{}\" aria-label=\"{}\">{}</span>", reason, reason, ICON_DIFF);
+        },
+    }
+}
+
+/// How a row is shown, depending on the list it's part of.
+#[derive(Clone, Copy)]
+struct RowOptions {
+    /// Whether the workspaces the list is about depend on the package
+    /// themselves
+    direct: bool,
+
+    /// Whether to say what kind of change it is, for the lists that mix them
+    show_kind: bool,
+
+    /// Whether the diff can be inlined below the row; the lists that show
+    /// a package several times only link to it
+    inline_diff: bool,
+}
+
+fn update_action<'a>(update: &'a PackageUpdate, options: RowOptions) -> RowAction<'a> {
     let inline_files
-        = update.diff.as_ref().and_then(|package_diff| package_diff.files.as_deref());
+        = update.diff.as_ref().and_then(|package_diff| package_diff.files.as_ref());
+
+    if inline_files.is_some() && options.inline_diff {
+        return RowAction::Toggle;
+    }
+
+    if let Some(url) = &update.compare_url {
+        return RowAction::Link {url, title: "Compare the two versions"};
+    }
+
+    let reason = match (&update.diff, inline_files) {
+        (_, Some(_))
+            => "Group the changes by package to read the diff",
+
+        (Some(_), None)
+            => "The diff is too large to be shown here",
+
+        (None, _) if update.kind == UpdateKind::Changed
+            => "Same version, fetched from somewhere else",
+
+        (None, _) if update.origin != Origin::Npm
+            => "Only the packages of the npm registry can be compared",
+
+        (None, _)
+            => "The versions couldn't be compared: the package is too large, or doesn't come from the public npm registry",
+    };
+
+    RowAction::Disabled {reason}
+}
+
+/// The second line of a row: the tags, then what the registry says of the
+/// package.
+fn render_row_details(html: &mut String, tags: &str, license: Option<&String>, previous_license: Option<&String>, author: Option<&String>, weekly_downloads: Option<u64>) {
+    let _ = write!(html, "<span class=\"c-tags\">{}</span>", tags);
+
+    html.push_str("<span class=\"c-license\">");
+
+    match (previous_license, license) {
+        (Some(previous_license), license) => {
+            let _ = write!(
+                html,
+                "<span class=\"license\" data-changed title=\"The license changed\">⚠ {} → {}</span>",
+                escape(previous_license),
+                escape(license.map(|license| license.as_str()).unwrap_or("none")),
+            );
+        },
+
+        (None, Some(license)) => {
+            let _ = write!(html, "<span class=\"license\" title=\"License\">{}</span>", escape(license));
+        },
+
+        (None, None) => {},
+    }
+
+    html.push_str("</span><span class=\"c-meta\">");
+
+    if let Some(author) = author {
+        let _ = write!(html, "<span title=\"Author\">{}</span>", escape(author));
+    }
+
+    if let Some(weekly_downloads) = weekly_downloads {
+        let _ = write!(
+            html,
+            "<span title=\"{} downloads last week\">↓ {} / week</span>",
+            format_number(weekly_downloads),
+            format_compact(weekly_downloads),
+        );
+    }
+
+    html.push_str("</span>");
+}
+
+fn dependents_tag(dependents: &[String], direct: bool) -> String {
+    match direct {
+        true => format!("<span class=\"pill\" data-tone=\"accent\" title=\"A dependency of {}\">direct</span>", escape(&dependents.join(", "))),
+        false => String::new(),
+    }
+}
+
+fn deprecation_tag(deprecated: Option<&String>) -> String {
+    match deprecated {
+        Some(message) => format!("<span class=\"pill\" data-tone=\"danger\" title=\"{}\">deprecated</span>", escape(message)),
+        None => String::new(),
+    }
+}
+
+/// Every row is made of the same two lines, whose columns line up from one
+/// row to the next: the package and what changed, then what's known of it.
+fn render_update(html: &mut String, update: &PackageUpdate, options: RowOptions) {
+    let action
+        = update_action(update, options);
+
+    let inline_files = match action {
+        RowAction::Toggle => update.diff.as_ref().and_then(|package_diff| package_diff.files.as_deref()),
+        _ => None,
+    };
 
     // Only the rows that have something to unfold are made to be clicked
     let (row_tag, main_tag) = match inline_files {
@@ -458,55 +498,18 @@ fn render_update(html: &mut String, update: &PackageUpdate) {
         None => ("div", "div"),
     };
 
-    let direct = match update.dependents.is_empty() {
-        true => "",
-        false => " data-direct",
+    let direct = match options.direct {
+        true => " data-direct",
+        false => "",
     };
 
     let _ = write!(html, "<{} class=\"row\" data-kind=\"{}\"{}><{} class=\"row-main\">", row_tag, update.kind.label(), direct, main_tag);
-    let _ = write!(html, "<span class=\"kind\" data-kind=\"{}\">{}</span>", update.kind.label(), update.kind.label());
 
-    html.push_str("<span class=\"pkg\">");
+    html.push_str("<span class=\"c-name\">");
     render_package_name(html, &update.name, update.url.as_deref());
-
-    match update.kind {
-        UpdateKind::Changed => {
-            let _ = write!(html, "<span class=\"ver\"><span class=\"to\">{}</span></span>", escape(&update.to.version));
-        },
-
-        _ => {
-            let _ = write!(
-                html,
-                "<span class=\"ver\"><span class=\"from\">{}</span><span class=\"arrow\">→</span><span class=\"to\">{}</span></span>",
-                escape(&update.from.version),
-                escape(&update.to.version),
-            );
-        },
-    }
-
-    render_dependents_pill(html, &update.dependents);
-
-    if update.from_kept && update.kind != UpdateKind::Changed {
-        let _ = write!(
-            html,
-            "<span class=\"pill\" title=\"Other packages still depend on {}, which stays installed\">{} kept</span>",
-            escape(&update.from.version),
-            escape(&update.from.version),
-        );
-    }
-
-    render_deprecation_pill(html, update.info.as_ref().and_then(|info| info.deprecated.as_ref()));
-    html.push_str("</span>");
-
-    html.push_str("<span class=\"meta\">");
-
-    render_registry_meta(
-        html,
-        update.info.as_ref().and_then(|info| info.license.as_ref()),
-        update.previous_license.as_ref(),
-        update.info.as_ref().and_then(|info| info.author.as_ref()),
-        update.info.as_ref().and_then(|info| info.weekly_downloads),
-    );
+    html.push_str("</span><span class=\"c-ver\">");
+    render_version_change(html, &update.from.version, &update.to.version, update.kind);
+    html.push_str("</span><span class=\"c-info\">");
 
     // What a version is fetched through only matters when it's not just
     // the version itself
@@ -514,27 +517,44 @@ fn render_update(html: &mut String, update: &PackageUpdate) {
         let _ = write!(html, "<span class=\"ref\" title=\"Was {}\">{}</span>", escape(&update.from.reference), escape(&update.to.reference));
     }
 
-    html.push_str("</span>");
-
-    html.push_str("<span class=\"row-end\">");
+    html.push_str("</span><span class=\"c-stat\">");
 
     if let Some(package_diff) = &update.diff {
         html.push_str(&stat(package_diff.additions, package_diff.deletions));
     }
 
-    match inline_files {
-        Some(_) => {
-            html.push_str("<span class=\"action\"><span class=\"chevron\">›</span><span class=\"when-closed\">Diff</span><span class=\"when-open\">Hide</span></span>");
-        },
+    html.push_str("</span>");
+    render_action(html, action);
 
-        None => {
-            if let Some(link) = update.compare_url.as_deref().and_then(|url| external_link(url, "action", "Compare ↗")) {
-                html.push_str(&link);
-            }
-        },
+    let mut tags
+        = String::new();
+
+    if options.show_kind {
+        let _ = write!(tags, "<span class=\"kind\" data-kind=\"{}\">{}</span>", update.kind.label(), update.kind.label());
     }
 
-    html.push_str("</span>");
+    tags.push_str(&dependents_tag(&update.dependents, options.direct));
+
+    if update.from_kept && update.kind != UpdateKind::Changed {
+        let _ = write!(
+            tags,
+            "<span class=\"pill\" title=\"Other packages still depend on {}, which stays installed\">{} kept</span>",
+            escape(&update.from.version),
+            escape(&update.from.version),
+        );
+    }
+
+    tags.push_str(&deprecation_tag(update.info.as_ref().and_then(|info| info.deprecated.as_ref())));
+
+    render_row_details(
+        html,
+        &tags,
+        update.info.as_ref().and_then(|info| info.license.as_ref()),
+        update.previous_license.as_ref(),
+        update.info.as_ref().and_then(|info| info.author.as_ref()),
+        update.info.as_ref().and_then(|info| info.weekly_downloads),
+    );
+
     let _ = write!(html, "</{}>", main_tag);
 
     if let (Some(package_diff), Some(files)) = (&update.diff, inline_files) {
@@ -542,6 +562,61 @@ fn render_update(html: &mut String, update: &PackageUpdate) {
     }
 
     let _ = write!(html, "</{}>\n", row_tag);
+}
+
+fn render_addition(html: &mut String, addition: &PackageAddition, options: RowOptions) {
+    let direct = match options.direct {
+        true => " data-direct",
+        false => "",
+    };
+
+    let _ = write!(html, "<div class=\"row\" data-kind=\"added\"{}><div class=\"row-main\">", direct);
+
+    html.push_str("<span class=\"c-name\">");
+    render_package_name(html, &addition.name, addition.url.as_deref());
+    let _ = write!(html, "</span><span class=\"c-ver\"><span class=\"ver\"><span class=\"to\"><span class=\"chg\" data-kind=\"added\">{}</span></span></span></span>", escape(&addition.locked.version));
+
+    html.push_str("<span class=\"c-info\">");
+
+    match (&addition.origin, addition.info.as_ref().and_then(|info| info.description.as_ref())) {
+        (Origin::Npm, Some(description)) => {
+            let _ = write!(html, "<span class=\"desc\" title=\"{}\">{}</span>", escape(description), escape(description));
+        },
+
+        (Origin::Npm, None) => {},
+
+        _ => {
+            let _ = write!(html, "<span class=\"ref\">{}</span>", escape(&addition.locked.reference));
+        },
+    }
+
+    html.push_str("</span><span class=\"c-stat\"></span>");
+
+    match &addition.url {
+        Some(url) => render_action(html, RowAction::Link {url, title: "Read about the package"}),
+        None => render_action(html, RowAction::Disabled {reason: "No page to read about the package"}),
+    }
+
+    let mut tags
+        = String::new();
+
+    if options.show_kind {
+        tags.push_str("<span class=\"kind\" data-kind=\"added\">added</span>");
+    }
+
+    tags.push_str(&dependents_tag(&addition.dependents, options.direct));
+    tags.push_str(&deprecation_tag(addition.info.as_ref().and_then(|info| info.deprecated.as_ref())));
+
+    render_row_details(
+        html,
+        &tags,
+        addition.info.as_ref().and_then(|info| info.license.as_ref()),
+        None,
+        addition.info.as_ref().and_then(|info| info.author.as_ref()),
+        addition.info.as_ref().and_then(|info| info.weekly_downloads),
+    );
+
+    html.push_str("</div></div>\n");
 }
 
 /// Renders the rows of a list, folding the ones past the first screens.
@@ -566,111 +641,22 @@ fn render_rows<T>(html: &mut String, items: &[T], noun: &str, render_item: impl 
     html.push_str("</details>\n");
 }
 
-fn render_updates(html: &mut String, updates: &[PackageUpdate]) {
-    if updates.is_empty() {
-        return;
-    }
+/// The sections the updates are split into, by how much attention they
+/// deserve.
+const UPDATE_SECTIONS: [(&str, &str, &[UpdateKind]); 5] = [
+    ("downgrades", "Downgrades", &[UpdateKind::Downgrade]),
+    ("major", "Major upgrades", &[UpdateKind::Major]),
+    ("minor", "Minor upgrades", &[UpdateKind::Minor]),
+    ("patch", "Patch upgrades", &[UpdateKind::Patch]),
+    ("other", "Other updates", &[UpdateKind::Prerelease, UpdateKind::Changed]),
+];
 
-    html.push_str("<section class=\"card\" id=\"updated\">\n");
-
-    let kinds = [
-        UpdateKind::Major,
-        UpdateKind::Downgrade,
-        UpdateKind::Minor,
-        UpdateKind::Patch,
-        UpdateKind::Prerelease,
-        UpdateKind::Changed,
-    ];
-
-    let present_kinds = kinds.iter()
-        .map(|kind| (kind.label(), count_kind(updates, *kind)))
-        .filter(|(_, count)| *count > 0)
-        .collect::<Vec<_>>();
-
-    let direct_count = updates.iter()
-        .filter(|update| !update.dependents.is_empty())
-        .count();
-
-    let has_kind_filters
-        = present_kinds.len() > 1;
-    let has_direct_filter
-        = direct_count > 0 && direct_count < updates.len();
-
-    // The inputs come before everything they filter, since that's the
-    // only direction selectors can look in
-    if has_kind_filters {
-        html.push_str("<input class=\"f\" type=\"radio\" name=\"f-kind\" id=\"f-all\" checked>");
-
-        for (label, _) in &present_kinds {
-            let _ = write!(html, "<input class=\"f\" type=\"radio\" name=\"f-kind\" id=\"f-{}\">", label);
-        }
-    }
-
-    if has_direct_filter {
-        html.push_str("<input class=\"f\" type=\"checkbox\" id=\"f-direct\">");
-    }
-
-    let _ = write!(html, "\n<header class=\"card-head\"><h2>Updated packages<span class=\"count\">{}</span></h2>", format_number(updates.len() as u64));
-
-    if has_kind_filters || has_direct_filter {
-        html.push_str("<div class=\"chips\">");
-
-        if has_kind_filters {
-            html.push_str("<label class=\"chip\" for=\"f-all\">all</label>");
-
-            for (label, count) in &present_kinds {
-                let _ = write!(html, "<label class=\"chip\" for=\"f-{}\">{}<b>{}</b></label>", label, label, count);
-            }
-        }
-
-        if has_direct_filter {
-            let _ = write!(html, "<label class=\"chip chip-split\" for=\"f-direct\" title=\"Only show the packages that workspaces depend on themselves\">direct only<b>{}</b></label>", direct_count);
-        }
-
-        html.push_str("</div>");
-    }
-
-    html.push_str("</header>\n<div class=\"rows\">\n");
-    render_rows(html, updates, "updates", render_update);
-    html.push_str("</div>\n</section>\n");
-}
-
-fn render_addition(html: &mut String, addition: &PackageAddition) {
-    let direct = match addition.dependents.is_empty() {
-        true => "",
-        false => " data-direct",
-    };
-
-    let _ = write!(html, "<div class=\"row\"{}><div class=\"row-main\">", direct);
-
-    html.push_str("<span class=\"pkg\">");
-    render_package_name(html, &addition.name, addition.url.as_deref());
-    let _ = write!(html, "<span class=\"ver\"><span class=\"to\">{}</span></span>", escape(&addition.locked.version));
-    render_dependents_pill(html, &addition.dependents);
-    render_deprecation_pill(html, addition.info.as_ref().and_then(|info| info.deprecated.as_ref()));
-    html.push_str("</span>");
-
-    html.push_str("<span class=\"meta\">");
-
-    render_registry_meta(
+fn render_section_head(html: &mut String, id: &str, title: &str, count: usize, kind: &str) {
+    let _ = write!(
         html,
-        addition.info.as_ref().and_then(|info| info.license.as_ref()),
-        None,
-        addition.info.as_ref().and_then(|info| info.author.as_ref()),
-        addition.info.as_ref().and_then(|info| info.weekly_downloads),
+        "<section class=\"card\" id=\"{}\">\n<header class=\"card-head\"><h2>{}<span class=\"count\" data-kind=\"{}\">{}</span></h2></header>\n<div class=\"rows\">\n",
+        id, title, kind, format_number(count as u64),
     );
-
-    if addition.origin != Origin::Npm {
-        let _ = write!(html, "<span class=\"ref\">{}</span>", escape(&addition.locked.reference));
-    }
-
-    html.push_str("</span>");
-
-    if let Some(description) = addition.info.as_ref().and_then(|info| info.description.as_ref()) {
-        let _ = write!(html, "<span class=\"desc\">{}</span>", escape(description));
-    }
-
-    html.push_str("</div></div>\n");
 }
 
 fn render_additions(html: &mut String, additions: &[PackageAddition]) {
@@ -678,10 +664,74 @@ fn render_additions(html: &mut String, additions: &[PackageAddition]) {
         return;
     }
 
-    html.push_str("<section class=\"card\" id=\"added\">\n");
-    let _ = write!(html, "<header class=\"card-head\"><h2>Added packages<span class=\"count\">{}</span></h2></header>\n", format_number(additions.len() as u64));
-    html.push_str("<div class=\"rows\" data-layout=\"plain\">\n");
-    render_rows(html, additions, "packages", render_addition);
+    render_section_head(html, "added", "Added packages", additions.len(), "added");
+
+    render_rows(html, additions, "packages", |html, addition| {
+        render_addition(html, addition, RowOptions {
+            direct: !addition.dependents.is_empty(),
+            show_kind: false,
+            inline_diff: true,
+        });
+    });
+
+    html.push_str("</div>\n</section>\n");
+}
+
+fn render_update_sections(html: &mut String, updates: &[PackageUpdate]) {
+    for (id, title, kinds) in UPDATE_SECTIONS {
+        let section_updates = updates.iter()
+            .filter(|update| kinds.contains(&update.kind))
+            .collect::<Vec<_>>();
+
+        if section_updates.is_empty() {
+            continue;
+        }
+
+        render_section_head(html, id, title, section_updates.len(), kinds[0].label());
+
+        render_rows(html, &section_updates, "updates", |html, update| {
+            render_update(html, update, RowOptions {
+                direct: !update.dependents.is_empty(),
+                show_kind: kinds.len() > 1,
+                inline_diff: true,
+            });
+        });
+
+        html.push_str("</div>\n</section>\n");
+    }
+}
+
+/// A value of a setting, as the configuration file would write it.
+fn render_setting_value(html: &mut String, value: Option<&str>) {
+    let Some(value) = value else {
+        html.push_str("<span class=\"unset\" title=\"The project doesn't set it\">unset</span>");
+        return;
+    };
+
+    // Strings are shown without their quotes, like in the file
+    let value = serde_json::from_str::<String>(value)
+        .unwrap_or_else(|_| value.to_string());
+
+    let _ = write!(html, "<code>{}</code>", escape(&value));
+}
+
+fn render_settings(html: &mut String, settings: &[SettingChange]) {
+    if settings.is_empty() {
+        return;
+    }
+
+    html.push_str("<section class=\"card\" id=\"settings\">\n");
+    let _ = write!(html, "<header class=\"card-head\"><h2>Configuration<span class=\"count\" data-tone=\"warning\">{}</span></h2></header>\n", settings.len());
+    html.push_str("<p class=\"card-lead\">Settings the branch changes in the configuration of the project. Secrets are redacted.</p>\n<div class=\"settings\">\n");
+
+    for setting in settings {
+        let _ = write!(html, "<div class=\"setting\"><code class=\"setting-name\">{}</code><span class=\"setting-change\">", escape(&setting.name));
+        render_setting_value(html, setting.from.as_deref());
+        html.push_str("<span class=\"arrow\">→</span>");
+        render_setting_value(html, setting.to.as_deref());
+        html.push_str("</span></div>\n");
+    }
+
     html.push_str("</div>\n</section>\n");
 }
 
@@ -712,7 +762,9 @@ fn render_removals(html: &mut String, removals: &[PackageRemoval]) {
 }
 
 fn render_sources(html: &mut String, sources: &SourceChanges) {
-    if sources.added.is_empty() && sources.known.is_empty() {
+    // The sources the base already used are only worth listing next to
+    // new ones
+    if sources.added.is_empty() {
         return;
     }
 
@@ -927,10 +979,196 @@ fn render_releases(html: &mut String, releases: &ReleaseChanges) -> String {
     }
 }
 
+/// A change of the packages, as one of the workspaces it reaches sees it.
+#[derive(Clone, Copy)]
+enum WorkspaceChange<'a> {
+    Update(&'a PackageUpdate),
+    Addition(&'a PackageAddition),
+}
+
+#[derive(Default)]
+struct WorkspaceImpact<'a> {
+    /// The changes of the packages the workspace depends on itself
+    direct: Vec<WorkspaceChange<'a>>,
+
+    /// The changes that come through other packages
+    transitive: Vec<WorkspaceChange<'a>>,
+}
+
+/// The changes each workspace gets, by workspace name: the added packages
+/// first, then the updates in the order of their sections.
+fn group_by_workspace(packages: &PackageChanges) -> BTreeMap<&str, WorkspaceImpact<'_>> {
+    let mut impacts: BTreeMap<&str, WorkspaceImpact<'_>>
+        = BTreeMap::new();
+
+    let updates = UPDATE_SECTIONS.iter()
+        .flat_map(|(_, _, kinds)| packages.updated.iter().filter(|update| kinds.contains(&update.kind)));
+
+    let changes = packages.added.iter()
+        .map(|addition| (WorkspaceChange::Addition(addition), &addition.dependents, &addition.workspaces))
+        .chain(updates.map(|update| (WorkspaceChange::Update(update), &update.dependents, &update.workspaces)));
+
+    for (change, dependents, workspaces) in changes {
+        for workspace in workspaces {
+            let impact
+                = impacts.entry(workspace.as_str()).or_default();
+
+            match dependents.contains(workspace) {
+                true => impact.direct.push(change),
+                false => impact.transitive.push(change),
+            }
+        }
+    }
+
+    impacts
+}
+
+fn render_workspace_change(html: &mut String, change: &WorkspaceChange<'_>, direct: bool) {
+    let options = RowOptions {
+        direct,
+        show_kind: true,
+        inline_diff: false,
+    };
+
+    match change {
+        WorkspaceChange::Update(update) => render_update(html, update, options),
+        WorkspaceChange::Addition(addition) => render_addition(html, addition, options),
+    }
+}
+
+fn render_workspace_impact(html: &mut String, name: &str, impact: &WorkspaceImpact<'_>, release: Option<&WorkspaceRelease>) {
+    html.push_str("<section class=\"card\">\n");
+    let _ = write!(html, "<header class=\"card-head\"><h2 class=\"ws-name\">{}<span class=\"count\">{}</span></h2>", escape(name), format_number((impact.direct.len() + impact.transitive.len()) as u64));
+
+    html.push_str("<div class=\"chips\">");
+
+    if !impact.direct.is_empty() {
+        let _ = write!(html, "<span class=\"pill\" data-tone=\"accent\" title=\"Changes of the packages the workspace depends on itself\">{} direct</span>", impact.direct.len());
+    }
+
+    if !impact.transitive.is_empty() {
+        let _ = write!(html, "<span class=\"pill\" title=\"Changes that come through other packages\">{} transitive</span>", impact.transitive.len());
+    }
+
+    if let Some(release) = release {
+        let tone = match release.decision {
+            ReleaseDecision::Undecided => " data-tone=\"warning\"",
+            _ => "",
+        };
+
+        let _ = write!(html, "<a class=\"pill\"{} href=\"#releases\">{}</a>", tone, decision_label(release.decision));
+    }
+
+    html.push_str("</div></header>\n<div class=\"rows\">\n");
+
+    render_rows(html, &impact.direct, "changes", |html, change| render_workspace_change(html, change, true));
+
+    if !impact.transitive.is_empty() {
+        match impact.direct.is_empty() {
+            true => {
+                render_rows(html, &impact.transitive, "changes", |html, change| render_workspace_change(html, change, false));
+            },
+
+            false => {
+                let _ = write!(html, "<details class=\"more\"><summary>Show the {} changes that come through other packages</summary>\n", format_number(impact.transitive.len() as u64));
+
+                for change in &impact.transitive {
+                    render_workspace_change(html, change, false);
+                }
+
+                html.push_str("</details>\n");
+            },
+        }
+    }
+
+    html.push_str("</div>\n</section>\n");
+}
+
+/// Renders the package changes, one section per kind of change, along with
+/// a toolbar that can show them grouped by the workspaces they reach
+/// instead, or only show the packages the workspaces depend on themselves.
+/// The toolbar is made of inputs that come before everything they act on,
+/// which the stylesheet reads with sibling selectors; nothing runs on the
+/// page.
+fn render_package_views(html: &mut String, report: &ChangeReport) {
+    let packages
+        = &report.packages;
+
+    if packages.updated.is_empty() && packages.added.is_empty() {
+        return;
+    }
+
+    let impacts
+        = group_by_workspace(packages);
+
+    // With a single workspace there's nothing to group
+    let has_workspace_view
+        = impacts.len() >= 2;
+
+    let total_count
+        = packages.updated.len() + packages.added.len();
+
+    let direct_count
+        = packages.updated.iter().filter(|update| !update.dependents.is_empty()).count()
+            + packages.added.iter().filter(|addition| !addition.dependents.is_empty()).count();
+
+    let has_direct_filter
+        = direct_count > 0 && direct_count < total_count;
+
+    if has_workspace_view {
+        html.push_str("<input class=\"f\" type=\"radio\" name=\"view\" id=\"view-packages\" checked>");
+        html.push_str("<input class=\"f\" type=\"radio\" name=\"view\" id=\"view-workspaces\">");
+    }
+
+    if has_direct_filter {
+        html.push_str("<input class=\"f\" type=\"checkbox\" id=\"f-direct\">");
+    }
+
+    if has_workspace_view || has_direct_filter {
+        html.push_str("\n<div class=\"toolbar\">");
+
+        if has_workspace_view {
+            let _ = write!(
+                html,
+                "<span class=\"toolbar-label\">Group by</span><span class=\"chips\"><label class=\"chip\" for=\"view-packages\">package</label><label class=\"chip\" for=\"view-workspaces\">workspace<b>{}</b></label></span>",
+                impacts.len(),
+            );
+        }
+
+        if has_direct_filter {
+            let _ = write!(html, "<span class=\"chips\"><label class=\"chip\" for=\"f-direct\" title=\"Only show the packages that workspaces depend on themselves\">direct only<b>{}</b></label></span>", direct_count);
+        }
+
+        html.push_str("</div>\n");
+    }
+
+    if has_workspace_view {
+        html.push_str("<div class=\"view\" data-view=\"packages\">\n");
+    }
+
+    render_additions(html, &packages.added);
+    render_update_sections(html, &packages.updated);
+
+    if !has_workspace_view {
+        return;
+    }
+
+    html.push_str("</div>\n<div class=\"view\" data-view=\"workspaces\">\n");
+
+    for (name, impact) in &impacts {
+        let release = report.releases.workspaces.iter()
+            .find(|release| release.name == *name);
+
+        render_workspace_impact(html, name, impact, release);
+    }
+
+    html.push_str("</div>\n");
+}
+
 fn render_footer(html: &mut String) {
     let _ = write!(
         html,
-        "<footer class=\"foot\"><span>Generated by <code>yarn report</code> · Yarn {}</span><a href=\"{}\" target=\"_blank\" rel=\"noopener noreferrer\">v6.yarnpkg.com</a></footer>\n",
+        "<footer class=\"foot\"><span>Generated by <code>yarn info --report</code> · Yarn {}</span><a href=\"{}\" target=\"_blank\" rel=\"noopener noreferrer\">v6.yarnpkg.com</a></footer>\n",
         escape(&zpm_switch::get_bin_version()),
         WEBSITE_URL,
     );
@@ -941,17 +1179,17 @@ pub fn render(report: &ChangeReport) -> String {
         = String::new();
 
     render_header(&mut body, report);
-    render_tiles(&mut body, report);
     render_notes(&mut body, report);
 
     if report.is_empty() {
-        body.push_str("<section class=\"card\"><p class=\"empty\">This branch doesn't change the packages the project installs, and doesn't release any workspace.</p></section>\n");
+        body.push_str("<section class=\"card\"><p class=\"empty\">This branch doesn't change the packages the project installs, nor its configuration, and doesn't release any workspace.</p></section>\n");
     }
 
-    render_updates(&mut body, &report.packages.updated);
-    render_additions(&mut body, &report.packages.added);
-    render_removals(&mut body, &report.packages.removed);
+    // The changes that deserve the most attention come first
+    render_settings(&mut body, &report.settings);
     render_sources(&mut body, &report.sources);
+    render_package_views(&mut body, report);
+    render_removals(&mut body, &report.packages.removed);
 
     let release_rules
         = render_releases(&mut body, &report.releases);
@@ -1017,6 +1255,7 @@ mod tests {
                 generated_at: "2026-01-01 00:00 UTC".to_string(),
             },
             packages: PackageChanges::default(),
+            settings: Vec::new(),
             sources: SourceChanges::default(),
             releases: ReleaseChanges {
                 workspaces: Vec::new(),
@@ -1035,6 +1274,7 @@ mod tests {
             to: locked("left-pad@npm:2.0.0", "2.0.0"),
             from_kept: false,
             dependents: vec!["my-project".to_string()],
+            workspaces: vec!["my-project".to_string()],
             info: Some(PackageInfo {
                 description: None,
                 license: Some("MIT".to_string()),
@@ -1062,6 +1302,170 @@ mod tests {
         assert_eq!(format_compact(98_234_112), "98.2M");
         assert_eq!(format_compact(312_000_000), "312M");
         assert_eq!(format_compact(2_500_000_000), "2.5B");
+    }
+
+    #[test]
+    fn it_should_only_offer_to_group_by_workspace_when_there_are_several() {
+        let mut report
+            = report();
+
+        report.packages.updated.push(update());
+
+        let html
+            = render(&report);
+
+        assert!(html.contains("id=\"major\""));
+        assert!(!html.contains("id=\"view-workspaces\""));
+    }
+
+    #[test]
+    fn it_should_color_the_part_of_the_version_that_changed() {
+        assert_eq!(changed_offset("1.168.22", "1.170.46"), 2);
+        assert_eq!(changed_offset("4.1.14", "4.3.5"), 2);
+        assert_eq!(changed_offset("18.3.1", "19.3.1"), 0);
+        assert_eq!(changed_offset("1.0.0", "1.0.1"), 4);
+        assert_eq!(changed_offset("1.0.0-rc.1", "1.0.0-rc.2"), 9);
+        assert_eq!(changed_offset("1.0.0-rc.1", "1.0.0"), 4);
+        assert_eq!(changed_offset("1.0.0", "1.0.0-rc.1"), 6);
+        assert_eq!(changed_offset("1.0.0", "1.0.0"), 5);
+
+        let mut html
+            = String::new();
+
+        render_version_change(&mut html, "4.1.14", "4.3.5", UpdateKind::Minor);
+
+        assert_eq!(html, "<span class=\"ver\"><span class=\"from\">4.1.14</span><span class=\"arrow\">→</span><span class=\"to\">4.<span class=\"chg\" data-kind=\"minor\">3.5</span></span></span>");
+    }
+
+    #[test]
+    fn it_should_list_the_most_critical_changes_first() {
+        let mut report
+            = report();
+
+        report.settings.push(SettingChange {
+            name: "npmRegistryServer".to_string(),
+            from: None,
+            to: Some("\"https://registry.example.org\"".to_string()),
+        });
+
+        report.sources.added.push(NewSource {
+            source: Source {kind: SourceKind::NpmRegistry, location: "https://registry.example.org".to_string()},
+            packages: vec!["left-pad@2.0.0".to_string()],
+            package_count: 1,
+        });
+
+        let mut patch
+            = update();
+
+        patch.name = "is-even".to_string();
+        patch.kind = UpdateKind::Patch;
+
+        report.packages.updated.push(update());
+        report.packages.updated.push(patch);
+
+        report.packages.added.push(PackageAddition {
+            name: "is-odd".to_string(),
+            origin: Origin::Npm,
+            locked: locked("is-odd@npm:3.0.1", "3.0.1"),
+            dependents: Vec::new(),
+            workspaces: vec!["my-project".to_string()],
+            info: None,
+            url: None,
+        });
+
+        report.packages.removed.push(PackageRemoval {
+            name: "is-number".to_string(),
+            origin: Origin::Npm,
+            version: "1.0.0".to_string(),
+            others_remain: false,
+        });
+
+        let html
+            = render(&report);
+
+        let positions = ["id=\"settings\"", "id=\"sources\"", "id=\"added\"", "id=\"major\"", "id=\"patch\"", "id=\"removed\""].iter()
+            .map(|id| html.find(id).unwrap_or_else(|| panic!("Expected {} in the page", id)))
+            .collect::<Vec<_>>();
+
+        assert!(positions.windows(2).all(|pair| pair[0] < pair[1]), "{:?}", positions);
+
+        // Strings are shown as the configuration file writes them
+        assert!(html.contains("<code class=\"setting-name\">npmRegistryServer</code><span class=\"setting-change\"><span class=\"unset\""));
+        assert!(html.contains("<code>https://registry.example.org</code></span></div>"));
+    }
+
+    #[test]
+    fn it_should_always_end_the_rows_with_a_button() {
+        let mut report
+            = report();
+
+        let mut update
+            = update();
+
+        update.compare_url = None;
+        report.packages.updated.push(update);
+
+        let html
+            = render(&report);
+
+        assert!(html.contains("<span class=\"act\" data-disabled title=\"The versions couldn't be compared"));
+    }
+
+    #[test]
+    fn it_should_group_the_changes_by_workspace() {
+        let mut report
+            = report();
+
+        // A direct dependency of the root workspace, which reaches a
+        // second workspace through it
+        let mut update
+            = update();
+
+        update.workspaces = vec!["my-project".to_string(), "other-workspace".to_string()];
+        report.packages.updated.push(update);
+
+        report.packages.added.push(PackageAddition {
+            name: "is-odd".to_string(),
+            origin: Origin::Npm,
+            locked: locked("is-odd@npm:3.0.1", "3.0.1"),
+            dependents: Vec::new(),
+            workspaces: vec!["other-workspace".to_string()],
+            info: None,
+            url: None,
+        });
+
+        let impacts
+            = group_by_workspace(&report.packages);
+
+        assert_eq!(impacts.keys().copied().collect::<Vec<_>>(), vec!["my-project", "other-workspace"]);
+        assert_eq!((impacts["my-project"].direct.len(), impacts["my-project"].transitive.len()), (1, 0));
+        assert_eq!((impacts["other-workspace"].direct.len(), impacts["other-workspace"].transitive.len()), (0, 2));
+
+        let html
+            = render(&report);
+
+        // Both views are there, the package one first; the radio inputs
+        // that pick one come before both, as sibling selectors require
+        let packages_input
+            = html.find("<input class=\"f\" type=\"radio\" name=\"view\" id=\"view-packages\" checked>").unwrap();
+        let workspaces_input
+            = html.find("id=\"view-workspaces\"").unwrap();
+        let packages_view
+            = html.find("<div class=\"view\" data-view=\"packages\">").unwrap();
+        let workspaces_view
+            = html.find("<div class=\"view\" data-view=\"workspaces\">").unwrap();
+
+        assert!(packages_input < workspaces_input);
+        assert!(workspaces_input < packages_view);
+        assert!(packages_view < workspaces_view);
+
+        assert!(html.contains("#view-workspaces:checked ~ .view[data-view=\"packages\"]"));
+        assert!(html.contains("<h2 class=\"ws-name\">other-workspace<span class=\"count\">2</span></h2>"));
+        assert!(html.contains("<span class=\"kind\" data-kind=\"added\">added</span>"));
+
+        // Still nothing that the viewers of pull request artifacts would
+        // refuse to run
+        assert!(!html.to_lowercase().contains("<script"));
     }
 
     #[test]
