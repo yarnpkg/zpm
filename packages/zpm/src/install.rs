@@ -6,14 +6,14 @@ use futures::future::{BoxFuture, FutureExt};
 use futures::stream::{FuturesUnordered, StreamExt};
 use rayon::iter::{IntoParallelIterator, IntoParallelRefIterator, ParallelIterator};
 use zpm_config::PackageExtension;
-use zpm_primitives::{Descriptor, GitRange, Ident, Locator, PatchRange, PeerRange, Range, Reference, RegistrySemverRange, RegistryTagRange, SemverDescriptor, SemverPeerRange, ShorthandReference, WorkspaceIdentRange, WorkspaceIdentReference};
+use zpm_primitives::{CatalogRange, Descriptor, GitRange, Ident, Locator, PatchRange, PeerRange, Range, Reference, RegistrySemverRange, RegistryTagRange, SemverDescriptor, SemverPeerRange, ShorthandReference, WorkspaceIdentRange, WorkspaceIdentReference};
 use zpm_utils::{DataType, Hash64, IoResultExt, Path, ToHumanString, UrlEncoded};
 use rkyv::Archive;
 use serde::{Deserialize, Serialize};
 use zpm_utils::{FromFileString, ToFileString};
 
 use crate::{
-    build, cache::CompositeCache, constraints::check_constraints, content_flags::ContentFlags, ecosystems::EcosystemInputs, error::Error, fetchers::{PackageData, SyncFetchAttempt, fetch_locator, patch::has_builtin_patch, try_fetch_locator_sync}, graph::WaitMap, http_npm, linker, lockfile::{Lockfile, LockfileCatalogs, LockfileEntry, LockfileIsland, LockfileMetadata, LockfilePackageExtension, LockfileProject, LockfileWorkspaceProfiles, catalogs_from_config, workspace_profiles_from_config}, overrides::{OverrideAction, OverrideMatcher, OverrideSet}, primitives_exts::{InnerDependencyKind, RangeExt}, project::{InstallMode, Project}, report::{self, ReportContext, async_section, current_report, with_context_result}, resolvers::{Resolution, SyncResolutionAttempt, catalog::{catalog_name, lookup_catalog_entry_in, lookup_catalog_peer_range_in}, resolve_descriptor, resolve_locator, try_resolve_descriptor_sync}, tree_resolver::{ResolutionTree, TreeResolver}
+    build, cache::CompositeCache, constraints::check_constraints, content_flags::ContentFlags, ecosystems::EcosystemInputs, error::Error, fetchers::{PackageData, SyncFetchAttempt, fetch_locator, patch::has_builtin_patch, try_fetch_locator_sync}, graph::WaitMap, http_npm, linker, lockfile::{Lockfile, LockfileCatalogs, LockfileEntry, LockfileIsland, LockfileMetadata, LockfilePackageExtension, LockfileProject, LockfileWorkspaceProfiles, catalogs_from_config, workspace_profiles_from_config}, overrides::{OverrideAction, OverrideMatcher, OverrideRule, OverrideSet}, primitives_exts::{InnerDependencyKind, RangeExt}, project::{InstallMode, Project}, report::{self, ReportContext, async_section, current_report, with_context_result}, resolvers::{Resolution, SyncResolutionAttempt, catalog::{catalog_name, lookup_catalog_entry_in, lookup_catalog_peer_range_in}, resolve_descriptor, resolve_locator, try_resolve_descriptor_sync}, tree_resolver::{ResolutionTree, TreeResolver}
 };
 
 #[derive(Clone)]
@@ -2358,6 +2358,94 @@ impl<'a> DependencyNormalizer<'a> {
     }
 }
 
+/**
+ * Replaces a reference to a catalog by the range the catalog stores for the
+ * dependency, recording that the entry is in use (the lockfile only keeps
+ * those). The range we get back can itself reference a catalog.
+ */
+fn expand_catalog_entry(normalizer: &DependencyNormalizer<'_>, ident: &Ident, params: &CatalogRange, expanded_catalog_entries: &mut BTreeSet<(String, Ident)>) -> Result<Range, Error> {
+    let catalog_name
+        = catalog_name(params);
+
+    if !expanded_catalog_entries.insert((catalog_name.to_string(), ident.clone())) {
+        return Err(Error::CatalogCycle {
+            catalog: catalog_name.to_string(),
+            ident: ident.clone(),
+        });
+    }
+
+    let catalog_range
+        = lookup_catalog_entry_in(normalizer.catalogs, params, ident)?;
+
+    if let Some(rule_usage) = normalizer.rule_usage {
+        let mut rule_usage = rule_usage.lock().unwrap();
+
+        let catalog_usage = match rule_usage.catalog_entries.get_mut(catalog_name) {
+            Some(catalog_usage) => catalog_usage,
+            None => rule_usage.catalog_entries.entry(catalog_name.to_string()).or_default(),
+        };
+
+        if !catalog_usage.contains(ident) {
+            catalog_usage.insert(ident.clone());
+        }
+    }
+
+    Ok(catalog_range)
+}
+
+/**
+ * The rule of the project matching a dependency, if any. Rules are matched
+ * against the range the dependency is declared with and, when none matches
+ * and that range references a catalog, against the ranges the catalogs
+ * expand it into: `foo@^1.0.0` (the kind of key `yarn patch-commit -s`
+ * writes) must apply to `foo: catalog:` when the catalog says `^1.0.0`.
+ */
+fn find_dependency_override<'n>(normalizer: &'n DependencyNormalizer<'_>, resolution: &Resolution, descriptor: &Descriptor) -> Result<Option<&'n OverrideRule>, Error> {
+    let find = |descriptor: &Descriptor| {
+        normalizer.dependency_overrides.find(&resolution.locator.ident, &resolution.version, descriptor)
+    };
+
+    let mut matching
+        = find(descriptor);
+
+    if matching.is_none() && normalizer.dependency_overrides.has_rules_for(&descriptor.ident) {
+        // This expansion doesn't replace the one happening when the
+        // dependency gets normalized, so it tracks its own cycles
+        let mut expanded_catalog_entries
+            = BTreeSet::new();
+
+        let mut expanded
+            = descriptor.clone();
+
+        while matching.is_none() {
+            let Range::Catalog(params) = &expanded.range else {
+                break;
+            };
+
+            expanded.range
+                = expand_catalog_entry(normalizer, &expanded.ident, params, &mut expanded_catalog_entries)?;
+
+            matching
+                = find(&expanded);
+        }
+    }
+
+    Ok(matching)
+}
+
+/**
+ * Records that a rule got applied, as the lockfile only keeps those.
+ */
+fn record_override_usage(normalizer: &DependencyNormalizer<'_>, rule: &OverrideRule) {
+    if let Some(rule_usage) = normalizer.rule_usage {
+        let mut rule_usage = rule_usage.lock().unwrap();
+
+        if !rule_usage.dependency_overrides.contains(&rule.matcher) {
+            rule_usage.dependency_overrides.insert(rule.matcher.clone());
+        }
+    }
+}
+
 fn normalize_resolution(normalizer: &DependencyNormalizer<'_>, descriptor: &mut Descriptor, resolution: &Resolution, apply_overrides: bool) -> Result<(), Error> {
     let mut expanded_catalog_entries
         = BTreeSet::new();
@@ -2374,21 +2462,14 @@ fn normalize_resolution(normalizer: &DependencyNormalizer<'_>, descriptor: &mut 
  */
 fn normalize_resolution_rec(normalizer: &DependencyNormalizer<'_>, descriptor: &mut Descriptor, resolution: &Resolution, apply_overrides: bool, expanded_catalog_entries: &mut BTreeSet<(String, Ident)>) -> Result<(), Error> {
     if apply_overrides {
-        let resolution_override = normalizer.dependency_overrides
-            .find(&resolution.locator.ident, &resolution.version, descriptor)
+        let resolution_override = find_dependency_override(normalizer, resolution, descriptor)?
             .and_then(|rule| match &rule.action {
-                OverrideAction::Replace(range) => Some((&rule.matcher, range.clone())),
+                OverrideAction::Replace(range) => Some((rule, range.clone())),
                 OverrideAction::Remove => None,
             });
 
-        if let Some((matcher, replacement_range)) = resolution_override {
-            if let Some(rule_usage) = normalizer.rule_usage {
-                let mut rule_usage = rule_usage.lock().unwrap();
-
-                if !rule_usage.dependency_overrides.contains(matcher) {
-                    rule_usage.dependency_overrides.insert(matcher.clone());
-                }
-            }
+        if let Some((rule, replacement_range)) = resolution_override {
+            record_override_usage(normalizer, rule);
 
             descriptor.range = replacement_range;
 
@@ -2411,31 +2492,8 @@ fn normalize_resolution_rec(normalizer: &DependencyNormalizer<'_>, descriptor: &
 
     match &mut descriptor.range {
         Range::Catalog(params) => {
-            if !expanded_catalog_entries.insert((catalog_name(params).to_string(), descriptor.ident.clone())) {
-                return Err(Error::CatalogCycle {
-                    catalog: catalog_name(params).to_string(),
-                    ident: descriptor.ident.clone(),
-                });
-            }
-
-            let catalog_range
-                = lookup_catalog_entry_in(normalizer.catalogs, params, &descriptor.ident)?;
-
-            if let Some(rule_usage) = normalizer.rule_usage {
-                let mut rule_usage = rule_usage.lock().unwrap();
-
-                let catalog_usage = match rule_usage.catalog_entries.get_mut(catalog_name(params)) {
-                    Some(catalog_usage) => catalog_usage,
-                    None => rule_usage.catalog_entries.entry(catalog_name(params).to_string()).or_default(),
-                };
-
-                if !catalog_usage.contains(&descriptor.ident) {
-                    catalog_usage.insert(descriptor.ident.clone());
-                }
-            }
-
             descriptor.range
-                = catalog_range;
+                = expand_catalog_entry(normalizer, &descriptor.ident, params, expanded_catalog_entries)?;
 
             if descriptor.range.details().require_binding {
                 descriptor.parent = Some(normalizer.root_workspace.clone());
@@ -2493,16 +2551,37 @@ pub fn normalize_resolutions(context: &InstallContext<'_>, resolution: &Resoluti
     normalize_resolutions_with(&DependencyNormalizer::from_context(context), resolution)
 }
 
-fn is_removed_dependency(normalizer: &DependencyNormalizer<'_>, resolution: &Resolution, descriptor: &Descriptor) -> bool {
-    let matching = normalizer.dependency_overrides
-        .find(&resolution.locator.ident, &resolution.version, descriptor);
+fn is_removed_dependency(normalizer: &DependencyNormalizer<'_>, resolution: &Resolution, descriptor: &Descriptor) -> Result<bool, Error> {
+    let matching
+        = find_dependency_override(normalizer, resolution, descriptor)?;
+
     let Some(rule) = matching.filter(|rule| rule.action == OverrideAction::Remove) else {
-        return false;
+        return Ok(false);
     };
-    if let Some(usage) = normalizer.rule_usage {
-        usage.lock().unwrap().dependency_overrides.insert(rule.matcher.clone());
+
+    record_override_usage(normalizer, rule);
+
+    Ok(true)
+}
+
+/**
+ * Drops the entries of the map that a rule of the project removes.
+ */
+fn remove_dependencies<T>(normalizer: &DependencyNormalizer<'_>, resolution: &Resolution, dependencies: &mut BTreeMap<Ident, T>, to_descriptor: impl Fn(&Ident, &T) -> Descriptor) -> Result<(), Error> {
+    let mut removed
+        = Vec::new();
+
+    for (ident, value) in dependencies.iter() {
+        if is_removed_dependency(normalizer, resolution, &to_descriptor(ident, value))? {
+            removed.push(ident.clone());
+        }
     }
-    true
+
+    for ident in removed {
+        dependencies.remove(&ident);
+    }
+
+    Ok(())
 }
 
 pub fn normalize_resolutions_with(normalizer: &DependencyNormalizer<'_>, resolution: &Resolution) -> Result<NormalizedDependencies, Error> {
@@ -2649,7 +2728,7 @@ pub fn normalize_resolutions_with(normalizer: &DependencyNormalizer<'_>, resolut
         })?;
     }
 
-    dependencies.retain(|_, descriptor| !is_removed_dependency(normalizer, resolution, descriptor));
+    remove_dependencies(normalizer, resolution, &mut dependencies, |_, descriptor| descriptor.clone())?;
 
     // Some protocols need to know about the package that declares the
     // dependency (for example the `portal:` protocol, which always points
@@ -2663,11 +2742,11 @@ pub fn normalize_resolutions_with(normalizer: &DependencyNormalizer<'_>, resolut
         normalize_resolution(normalizer, descriptor, resolution, true)?;
     }
 
-    let mut retain_peer = |ident: &Ident, range: &mut PeerRange| {
-        let descriptor = Descriptor::new(ident.clone(), range.to_range());
-        !is_removed_dependency(normalizer, resolution, &descriptor)
+    let peer_descriptor = |ident: &Ident, range: &PeerRange| {
+        Descriptor::new(ident.clone(), range.to_range())
     };
-    peer_dependencies.retain(&mut retain_peer);
+
+    remove_dependencies(normalizer, resolution, &mut peer_dependencies, peer_descriptor)?;
 
     for name in peer_dependencies.keys().filter(|ident| ident.scope() != Some("@types")).cloned().collect::<Vec<_>>() {
         let types_ident
@@ -2686,7 +2765,7 @@ pub fn normalize_resolutions_with(normalizer: &DependencyNormalizer<'_>, resolut
         }
     }
 
-    peer_dependencies.retain(&mut retain_peer);
+    remove_dependencies(normalizer, resolution, &mut peer_dependencies, peer_descriptor)?;
 
     optional_peer_dependencies
         .retain(|ident| peer_dependencies.contains_key(ident));
