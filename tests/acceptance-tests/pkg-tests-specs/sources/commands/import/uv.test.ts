@@ -183,6 +183,95 @@ describe(`Commands`, () => {
       expect(stdout.trim()).toEqual(`shared 1.0.0`);
     }));
 
+    test(`it should translate exclude-newer durations to pypiMinimalAgeGate`, makeTemporaryEnv({
+      name: `root`,
+      private: true,
+    }, async ({path, run}) => {
+      await writeProject(path, `app`, `[project]\nname = "app"\n\n[tool.uv]\nexclude-newer = "1 week"\n`);
+
+      await run(`import`, `uv`, `app`);
+
+      const config = await yarn.readConfiguration(path);
+      expect(config.pypiMinimalAgeGate).toEqual(`7d`);
+    }));
+
+    test(`it should translate ISO 8601 exclude-newer durations`, makeTemporaryEnv({
+      name: `root`,
+      private: true,
+    }, async ({path, run}) => {
+      await writeProject(path, `app`, `[project]\nname = "app"\n\n[tool.uv]\nexclude-newer = "PT36H"\n`);
+
+      await run(`import`, `uv`, `app`);
+
+      const config = await yarn.readConfiguration(path);
+      expect(config.pypiMinimalAgeGate).toEqual(`36h`);
+    }));
+
+    test(`it should warn about absolute exclude-newer dates`, makeTemporaryEnv({
+      name: `root`,
+      private: true,
+    }, async ({path, run}) => {
+      await writeProject(path, `app`, `[project]\nname = "app"\n\n[tool.uv]\nexclude-newer = "2024-03-25T00:00:00Z"\n`);
+
+      const {stdout} = await run(`import`, `uv`, `app`);
+      expect(stdout).toContain(`exclude-newer = "2024-03-25T00:00:00Z" is an absolute date`);
+
+      const config = await yarn.readConfiguration(path);
+      expect(config.pypiMinimalAgeGate).toBeUndefined();
+    }));
+
+    test(`it should use the default uv index as pypiRegistryServer`, makeTemporaryEnv({
+      name: `root`,
+      private: true,
+    }, async ({path, run}) => {
+      await writeProject(path, `app`, [
+        `[project]`,
+        `name = "app"`,
+        ``,
+        `[[tool.uv.index]]`,
+        `name = "internal"`,
+        `url = "https://pypi.example.com/internal/simple"`,
+        `explicit = true`,
+        ``,
+        `[[tool.uv.index]]`,
+        `name = "mirror"`,
+        `url = "https://mirror.example.com/simple"`,
+        `default = true`,
+      ].join(`\n`));
+
+      const {stdout} = await run(`import`, `uv`, `app`);
+      expect(stdout).toContain(`default index set to https://mirror.example.com/simple`);
+
+      const config = await yarn.readConfiguration(path);
+      expect(config.pypiRegistryServer).toEqual(`https://mirror.example.com/simple`);
+    }));
+
+    test(`it should use the legacy index-url as pypiRegistryServer`, makeTemporaryEnv({
+      name: `root`,
+      private: true,
+    }, async ({path, run}) => {
+      await writeProject(path, `app`, `[project]\nname = "app"\n\n[tool.uv]\nindex-url = "https://mirror.example.com/simple/"\n`);
+
+      await run(`import`, `uv`, `app`);
+
+      const config = await yarn.readConfiguration(path);
+      expect(config.pypiRegistryServer).toEqual(`https://mirror.example.com/simple/`);
+    }));
+
+    test(`it should keep the first value when the imported projects disagree on global settings`, makeTemporaryEnv({
+      name: `root`,
+      private: true,
+    }, async ({path, run}) => {
+      await writeProject(path, `a`, `[project]\nname = "a"\n\n[tool.uv]\nexclude-newer = "2 days"\n`);
+      await writeProject(path, `b`, `[project]\nname = "b"\n\n[tool.uv]\nexclude-newer = "3 days"\n`);
+
+      const {stdout} = await run(`import`, `uv`, `b`, `a`);
+      expect(stdout).toContain(`b: pypiMinimalAgeGate would be 3d, but a sets it to 2d; keeping 2d`);
+
+      const config = await yarn.readConfiguration(path);
+      expect(config.pypiMinimalAgeGate).toEqual(`2d`);
+    }));
+
     test(`it should support --dry-run`, makeTemporaryEnv({
       name: `root`,
       private: true,
