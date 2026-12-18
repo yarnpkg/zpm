@@ -606,20 +606,38 @@ fn ensure_hardlink_with(target: &Path, source: &Path, data: &[u8], link: FsOp<'_
     }
 }
 
-fn upgrade_fallback_copy(target: &Path, source: &Path, link: FsOp<'_>, rename: FsOp<'_>) -> LinkOutcome {
-    static PROBE_NONCE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+/// Where [`upgrade_fallback_copy`] links `target`'s replacement before
+/// renaming it in place: next to it, as a rename only works within one
+/// filesystem. The name only depends on the target's, so that an install
+/// interrupted before the rename leaves a probe the next attempt finds;
+/// hashing it keeps long names within the filesystems' 255 bytes limit.
+fn link_probe_path(target: &Path) -> Path {
+    let basename_hash
+        = zpm_utils::Hash64::from_data(target.basename().unwrap_or_default());
 
-    let probe_path = target.dirname()
+    target.dirname()
         .expect("Expected the target to have a parent")
-        .with_join_str(format!(
-            ".yarn-{}-{}.link-probe",
-            std::process::id(),
-            PROBE_NONCE.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
-        ));
+        .with_join_str(format!(".yarn-{}.link-probe", basename_hash.short()))
+}
 
-    // Never remove a package file that happens to have the probe's name.
-    if !matches!(probe_path.fs_symlink_metadata_if_exists(), Ok(None)) {
-        return LinkOutcome::Copied(CopyFallbackReason::ReplaceFailed);
+fn upgrade_fallback_copy(target: &Path, source: &Path, link: FsOp<'_>, rename: FsOp<'_>) -> LinkOutcome {
+    let probe_path
+        = link_probe_path(target);
+
+    match probe_path.fs_symlink_metadata_if_exists() {
+        Ok(None) => {},
+
+        // A probe left by an interrupted install links to the file ours
+        // would; anything else isn't ours to remove.
+        Ok(Some(_)) if is_same_file(&probe_path, source) => {
+            if probe_path.fs_rm_file().ok_missing().is_err() {
+                return LinkOutcome::Copied(CopyFallbackReason::ReplaceFailed);
+            }
+        },
+
+        _ => {
+            return LinkOutcome::Copied(CopyFallbackReason::ReplaceFailed);
+        },
     }
 
     let outcome = match link(source, &probe_path) {
@@ -686,11 +704,12 @@ fn is_same_file(target: &Path, source: &Path) -> bool {
     }
 }
 
-/// Writes `data` at `target` with `mode_bits` permissions, overwriting
-/// if present.
+/// Writes `data` at `target` with `mode_bits` permissions, replacing
+/// whatever was there. A link there is replaced rather than written
+/// through: it may point outside the project, or be dangling.
 fn write_canonical(target: &Path, data: &[u8], mode_bits: u32) -> Result<(), Error> {
-    if target.fs_exists() {
-        target.fs_rm_file().ok();
+    if target.fs_symlink_metadata_if_exists()?.is_some() {
+        target.fs_rm()?;
     }
 
     target
@@ -1333,7 +1352,10 @@ mod tests {
     fn relinks_copies_once_linking_works() {
         let (dir, source, _target)
             = setup();
-        let target = dir.with_join_str(format!("pkg/{}", "x".repeat(240)));
+
+        // Long enough that a probe named after it would exceed the
+        // 255 bytes most filesystems allow
+        let target = dir.with_join_str(format!("pkg/{}", "x".repeat(250)));
 
         ensure_with_link(&target, &source, b"hello", &failing_link(std::io::ErrorKind::CrossesDevices)).unwrap();
 
@@ -1394,6 +1416,55 @@ mod tests {
         assert_eq!(outcome, LinkOutcome::Copied(CopyFallbackReason::ReplaceFailed));
         assert_eq!(target.fs_read_text().unwrap(), "hello");
         assert_eq!(probe.get().unwrap().fs_read_text().unwrap(), "package file");
+    }
+
+    #[test]
+    fn preserves_other_files_named_like_the_probe() {
+        let (_dir, source, target)
+            = setup();
+
+        ensure_with_link(&target, &source, b"hello", &failing_link(std::io::ErrorKind::CrossesDevices)).unwrap();
+
+        // Same content as the source, but not a link to it
+        let probe = link_probe_path(&target);
+        probe.fs_write("hello").unwrap();
+
+        assert_eq!(ensure_with_link(&target, &source, b"hello", &real_link).unwrap(), LinkOutcome::Copied(CopyFallbackReason::ReplaceFailed));
+        assert!(!is_same_file(&target, &source));
+        assert_eq!(probe.fs_read_text().unwrap(), "hello");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn replaces_dangling_links_when_writing_canonical_copies() {
+        let (dir, _source, target)
+            = setup();
+
+        let outside = dir
+            .with_join_str("outside");
+
+        target.fs_symlink(&outside).unwrap();
+
+        write_canonical(&target, b"hello", 0o644).unwrap();
+
+        assert!(!target.fs_is_symlink());
+        assert_eq!(target.fs_read_text().unwrap(), "hello");
+        assert!(!outside.fs_exists());
+    }
+
+    #[test]
+    fn clears_probes_left_by_interrupted_installs() {
+        let (_dir, source, target)
+            = setup();
+
+        ensure_with_link(&target, &source, b"hello", &failing_link(std::io::ErrorKind::CrossesDevices)).unwrap();
+
+        // An install that stopped between linking the probe and renaming it
+        real_link(&source, &link_probe_path(&target)).unwrap();
+
+        assert_eq!(ensure_with_link(&target, &source, b"hello", &real_link).unwrap(), LinkOutcome::Linked);
+        assert!(is_same_file(&target, &source));
+        assert!(probe_files(&target.dirname().unwrap()).is_empty());
     }
 
     #[test]

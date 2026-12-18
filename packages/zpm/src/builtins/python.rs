@@ -423,7 +423,7 @@ pub async fn fetch_python_locator<'a>(context: &InstallContext<'a>, locator: &Lo
                     .strip_first_segment()
                     .filter(|entry| entry.name.as_str() != "package.json")
                     .chain(once(Entry::new_file(Path::from_str("package.json").unwrap(), Cow::Owned(serialized_manifest.into_bytes()))))
-                    .prepare_npm_entries(&package_subdir_for_entries)?;
+                    .prepare_platform_entries(&package_subdir_for_entries)?;
 
             Ok(cache_packer.pack(entries)?)
         }).await??;

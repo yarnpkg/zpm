@@ -233,3 +233,81 @@ pub fn entries_from_files<'a>(base: &Path, files: &[Path]) -> Result<Vec<Entry<'
 
     Ok(entries)
 }
+
+/// Finds two entries whose paths, or the paths of the folders leading to
+/// them, only differ by case. Such archives aren't portable: extracted on
+/// a case-insensitive filesystem (the default on macOS and Windows), the
+/// files of one overwrite the other, and the content of the folders gets
+/// merged.
+pub fn find_case_conflict(entries: &[Entry<'_>]) -> Option<(Path, Path)> {
+    let mut paths_by_key
+        = std::collections::HashMap::<String, Path>::new();
+
+    for entry in entries {
+        // From the entry up to its top-level folder; once a path is known
+        // as is, so are the folders leading to it.
+        for path in entry.name.iter_path().rev() {
+            match paths_by_key.entry(path.as_str().to_lowercase()) {
+                std::collections::hash_map::Entry::Occupied(occupied) => {
+                    if occupied.get() != &path {
+                        return Some((occupied.get().clone(), path));
+                    }
+
+                    break;
+                },
+
+                std::collections::hash_map::Entry::Vacant(vacant) => {
+                    vacant.insert(path);
+                },
+            }
+        }
+    }
+
+    None
+}
+
+#[cfg(test)]
+mod tests {
+    use std::{borrow::Cow, str::FromStr};
+
+    use zpm_utils::Path;
+
+    use crate::{find_case_conflict, Entry};
+
+    fn entries(names: &[&str]) -> Vec<Entry<'static>> {
+        names.iter()
+            .map(|name| Entry::new_file(Path::from_str(name).unwrap(), Cow::Borrowed(b"")))
+            .collect()
+    }
+
+    fn conflict(names: &[&str]) -> Option<(String, String)> {
+        find_case_conflict(&entries(names))
+            .map(|(first, second)| (first.as_str().to_string(), second.as_str().to_string()))
+    }
+
+    #[test]
+    fn accepts_distinct_paths() {
+        assert_eq!(conflict(&["package.json", "lib/a.js", "lib/b.js", "lib/sub/c.js", "README.md"]), None);
+    }
+
+    #[test]
+    fn detects_files_only_differing_by_case() {
+        assert_eq!(conflict(&["README.md", "lib/a.js", "readme.md"]), Some(("README.md".to_string(), "readme.md".to_string())));
+    }
+
+    #[test]
+    fn detects_folders_only_differing_by_case() {
+        assert_eq!(conflict(&["lib/a.js", "lib/b.js", "Lib/c.js"]), Some(("lib".to_string(), "Lib".to_string())));
+        assert_eq!(conflict(&["src/lib/a.js", "src/Lib/b.js"]), Some(("src/lib".to_string(), "src/Lib".to_string())));
+    }
+
+    #[test]
+    fn detects_files_conflicting_with_folders() {
+        assert_eq!(conflict(&["lib", "LIB/a.js"]), Some(("lib".to_string(), "LIB".to_string())));
+    }
+
+    #[test]
+    fn folds_non_ascii_letters() {
+        assert_eq!(conflict(&["Éa.js", "éa.js"]), Some(("Éa.js".to_string(), "éa.js".to_string())));
+    }
+}
