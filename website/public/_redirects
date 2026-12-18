@@ -1,1 +1,2 @@
-/package/*  /package.html  200
+/package/*    /package.html                                 200
+/downloads/*  https://classic.yarnpkg.com/downloads/:splat  301
