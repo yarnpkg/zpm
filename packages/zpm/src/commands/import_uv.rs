@@ -1209,14 +1209,15 @@ impl ImportUv {
                 }
             }
 
-            let Some((_, value)) = chosen else {
+            let Some((source, value)) = chosen else {
                 continue;
             };
 
             let yaml_key
                 = serde_yaml::Value::String(key.to_string());
 
-            // The value the project already sets takes precedence
+            // We don't override what the user configured; they have to
+            // decide which value to keep
             if let Some(existing) = rc.get(&yaml_key) {
                 let existing = match existing {
                     serde_yaml::Value::String(existing) => existing.clone(),
@@ -1224,7 +1225,13 @@ impl ImportUv {
                 };
 
                 if &existing != value {
-                    println!(".yarnrc.yml: {} would be {}, but it's already set to {}; keeping {}", key, value, existing, existing);
+                    return Err(Error::ConflictingImportedSetting {
+                        path: rc_path.relative_to(&cwd).unwrap_or_else(CrossVolumeError::into_absolute),
+                        key: key.to_string(),
+                        existing,
+                        value: value.clone(),
+                        project: source.rel_folder.clone(),
+                    });
                 }
 
                 continue;

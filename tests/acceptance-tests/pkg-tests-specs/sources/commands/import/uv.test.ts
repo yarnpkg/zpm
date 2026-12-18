@@ -272,7 +272,7 @@ describe(`Commands`, () => {
       expect(config.pypiMinimalAgeGate).toEqual(`2d`);
     }));
 
-    test(`it should keep the global settings the project already sets`, makeTemporaryEnv({
+    test(`it should refuse to override the global settings the project already sets`, makeTemporaryEnv({
       name: `root`,
       private: true,
     }, async ({path, run}) => {
@@ -282,11 +282,32 @@ describe(`Commands`, () => {
 
       await writeProject(path, `app`, `[project]\nname = "app"\n\n[tool.uv]\nindex-url = "https://mirror.example.com/simple/"\nexclude-newer = "2 days"\n`);
 
-      const {stdout} = await run(`import`, `uv`, `app`);
-      expect(stdout).toContain(`.yarnrc.yml: pypiRegistryServer would be https://mirror.example.com/simple/, but it's already set to https://registry.example.com/simple/; keeping https://registry.example.com/simple/`);
+      await expect(run(`import`, `uv`, `app`)).rejects.toMatchObject({
+        code: 1,
+        stdout: expect.stringContaining(`.yarnrc.yml sets pypiRegistryServer to https://registry.example.com/simple/, but app would set it to https://mirror.example.com/simple/; remove the pypiRegistryServer line from .yarnrc.yml and run the import again`),
+      });
 
+      // Nothing got written
       const config = await yarn.readConfiguration(path);
       expect(config.pypiRegistryServer).toEqual(`https://registry.example.com/simple/`);
+      expect(config.pypiMinimalAgeGate).toBeUndefined();
+      expect(await xfs.existsPromise(ppath.join(path, `app/package.json` as PortablePath))).toEqual(false);
+    }));
+
+    test(`it should accept the global settings the project already sets to the same value`, makeTemporaryEnv({
+      name: `root`,
+      private: true,
+    }, async ({path, run}) => {
+      await yarn.writeConfiguration(path, {
+        pypiRegistryServer: `https://mirror.example.com/simple/`,
+      });
+
+      await writeProject(path, `app`, `[project]\nname = "app"\n\n[tool.uv]\nindex-url = "https://mirror.example.com/simple/"\nexclude-newer = "2 days"\n`);
+
+      await run(`import`, `uv`, `app`);
+
+      const config = await yarn.readConfiguration(path);
+      expect(config.pypiRegistryServer).toEqual(`https://mirror.example.com/simple/`);
       expect(config.pypiMinimalAgeGate).toEqual(`2d`);
     }));
 

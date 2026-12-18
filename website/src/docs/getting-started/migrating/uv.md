@@ -37,7 +37,7 @@ The `pyproject.toml` and `uv.lock` files are left untouched; you can keep using 
 | `[[tool.uv.index]]` with `default = true`, `index-url` | `pypiRegistryServer` (global) |
 | `exclude-newer-package = { pkg = false }` | a `packageRules` entry with `pypiMinimalAgeGate: 0s` |
 
-The settings that apply to the whole project (`pypiRegistryServer`, `pypiMinimalAgeGate`) are written at the top level of `.yarnrc.yml`, unless it already sets them; when the imported projects disagree, the first one (in path order) wins and the others are reported.
+The settings that apply to the whole project (`pypiRegistryServer`, `pypiMinimalAgeGate`) are written at the top level of `.yarnrc.yml`; when the imported projects disagree, the first one (in path order) wins and the others are reported. If `.yarnrc.yml` already sets one of them to a different value, the import fails without writing anything: remove that setting from `.yarnrc.yml` and run it again.
 
 Some things aren't imported and are reported instead:
 
