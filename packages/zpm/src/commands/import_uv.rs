@@ -1216,6 +1216,7 @@ impl ImportUv {
             let yaml_key
                 = serde_yaml::Value::String(key.to_string());
 
+            // The value the project already sets takes precedence
             if let Some(existing) = rc.get(&yaml_key) {
                 let existing = match existing {
                     serde_yaml::Value::String(existing) => existing.clone(),
@@ -1223,8 +1224,10 @@ impl ImportUv {
                 };
 
                 if &existing != value {
-                    println!(".yarnrc.yml: replacing {} ({}) with {}", key, existing, value);
+                    println!(".yarnrc.yml: {} would be {}, but it's already set to {}; keeping {}", key, value, existing, existing);
                 }
+
+                continue;
             }
 
             rc.insert(yaml_key, serde_yaml::Value::String(value.clone()));
