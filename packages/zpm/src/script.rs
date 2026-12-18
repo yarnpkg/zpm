@@ -576,6 +576,12 @@ impl ScriptEnvironment {
             value.env.insert("YARNSW_DETECTED_ROOT".to_string(), Some(val));
         }
 
+        // The scripts we run while installing (builds, ...) may call Yarn
+        // on the project; they mustn't wait for the install lock we hold
+        if let Some(val) = crate::install_lock::env_value() {
+            value.env.insert(crate::install_lock::INSTALL_LOCK_ENV_NAME.to_string(), Some(val));
+        }
+
         let self_path
             = get_self_path()?;
 
