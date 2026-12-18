@@ -764,6 +764,15 @@ pub enum Error {
         second: Path,
     },
 
+    #[error("{} sets {key} to {existing}, but {project} would set it to {value}; remove the {key} line from {} and run the import again", path.to_print_string(), path.to_print_string())]
+    ConflictingImportedSetting {
+        path: Path,
+        key: String,
+        existing: String,
+        value: String,
+        project: String,
+    },
+
     #[error("{} is lazy, but isn't an archive that can be extracted", .0.to_print_string())]
     LazyPackageNotArchive(Locator),
 
