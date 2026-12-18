@@ -6,7 +6,7 @@ use zpm_utils::{FromFileString, Path, ToFileString, ToHumanString, tree};
 
 use crate::{
     algos,
-    project::Project,
+    project::{Project, Workspace},
     tree_resolver::ResolutionTree,
 };
 use zpm_config::NmHoistingLimits;
@@ -56,6 +56,13 @@ pub struct WorkNode {
     pub dependencies: BTreeMap<Ident, Locator>,
     pub children: Option<BTreeMap<Ident, usize>>,
     pub updated: bool,
+
+    /// Set in the tree of the project for the workspaces of the islands.
+    /// Their islands install their dependencies and own their `node_modules`
+    /// folder, so the node only stands for the folder of the workspace (the
+    /// workspaces nested inside it are attached to it): nothing is installed
+    /// in it, be it its own dependencies or what other nodes would hoist.
+    pub linked_by_island: bool,
 }
 
 pub struct WorkTree<'a> {
@@ -76,7 +83,7 @@ impl<'a> WorkTree<'a> {
         };
 
         let root_idx
-            = tree.create_node(project.root_workspace().locator(), None, false);
+            = tree.create_workspace_node(project.root_workspace(), None);
 
         tree.expand_node(root_idx);
         tree.import_workspaces(root_idx);
@@ -136,11 +143,8 @@ impl<'a> WorkTree<'a> {
 
             if let Some(inner_workspaces) = inner_workspaces {
                 for inner_workspace in inner_workspaces {
-                    let inner_workspace_locator
-                        = inner_workspace.locator();
-
                     let inner_workspace_idx
-                        = self.create_node(inner_workspace_locator, Some(parent_idx), false);
+                        = self.create_workspace_node(inner_workspace, Some(parent_idx));
 
                     queue.push((inner_workspace_idx, &inner_workspace.rel_path));
 
@@ -149,6 +153,18 @@ impl<'a> WorkTree<'a> {
                 }
             }
         }
+    }
+
+    /// Creates the node of a workspace in the tree of the project. The
+    /// workspaces of the islands have no dependencies in that tree.
+    fn create_workspace_node(&mut self, workspace: &Workspace, parent_idx: Option<usize>) -> usize {
+        let node_idx
+            = self.create_node(workspace.locator(), parent_idx, false);
+
+        self.nodes[node_idx].linked_by_island
+            = self.project.is_island_workspace(workspace);
+
+        node_idx
     }
 
     fn create_node(&mut self, locator: Locator, parent_idx: Option<usize>, terminal_workspaces: bool) -> usize {
@@ -189,6 +205,7 @@ impl<'a> WorkTree<'a> {
             dependencies,
             children,
             updated: true,
+            linked_by_island: false,
         };
 
         let node_idx = self.nodes.len();
@@ -495,9 +512,11 @@ impl<'a, 'b> Hoister<'a, 'b> {
             = BTreeMap::new();
 
         // `dependencies` limit: only direct deps land here, no
-        // transitives — skip gathering hoist candidates.
+        // transitives — skip gathering hoist candidates. Same for the
+        // workspaces linked by their island: we don't install anything
+        // in them, so the workspaces nested inside keep their packages.
         let host_blocks_inbound
-            = self.work_tree.blocks_inbound_transitives(node_idx);
+            = node.linked_by_island || self.work_tree.blocks_inbound_transitives(node_idx);
 
         for &child_idx in node_children.iter() {
             self.work_tree.expand_node(child_idx);
