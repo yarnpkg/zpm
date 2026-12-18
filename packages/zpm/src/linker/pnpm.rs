@@ -267,6 +267,12 @@ pub async fn link_project_pnpm<'a>(project: &'a Project, install: &'a Install) -
         let package_base_path = store_path
             .with_join_str(&locator.slug());
 
+        // Whether the store folder gets reconciled with the archive, which
+        // removes the files the archive doesn't list (the ones the package
+        // build wrote included); the package must then be built again
+        let mut is_freshly_extracted
+            = false;
+
         let package_location_abs = match &physical_package_data {
             PackageData::Local {..} => {
                 physical_package_data.package_directory().clone()
@@ -309,6 +315,7 @@ pub async fn link_project_pnpm<'a>(project: &'a Project, install: &'a Install) -
 
                 if !assume_up_to_date && !is_lazy {
                     extractions.push((package_store_path.clone(), physical_locator));
+                    is_freshly_extracted = true;
                 }
 
                 package_store_path
@@ -363,7 +370,7 @@ pub async fn link_project_pnpm<'a>(project: &'a Project, install: &'a Install) -
                     build_step: package_build_info.build_step,
                     island_id: None,
                     allowed_to_fail: tree.optional_builds.contains(locator),
-                    force_rebuild: false, // TODO: track this properly for pnpm
+                    force_rebuild: is_freshly_extracted,
                     inline_builds: install.inline_builds,
                 });
             }
