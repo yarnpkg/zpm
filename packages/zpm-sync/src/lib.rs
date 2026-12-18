@@ -444,7 +444,8 @@ impl<'a> SyncTree<'a> {
             if self.dry_run {
                 file_ops.push(FileOp::Delete(path.clone()));
             } else {
-                path.fs_rm()?;
+                // Someone else may have removed it since we checked
+                path.fs_rm().ok_missing()?;
             }
         }
 
@@ -463,7 +464,8 @@ impl<'a> SyncTree<'a> {
                     if self.dry_run {
                         file_ops.push(FileOp::CreateFolder(path.clone()));
                     } else {
-                        path.fs_create_dir()?;
+                        // Someone else may have created it since we checked
+                        tolerate_existing(path.fs_create_dir().map(|_| ()), || path.fs_is_real_dir())?;
                     }
                 }
 
@@ -540,7 +542,7 @@ impl<'a> SyncTree<'a> {
                             if self.dry_run {
                                 file_ops.push(FileOp::Delete(entry_path));
                             } else {
-                                entry_path.fs_rm()?;
+                                entry_path.fs_rm().ok_missing()?;
                             }
                         }
                     }
@@ -575,13 +577,23 @@ impl<'a> SyncTree<'a> {
                     if self.dry_run {
                         file_ops.push(FileOp::CreateSymlink(path.clone(), target_path.clone()));
                     } else {
-                        path.fs_symlink_with(target_path, self.link_type)?;
+                        tolerate_existing(path.fs_symlink_with(target_path, self.link_type).map(|_| ()), || path.fs_is_symlink_to(target_path).unwrap_or(false))?;
                     }
                 }
 
                 Ok(vec![])
             },
         }
+    }
+}
+
+/// Another process syncing the same tree may create an entry between the
+/// moment we check it and the moment we create it; that's fine as long as
+/// it's the entry we wanted.
+fn tolerate_existing(result: Result<(), PathError>, is_expected: impl FnOnce() -> bool) -> Result<(), PathError> {
+    match result {
+        Err(err) if err.io_kind() == Some(std::io::ErrorKind::AlreadyExists) && is_expected() => Ok(()),
+        result => result,
     }
 }
 
