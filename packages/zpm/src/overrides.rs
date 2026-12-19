@@ -214,6 +214,11 @@ impl OverrideSet {
         self.rules.iter()
     }
 
+    /// Whether any rule targets dependencies on the given package.
+    pub fn has_rules_for(&self, target: &Ident) -> bool {
+        self.by_target.contains_key(target)
+    }
+
     /// The rule that applies to a dependency of the given package, if any.
     pub fn find(&self, parent: &Ident, parent_version: &zpm_semver::Version, dependency: &Descriptor) -> Option<&OverrideRule> {
         self.by_target.get(&dependency.ident)?.iter()
