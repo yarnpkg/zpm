@@ -151,6 +151,7 @@ describe(`Features`, () => {
         // them had to install it again
         // (lines look like `[ws-a:build]: <mtime>`, possibly colored)
         const installTimes = stdout.trim().split(`\n`)
+          // eslint-disable-next-line no-control-regex
           .map(line => line.replace(/\u001b\[[0-9;]*m/g, ``).replace(/^\[[^\]]*\]: /, ``));
         expect(installTimes).toHaveLength(Object.keys(WORKSPACES).length);
         expect(new Set(installTimes)).toEqual(new Set([`${stateAfter.mtimeMs}`]));
