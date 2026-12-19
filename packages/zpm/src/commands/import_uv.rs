@@ -573,8 +573,13 @@ fn import_project(project: &Project, folder: &Path, groups: &[String], own_extra
 
     inherit_workspace_sources(&mut document, folder);
 
+    // The folders we import are canonical, so the project root must be too
+    // (on Windows, the paths it comes from may use 8.3 short names)
+    let project_root
+        = project.project_cwd.fs_canonicalize().unwrap_or_else(|_| project.project_cwd.clone());
+
     let rel_folder
-        = folder.relative_to(&project.project_cwd)
+        = folder.relative_to(&project_root)
             .unwrap_or_else(CrossVolumeError::into_absolute)
             .to_file_string();
 
@@ -1006,6 +1011,11 @@ impl ImportUv {
         let cwd
             = Path::current_dir()?;
 
+        // The folders we import are canonical, so the project root must be
+        // too when we compare them (see `import_project`)
+        let project_root
+            = project.project_cwd.fs_canonicalize().unwrap_or_else(|_| project.project_cwd.clone());
+
         let mut queue
             = self.folders.iter()
                 .map(|folder| cwd.with_join(folder))
@@ -1036,7 +1046,7 @@ impl ImportUv {
             } else {
                 for linked in &result.linked_folders {
                     if !self.folders.iter().any(|folder| cwd.with_join(folder).fs_canonicalize().ok().as_ref() == Some(linked)) && !linked.with_join_str("package.json").fs_exists() {
-                        println!("{}: depends on {} which isn't imported (use --recursive)", result.rel_folder, linked.relative_to(&project.project_cwd).unwrap_or_else(CrossVolumeError::into_absolute).to_file_string());
+                        println!("{}: depends on {} which isn't imported (use --recursive)", result.rel_folder, linked.relative_to(&project_root).unwrap_or_else(CrossVolumeError::into_absolute).to_file_string());
                     }
                 }
             }
@@ -1068,7 +1078,7 @@ impl ImportUv {
         };
 
         for project_import in &imported {
-            if project_import.folder == project.project_cwd {
+            if project_import.folder == project_root {
                 continue;
             }
 
@@ -1258,9 +1268,9 @@ impl ImportUv {
             }
 
             if self.dry_run {
-                println!("--- {}\n{}", manifest_path.relative_to(&project.project_cwd).unwrap_or_else(CrossVolumeError::into_absolute).to_file_string(), output);
+                println!("--- {}\n{}", manifest_path.relative_to(&project_root).unwrap_or_else(CrossVolumeError::into_absolute).to_file_string(), output);
             } else {
-                if manifest_path.fs_exists() && project_import.folder != project.project_cwd {
+                if manifest_path.fs_exists() && project_import.folder != project_root {
                     println!("{}: overwriting the existing package.json", project_import.rel_folder);
                 }
 
