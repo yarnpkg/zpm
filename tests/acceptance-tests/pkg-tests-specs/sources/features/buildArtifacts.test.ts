@@ -203,7 +203,7 @@ describe(`Features`, () => {
 
           // Without its marker, the store folder is reconciled with the
           // archive, which removes the files the archive doesn't list
-          await xfs.removePromise(ppath.join(location, `.ready`));
+          await xfs.removePromise(ppath.join(location!, `.ready`));
 
           await run(`install`, `--force`);
           await expectBuilt(path, `no-deps-build-artifact`);
