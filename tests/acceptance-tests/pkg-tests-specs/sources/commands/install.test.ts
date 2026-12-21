@@ -1114,6 +1114,41 @@ describe(`Commands`, () => {
     );
 
     test(
+      `should build the packages that depend on each other`,
+      makeTemporaryMonorepoEnv(
+        {
+          workspaces: [`packages/*`],
+        },
+        {
+          'packages/foo': {
+            name: `foo`,
+            dependencies: {
+              bar: `workspace:*`,
+            },
+            scripts: {
+              postinstall: `node -e "fs.writeFileSync('built', '')"`,
+            },
+          },
+          'packages/bar': {
+            name: `bar`,
+            dependencies: {
+              foo: `workspace:*`,
+            },
+            scripts: {
+              postinstall: `node -e "fs.writeFileSync('built', '')"`,
+            },
+          },
+        },
+        async ({path, run, source}) => {
+          await run(`install`);
+
+          expect(xfs.existsSync(ppath.join(path, `packages/foo/built`))).toEqual(true);
+          expect(xfs.existsSync(ppath.join(path, `packages/bar/built`))).toEqual(true);
+        },
+      ),
+    );
+
+    test(
       `should wait for virtual workspace dependencies to finish building`,
       makeTemporaryMonorepoEnv(
         {

@@ -347,7 +347,7 @@ pub struct BuildManager<'a> {
 }
 
 impl<'a> BuildManager<'a> {
-    pub fn new(requests: BuildRequests) -> Self {
+    pub fn new(mut requests: BuildRequests) -> Self {
         let mut dependents
             = BTreeMap::new();
 
@@ -367,6 +367,12 @@ impl<'a> BuildManager<'a> {
                         .or_insert_with(BTreeSet::new)
                         .insert(idx);
                 }
+            }
+
+            // The packages of a cycle wait for what the cycle depends on,
+            // not for each other; they would otherwise never be built
+            for &idx in scc.iter() {
+                requests.dependencies.insert(idx, dependencies.clone());
             }
         }
 

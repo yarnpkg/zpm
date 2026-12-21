@@ -1,0 +1,10 @@
+{
+    "name": "build-loop-exit",
+    "version": "1.0.0",
+    "scripts": {
+        "install": "echo 'module.exports = 42' > built.js"
+    },
+    "dependencies": {
+        "build-loop-entry": "1.0.0"
+    }
+}

@@ -3342,5 +3342,39 @@ describe(`Features`, () => {
         },
       ),
     );
+
+    test(
+      `it should build the packages of an island that depend on each other`,
+      makeTemporaryMonorepoEnv(
+        {
+          workspaces: [`packages/*`],
+        },
+        {
+          [`packages/workspace-a`]: {
+            name: `workspace-a`,
+            version: `1.0.0`,
+            dependencies: {
+              [`build-loop-entry`]: `1.0.0`,
+            },
+          },
+        },
+        async ({path, run, source}) => {
+          await yarn.writeConfiguration(path, {
+            unstableIslands: {
+              main: {
+                workspaces: [`workspace-a`],
+                linker: `node-modules`,
+              },
+            },
+          });
+
+          await run(`install`);
+
+          await expect(
+            source(`require('build-loop-entry/built') + require('build-loop-exit/built')`, {cwd: `${path}/packages/workspace-a` as PortablePath}),
+          ).resolves.toEqual(84);
+        },
+      ),
+    );
   });
 });
