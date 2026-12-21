@@ -4,6 +4,12 @@
 /getting-started/migration /migration/overview 301
 /features/zero-installs /features/caching#zero-installs 301
 
+/advanced/pnp-spec /appendix/pnp-spec 301
+/advanced/pnpapi /appendix/pnpapi 301
+/advanced/lexicon /appendix/lexicon 301
+/advanced/lifecycle-scripts /appendix/lifecycle-scripts 301
+/advanced/rulebook /appendix/rulebook 301
+
 /install.sh https://classic.yarnpkg.com/install.sh 301
 
 /downloads/* https://classic.yarnpkg.com/downloads/:splat 301
