@@ -1562,6 +1562,12 @@ impl Install {
                 }
 
                 builds_done = true;
+            } else if !self.skip_build {
+                // The packages this install doesn't build anymore (say, the
+                // dev dependencies of a production install) must be built
+                // again once they come back, since their folders and the
+                // files their builds wrote may be gone by then
+                build::BuildState::prune(project, &link_result.build_requests).await?;
             }
         }
 

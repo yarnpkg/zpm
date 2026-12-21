@@ -65,7 +65,8 @@ pub enum SyncItem<'a> {
         assume_up_to_date: bool,
 
         /// Intermediate folders created to host this folder's
-        /// descendants inherit this setting.
+        /// descendants inherit this setting, as do the folders of its
+        /// template.
         #[serde(default)]
         preserve_extra: PreserveExtra,
     },
@@ -144,8 +145,18 @@ impl std::fmt::Display for FileOp {
 
 impl<'a> SyncTree<'a> {
     pub fn from_entries(entries: &[Entry<'a>]) -> Result<Self, SyncError> {
+        Self::from_entries_with_preserve_extra(entries, PreserveExtra::None)
+    }
+
+    /// Same as `from_entries`, except that the folders of the tree (and
+    /// not only its root) keep the unregistered entries `preserve_extra`
+    /// covers.
+    pub fn from_entries_with_preserve_extra(entries: &[Entry<'a>], preserve_extra: PreserveExtra) -> Result<Self, SyncError> {
         let mut sync_tree
             = Self::new();
+
+        // The folders created while registering the entries inherit it
+        sync_tree.set_root_preserve_extra(preserve_extra)?;
 
         for entry in entries {
             sync_tree.register_entry(entry.name.clone(), SyncItem::File {
@@ -488,13 +499,12 @@ impl<'a> SyncTree<'a> {
                                     .collect_vec();
 
                             let mut template_tree
-                                = SyncTree::from_entries(&zip_entries)?;
+                                = SyncTree::from_entries_with_preserve_extra(&zip_entries, *preserve_extra)?;
 
                             template_tree.dry_run = self.dry_run;
                             template_tree.link_type = self.link_type;
                             template_tree.follow_directory_symlinks = self.follow_directory_symlinks;
                             template_tree.skip_invalid_paths = self.skip_invalid_paths;
-                            template_tree.set_root_preserve_extra(*preserve_extra)?;
 
                             // We must instruct the template tree to ignore the entries
                             // that our side of the tree expects to handle
