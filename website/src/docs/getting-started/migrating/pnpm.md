@@ -31,7 +31,7 @@ Yarn doesn't read `pnpm-workspace.yaml` or the `pnpm` field of `package.json`:
 | --- | --- |
 | `packages` | the [`workspaces`](/configuration/manifest#field-workspaces) field of the root `package.json` |
 | `catalog`, `catalogs` | the [`catalog`](/configuration/yarnrc#field-catalog) and [`catalogs`](/configuration/yarnrc#field-catalogs) settings of `.yarnrc.yml` (see the [`catalog:` protocol](/protocol/catalog)) |
-| `overrides` | the [`resolutions`](/configuration/manifest#field-resolutions) field of the root `package.json` |
+| `overrides` | the [`resolutions`](/configuration/manifest#field-resolutions) field of the root `package.json` (a pnpm `pkg@1.2.3` key matches the dependencies whose range can resolve to `1.2.3`; write it `pkg@intersects:1.2.3`, as `pkg@1.2.3` only matches the dependencies declared with exactly `1.2.3`) |
 | `patchedDependencies` | the [`patch:` protocol](/protocol/patch) |
 | `onlyBuiltDependencies` | `built: true` in the [`dependenciesMeta`](/configuration/manifest#field-dependenciesmeta) field of the root `package.json` (build scripts don't run otherwise, unless [`enableScripts`](/configuration/yarnrc#field-enablescripts) is set) |
 | `supportedArchitectures` | [`supportedArchitectures`](/configuration/yarnrc#field-supportedarchitectures) |
