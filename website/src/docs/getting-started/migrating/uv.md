@@ -33,9 +33,16 @@ The `pyproject.toml` and `uv.lock` files are left untouched; you can keep using 
 | `tool.uv.constraint-dependencies` | the island's `pypiConstraints` |
 | `requires-python` | the island's `pythonVersion` |
 | `uv.lock` | the island's `pypiSeedLockfile`: the first install prefers the versions uv had locked |
-| `exclude-newer = "2 days"` | `pypiMinimalAgeGate: 2d` (global) |
-| `[[tool.uv.index]]` with `default = true` | `pypiRegistryServer` |
-| `UV_INDEX_<NAME>_PASSWORD` | `pypiAuthToken` / `pypiAuthIdent` with `${ENV_VAR}` interpolation |
+| `exclude-newer = "2 days"` (or `"P2D"`) | `pypiMinimalAgeGate: 2d` (global); absolute dates have no equivalent and are reported |
+| `[[tool.uv.index]]` with `default = true`, `index-url` | `pypiRegistryServer` (global) |
+| `exclude-newer-package = { pkg = false }` | a `packageRules` entry with `pypiMinimalAgeGate: 0s` |
+
+The settings that apply to the whole project (`pypiRegistryServer`, `pypiMinimalAgeGate`) are written at the top level of `.yarnrc.yml`; when the imported projects disagree, the first one (in path order) wins and the others are reported. If `.yarnrc.yml` already sets one of them to a different value, the import fails without writing anything: remove that setting from `.yarnrc.yml` and run it again.
+
+Some things aren't imported and are reported instead:
+
+- Credentials (`UV_INDEX_<NAME>_USERNAME` / `UV_INDEX_<NAME>_PASSWORD`, keyring) must be added by hand, as `pypiAuthToken` / `pypiAuthIdent` (with `${ENV_VAR}` interpolation) in a `packageRules` or `sourceRules` entry, or at the top level for the default index.
+- Yarn queries a single index per package: `extra-index-url` and the `[[tool.uv.index]]` entries that are neither `default` nor `explicit` are only used for the packages whose source points to them.
 
 Optional dependencies aren't copied into the manifest: Yarn reads them from `pyproject.toml` when a dependent requests them (`mylib[server]` adds the requirements of that extra to the dependent).
 

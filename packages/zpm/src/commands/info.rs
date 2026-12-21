@@ -4,11 +4,13 @@ use clipanion::cli;
 use indexmap::IndexMap;
 use serde::Serialize;
 use zpm_primitives::{DescriptorResolution, IdentResolution, Locator, Reference, ReferenceFilter};
-use zpm_utils::{tree, AbstractValue, ToFileString, ToHumanString, Unit};
+use zpm_utils::{tree, AbstractValue, Path, ToFileString, ToHumanString, Unit};
 
 use crate::{
-    cache::CompositeCache, error::Error, install::InstallState, project::{Project, Workspace}, resolvers::Resolution, sbom::{self, SbomFormat}, tree_resolver::ResolutionTree
+    cache::CompositeCache, change_report::ExportFormat, error::Error, install::InstallState, project::{Project, Workspace}, resolvers::Resolution, sbom::{self, SbomFormat}, tree_resolver::ResolutionTree
 };
+
+mod report;
 
 /// A package that depends on the one described, along with the island it
 /// does so in: each island has its own tree, in which a package can have
@@ -116,6 +118,14 @@ impl<'a> OwnedResolutions<'a> {
 ///
 /// `yarn info -A --sbom --format=spdx > sbom.spdx.json`
 ///
+/// Print what the current branch changes in the project
+///
+/// `yarn info --report`
+///
+/// Also write the report of what changed since a given ref as an HTML page
+///
+/// `yarn info --report --since v1.0.0 --export=html --export-path=report.html`
+///
 #[cli::command]
 #[cli::path("info")]
 #[cli::category("Dependency management")]
@@ -133,6 +143,12 @@ With `--dependents`, a dependent found in the tree of an island (`unstableIsland
 Note that this command will only print the information directly related to the selected packages - if you wish to know why the package is there in the first place, use `yarn why` which will do just that (it also provides a `-R,--recursive` flag that may be of some help).
 
 With `--sbom`, Yarn instead prints a Software Bill of Materials of the active workspace (or of the whole project with `-A,--all`): a JSON document listing each package it depends on (directly or not) with its version, license and Package URL, along with the dependencies between them, which vulnerability scanners and license compliance tools can consume. The `--format` option selects the format of the document: `cyclonedx` (CycloneDX 1.6, the default) or `spdx` (SPDX 2.3). Packages only needed by development dependencies are marked as such (`excluded` scope in CycloneDX, `DEV_DEPENDENCY_OF` relationships in SPDX). Set the `SOURCE_DATE_EPOCH` environment variable to generate a reproducible document.
+
+With `--report`, Yarn instead prints what the current branch changes in the project, which is hard to read from the diffs of the lockfile and of the configuration: the settings the branch changes in the configuration of the project (secrets are redacted); the packages that were updated (along with whether each update is a major, a minor, or a patch), added, or removed; the sources the branch is the first to download packages from (registries, git repositories, and urls of tarballs); and the workspaces the branch releases (see `yarn version`). By default the project is compared with the commit the branch forked from, as found from the base of the pull request or from the `changesetBaseRefs` configuration (the `YARN_CHANGESET_BASE` / `TURBO_SCM_BASE` environment variables are supported too); `--since` compares it with another ref. The history of the repository must be available for this to work: with `actions/checkout`, set `fetch-depth` to `0`. Details about the packages are requested from their registries; the names of the packages that come from the public npm registry are also sent to the npm downloads API, the ones from other registries never are.
+
+The `--export=html` option also writes the report as a page that stands on its own (it doesn't run scripts, and doesn't load anything from the network), which shows how the files of the small updates differ, and comes with the license, author, and weekly downloads of each package. When the changes reach several workspaces, the page can also group them by workspace, telling apart the packages each workspace depends on itself from the ones that come through other packages. The page is written to `--export-path`, or to a temporary file when it isn't set; `-o,--open` opens it in the browser once it's written (and implies `--export=html`).
+
+When `--report` runs in a GitHub Actions workflow triggered by a pull request, the page is also published as an artifact of the pull request, where reviewers can read it without leaving GitHub; each run replaces the artifact of the previous one, and branches that have nothing to report don't get one. This requires a token allowed to write to pull requests in the `GITHUB_TOKEN` environment variable; when the page can't be published, the command only warns about it, unless `--publish` is set. `--publish` also publishes the page of branches that have nothing to report, and `--no-publish` never publishes anything.
 "#)]
 pub struct Info {
     /// Print versions of a package from the whole project
@@ -179,12 +195,54 @@ pub struct Info {
     #[cli::option("--format")]
     format: Option<SbomFormat>,
 
+    /// Print what the current branch changes in the project
+    #[cli::option("--report", default = false)]
+    report: bool,
+
+    /// Compare the project with this ref rather than with the commit the branch forked from (with --report)
+    #[cli::option("--since")]
+    since: Option<String>,
+
+    /// Also write the report to a file (html)
+    #[cli::option("--export")]
+    export: Option<ExportFormat>,
+
+    /// Path of the file written by --export
+    #[cli::option("--export-path")]
+    export_path: Option<Path>,
+
+    /// Open the exported page in the browser (exports it as html if --export isn't set)
+    #[cli::option("-o,--open", default = false)]
+    open: bool,
+
+    /// Publish the page as an artifact of the pull request (by default, only when running from a pull request workflow)
+    #[cli::option("--publish")]
+    publish: Option<bool>,
+
     /// Package patterns to match
     patterns: Vec<ReferenceFilter>,
 }
 
 impl Info {
     pub async fn execute(&self) -> Result<(), Error> {
+        if self.report {
+            return self.execute_report().await;
+        }
+
+        let report_options = [
+            ("--since", self.since.is_some()),
+            ("--export", self.export.is_some()),
+            ("--export-path", self.export_path.is_some()),
+            ("-o,--open", self.open),
+            ("--publish", self.publish.is_some()),
+        ];
+
+        for (name, is_set) in report_options {
+            if is_set {
+                return Err(Error::ConflictingOptions(format!("{} requires --report", name)));
+            }
+        }
+
         if self.sbom {
             return self.execute_sbom().await;
         }

@@ -5,6 +5,7 @@ export type Manifest = {
   name: string;
   main?: string;
   exports?: string | object;
+  imports?: object;
 };
 
 export async function writeTestPackage(path: PortablePath, manifest: Manifest, files: Array<string>) {
@@ -825,6 +826,46 @@ describe(`"exports" field`, () => {
 
       await expect(source(`require('pnpapi').resolveToUnqualified('pnpapi', null)`)).resolves.toStrictEqual(npath.fromPortablePath(`${path}/.pnp.cjs`));
       await expect(source(`require('pnpapi').resolveRequest('pnpapi', null)`)).resolves.toStrictEqual(npath.fromPortablePath(`${path}/.pnp.cjs`));
+    }),
+  );
+});
+
+describe(`"imports" field`, () => {
+  const IMPORTS_WITH_FALLBACKS = {
+    [`#a`]: [`./a.js`, `./b.js`],
+    [`#b`]: {node: [`./n.js`], default: null},
+  };
+
+  test(
+    `it should accept fallback arrays and null targets`,
+    makeTemporaryEnv({
+      imports: IMPORTS_WITH_FALLBACKS,
+      dependencies: {
+        [`dep`]: `file:./dep`,
+      },
+    }, async ({path, run, source}) => {
+      await writeTestPackage(`${path}/dep` as PortablePath, {
+        name: `dep`,
+        main: `./index.js`,
+        imports: IMPORTS_WITH_FALLBACKS,
+      }, [`a.js`, `b.js`, `n.js`]);
+
+      await xfs.writeFilePromise(`${path}/dep/index.js` as PortablePath, `module.exports = [require('#a'), require('#b')];\n`);
+
+      for (const file of [`a.js`, `b.js`, `n.js`])
+        await xfs.writeFilePromise(ppath.join(path, file as PortablePath), `module.exports = __filename;\n`);
+
+      await run(`install`);
+
+      await expect(source(`[require('#a'), require('#b')]`)).resolves.toEqual([
+        npath.fromPortablePath(ppath.join(path, `a.js`)),
+        npath.fromPortablePath(ppath.join(path, `n.js`)),
+      ]);
+
+      await expect(source(`require('dep').map(p => require('path').basename(p))`)).resolves.toEqual([
+        `a.js`,
+        `n.js`,
+      ]);
     }),
   );
 });
