@@ -419,6 +419,26 @@ pub struct BuildRequests {
     pub dependencies: BTreeMap<usize, BTreeSet<usize>>,
 }
 
+impl BuildRequests {
+    /// Appends the requests of another set. The indexes in `dependencies`
+    /// are positions in `entries`, so the ones of the appended set are
+    /// shifted by the number of entries that precede them.
+    pub fn extend(&mut self, other: BuildRequests) {
+        let offset
+            = self.entries.len();
+
+        self.entries.extend(other.entries);
+
+        for (idx, dependencies) in other.dependencies {
+            let dependencies = dependencies.into_iter()
+                .map(|dependency_idx| dependency_idx + offset)
+                .collect();
+
+            self.dependencies.insert(idx + offset, dependencies);
+        }
+    }
+}
+
 pub struct Build {
     pub build_errors: BTreeSet<(Locator, Path)>,
 }
@@ -434,7 +454,7 @@ pub struct BuildManager<'a> {
 }
 
 impl<'a> BuildManager<'a> {
-    pub fn new(requests: BuildRequests) -> Self {
+    pub fn new(mut requests: BuildRequests) -> Self {
         let mut dependents
             = BTreeMap::new();
 
@@ -454,6 +474,12 @@ impl<'a> BuildManager<'a> {
                         .or_insert_with(BTreeSet::new)
                         .insert(idx);
                 }
+            }
+
+            // The packages of a cycle wait for what the cycle depends on,
+            // not for each other; they would otherwise never be built
+            for &idx in scc.iter() {
+                requests.dependencies.insert(idx, dependencies.clone());
             }
         }
 
