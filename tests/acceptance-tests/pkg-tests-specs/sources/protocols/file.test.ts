@@ -1,6 +1,7 @@
 import {xfs, PortablePath, ppath} from '@yarnpkg/fslib';
 
 const {
+  fs: {packToFile},
   tests: {getPackageArchivePath},
 } = require(`pkg-tests-core`);
 
@@ -133,6 +134,35 @@ describe(`Protocols`, () => {
           name: `no-deps`,
           version: `1.0.0`,
         });
+      }),
+    );
+
+    test(
+      `it should reject archives with paths that only differ by case`,
+      makeTemporaryEnv({
+        dependencies: {
+          [`pkg`]: `file:./pkg.tgz`,
+        },
+      }, async ({path, run}) => {
+        // The first segment of the archive paths is stripped, so the
+        // files of two separate folders end up in `lib` and `Lib`;
+        // this fixture can be written on case-insensitive filesystems too
+        const fixture = ppath.join(path, `fixture`);
+
+        await xfs.mkdirPromise(ppath.join(fixture, `first/lib`), {recursive: true});
+        await xfs.mkdirPromise(ppath.join(fixture, `second/Lib`), {recursive: true});
+
+        await xfs.writeJsonPromise(ppath.join(fixture, `first/package.json`), {
+          name: `pkg`,
+          version: `1.0.0`,
+        });
+
+        await xfs.writeFilePromise(ppath.join(fixture, `first/lib/a.js`), ``);
+        await xfs.writeFilePromise(ppath.join(fixture, `second/Lib/b.js`), ``);
+
+        await packToFile(ppath.join(path, `pkg.tgz`), fixture, {});
+
+        await expect(run(`install`)).rejects.toThrow(/contains paths that only differ by case/);
       }),
     );
 
