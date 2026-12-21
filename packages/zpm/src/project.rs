@@ -1825,8 +1825,14 @@ impl Project {
 
         // Both node_modules linkers create this folder for every workspace.
         // A missing one needs relinking; damage inside it still needs --force.
+        // The node-modules linker leaves the workspaces of the islands to
+        // them though, and the venv islands don't create any such folder.
         if matches!(self.config.settings.node_linker.value, zpm_config::NodeLinker::NodeModules | zpm_config::NodeLinker::Pnpm) {
             let all_workspace_trees_present = self.workspaces.iter()
+                .filter(|workspace| {
+                    self.config.settings.node_linker.value != zpm_config::NodeLinker::NodeModules
+                        || self.try_island_by_rel_path(&workspace.rel_path, IslandLinker::Venv).is_none()
+                })
                 .all(|workspace| workspace.path.with_join_str("node_modules").fs_exists());
 
             if !all_workspace_trees_present {

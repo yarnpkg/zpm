@@ -2135,6 +2135,52 @@ describe(`Features`, () => {
       ),
     );
 
+    tests.testIf(
+      `venvLinker`,
+      `it should consider the project up-to-date when it uses the node-modules linker and has a venv island`,
+      makeTemporaryMonorepoEnv(
+        {
+          workspaces: [`packages/*`],
+        },
+        {
+          [`packages/island-ws`]: {
+            name: `island-ws`,
+            version: `1.0.0`,
+          },
+          [`packages/regular-ws`]: {
+            name: `regular-ws`,
+            version: `1.0.0`,
+            dependencies: {
+              [`no-deps`]: `1.0.0`,
+            },
+          },
+        },
+        {
+          nodeLinker: `node-modules`,
+        },
+        async ({path, run}) => {
+          await yarn.writeConfiguration(path, {
+            unstableIslands: {
+              main: {
+                workspaces: [`island-ws`],
+                linker: `venv`,
+              },
+            },
+          });
+
+          await run(`install`);
+
+          // The project linker leaves the workspaces of the islands to
+          // them, and the venv linker doesn't create any `node_modules`
+          // folder in its workspaces
+          expect(await xfs.existsPromise(`${path}/packages/island-ws/node_modules` as PortablePath)).toBe(false);
+
+          const {stdout} = await run(`install`);
+          expect(stdout).toMatch(/All dependencies are up-to-date/);
+        },
+      ),
+    );
+
     test(
       `it should hoist shared transitive deps from multiple direct deps in island node_modules`,
       makeTemporaryMonorepoEnv(
