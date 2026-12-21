@@ -1197,6 +1197,13 @@ impl Project {
         None
     }
 
+    /// Whether the workspace belongs to an island, which then resolves
+    /// and links it instead of the project.
+    pub fn is_island_workspace(&self, workspace: &Workspace) -> bool {
+        self.config.settings.unstable_islands.values()
+            .any(|island| island.workspaces.iter().any(|glob| glob.value.check(&workspace.name)))
+    }
+
     pub fn try_island_by_rel_path(&self, rel_path: &Path, linker: IslandLinker) -> Option<&Workspace> {
         let workspace
             = self.try_closest_workspace_by_rel_path(rel_path)?;
@@ -1831,8 +1838,14 @@ impl Project {
 
         // Both node_modules linkers create this folder for every workspace.
         // A missing one needs relinking; damage inside it still needs --force.
+        // The node-modules linker leaves the workspaces of the islands to
+        // them though, and the venv islands don't create any such folder.
         if matches!(self.config.settings.node_linker.value, zpm_config::NodeLinker::NodeModules | zpm_config::NodeLinker::Pnpm) {
             let all_workspace_trees_present = self.workspaces.iter()
+                .filter(|workspace| {
+                    self.config.settings.node_linker.value != zpm_config::NodeLinker::NodeModules
+                        || self.try_island_by_rel_path(&workspace.rel_path, IslandLinker::Venv).is_none()
+                })
                 .all(|workspace| workspace.path.with_join_str("node_modules").fs_exists());
 
             if !all_workspace_trees_present {
@@ -2280,10 +2293,7 @@ impl Project {
                     }
 
                     // Island workspaces apply their resolutions to their island
-                    let in_island = self.config.settings.unstable_islands.values()
-                        .any(|island| island.workspaces.iter().any(|glob| glob.value.check(&workspace.name)));
-
-                    if in_island {
+                    if self.is_island_workspace(workspace) {
                         continue;
                     }
 
