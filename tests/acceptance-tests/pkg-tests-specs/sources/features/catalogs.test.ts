@@ -831,6 +831,36 @@ describe(`Features`, () => {
       );
 
       test(
+        `it should apply intersects: resolutions to the range from the catalog`,
+        makeTemporaryEnv(
+          {
+            dependencies: {
+              [`no-deps`]: `catalog:`,
+            },
+            resolutions: {
+              [`no-deps@intersects:1.0.0`]: `2.0.0`,
+            },
+          },
+          async ({path, run, source}) => {
+            await yarn.writeConfiguration(path, {
+              catalog: {
+                [`no-deps`]: `^1.0.0`,
+              },
+            });
+
+            await run(`install`);
+
+            await expect(source(`require('no-deps')`)).resolves.toMatchObject({
+              name: `no-deps`,
+              version: `2.0.0`,
+            });
+
+            await run(`install`, `--immutable`);
+          },
+        ),
+      );
+
+      test(
         `it should apply resolutions selecting the range from a named catalog`,
         makeTemporaryEnv(
           {
