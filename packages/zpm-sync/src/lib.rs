@@ -533,7 +533,10 @@ impl<'a> SyncTree<'a> {
                             .into_iter()
                             .filter_map(|entry| match entry.file_name().into_string() {
                                 Ok(name) => Some(Ok(name)),
-                                Err(_) if self.skip_invalid_paths => None,
+                                // Can't be a registered child; the lossy
+                                // conversion keeps the leading dot that the
+                                // preserve rules look at.
+                                Err(name) if self.skip_invalid_paths || preserve_extra.preserves(&name.to_string_lossy()) => None,
                                 Err(_) => Some(Err(PathError::InvalidUtf8Path)),
                             })
                             .filter(|entry| match entry {
@@ -895,5 +898,39 @@ mod tests {
         assert!(root.with_join_str("pkg").fs_is_real_dir());
         assert!(root.with_join_str("outside/keep").fs_exists());
         assert!(!root.with_join_str("outside/file").fs_exists());
+    }
+
+    // Other platforms refuse to create such names
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn invalid_names_follow_the_preserve_rules() {
+        use std::os::unix::ffi::OsStrExt;
+
+        let root = setup(&["keep"]);
+
+        let invalid_path = |name: &[u8]| {
+            root.to_path_buf().join(std::ffi::OsStr::from_bytes(name))
+        };
+
+        std::fs::write(invalid_path(b".dot-\xff"), b"").unwrap();
+
+        let sync = |root: &Path| {
+            let mut tree
+                = SyncTree::new();
+
+            tree.dry_run = false;
+            tree.skip_invalid_paths = false;
+            tree.set_root_preserve_extra(PreserveExtra::Dots).unwrap();
+            tree.register_entry(p("keep"), SyncItem::Any).unwrap();
+
+            tree.run(root.clone())
+        };
+
+        sync(&root).unwrap();
+        assert!(invalid_path(b".dot-\xff").exists());
+
+        std::fs::write(invalid_path(b"stale-\xff"), b"").unwrap();
+
+        assert!(matches!(sync(&root), Err(SyncError::PathError(PathError::InvalidUtf8Path))));
     }
 }
