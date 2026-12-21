@@ -22,6 +22,7 @@ use crate::{
     http::HttpClient,
     http_npm,
     install::{InstallContext, InstallManager, InstallResult, InstallState},
+    install_lock::InstallLock,
     lockfile::{Lockfile, LockfileMetadata, LockfileProject, from_legacy_berry_lockfile, from_lockfile_import},
     lockfile_migration::{LockfileMigration, migrate_legacy_lockfile_settings},
     manifest::{Manifest, helpers::read_manifest_with_size},
@@ -542,6 +543,18 @@ impl Project {
 
     pub fn install_state_path(&self) -> Path {
         self.ignore_path().with_join_str("install")
+    }
+
+    pub fn install_lock_path(&self) -> Path {
+        self.ignore_path().with_join_str("install.lock")
+    }
+
+    /// Keeps the other Yarn processes from installing the project until the
+    /// returned lock is dropped (see `install_lock`). The second value tells
+    /// whether another process held it first, in which case it probably
+    /// installed the project in the meantime.
+    pub async fn acquire_install_lock(&self) -> Result<(InstallLock, bool), Error> {
+        InstallLock::acquire(self.install_lock_path()).await
     }
 
     pub fn build_state_path(&self) -> Path {
@@ -2115,37 +2128,39 @@ impl Project {
     }
 
     pub(crate) async fn lazy_install_with_auto_dedupe(&mut self, auto_dedupe: bool) -> Result<(), Error> {
+        let roots
+            = self.try_workspace_by_rel_path(&self.package_cwd)?
+                .map(|workspace| workspace.name.clone())
+                .into_iter()
+                .collect::<BTreeSet<_>>();
+
+        self.lazy_install_workspaces(roots, auto_dedupe).await
+    }
+
+    /// Makes sure the dependencies of the given workspaces are installed
+    /// (those of all the workspaces in the default `lazyInstallMode`),
+    /// installing them if need be. Without any workspace (commands running
+    /// outside of them, say from the folder of a dependency), only makes
+    /// sure the project got installed at all.
+    pub async fn lazy_install_workspaces(&mut self, roots: BTreeSet<Ident>, auto_dedupe: bool) -> Result<(), Error> {
         self.refresh_install_state()?;
 
-        // After a production install, the user explicitly asked to leave
-        // devDependencies out; don't undo that by extending the install
-        let production
-            = self.install_state.as_ref().is_some_and(|install_state| install_state.production);
-        let include_dev_dependencies
-            = !production;
+        if self.check_install(&self.lazy_install_request(&roots)?)? == InstallCheck::Satisfied {
+            return Ok(());
+        }
 
-        let required_workspaces
-            = self.try_workspace_by_rel_path(&self.package_cwd)?
-                .map(|workspace| self.workspace_dependency_closure([workspace.name.clone()], include_dev_dependencies))
-                .transpose()?;
+        // Concurrent commands (tasks running in parallel, ...) would all
+        // find the project needing an install; only one of them must run
+        // it, and the others must then find it done. The lock is only taken
+        // once an install is known to be needed, so that the commands that
+        // don't need one never wait for it.
+        let (_install_lock, _)
+            = self.acquire_install_lock().await?;
 
-        let request = InstallRequest {
-            workspaces: match (self.config.settings.lazy_install_mode.value, required_workspaces) {
-                // Commands that run outside of the workspaces (say, from
-                // the folder of a dependency) don't need any of them
-                (_, None) => Some(BTreeSet::new()),
+        self.refresh_install_state()?;
 
-                (zpm_config::LazyInstallMode::All, Some(_)) => None,
-                (zpm_config::LazyInstallMode::Focused, Some(required_workspaces)) => Some(required_workspaces),
-            },
-
-            dev_dependencies: include_dev_dependencies,
-
-            // The packages are all the command needs; what a previous
-            // install left to do (builds that were skipped or that failed,
-            // constraints) is for `yarn install` to bring up.
-            complete: false,
-        };
+        let request
+            = self.lazy_install_request(&roots)?;
 
         let install_roots = match self.check_install(&request)? {
             InstallCheck::Satisfied => return Ok(()),
@@ -2162,7 +2177,7 @@ impl Project {
             check_checksums: false,
             check_resolutions: false,
             enforced_resolutions: BTreeMap::new(),
-            prune_dev_dependencies: production,
+            prune_dev_dependencies: !request.dev_dependencies,
             refresh_lockfile: false,
             silent_or_error: true,
             silent_progress,
@@ -2175,7 +2190,49 @@ impl Project {
         Ok(())
     }
 
+    /// What a lazy install of the given workspaces needs the last install
+    /// to have put in place (see `lazy_install_workspaces`).
+    fn lazy_install_request(&self, roots: &BTreeSet<Ident>) -> Result<InstallRequest, Error> {
+        // After a production install, the user explicitly asked to leave
+        // devDependencies out; don't undo that by extending the install
+        let production
+            = self.install_state.as_ref().is_some_and(|install_state| install_state.production);
+        let include_dev_dependencies
+            = !production;
+
+        let workspaces = match self.config.settings.lazy_install_mode.value {
+            // Commands that run outside of the workspaces (say, from
+            // the folder of a dependency) don't need any of them
+            _ if roots.is_empty() => Some(BTreeSet::new()),
+
+            zpm_config::LazyInstallMode::All => None,
+            zpm_config::LazyInstallMode::Focused => Some(self.workspace_dependency_closure(roots.iter().cloned(), include_dev_dependencies)?),
+        };
+
+        Ok(InstallRequest {
+            workspaces,
+
+            dev_dependencies: include_dev_dependencies,
+
+            // The packages are all the command needs; what a previous
+            // install left to do (builds that were skipped or that failed,
+            // constraints) is for `yarn install` to bring up.
+            complete: false,
+        })
+    }
+
     pub async fn run_install(&mut self, options: RunInstallOptions) -> Result<InstallResult, Error> {
+        // No two installs of a project may run at the same time (see
+        // `install_lock`); lazy installs already hold the lock by now
+        let (_install_lock, waited)
+            = self.acquire_install_lock().await?;
+
+        // The install state we loaded (if any) may predate the install the
+        // other process just ran
+        if waited {
+            self.refresh_install_state()?;
+        }
+
         // Useful for optimization purposes as we can reuse some information such as content flags.
         // Discard errors; worst case scenario we just recompute the whole state from scratch.
         if self.install_state.is_none() {

@@ -26,6 +26,7 @@ pub mod http_npm;
 pub mod http;
 pub mod immutable;
 pub mod install;
+pub mod install_lock;
 pub mod island;
 pub mod island_provider;
 pub mod island_types;
