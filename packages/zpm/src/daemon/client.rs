@@ -552,6 +552,11 @@ async fn start_daemon(project_root: &Path) -> Result<String, Error> {
         .stdin(Stdio::null())
         .kill_on_drop(true);
 
+    // The daemon outlives the command starting it; when a build script
+    // runs this command, the install lock it would inherit from it would
+    // be released long before its tasks are done
+    cmd.env_remove(crate::install_lock::INSTALL_LOCK_ENV_NAME);
+
     if std::env::var("YARNSW_DEFAULT").is_err() {
         if let Ok(current_exe) = Path::current_exe() {
             cmd.env("YARNSW_DEFAULT", format!("local:{}", current_exe.to_file_string()));

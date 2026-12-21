@@ -81,12 +81,73 @@ pub struct BuildRequest {
     pub inline_builds: bool,
 }
 
+/// Written in the folder of the packages we built, once their build
+/// succeeded. The build state alone can't tell whether the files a build
+/// produced are still there: a linker reinstalling the package removes
+/// them (say, the `build/Release/*.node` bindings of native modules), and
+/// the package must then be built again even though its dependencies
+/// didn't change.
+const BUILD_MARKER_NAME: &str = ".yarn-built";
+
 impl BuildRequest {
     fn persists_build_state(&self) -> bool {
         matches!(self.build_step, BuildStep::Commands(_) | BuildStep::Skip(BuildSkip::Disabled))
     }
 
+    /// Packages on disk (workspaces, portals, links) are the user's own
+    /// folders; they don't get markers, which would otherwise end up in
+    /// their repository and their packed archives.
+    fn build_marker_path(&self, project: &Project) -> Option<Path> {
+        if self.locator.reference.is_disk_reference() {
+            return None;
+        }
+
+        Some(project.project_cwd
+            .with_join(&self.cwd)
+            .with_join_str(BUILD_MARKER_NAME))
+    }
+
+    /// Whether the files of the build recorded in the build state are
+    /// still in the package folder.
+    fn has_build_output(&self, project: &Project, hash: &Hash64) -> bool {
+        if !matches!(self.build_step, BuildStep::Commands(_)) {
+            return true;
+        }
+
+        let Some(marker_path) = self.build_marker_path(project) else {
+            return true;
+        };
+
+        // Not going through `fs_read_text`: the errors are discarded, and
+        // the marker is missing whenever the package has to be built again
+        std::fs::read_to_string(marker_path.to_path_buf())
+            .is_ok_and(|content| content.trim() == hash.to_file_string())
+    }
+
+    fn remove_build_marker(marker_path: &Option<Path>) -> Result<(), Error> {
+        let Some(marker_path) = marker_path else {
+            return Ok(());
+        };
+
+        // Not going through `fs_rm`, for the same reason
+        match std::fs::remove_file(marker_path.to_path_buf()) {
+            Err(error) if error.kind() != std::io::ErrorKind::NotFound => Err(error.into()),
+            _ => Ok(()),
+        }
+    }
+
+    fn write_build_marker(marker_path: &Option<Path>, hash: &Hash64) -> Result<(), Error> {
+        if let Some(marker_path) = marker_path {
+            marker_path.fs_write_text(format!("{}\n", hash.to_file_string()))?;
+        }
+
+        Ok(())
+    }
+
     pub async fn run(self, project: &Project, hash: Hash64) -> Result<ScriptResult, Error> {
+        let marker_path
+            = self.build_marker_path(project);
+
         let commands = match self.build_step {
             BuildStep::Skip(BuildSkip::Incompatible) => {
                 return Ok(ScriptResult::new_success());
@@ -108,6 +169,10 @@ impl BuildRequest {
 
         let cwd_abs = project.project_cwd
             .with_join(&self.cwd);
+
+        // The marker of a previous build mustn't vouch for this one until
+        // it succeeds
+        BuildRequest::remove_build_marker(&marker_path)?;
 
         let mut script_env = ScriptEnvironment::new()?
             .with_project(project)
@@ -184,6 +249,12 @@ impl BuildRequest {
                             if inline_builds {
                                 emit_success_log(&locator, &combined_stdout, &combined_stderr);
                             }
+
+                            // Recorded as a success in the build state;
+                            // the build isn't retried until something
+                            // changes, same as a successful one
+                            BuildRequest::write_build_marker(&marker_path, &hash)?;
+
                             Ok(ScriptResult::new_success())
                         },
 
@@ -228,6 +299,8 @@ impl BuildRequest {
                     .fs_write_text(format!("{:#?}", diff_list))?;
             }
 
+            BuildRequest::write_build_marker(&marker_path, &hash)?;
+
             Ok(ScriptResult::new_success())
         }).await?;
 
@@ -271,10 +344,6 @@ impl Serialize for BuildState {
 }
 
 impl BuildState {
-    pub fn from_entries(entries: BTreeMap<Locator, BTreeMap<Path, Hash64>>) -> Self {
-        Self { entries }
-    }
-
     pub async fn load(project: &Project) -> Self {
         let build_state_path = project
             .build_state_path();
@@ -287,6 +356,44 @@ impl BuildState {
 
         JsonDocument::hydrate_from_str::<Self>(&build_state_text)
             .expect("Failed to parse the build state")
+    }
+
+    /// Only keeps the entries of the packages that are still built at the
+    /// same location.
+    pub fn retain_requests(&self, requests: &BuildRequests) -> Self {
+        let keys = requests.entries.iter()
+            .map(|req| (&req.locator, &req.cwd))
+            .collect::<BTreeSet<_>>();
+
+        let entries = self.entries.iter()
+            .map(|(locator, paths)| {
+                let paths = paths.iter()
+                    .filter(|(cwd, _)| keys.contains(&(locator, *cwd)))
+                    .map(|(cwd, hash)| (cwd.clone(), hash.clone()))
+                    .collect::<BTreeMap<_, _>>();
+
+                (locator.clone(), paths)
+            })
+            .filter(|(_, paths)| !paths.is_empty())
+            .collect();
+
+        Self { entries }
+    }
+
+    /// Drops the entries of the packages that aren't built anymore, for
+    /// installs that don't have anything to build.
+    pub async fn prune(project: &Project, requests: &BuildRequests) -> Result<(), Error> {
+        let build_state_in
+            = BuildState::load(project).await;
+
+        let build_state_out
+            = build_state_in.retain_requests(requests);
+
+        if build_state_out != build_state_in {
+            build_state_out.save(project)?;
+        }
+
+        Ok(())
     }
 
     pub fn save(&self, project: &Project) -> Result<(), Error> {
@@ -435,7 +542,7 @@ impl<'a> BuildManager<'a> {
                         .get(&req.locator)
                         .and_then(|entries| entries.get(&req.cwd));
 
-                    if existing_hash == Some(&tree_hash) {
+                    if existing_hash == Some(&tree_hash) && req.has_build_output(project, &tree_hash) {
                         self.record(idx, tree_hash.clone(), ScriptResult::new_success());
                         continue;
                     }
@@ -505,19 +612,11 @@ impl<'a> BuildManager<'a> {
     }
 
     pub async fn run(mut self, project: &'a mut Project) -> Result<Build, Error> {
-        let locators_to_build = self.requests.entries.iter()
-            .map(|req| req.locator.clone())
-            .collect::<BTreeSet<_>>();
-
         let build_state_in =
             BuildState::load(&project).await;
 
-        self.build_state_out = BuildState::from_entries(
-            build_state_in.entries.iter()
-                .filter(|(l, _)| locators_to_build.contains(l))
-                .map(|(k, v)| (k.clone(), v.clone()))
-                .collect()
-        );
+        self.build_state_out
+            = build_state_in.retain_requests(&self.requests);
 
         for idx in 0..self.requests.entries.len() {
             if let Some(set) = self.requests.dependencies.get(&idx) {
@@ -530,6 +629,14 @@ impl<'a> BuildManager<'a> {
         }
 
         self.trigger(project, &build_state_in);
+
+        // Saved before the builds run, so that the entries of the packages
+        // being rebuilt (or no longer installed) don't outlive an
+        // interrupted build
+        if self.build_state_out != build_state_in {
+            self.build_state_out
+                .save(&project)?;
+        }
 
         let mut current_build_state_out
             = self.build_state_out.clone();

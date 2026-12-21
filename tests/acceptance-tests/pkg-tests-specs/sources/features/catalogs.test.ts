@@ -792,6 +792,215 @@ describe(`Features`, () => {
       ),
     );
 
+    describe(`Resolutions`, () => {
+      test(
+        `it should apply resolutions selecting the range from the default catalog`,
+        makeTemporaryEnv(
+          {
+            dependencies: {
+              [`no-deps`]: `catalog:`,
+            },
+            resolutions: {
+              [`no-deps@^1.0.0`]: `2.0.0`,
+            },
+          },
+          async ({path, run, source}) => {
+            await yarn.writeConfiguration(path, {
+              catalog: {
+                [`no-deps`]: `^1.0.0`,
+              },
+            });
+
+            await run(`install`);
+
+            await expect(source(`require('no-deps')`)).resolves.toMatchObject({
+              name: `no-deps`,
+              version: `2.0.0`,
+            });
+
+            // The lockfile keeps the rule and the catalog entry it got
+            // matched through, so that it describes the same tree
+            await run(`install`, `--immutable`);
+
+            await expect(source(`require('no-deps')`)).resolves.toMatchObject({
+              name: `no-deps`,
+              version: `2.0.0`,
+            });
+          },
+        ),
+      );
+
+      test(
+        `it should apply resolutions selecting the range from a named catalog`,
+        makeTemporaryEnv(
+          {
+            dependencies: {
+              [`no-deps`]: `catalog:legacy`,
+            },
+            resolutions: {
+              [`no-deps@npm:^1.0.0`]: `2.0.0`,
+            },
+          },
+          async ({path, run, source}) => {
+            await yarn.writeConfiguration(path, {
+              catalogs: {
+                legacy: {
+                  [`no-deps`]: `npm:^1.0.0`,
+                },
+              },
+            });
+
+            await run(`install`);
+
+            await expect(source(`require('no-deps')`)).resolves.toMatchObject({
+              name: `no-deps`,
+              version: `2.0.0`,
+            });
+
+            await run(`install`, `--immutable`);
+          },
+        ),
+      );
+
+      test(
+        `it should apply resolutions selecting the range of chained catalog entries`,
+        makeTemporaryEnv(
+          {
+            dependencies: {
+              [`no-deps`]: `catalog:`,
+            },
+            resolutions: {
+              [`no-deps@^1.0.0`]: `2.0.0`,
+            },
+          },
+          async ({path, run, source}) => {
+            await yarn.writeConfiguration(path, {
+              catalog: {
+                [`no-deps`]: `catalog:legacy`,
+              },
+              catalogs: {
+                legacy: {
+                  [`no-deps`]: `^1.0.0`,
+                },
+              },
+            });
+
+            await run(`install`);
+
+            await expect(source(`require('no-deps')`)).resolves.toMatchObject({
+              name: `no-deps`,
+              version: `2.0.0`,
+            });
+
+            await run(`install`, `--immutable`);
+          },
+        ),
+      );
+
+      test(
+        `it should apply patches selecting the range from a catalog`,
+        makeTemporaryEnv(
+          {
+            dependencies: {
+              [`no-deps`]: `catalog:`,
+            },
+            resolutions: {
+              // The shape `yarn patch-commit -s` writes
+              [`no-deps@npm:^1.0.0`]: `patch:no-deps@npm%3A^1.0.0#~/my.patch`,
+            },
+          },
+          async ({path, run, source}) => {
+            await yarn.writeConfiguration(path, {
+              catalog: {
+                [`no-deps`]: `^1.0.0`,
+              },
+            });
+
+            await xfs.writeFilePromise(`${path}/my.patch` as PortablePath, [
+              `diff --git a/index.js b/index.js`,
+              `--- a/index.js`,
+              `+++ b/index.js`,
+              `@@ -1,0 +1,1 @@`,
+              `+module.exports.patched = true;`,
+              ``,
+            ].join(`\n`));
+
+            await run(`install`);
+
+            await expect(source(`require('no-deps')`)).resolves.toMatchObject({
+              name: `no-deps`,
+              patched: true,
+            });
+
+            await run(`install`, `--immutable`);
+          },
+        ),
+      );
+
+      test(
+        `it should not apply resolutions selecting another range than the one from the catalog`,
+        makeTemporaryEnv(
+          {
+            dependencies: {
+              [`no-deps`]: `catalog:`,
+            },
+            resolutions: {
+              [`no-deps@^2.0.0`]: `1.0.0`,
+            },
+          },
+          async ({path, run, source}) => {
+            await yarn.writeConfiguration(path, {
+              catalog: {
+                [`no-deps`]: `^1.0.0`,
+              },
+            });
+
+            await run(`install`);
+
+            await expect(source(`require('no-deps')`)).resolves.toMatchObject({
+              name: `no-deps`,
+              version: `1.1.0`,
+            });
+          },
+        ),
+      );
+
+      test(
+        `it should remove dependencies when a removal rule selects the range from a catalog`,
+        makeTemporaryEnv(
+          {
+            dependencies: {
+              [`no-deps`]: `catalog:`,
+              [`one-fixed-dep`]: `1.0.0`,
+            },
+            resolutions: {
+              [`no-deps@^1.0.0`]: `-`,
+            },
+          },
+          async ({path, run, source}) => {
+            await yarn.writeConfiguration(path, {
+              catalog: {
+                [`no-deps`]: `^1.0.0`,
+              },
+            });
+
+            await run(`install`);
+
+            await expect(source(`require('no-deps')`)).rejects.toMatchObject({
+              externalException: {code: `MODULE_NOT_FOUND`},
+            });
+
+            // one-fixed-dep declares no-deps@1.0.0, which the rule doesn't select
+            await expect(source(`require('one-fixed-dep')`)).resolves.toMatchObject({
+              dependencies: {[`no-deps`]: {version: `1.0.0`}},
+            });
+
+            await run(`install`, `--immutable`);
+          },
+        ),
+      );
+    });
+
     describe(`yarn up`, () => {
       test(
         `it should upgrade the entries of the default catalog when using --catalog, and leave the references to it untouched`,
