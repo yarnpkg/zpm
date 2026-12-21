@@ -7,6 +7,24 @@ const {
 
 describe(`Features`, () => {
   describe(`Resolutions`, () => {
+    test(`intersection selectors should leave the ranges they don't intersect alone`, makeTemporaryEnv({
+      dependencies: {[`one-range-dep`]: `1.0.0`},
+      resolutions: {[`no-deps@intersects:2.0.0`]: `1.0.0`},
+    }, async ({run, source}) => {
+      await run(`install`);
+      await expect(source(`require('one-range-dep')`)).resolves.toMatchObject({dependencies: {[`no-deps`]: {version: `1.1.0`}}});
+      await run(`install`, `--immutable`);
+    }));
+
+    test(`intersection selectors should override ranges that are not textually equal`, makeTemporaryEnv({
+      dependencies: {[`one-range-dep`]: `1.0.0`},
+      resolutions: {[`no-deps@intersects:1.0.0`]: `2.0.0`},
+    }, async ({run, source}) => {
+      await run(`install`);
+      await expect(source(`require('one-range-dep')`)).resolves.toMatchObject({dependencies: {[`no-deps`]: {version: `2.0.0`}}});
+      await run(`install`, `--immutable`);
+    }));
+
     describe.each([`-`, null])(`Removal resolutions (%p)`, removal => {
       test(
         `it should remove only matching dependencies and refresh when restored`,

@@ -621,7 +621,7 @@
       ]
     },
     "resolutions": {
-      "description": "This field allows you to instruct Yarn to use a specific resolution (specific package version) instead of anything the resolver would normally pick. This is useful to enforce all your packages to use a single version of a dependency, or backport a fix. The syntax for the resolution key accepts one level of specificity, so all the following examples are correct.\n\nNote: When a path is relative, like it can be with the `file:` and `portal:` protocols, it is resolved relative to the path of the project.\n\nNote: The `resolutions` field can only be set at the root of the project, and will generate a warning if used in any other workspace.",
+      "description": "This field allows you to instruct Yarn to use a specific resolution (specific package version) instead of anything the resolver would normally pick. This is useful to enforce all your packages to use a single version of a dependency, or backport a fix. The syntax for the resolution key accepts one level of specificity, so all the following examples are correct.\n\nA key with a range (`pkg@^1.0.0`) only matches the dependencies declared with this very range. To match every dependency whose range overlaps a given one instead, use `pkg@intersects:<range>`: `pkg@intersects:1.2.3` matches `^1.0.0` and `1.2.x` alike (but not dist-tags or `npm:` aliases).\n\nNote: When a path is relative, like it can be with the `file:` and `portal:` protocols, it is resolved relative to the path of the project.\n\nNote: The `resolutions` field can only be set at the root of the project, and will generate a warning if used in any other workspace.",
       "title": "Override the resolutions of specific dependencies.",
       "type": "object",
       "patternProperties": {
@@ -645,6 +645,10 @@
           "type": "string",
           "examples": ["7.3.4"]
         },
+        "^lodash@intersects:4\\.17\\.20$": {
+          "type": "string",
+          "examples": ["4.17.21"]
+        },
         "^(?:(?:@([^/]+?)/)?([^/]+?)/?)+$": {
           "type": "string",
           "pattern": "^(.+)$"
@@ -656,7 +660,8 @@
         "webpack/memory-fs",
         "@babel/core/json5",
         "@babel/core/@babel/generator",
-        "@babel/core@npm:7.0.0/@babel/generator"
+        "@babel/core@npm:7.0.0/@babel/generator",
+        "lodash@intersects:4.17.20"
       ],
       "_examples": [
         {
@@ -669,6 +674,12 @@
           "description": "Override a transitive dependency below a specific package.",
           "value": {
             "@babel/core/@babel/generator": "7.3.4"
+          }
+        },
+        {
+          "description": "Override every dependency whose range can resolve to a given version.",
+          "value": {
+            "lodash@intersects:4.17.20": "4.17.21"
           }
         }
       ]
