@@ -13,6 +13,8 @@ chrono = { workspace = true, features = ["serde"] }
 dashmap = { workspace = true }
 clipanion = { workspace = true, features = ["serde", "tokens"] }
 colored = { workspace = true }
+cursive = { workspace = true }
+cyclonedx-bom = { workspace = true }
 dialoguer = { workspace = true }
 futures = { workspace = true }
 git-url-parse = { workspace = true }
@@ -27,14 +29,18 @@ open = { workspace = true }
 opentelemetry = { workspace = true }
 opentelemetry-otlp = { workspace = true }
 opentelemetry_sdk = { workspace = true }
+packageurl = { workspace = true }
 pubgrub = { workspace = true }
 version-ranges = { workspace = true }
 rayon = { workspace = true }
 rkyv = { workspace = true, features = ["bytecheck"] }
 pep-508 = { workspace = true }
-reqwest = { workspace = true, default-features = false, features = ["gzip", "http2", "hickory-dns"] }
+pep440_rs = { workspace = true }
+toml_edit = "0.25"
+reqwest = { workspace = true, default-features = false, features = ["gzip", "http2", "hickory-dns", "rustls"] }
 regex = { workspace = true }
 rust-ini = { workspace = true }
+serde-spdx = { workspace = true }
 serde_with = { workspace = true }
 serde_yaml = { workspace = true }
 similar = { workspace = true }
@@ -51,10 +57,12 @@ zpm-allocator = { workspace = true }
 zpm-config = { workspace = true }
 zpm-formats = { workspace = true }
 zpm-git = { workspace = true }
+zpm-import = { workspace = true }
 zpm-macro-enum = { workspace = true }
 zpm-parsers = { workspace = true }
 zpm-primitives = { workspace = true }
 zpm-semver = { workspace = true }
+zpm-shell = { workspace = true }
 zpm-switch = { workspace = true }
 zpm-sync = { workspace = true }
 zpm-tasks = { workspace = true }
@@ -67,6 +75,7 @@ interprocess = { workspace = true, features = ["tokio"] }
 sha1 = { workspace = true }
 sha2 = { workspace = true }
 smallvec = { workspace = true }
+spdx = { workspace = true }
 hex = { workspace = true }
 p256 = { workspace = true }
 spki = { workspace = true }
@@ -74,17 +83,15 @@ ring = { workspace = true }
 tokio-tungstenite = { workspace = true }
 url = { workspace = true }
 rand = { workspace = true }
-uuid = { version = "1.21.0", features = ["v4"] }
+uuid = { version = "1.21.0", features = ["v4", "v5"] }
 async-trait = "0.1.89"
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
 
-[target.'cfg(all(target_arch = "wasm64", target_vendor = "browserpod"))'.dependencies]
-reqwest = { workspace = true, default-features = false, features = ["default-tls"] }
+[target.'cfg(windows)'.dependencies]
+same-file = { workspace = true }
 
-[target.'cfg(not(all(target_arch = "wasm64", target_vendor = "browserpod")))'.dependencies]
-reqwest = { workspace = true, default-features = false, features = ["rustls"] }
 
 [build-dependencies]
 flate2 = { workspace = true }

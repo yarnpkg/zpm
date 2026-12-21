@@ -80,7 +80,7 @@ describe(`Commands`, () => {
           code: 0,
         });
 
-        await expect(runSwitch(`install`, {
+        await expect(runSwitch(`install`, `--no-immutable`, {
           env: {CI: `1`},
         })).resolves.toMatchObject({
           code: 0,

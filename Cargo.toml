@@ -5,11 +5,13 @@ members = [
     "packages/zpm-config",
     "packages/zpm-formats",
     "packages/zpm-git",
+    "packages/zpm-import",
     "packages/zpm-macro-enum",
     "packages/zpm-macro-helpers",
     "packages/zpm-parsers",
     "packages/zpm-primitives",
     "packages/zpm-semver",
+    "packages/zpm-shell",
     "packages/zpm-switch",
     "packages/zpm-sync",
     "packages/zpm-tasks",
@@ -23,11 +25,13 @@ zpm-allocator = { path = "packages/zpm-allocator" }
 zpm-config = { path = "packages/zpm-config" }
 zpm-formats = { path = "packages/zpm-formats" }
 zpm-git = { path = "packages/zpm-git" }
+zpm-import = { path = "packages/zpm-import" }
 zpm-macro-enum = { path = "packages/zpm-macro-enum" }
 zpm-macro-helpers = { path = "packages/zpm-macro-helpers" }
 zpm-parsers = { path = "packages/zpm-parsers" }
 zpm-primitives = { path = "packages/zpm-primitives" }
 zpm-semver = { path = "packages/zpm-semver" }
+zpm-shell = { path = "packages/zpm-shell" }
 zpm-switch = { path = "packages/zpm-switch" }
 zpm-sync = { path = "packages/zpm-sync" }
 zpm-tasks = { path = "packages/zpm-tasks" }
@@ -40,10 +44,12 @@ bytes = "1"
 brotli = "8.0.1"
 chrono = { version = "0.4.38", features = ["serde"] }
 crc32fast = "1.4.2"
+cyclonedx-bom = "0.9.0"
 convert_case = "0.8.0"
 dashmap = "6"
 clipanion = { git = "https://github.com/arcanis/clipanion-rs.git", features = ["serde", "tokens"] }
 colored = "3.0.0"
+cursive = { version = "0.21.1", default-features = false, features = ["ansi", "crossterm-backend"] }
 dialoguer = { git = "https://github.com/arcanis/dialoguer.git", branch = "mael/confirm-prompt-height", default-features = false, features = ["password"] }
 dotenvy = "0.15.7"
 divan = { version = "4.2.0", package = "codspeed-divan-compat" }
@@ -64,6 +70,7 @@ http-body-util = "0.1"
 hyper = { version = "1", features = ["server", "http1"] }
 hyper-util = { version = "0.1", features = ["tokio"] }
 itertools = "0.14.0"
+junction = { version = "2.1.0", default-features = false }
 indexmap = {version = "2.11.0", features = ["serde"]}
 interprocess = { version = "2.2.2", features = ["tokio"] }
 mimalloc = "0.1.43"
@@ -75,6 +82,7 @@ pubgrub = "0.3"
 version-ranges = "0.1"
 proc-macro2 = "1.0.79"
 p256 = "0.13.2"
+packageurl = "0.7.1"
 quote = "1.0.36"
 open = "5.3.2"
 opentelemetry = { version = "0.32.0", default-features = false, features = ["trace"] }
@@ -90,16 +98,20 @@ regex = "1.10.6"
 ring = "0.17.14"
 rust-ini = "0.21.3"
 rstest = "0.26.1"
-pep440_rs = "0.7.3"
+pep440_rs = { version = "0.7.3", features = ["version-ranges"] }
+serde-spdx = "0.10.0"
+serde_path_to_error = "0.1.20"
 serde_plain = "1.0.2"
 serde_with = "3.9.0"
 serde_yaml = "0.9.34"
+same-file = "1.0.6"
 sha1 = "0.10.6"
 sha2 = "0.10.8"
 shlex = "1.3.0"
 similar = "2.7.0"
 smallvec = "1.15.1"
 sonic-rs = "0.5.1"
+spdx = "0.13.6"
 spki = "0.7.3"
 shellexpand = "3.1.1"
 syn = "2.0.74"
@@ -116,6 +128,7 @@ serde_json = { version = "1.0.145", features = ["preserve_order"] }
 serde = { version = "1.0.207", features = ["derive"] }
 wax = { git = "https://github.com/arcanis/wax.git" }
 winnow = "0.7"
+windows-sys = "0.61.2"
 url = "2.5.7"
 urlencoding = "2.1.3"
 zerocopy = { version = "0.8.33", features = ["derive"] }

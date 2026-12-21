@@ -293,30 +293,89 @@ impl Range {
         Ok(Range::AnonymousSemver(AnonymousSemverRange {range}.into()))
     }
 
+    /// The package the range asks for, when it isn't the one the
+    /// dependency is named after (`alias@npm:package@^1.0.0`).
+    pub fn alias_ident(&self) -> Option<&Ident> {
+        match self {
+            Range::RegistrySemver(params) => params.ident.as_ref(),
+            Range::RegistryTag(params) => params.ident.as_ref(),
+            Range::PypiSpecifier(params) => params.ident.as_ref(),
+            Range::PypiTag(params) => params.ident.as_ref(),
+            Range::JsrSemver(params) => params.ident.as_ref(),
+            Range::JsrTag(params) => params.ident.as_ref(),
+            _ => None,
+        }
+    }
+
+    fn alias_ident_mut(&mut self) -> Option<&mut Option<Ident>> {
+        match self {
+            Range::RegistrySemver(params) => Some(&mut params.ident),
+            Range::RegistryTag(params) => Some(&mut params.ident),
+            Range::PypiSpecifier(params) => Some(&mut params.ident),
+            Range::PypiTag(params) => Some(&mut params.ident),
+            Range::JsrSemver(params) => Some(&mut params.ident),
+            Range::JsrTag(params) => Some(&mut params.ident),
+            _ => None,
+        }
+    }
+
+    /// Whether the dependency is installed under another name than the one
+    /// of the package the range asks for.
+    #[inline]
+    pub fn is_alias(&self) -> bool {
+        self.alias_ident().is_some()
+    }
+
+    /// The dependency an alias stands for: the package it asks for, under
+    /// its own name.
+    pub fn alias_target(&self) -> Option<Descriptor> {
+        let ident
+            = self.alias_ident()?.clone();
+
+        let mut range
+            = self.clone();
+
+        if let Some(alias_ident) = range.alias_ident_mut() {
+            *alias_ident = None;
+        }
+
+        Some(Descriptor::new(ident, range))
+    }
+
     pub fn inner_descriptor(&self) -> Option<Descriptor> {
         match self {
-            Range::RegistrySemver(params) if params.ident.is_some()
-                => Some(Descriptor::new(params.ident.clone().unwrap(), RegistrySemverRange {ident: None, range: params.range.clone()}.into())),
-
-            Range::RegistryTag(params) if params.ident.is_some()
-                => Some(Descriptor::new(params.ident.clone().unwrap(), RegistryTagRange {ident: None, tag: params.tag.clone()}.into())),
-
-            Range::PypiSpecifier(params) if params.ident.is_some()
-                => Some(Descriptor::new(params.ident.clone().unwrap(), PypiSpecifierRange {ident: None, specifier: params.specifier.clone(), parameters: params.parameters.clone()}.into())),
-
-            Range::PypiTag(params) if params.ident.is_some()
-                => Some(Descriptor::new(params.ident.clone().unwrap(), PypiTagRange {ident: None, tag: params.tag.clone(), parameters: params.parameters.clone()}.into())),
-
-            Range::JsrSemver(params) if params.ident.is_some()
-                => Some(Descriptor::new(params.ident.clone().unwrap(), JsrSemverRange {ident: None, range: params.range.clone()}.into())),
-
-            Range::JsrTag(params) if params.ident.is_some()
-                => Some(Descriptor::new(params.ident.clone().unwrap(), JsrTagRange {ident: None, tag: params.tag.clone()}.into())),
-
             Range::Patch(params)
                 => Some(params.inner.0.clone()),
 
-            _ => None,
+            _ => self.alias_target(),
+        }
+    }
+
+    /**
+     * Return the range to store when this range replaces the one a
+     * dependency is currently declared with.
+     *
+     * A `patch:` range tells both which package to use and which changes to
+     * apply to it. Upgrading the dependency only changes the former: unless
+     * the new range comes with its own patch, the patch of the previous one
+     * keeps being applied.
+     */
+    pub fn replacing(self, previous_range: &Range) -> Range {
+        match previous_range {
+            Range::Patch(previous_params) if !matches!(self, Range::Patch(_)) => {
+                let previous_inner
+                    = &previous_params.inner.0;
+
+                let inner
+                    = Descriptor::new_bound(previous_inner.ident.clone(), self.replacing(&previous_inner.range), previous_inner.parent.clone());
+
+                Range::Patch(PatchRange {
+                    inner: Box::new(UrlEncoded::new(inner)),
+                    path: previous_params.path.clone(),
+                })
+            },
+
+            _ => self,
         }
     }
 
@@ -334,11 +393,12 @@ impl Range {
 
     pub fn to_anonymous_range(&self) -> Range {
         match self {
-            Range::RegistrySemver(params) => {
+            // Aliases (`npm:name@range`) must keep the name they point to
+            Range::RegistrySemver(params) if params.ident.is_none() => {
                 Range::AnonymousSemver(AnonymousSemverRange {range: params.range.clone()})
             },
 
-            Range::RegistryTag(params) => {
+            Range::RegistryTag(params) if params.ident.is_none() => {
                 Range::AnonymousTag(AnonymousTagRange {tag: params.tag.clone()})
             },
 
@@ -486,5 +546,43 @@ mod tests {
 
         assert!(matches!(range, Range::Folder(_)), "{str} parsed as {range:?}");
         assert!(matches!(Range::from_file_string(&range.to_file_string()).unwrap(), Range::Folder(_)));
+    }
+
+    #[rstest]
+    // Regular ranges are simply replaced
+    #[case("^2.0.0", "^1.0.0", "^2.0.0")]
+    #[case("^2.0.0", "npm:foo@^1.0.0", "^2.0.0")]
+    // Patched ranges keep their patch
+    #[case("^2.0.0", "patch:foo@^1.0.0#./foo.patch", "patch:foo@^2.0.0#./foo.patch")]
+    #[case("npm:^2.0.0", "patch:foo@npm%3A1.0.0#~/.yarn/patches/foo.patch", "patch:foo@npm%3A^2.0.0#~/.yarn/patches/foo.patch")]
+    #[case("latest", "patch:foo@^1.0.0#./foo.patch", "patch:foo@latest#./foo.patch")]
+    // ... including when a patch is applied on top of another one
+    #[case("^2.0.0", "patch:foo@patch%3Afoo%40%5E1.0.0%23./a.patch#./b.patch", "patch:foo@patch%3Afoo%40%5E2.0.0%23./a.patch#./b.patch")]
+    // A range that comes with its own patch replaces the previous one
+    #[case("patch:foo@^2.0.0#./new.patch", "patch:foo@^1.0.0#./old.patch", "patch:foo@^2.0.0#./new.patch")]
+    fn test_range_replacing(#[case] new_range: &str, #[case] previous_range: &str, #[case] expected: &str) {
+        let new_range
+            = Range::from_file_string(new_range).unwrap();
+        let previous_range
+            = Range::from_file_string(previous_range).unwrap();
+        let expected
+            = Range::from_file_string(expected).unwrap();
+
+        assert_eq!(new_range.replacing(&previous_range), expected);
+    }
+
+    #[rstest]
+    #[case("^1.0.0", "foo@^1.0.0")]
+    #[case("npm:bar@^1.0.0", "foo@npm:bar@^1.0.0")]
+    #[case("patch:foo@^1.0.0#./foo.patch", "foo@^1.0.0")]
+    #[case("patch:foo@npm%3Abar@^1.0.0#./foo.patch", "foo@npm:bar@^1.0.0")]
+    #[case("patch:foo@patch%3Afoo%40%5E1.0.0%23./a.patch#./b.patch", "foo@^1.0.0")]
+    fn test_descriptor_unpatched(#[case] range: &str, #[case] expected: &str) {
+        let descriptor
+            = Descriptor::new(Ident::new("foo"), Range::from_file_string(range).unwrap());
+        let expected
+            = Descriptor::from_file_string(expected).unwrap();
+
+        assert_eq!(descriptor.unpatched(), &expected);
     }
 }

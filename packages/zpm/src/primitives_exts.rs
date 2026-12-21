@@ -45,47 +45,9 @@ impl RangeExt for Range {
     #[inline]
     fn details(&self) -> RangeDetails {
         match self {
-            Range::RegistrySemver(params) if params.ident.is_some() => {
-                RangeDetails {
-                    require_binding: false,
-                    fetch_before_resolve: false,
-                    transient_resolution: true,
-                }
-            },
-
-            Range::RegistryTag(params) if params.ident.is_some() => {
-                RangeDetails {
-                    require_binding: false,
-                    fetch_before_resolve: false,
-                    transient_resolution: true,
-                }
-            },
-
-            Range::PypiSpecifier(params) if params.ident.is_some() => {
-                RangeDetails {
-                    require_binding: false,
-                    fetch_before_resolve: false,
-                    transient_resolution: true,
-                }
-            },
-
-            Range::PypiTag(params) if params.ident.is_some() => {
-                RangeDetails {
-                    require_binding: false,
-                    fetch_before_resolve: false,
-                    transient_resolution: true,
-                }
-            },
-
-            Range::JsrSemver(params) if params.ident.is_some() => {
-                RangeDetails {
-                    require_binding: false,
-                    fetch_before_resolve: false,
-                    transient_resolution: true,
-                }
-            },
-
-            Range::JsrTag(params) if params.ident.is_some() => {
+            // Aliases are resolved again at each install, from the
+            // resolution of the dependency they stand for
+            range if range.is_alias() => {
                 RangeDetails {
                     require_binding: false,
                     fetch_before_resolve: false,
@@ -193,12 +155,7 @@ impl RangeExt for Range {
         // This should be kept in sync with Range::inner_descriptor in zpm-primitives
         match self {
             // Aliased packages only need the resolution (to remap the ident)
-            Range::RegistrySemver(params) if params.ident.is_some() => Some(InnerDependencyKind::Resolution),
-            Range::RegistryTag(params) if params.ident.is_some() => Some(InnerDependencyKind::Resolution),
-            Range::PypiSpecifier(params) if params.ident.is_some() => Some(InnerDependencyKind::Resolution),
-            Range::PypiTag(params) if params.ident.is_some() => Some(InnerDependencyKind::Resolution),
-            Range::JsrSemver(params) if params.ident.is_some() => Some(InnerDependencyKind::Resolution),
-            Range::JsrTag(params) if params.ident.is_some() => Some(InnerDependencyKind::Resolution),
+            range if range.is_alias() => Some(InnerDependencyKind::Resolution),
 
             // Patches need the fetched package contents to apply the patch
             Range::Patch(_) => Some(InnerDependencyKind::Fetch),

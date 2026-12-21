@@ -1,0 +1,11 @@
+{
+  "name": "@acme/app",
+  "version": "1.0.0",
+  "scripts": {
+    "build": "echo Bundling app && sleep 1 && cat ../ui/bundle.js ../api/bundle.js index.js > bundle.js"
+  },
+  "dependencies": {
+    "@acme/api": "workspace:^",
+    "@acme/ui": "workspace:^"
+  }
+}

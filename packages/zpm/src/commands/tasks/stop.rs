@@ -7,13 +7,22 @@ use crate::daemon::DaemonClient;
 use crate::error::Error;
 use crate::project::Project;
 
-/// Stop a running long-lived task
+/// Stop a running persistent task
 ///
-/// This command stops a long-lived task that is currently running in the
+/// This command stops a persistent task that is currently running in the
 /// background. The task will be terminated and its status will be set to
 /// "stopped".
 ///
-/// Use `yarn tasks list` to see the names of running tasks that can be stopped.
+/// Use `yarn tasks` to see the names of running tasks that can be stopped.
+/// This includes the tasks removed from their taskfile since they started:
+/// editing a taskfile never stops a running task.
+///
+/// ## Examples
+///
+/// Stop the `server` persistent task
+///
+/// `yarn tasks stop server`
+///
 #[cli::command]
 #[cli::path("tasks", "stop")]
 #[cli::category("Task management commands")]

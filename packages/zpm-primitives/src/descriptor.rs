@@ -72,6 +72,21 @@ impl Descriptor {
         }
     }
 
+    /**
+     * Return the descriptor of the package the patches are applied to, or
+     * the descriptor itself when it isn't a `patch:` one.
+     */
+    pub fn unpatched(&self) -> &Descriptor {
+        let mut descriptor
+            = self;
+
+        while let Range::Patch(params) = &descriptor.range {
+            descriptor = &params.inner.0;
+        }
+
+        descriptor
+    }
+
     pub fn physical_descriptor(&self) -> Descriptor {
         if let Range::Virtual(params) = &self.range {
             Descriptor::new_bound(self.ident.clone(), params.inner.physical_range().clone(), self.parent.clone())

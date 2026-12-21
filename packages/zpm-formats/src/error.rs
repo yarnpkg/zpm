@@ -32,6 +32,24 @@ pub enum Error {
     InvalidTarFile,
 }
 
+impl Error {
+    pub fn io_kind(&self) -> Option<std::io::ErrorKind> {
+        match self {
+            Error::PathError(inner) => {
+                inner.io_kind()
+            },
+
+            Error::Io(inner) => {
+                Some(inner.kind())
+            },
+
+            _ => {
+                None
+            },
+        }
+    }
+}
+
 impl From<std::io::Error> for Error {
     fn from(e: std::io::Error) -> Self {
         Error::Io(Arc::new(e))

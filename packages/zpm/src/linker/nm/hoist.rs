@@ -6,8 +6,8 @@ use zpm_utils::{FromFileString, Path, ToFileString, ToHumanString, tree};
 
 use crate::{
     algos,
-    install::InstallState,
     project::Project,
+    tree_resolver::ResolutionTree,
 };
 use zpm_config::NmHoistingLimits;
 
@@ -60,15 +60,18 @@ pub struct WorkNode {
 
 pub struct WorkTree<'a> {
     pub project: &'a Project,
-    pub install_state: &'a InstallState,
+
+    /// The tree the packages are read from: the one of the project, or the
+    /// one of the island being linked
+    pub resolution_tree: &'a ResolutionTree,
     pub nodes: Vec<WorkNode>,
 }
 
 impl<'a> WorkTree<'a> {
-    pub fn new(project: &'a Project, install_state: &'a InstallState) -> Self {
+    pub fn new(project: &'a Project, resolution_tree: &'a ResolutionTree) -> Self {
         let mut tree = Self {
             project,
-            install_state,
+            resolution_tree,
             nodes: vec![],
         };
 
@@ -83,12 +86,12 @@ impl<'a> WorkTree<'a> {
 
     pub fn new_for_island_workspace(
         project: &'a Project,
-        install_state: &'a InstallState,
+        resolution_tree: &'a ResolutionTree,
         workspace_locator: Locator,
     ) -> Self {
         let mut tree = Self {
             project,
-            install_state,
+            resolution_tree,
             nodes: vec![],
         };
 
@@ -162,12 +165,13 @@ impl<'a> WorkTree<'a> {
 
         if may_have_dependencies {
             // `workspaces focus`-excluded workspaces aren't in the
-            // resolution tree; treat them as dep-less so we still get
-            // a node (we'll decide to skip it later).
-            match self.install_state.resolution_tree.locator_resolutions.get(&locator) {
+            // resolution tree, and neither are the workspaces of the
+            // islands (which link themselves); treat them as dep-less
+            // so we still get a node (we'll decide to skip it later).
+            match self.resolution_tree.locator_resolutions.get(&locator) {
                 Some(resolution) => {
                     dependencies = resolution.dependencies.iter()
-                        .map(|(ident, descriptor)| (ident.clone(), self.install_state.resolution_tree.descriptor_to_locator[descriptor].clone()))
+                        .map(|(ident, descriptor)| (ident.clone(), self.resolution_tree.descriptor_to_locator[descriptor].clone()))
                         .collect();
                 },
                 None => {
@@ -257,7 +261,7 @@ impl<'a> WorkTree<'a> {
         }
 
         let peer_dependencies
-            = self.install_state.resolution_tree.locator_resolutions
+            = self.resolution_tree.locator_resolutions
                 .get(&node.locator)
                 .map(|res| &res.peer_dependencies);
 
@@ -422,7 +426,37 @@ impl<'a, 'b> Hoister<'a, 'b> {
             }
 
             self.has_changed = false;
-            self.process_node(0);
+            self.process_tree();
+        }
+    }
+
+    /// Processes the nodes depth-first, parents before their children. The
+    /// traversal uses an explicit stack rather than recursion, as the depth
+    /// of the tree is only bounded by the length of the dependency chains.
+    fn process_tree(&mut self) {
+        enum Step {
+            Enter(usize),
+            Leave,
+        }
+
+        let mut steps
+            = vec![Step::Enter(0)];
+
+        while let Some(step) = steps.pop() {
+            match step {
+                Step::Enter(node_idx) => {
+                    let node_children
+                        = self.process_node(node_idx);
+
+                    steps.push(Step::Leave);
+                    steps.extend(node_children.into_iter().rev().map(Step::Enter));
+                },
+
+                Step::Leave => {
+                    //self.seen[node_idx] = false;
+                    self.stack.pop();
+                },
+            }
         }
     }
 
@@ -430,7 +464,9 @@ impl<'a, 'b> Hoister<'a, 'b> {
         println!("{}{}", "  ".repeat(self.stack.len()), message);
     }
 
-    fn process_node(&mut self, node_idx: usize) {
+    /// Hoists what can be hoisted into the given node, and returns its
+    /// children (which must be processed next).
+    fn process_node(&mut self, node_idx: usize) -> Vec<usize> {
         if self.print_logs {
             self.print(&format!(
                 "Attempting to hoist dependencies into {}",
@@ -823,11 +859,6 @@ impl<'a, 'b> Hoister<'a, 'b> {
             }
         }
 
-        for child_idx in node_children {
-            self.process_node(child_idx);
-        }
-
-        //self.seen[node_idx] = false;
-        self.stack.pop();
+        node_children
     }
 }

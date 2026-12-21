@@ -1,4 +1,5 @@
 import type {
+  AttachedPersistentTask,
   DaemonMeta,
   DaemonMessage,
   DaemonNotification,
@@ -6,7 +7,7 @@ import type {
   DaemonRequestEnvelope,
   DaemonResponse,
   DeclaredTaskInfo,
-  LongLivedTaskInfo,
+  PersistentTaskInfo,
   BufferedOutputLine,
   SubscriptionScope,
   TaskEvent,
@@ -20,30 +21,69 @@ const REQUEST_TIMEOUT_MS = 5000;
 const RECONNECT_DELAY_MS = 2000;
 const DEFAULT_PORT = 12197;
 const SESSION_STORAGE_TOKEN_KEY = `daemon-token`;
+const SESSION_STORAGE_DAEMON_KEY = `daemon-url`;
 
 export type ConnectionState = `connecting` | `connected` | `disconnected` | `rejected`;
 
 export type ConnectionStateListener = (state: ConnectionState) => void;
 export type NotificationListener = (notification: DaemonNotification) => void;
 
-function getTokenFromQueryString(): string | null {
-  const search = new URLSearchParams(window.location.search);
-  return search.get(`token`);
+let tokenFromUrl: string | null = null;
+let daemonFromUrl: string | null = null;
+
+function readSession(key: string): string | null {
+  try {
+    return sessionStorage.getItem(key);
+  } catch {
+    return null;
+  }
 }
 
-function getDaemonUrlFromQueryString(): string | null {
-  const search = new URLSearchParams(window.location.search);
-  return search.get(`daemon`);
+function writeSession(key: string, value: string) {
+  try {
+    sessionStorage.setItem(key, value);
+  } catch {
+    // Private windows can refuse the storage; the value still works for
+    // this page load.
+  }
+}
+
+/**
+ * Takes the `token` and `daemon` parameters out of the address of the page,
+ * remembering them for the session. The daemon opens the panel with its auth
+ * token in the query string: left there, it would show in the address bar,
+ * and the routes (kept in the hash) would take it for one of theirs.
+ *
+ * Must run before the router reads the location.
+ */
+export function consumeConnectionParams() {
+  const url = new URL(window.location.href);
+
+  tokenFromUrl = url.searchParams.get(`token`);
+  daemonFromUrl = url.searchParams.get(`daemon`);
+
+  if (tokenFromUrl === null && daemonFromUrl === null)
+    return;
+
+  if (tokenFromUrl !== null)
+    writeSession(SESSION_STORAGE_TOKEN_KEY, tokenFromUrl);
+  if (daemonFromUrl !== null)
+    writeSession(SESSION_STORAGE_DAEMON_KEY, daemonFromUrl);
+
+  url.searchParams.delete(`token`);
+  url.searchParams.delete(`daemon`);
+
+  window.history.replaceState(window.history.state, ``, `${url.pathname}${url.search}${url.hash}`);
 }
 
 export function getDaemonUrl(): string {
-  // Priority: ?daemon= query param > same origin (when served by daemon) > DAEMON_PORT env > default
-  const fromQs = getDaemonUrlFromQueryString();
-  if (fromQs)
-    return fromQs;
+  // Priority: ?daemon= > same origin (when served by the daemon) > DAEMON_PORT env > default
+  const daemon = daemonFromUrl ?? readSession(SESSION_STORAGE_DAEMON_KEY);
+  if (daemon)
+    return daemon;
 
-  // When served by the daemon itself (detected by ?token= param), use the same host:port
-  if (getTokenFromQueryString())
+  // The production build is only ever served by the daemon itself
+  if (import.meta.env.PROD)
     return `ws://${window.location.host}`;
 
   const port = __DAEMON_PORT__ !== `` ? __DAEMON_PORT__ : String(DEFAULT_PORT);
@@ -58,15 +98,7 @@ export function getAuthToken(): string | null {
   if (__DAEMON_TOKEN__ !== ``)
     return __DAEMON_TOKEN__;
 
-  const fromQs = getTokenFromQueryString();
-  if (fromQs)
-    return fromQs;
-
-  try {
-    return sessionStorage.getItem(SESSION_STORAGE_TOKEN_KEY);
-  } catch {
-    return null;
-  }
+  return tokenFromUrl ?? readSession(SESSION_STORAGE_TOKEN_KEY);
 }
 
 function buildConnectionUrl(base: string, token: string | null): string {
@@ -176,11 +208,11 @@ export class DaemonConnection {
     return {version: response.version, cwd: response.cwd};
   }
 
-  async listLongLivedTasks(): Promise<Array<LongLivedTaskInfo>> {
-    const response = await this.request({type: `listLongLivedTasks`});
+  async listPersistentTasks(): Promise<Array<PersistentTaskInfo>> {
+    const response = await this.request({type: `listPersistentTasks`});
     if (response.type === `error`)
       throw new Error(response.message);
-    if (response.type !== `longLivedTaskList`)
+    if (response.type !== `persistentTaskList`)
       throw new Error(`Unexpected response: ${response.type}`);
     return response.tasks;
   }
@@ -246,6 +278,36 @@ export class DaemonConnection {
     }
   }
 
+  /**
+   * Receive the status notifications of every task the daemon runs (not only
+   * the ones pushed through this connection), and their output lines when
+   * `output` is set.
+   */
+  async watchTasks({output}: {output: boolean}): Promise<void> {
+    const response = await this.request({type: `watchTasks`, output});
+    if (response.type === `error`)
+      throw new Error(response.message);
+    if (response.type !== `tasksWatched`) {
+      throw new Error(`Unexpected response: ${response.type}`);
+    }
+  }
+
+  /**
+   * Cancel all the tasks of a context: what Ctrl+C does to a `yarn tasks run`.
+   */
+  async cancelContext(contextId: string): Promise<number> {
+    const response = await this.request({type: `cancelContext`, contextId});
+    if (response.type === `error`)
+      throw new Error(response.message);
+    if (response.type !== `contextCancelled`)
+      throw new Error(`Unexpected response: ${response.type}`);
+    return response.cancelledCount;
+  }
+
+  /**
+   * Stop a persistent task. Regular tasks are stopped by cancelling the
+   * context they run in.
+   */
   async stopTask(taskName: string, workspace: string | null): Promise<{success: boolean, error: string | null}> {
     const response = await this.request({type: `stopTask`, taskName, workspace});
     if (response.type === `error`)
@@ -260,7 +322,7 @@ export class DaemonConnection {
     workspace: string,
     contextId: string,
     opts?: {outputSubscription?: SubscriptionScope, statusSubscription?: SubscriptionScope},
-  ): Promise<{taskIds: Array<string>, dependencyCount: number}> {
+  ): Promise<{taskIds: Array<string>, dependencyCount: number, attachedPersistent: Array<AttachedPersistentTask>}> {
     const response = await this.request({
       type: `pushTasks`,
       tasks,
@@ -274,7 +336,7 @@ export class DaemonConnection {
       throw new Error(response.message);
     if (response.type !== `tasksEnqueued`)
       throw new Error(`Unexpected response: ${response.type}`);
-    return {taskIds: response.taskIds, dependencyCount: response.dependencyCount};
+    return {taskIds: response.taskIds, dependencyCount: response.dependencyCount, attachedPersistent: response.attachedPersistent};
   }
 
   // Private

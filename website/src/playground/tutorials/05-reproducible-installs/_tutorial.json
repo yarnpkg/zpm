@@ -1,0 +1,22 @@
+{
+  "title": "Reproducible installs",
+  "description": "Use the lockfile to get the same install everywhere.",
+  "open": [
+    "package.json",
+    "yarn.lock"
+  ],
+  "checks": [
+    {
+      "id": "ms-added",
+      "label": "Add ms to package.json by hand",
+      "set": {
+        "path": "package.json",
+        "key": [
+          "dependencies",
+          "ms"
+        ],
+        "value": "^2.1.3"
+      }
+    }
+  ]
+}

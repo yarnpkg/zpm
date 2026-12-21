@@ -1,14 +1,34 @@
-use std::{io::Write, process::ExitStatus};
+use std::io::Write;
 
 use async_trait::async_trait;
-use clipanion::cli;
 
 use super::helpers::format_task_id;
-use super::runner::{run_task, TaskRunConfig, TaskRunContext, TaskRunHandler};
+use super::runner::{TaskRunConfig, TaskRunContext, TaskRunHandler};
 use crate::daemon::{ContextualTaskId, SubscriptionScope};
-use crate::error::Error;
 
-struct BufferedHandler;
+pub(super) struct BufferedHandler;
+
+impl BufferedHandler {
+    /// Print what a task wrote until it stopped, whichever way it did.
+    async fn print_output(&mut self, ctx: &mut TaskRunContext, task_id: &ContextualTaskId) {
+        if let Ok(lines) = ctx.client.get_task_output(task_id).await {
+            let mut stdout
+                = std::io::stdout().lock();
+
+            if !lines.is_empty() {
+                ctx.emit_first_line_separator(&mut stdout);
+
+                for output_line in lines {
+                    if ctx.verbose_level >= 1 {
+                        writeln!(stdout, "[{}]: {}", format_task_id(task_id), output_line.line).ok();
+                    } else {
+                        writeln!(stdout, "{}", output_line.line).ok();
+                    }
+                }
+            }
+        }
+    }
+}
 
 #[async_trait]
 impl TaskRunHandler for BufferedHandler {
@@ -37,22 +57,7 @@ impl TaskRunHandler for BufferedHandler {
         exit_code: i32,
         _is_target: bool,
     ) {
-        if let Ok(lines) = ctx.client.get_task_output(task_id).await {
-            let mut stdout
-                = std::io::stdout().lock();
-
-            if !lines.is_empty() {
-                ctx.emit_first_line_separator(&mut stdout);
-
-                for output_line in lines {
-                    if ctx.verbose_level >= 1 {
-                        writeln!(stdout, "[{}]: {}", format_task_id(task_id), output_line.line).ok();
-                    } else {
-                        writeln!(stdout, "{}", output_line.line).ok();
-                    }
-                }
-            }
-        }
+        self.print_output(ctx, task_id).await;
 
         if ctx.verbose_level >= 2 {
             let mut stdout
@@ -62,51 +67,26 @@ impl TaskRunHandler for BufferedHandler {
         }
     }
 
-    fn on_ctrl_c(&mut self) {}
-}
+    async fn on_task_cancelled(
+        &mut self,
+        ctx: &mut TaskRunContext,
+        task_id: &ContextualTaskId,
+        _is_target: bool,
+    ) {
+        // A task cancelled before its turn has nothing to show
+        if !ctx.outcome.was_started(task_id) {
+            return;
+        }
 
-/// Run a task with buffered output
-///
-/// This command runs a task with buffered output mode. In this mode, the output
-/// from each task (including dependencies) is collected and displayed only after
-/// the task completes. This provides cleaner output when running multiple tasks
-/// that might produce interleaved output.
-///
-/// The buffered mode is useful for CI environments or when you want to see the
-/// complete output of each task as a unit rather than interleaved lines.
-#[cli::command(proxy)]
-#[cli::path("tasks", "run")]
-#[cli::category("Task management commands")]
-pub struct TaskRunBuffered {
-    /// Enable buffered output mode
-    #[cli::option("--buffered")]
-    _buffered: bool,
+        self.print_output(ctx, task_id).await;
 
-    /// Increase the verbosity level (can be repeated)
-    #[cli::option("-v,--verbose", default = if zpm_utils::is_terminal() {2} else {0}, counter)]
-    verbose_level: u8,
+        if ctx.verbose_level >= 2 {
+            let mut stdout
+                = std::io::stdout().lock();
 
-    /// Run the task without connecting to the daemon
-    #[cli::option("--standalone", default = false)]
-    standalone: bool,
-
-    /// Name of the task to run
-    name: String,
-
-    /// Arguments to pass to the task
-    args: Vec<String>,
-}
-
-impl TaskRunBuffered {
-    pub async fn execute(&self) -> Result<ExitStatus, Error> {
-        let mut handler = BufferedHandler;
-
-        run_task(
-            &mut handler,
-            &self.name,
-            &self.args,
-            self.standalone,
-            self.verbose_level,
-        ).await
+            writeln!(stdout, "[{}]: Process cancelled", format_task_id(task_id)).ok();
+        }
     }
+
+    fn on_ctrl_c(&mut self) {}
 }

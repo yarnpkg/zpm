@@ -1,59 +1,25 @@
 import {createSelector, createSlice, type PayloadAction} from '@reduxjs/toolkit';
 
-import type {TaskEvent, TaskEventState}                  from '../../generated/daemon-protocol';
+import type {TaskEvent}                                  from '../../generated/daemon-protocol';
+import {buildRuns, isActiveStatus, type Run}             from '../../lib/runs';
 import type {RootState}                                  from '../index';
 
-const MAX_INSTANCES = 3;
+import {selectDeclaredTasks}                             from './tasksSlice';
 
-export interface TaskInstance {
-  contextualTaskId: string;
-  state: TaskEventState;
-  date: number;
-}
+/** The daemon keeps the last 1000 events; so do we. */
+const MAX_EVENTS = 1000;
 
 export interface HistorySliceState {
   events: Array<TaskEvent>;
-  /** Number of currently-running instances per task key (workspace:taskName). */
-  runningCounts: Record<string, number>;
   loading: boolean;
+  loaded: boolean;
 }
 
 const initialState: HistorySliceState = {
   events: [],
-  runningCounts: {},
   loading: false,
+  loaded: false,
 };
-
-function isRunningState(type: TaskEventState[`type`]): boolean {
-  return type === `started` || type === `warm-up` || type === `live` || type === `scheduled`;
-}
-
-function computeRunningCounts(events: Array<TaskEvent>): Record<string, number> {
-  // Find the latest event per contextual task ID
-  const latest = new Map<string, TaskEventState>();
-  for (const event of events)
-    latest.set(event.contextualTaskId, event.state);
-
-  // Count running instances per task key
-  const counts: Record<string, number> = {};
-  for (const [contextualTaskId, state] of latest) {
-    if (!isRunningState(state.type))
-      continue;
-
-    const key = taskKeyFromContextualId(contextualTaskId);
-    if (key) {
-      counts[key] = (counts[key] ?? 0) + 1;
-    }
-  }
-  return counts;
-}
-
-function taskKeyFromContextualId(contextualTaskId: string): string | null {
-  const atIdx = contextualTaskId.lastIndexOf(`@`);
-  if (atIdx === -1)
-    return null;
-  return contextualTaskId.slice(0, atIdx);
-}
 
 export const historySlice = createSlice({
   name: `history`,
@@ -62,72 +28,22 @@ export const historySlice = createSlice({
     fetchHistoryStarted(state) {
       state.loading = true;
     },
-    fetchHistorySucceeded(state, action: PayloadAction<{
-      events: Array<TaskEvent>;
-    }>) {
-      state.events = action.payload.events;
-      state.runningCounts = computeRunningCounts(action.payload.events);
+    fetchHistorySucceeded(state, action: PayloadAction<{events: Array<TaskEvent>}>) {
+      // The watch is set up before the history is requested, so the history
+      // already contains whatever got notified in between.
+      state.events = action.payload.events.slice(-MAX_EVENTS);
       state.loading = false;
+      state.loaded = true;
     },
     fetchHistoryFailed(state) {
       state.loading = false;
     },
-
-    taskStarted(state, action: PayloadAction<{taskId: string}>) {
-      state.events.push({
-        date: Date.now(),
-        contextualTaskId: action.payload.taskId,
-        state: {type: `started`, pid: 0},
-      });
-      const key = taskKeyFromContextualId(action.payload.taskId);
-      if (key) {
-        state.runningCounts[key] = (state.runningCounts[key] ?? 0) + 1;
+    taskEventReceived(state, action: PayloadAction<TaskEvent>) {
+      state.events.push(action.payload);
+      if (state.events.length > MAX_EVENTS) {
+        state.events.splice(0, state.events.length - MAX_EVENTS);
       }
     },
-    taskCompleted(state, action: PayloadAction<{taskId: string, exitCode: number, signal: number | null}>) {
-      const {taskId, exitCode, signal} = action.payload;
-
-      const eventState: TaskEventState = exitCode === 0
-        ? {type: `completed`}
-        : {type: `failed`, exit_code: exitCode, signal};
-
-      state.events.push({date: Date.now(), contextualTaskId: taskId, state: eventState});
-
-      const key = taskKeyFromContextualId(taskId);
-      if (key) {
-        const count = (state.runningCounts[key] ?? 1) - 1;
-        if (count > 0) {
-          state.runningCounts[key] = count;
-        } else {
-          delete state.runningCounts[key];
-        }
-      }
-    },
-    taskCancelled(state, action: PayloadAction<{taskId: string}>) {
-      state.events.push({
-        date: Date.now(),
-        contextualTaskId: action.payload.taskId,
-        state: {type: `cancelled`},
-      });
-
-      const key = taskKeyFromContextualId(action.payload.taskId);
-      if (key) {
-        const count = (state.runningCounts[key] ?? 1) - 1;
-        if (count > 0) {
-          state.runningCounts[key] = count;
-        } else {
-          delete state.runningCounts[key];
-        }
-      }
-    },
-    taskWarmUpComplete(state, action: PayloadAction<{taskId: string}>) {
-      state.events.push({
-        date: Date.now(),
-        contextualTaskId: action.payload.taskId,
-        state: {type: `live`, pid: 0},
-      });
-    },
-
     clearHistory() {
       return initialState;
     },
@@ -136,7 +52,7 @@ export const historySlice = createSlice({
 
 export const {
   fetchHistoryStarted, fetchHistorySucceeded, fetchHistoryFailed,
-  taskStarted, taskCompleted, taskCancelled, taskWarmUpComplete,
+  taskEventReceived,
   clearHistory,
 } = historySlice.actions;
 
@@ -144,52 +60,42 @@ export const {
 
 export const selectHistoryEvents = (state: RootState) => state.history.events;
 export const selectHistoryLoading = (state: RootState) => state.history.loading;
+export const selectHistoryLoaded = (state: RootState) => state.history.loaded;
 
-export const selectHistoryEventsSortedDesc = createSelector(
-  selectHistoryEvents,
-  events => [...events].sort((a, b) => b.date - a.date),
+export const selectPersistentKeys = createSelector(
+  selectDeclaredTasks,
+  tasks => new Set(tasks.filter(task => task.isPersistent).map(task => `${task.workspace}:${task.taskName}`)),
 );
 
-export const selectRunningSet = createSelector(
-  (state: RootState) => state.history.runningCounts,
-  runningCounts => new Set(Object.keys(runningCounts)),
+/** All runs, the most recent first. */
+export const selectRuns = createSelector(
+  [selectHistoryEvents, selectPersistentKeys],
+  (events, persistentKeys) => buildRuns(events, persistentKeys).reverse(),
 );
 
-export const selectInstanceMap = createSelector(
-  selectHistoryEvents,
-  events => {
-    // Collect the latest state per contextual task ID
-    const latest = new Map<string, {state: TaskEventState, date: number}>();
-    for (const event of events) {
-      const existing = latest.get(event.contextualTaskId);
-      if (!existing || event.date >= existing.date) {
-        latest.set(event.contextualTaskId, {state: event.state, date: event.date});
-      }
-    }
+export const selectRunsById = createSelector(
+  selectRuns,
+  runs => new Map(runs.map(run => [run.id, run])),
+);
 
-    // Group by task key (workspace:taskName)
-    const map = new Map<string, Array<TaskInstance>>();
-    for (const [contextualTaskId, info] of latest) {
-      const key = taskKeyFromContextualId(contextualTaskId);
-      if (!key)
-        continue;
-
-      let list = map.get(key);
+/** Runs grouped by task key (`workspace:task`), the most recent first. */
+export const selectRunsByTask = createSelector(
+  selectRuns,
+  runs => {
+    const map = new Map<string, Array<Run>>();
+    for (const run of runs) {
+      let list = map.get(run.taskKey);
       if (!list) {
         list = [];
-        map.set(key, list);
+        map.set(run.taskKey, list);
       }
-      list.push({contextualTaskId, state: info.state, date: info.date});
+      list.push(run);
     }
-
-    // Sort each group by date descending and keep only the last N
-    for (const [key, list] of map) {
-      list.sort((a, b) => b.date - a.date);
-      if (list.length > MAX_INSTANCES) {
-        map.set(key, list.slice(0, MAX_INSTANCES));
-      }
-    }
-
     return map;
   },
+);
+
+export const selectActiveRuns = createSelector(
+  selectRuns,
+  runs => runs.filter(run => isActiveStatus(run.status)),
 );

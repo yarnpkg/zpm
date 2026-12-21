@@ -1,0 +1,6 @@
+{
+    "name": "@scoped/sbom-dual-licensed",
+    "version": "1.0.0",
+    "license": "(MIT OR Apache-2.0)",
+    "repository": "example/sbom-dual-licensed"
+}

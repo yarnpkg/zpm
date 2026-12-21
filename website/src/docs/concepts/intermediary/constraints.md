@@ -7,33 +7,33 @@ sidebar:
   order: 1
 ---
 
-Constraints are a powerful feature in Yarn that allow you to define and enforce rules across your project. They can be used to validate the structure of your `package.json` files, raise errors when they are not met, and even declare fixes to automatically apply.
+Constraints let you define and enforce rules across every workspace in your repository—validating `package.json` fields, catching mismatches, and auto-fixing them with `yarn constraints --fix`.
 
-Unlike Eslint-based linting, constraints have access to the project's entire dependency tree, allowing them to enforce rules that would be difficult to implement with static analysis alone - think circular dependencies or version consistency checks.
+Unlike ESLint, constraints inspect the entire resolved dependency graph, making it straightforward to write rules that static file analysis can't easily express—such as enforcing a single version of a shared dependency or checking for circular workspace references.
 
 ## Defining constraints
 
-Constraints are created by adding a `yarn.config.ts`, `yarn.config.mjs`, or `yarn.config.cjs` file at the root of your project. This file should export an object with a `constraints` method. This method will be called by the constraints engine, and must define the rules to enforce on the project, using the provided API. For example:
+Create a `yarn.config.ts`, `yarn.config.mjs`, or `yarn.config.cjs` file at the root of your project exporting an object with a `constraints` method. Yarn calls it with a `Yarn` context object exposing your workspaces and dependencies:
 
 ### Enforcing dependency versions
 
-```ts
+```js
 module.exports = {
-  async constraints({ Yarn }) {
-    for (const dep of Yarn.dependencies({ ident: "react" })) {
-      dep.update(`18.0.0`);
+  async constraints({Yarn}) {
+    for (const dep of Yarn.dependencies({ident: `react`})) {
+      dep.update(`^19.0.0`);
     }
   },
 };
 ```
 
-### Enforcing package.json fields
+### Enforcing `package.json` fields
 
-```ts
+```js
 module.exports = {
-  async constraints({ Yarn }) {
+  async constraints({Yarn}) {
     for (const workspace of Yarn.workspaces()) {
-      workspace.set("engines.node", `20.0.0`);
+      workspace.set(`license`, `MIT`);
     }
   },
 };
@@ -41,17 +41,17 @@ module.exports = {
 
 ## Declarative model
 
-Constraints are defined using a declarative model: you declare what the expected state should be, and Yarn checks whether it matches the reality or not. If it doesn't, Yarn will either throw an error (when calling `yarn constraints` without arguments) or attempt to fix the issue (when calling `yarn constraints --fix`).
+Constraints are declarative: you describe the desired state, and Yarn compares that against your manifests. When something differs, `yarn constraints` reports the mismatch and exits non-zero; `yarn constraints --fix` updates the manifests to match.
 
-Because of this declarative model, you shouldn't check the actual values yourself. For instance, the check here is extraneous and should be removed:
+Because Yarn computes the diff for you, don't guard updates with manual `if` checks. For example, this check is redundant and should be dropped:
 
-```ts
+```js
 module.exports = {
-  async constraints({ Yarn }) {
-    for (const dep of Yarn.dependencies({ ident: "ts-node" })) {
-      // No need to check for the actual value! Just always call `update`.
-      if (dep.range !== `18.0.0`) {
-        dep.update(`18.0.0`);
+  async constraints({Yarn}) {
+    for (const dep of Yarn.dependencies({ident: `react`})) {
+      // No need to check the current range—just call `update`.
+      if (dep.range !== `^19.0.0`) {
+        dep.update(`^19.0.0`);
       }
     }
   },
@@ -60,22 +60,22 @@ module.exports = {
 
 ## TypeScript support
 
-Yarn provides a type package to make it easier to write constraints. To use it, first add the package to your top-level dependencies:
+To write typed constraints, install `@yarnpkg/types` in your root workspace:
 
-```
-yarn add @yarnpkg/types
+```sh
+yarn add --dev @yarnpkg/types
 ```
 
-Then rename your configuration file into `yarn.config.ts` and use the `defineConfig` function:
+Then rename your config file to `yarn.config.ts` and wrap it with `defineConfig`:
 
 ```ts
 import {defineConfig} from '@yarnpkg/types';
 
 export default defineConfig({
-  async constraints({ Yarn }) {
-    // `Yarn` is now well-typed.
+  async constraints({Yarn}) {
+    // `Yarn` is now fully typed.
   },
 });
 ```
 
-The TypeScript configuration file uses the same `constraints` API as the JavaScript forms, so examples can usually be copied directly after wrapping them with `defineConfig`.
+The TypeScript form uses the exact same `constraints` API as JavaScript, so existing rules can be moved over directly.

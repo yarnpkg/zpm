@@ -207,7 +207,7 @@ function ScopeChip({scope, active, count, onClick}: {scope: Scope, active: boole
       role={`tab`}
       aria-selected={active}
       onClick={onClick}
-      className={`font-sans text-xs bg-transparent border rounded-full px-2.5 py-1 cursor-pointer inline-flex items-center gap-1.5 transition-colors ${
+      className={`font-sans text-xs bg-transparent border rounded-full px-2.5 py-1 cursor-pointer inline-flex items-center gap-1.5 shrink-0 whitespace-nowrap transition-colors ${
         active
           ? `text-[var(--accent)] border-[var(--accent-line)] bg-[var(--accent-soft)]`
           : `text-[var(--fg-dim)] border-[var(--line)] hover:text-[var(--fg)] hover:border-[var(--line-strong)]`
@@ -427,14 +427,14 @@ function NoResults({query}: {query: string}) {
 function Footer() {
   return (
     <div className={`flex items-center justify-between gap-4 px-4 py-2.5 border-t border-[var(--line)] bg-[color-mix(in_oklch,var(--bg-0)_30%,transparent)] text-[11.5px] text-[var(--fg-mute)]`}>
-      <div className={`flex gap-3.5 items-center flex-wrap`}>
+      <div className={`flex gap-3.5 items-center flex-wrap pointer-coarse:hidden`}>
         <span className={`inline-flex items-center gap-1.5`}><Kbd>↵</Kbd> open</span>
         <span className={`inline-flex items-center gap-1.5`}><Kbd>↑</Kbd><Kbd>↓</Kbd> navigate</span>
         <span className={`inline-flex items-center gap-1.5`}><Kbd>tab</Kbd> filter</span>
         <span className={`inline-flex items-center gap-1.5`}><Kbd>esc</Kbd> close</span>
       </div>
 
-      <span className={`inline-flex items-center gap-1.5 mono`}>
+      <span className={`inline-flex items-center gap-1.5 mono ml-auto`}>
         <span className={`w-1.5 h-1.5 rounded-full bg-[var(--accent)] shadow-[0_0_8px_var(--accent)]`}/>
         search by Algolia
       </span>
@@ -485,12 +485,10 @@ export default function SearchModal() {
     return () => document.removeEventListener(`keydown`, handleKeyDown);
   }, [open, openModal, closeModal]);
 
-  // Wire nav search trigger
+  // Wire the search triggers of the nav: a search field on wide screens, an
+  // icon button on narrow ones.
   useEffect(() => {
-    const trigger = document.querySelector<HTMLElement>(`nav [role="search"]`);
-    if (!trigger)
-      return undefined;
-
+    const triggers = document.querySelectorAll<HTMLElement>(`[data-search-trigger]`);
 
     const handleClick = (e: Event) => {
       e.preventDefault();
@@ -498,8 +496,14 @@ export default function SearchModal() {
       openModal();
     };
 
-    trigger.addEventListener(`click`, handleClick);
-    return () => trigger.removeEventListener(`click`, handleClick);
+    for (const trigger of triggers)
+      trigger.addEventListener(`click`, handleClick);
+
+    return () => {
+      for (const trigger of triggers) {
+        trigger.removeEventListener(`click`, handleClick);
+      }
+    };
   }, [openModal]);
 
   // Body scroll lock + autofocus
@@ -658,7 +662,9 @@ export default function SearchModal() {
 
   return (
     <div
-      className={`fixed inset-0 z-200 flex items-start justify-center pt-[10vh] px-5 pb-5 bg-[color-mix(in_oklch,var(--bg-0)_65%,transparent)] backdrop-blur-[12px] backdrop-saturate-[140%]`}
+      className={`fixed inset-x-0 z-200 flex flex-col items-center pt-[10vh] px-5 pb-5 max-sm:pt-3 max-sm:px-3 max-sm:pb-3 bg-[color-mix(in_oklch,var(--bg-0)_65%,transparent)] backdrop-blur-[12px] backdrop-saturate-[140%]`}
+      // What a software keyboard leaves visible of the window (see Nav.astro).
+      style={{top: `var(--keyboard-viewport-top, 0px)`, height: `var(--keyboard-viewport-height, 100%)`}}
       onClick={e => {
         if (e.target === e.currentTarget) {
           closeModal();
@@ -666,7 +672,7 @@ export default function SearchModal() {
       }}
     >
       <div
-        className={`w-[min(720px,100%)] bg-[color-mix(in_oklch,var(--bg-1)_80%,transparent)] border border-[var(--line-strong)] rounded-2xl shadow-[0_30px_80px_-20px_rgba(0,0,0,0.55),0_0_0_1px_color-mix(in_oklch,var(--accent)_14%,transparent),0_0_60px_-12px_color-mix(in_oklch,var(--accent)_30%,transparent)] backdrop-blur-[20px] backdrop-saturate-[160%] overflow-hidden flex flex-col max-h-[78vh] animate-[searchIn_0.18s_cubic-bezier(0.22,1,0.36,1)]`}
+        className={`w-[min(720px,100%)] bg-[color-mix(in_oklch,var(--bg-1)_80%,transparent)] border border-[var(--line-strong)] rounded-2xl shadow-[0_30px_80px_-20px_rgba(0,0,0,0.55),0_0_0_1px_color-mix(in_oklch,var(--accent)_14%,transparent),0_0_60px_-12px_color-mix(in_oklch,var(--accent)_30%,transparent)] backdrop-blur-[20px] backdrop-saturate-[160%] overflow-hidden flex flex-col min-h-0 max-h-[78vh] max-sm:max-h-full animate-[searchIn_0.18s_cubic-bezier(0.22,1,0.36,1)]`}
         role={`combobox`}
         aria-expanded={`true`}
         onKeyDown={handleKeyDown}
@@ -683,7 +689,7 @@ export default function SearchModal() {
             spellCheck={false}
             value={query}
             onChange={e => setQuery(e.target.value)}
-            className={`flex-1 bg-transparent border-0 outline-0 text-[var(--fg)] font-sans text-[17px] tracking-[-0.005em] py-1 min-w-0 placeholder:text-[var(--fg-mute)]`}
+            className={`flex-1 bg-transparent border-0 outline-0 text-[var(--fg)] font-sans text-[17px] tracking-[-0.005em] py-1 min-w-0 placeholder:text-[var(--fg-mute)] [&::-webkit-search-cancel-button]:hidden`}
           />
           {query && (
             <button
@@ -698,15 +704,18 @@ export default function SearchModal() {
 
           <button
             onClick={closeModal}
-            className={`mono text-[10.5px] text-[var(--fg-mute)] border border-[var(--line-strong)] bg-[color-mix(in_oklch,var(--fg)_4%,transparent)] px-[7px] py-[3px] rounded-[5px] tracking-[0.04em] cursor-pointer transition-colors hover:text-[var(--fg)] hover:border-[var(--fg-mute)]`}
+            aria-label={`Close the search`}
+            className={`mono text-[10.5px] text-[var(--fg-mute)] border border-[var(--line-strong)] bg-[color-mix(in_oklch,var(--fg)_4%,transparent)] px-[7px] py-[3px] rounded-[5px] tracking-[0.04em] cursor-pointer transition-colors hover:text-[var(--fg)] hover:border-[var(--fg-mute)] pointer-coarse:px-2.5 pointer-coarse:py-1.5 pointer-coarse:text-[11.5px]`}
           >
-            esc
+            {/* There's no Escape key to point to on touch screens. */}
+            <span className={`pointer-coarse:hidden`}>esc</span>
+            <span className={`hidden pointer-coarse:inline`}>close</span>
           </button>
         </div>
 
         {/* Scope chips */}
-        <div className={`flex gap-1 px-3.5 py-2.5 border-b border-[var(--line)] items-center`} role={`tablist`}>
-          <span className={`mono text-[10.5px] text-[var(--fg-mute)] tracking-[0.1em] uppercase mr-2`}>scope</span>
+        <div className={`flex gap-1 px-3.5 py-2.5 border-b border-[var(--line)] items-center overflow-x-auto [scrollbar-width:none] shrink-0`} role={`tablist`}>
+          <span className={`mono text-[10.5px] text-[var(--fg-mute)] tracking-[0.1em] uppercase mr-2 max-sm:hidden`}>scope</span>
 
           {SCOPES.map(s => (
             <ScopeChip

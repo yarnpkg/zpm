@@ -23,8 +23,8 @@ Various data structures should be used when working with the Yarn codebase. Most
 
 ## Miscellaneous primitives
 
-- [**LooseDescriptor**](https://github.com/yarnpkg/zpm/blob/main/packages/zpm/src/descriptor_loose.rs) represent a potentially incomplete descriptor that Yarn first needs to resolve. This is for example the type that `yarn add <pkg>` accepts: `<pkg>` can be a package name, a package name and its version, a git URL, etc.
+- [**LooseDescriptor**](https://github.com/yarnpkg/zpm/blob/main/packages/zpm/src/descriptor_loose.rs) represents a potentially incomplete descriptor that Yarn first needs to resolve—for example the arguments `yarn add <pkg>` accepts (a bare package name, a name with a range, a git URL, etc.).
 
-- [**Resolutions**](https://github.com/yarnpkg/zpm/blob/main/packages/zpm/src/resolvers/mod.rs) contain both a locator and additional metadata about the package (such as its version, its dependencies, etc). The lockfile is a serialized list of resolution entries.
+- [**Resolutions**](https://github.com/yarnpkg/zpm/blob/main/packages/zpm/src/resolvers/mod.rs) contain both a locator and metadata about the package (its version, dependencies, peer dependencies, platform requirements, etc.). The lockfile stores a serialized map of resolution entries.
 
-  - Resolutions can only store metadata that we could retrieve from the npm registry metadata endpoints, as they are pulled before the package is actually fetched.
+  - For registry protocols (npm, JSR, PyPI), resolutions are built from registry metadata before the package archive is downloaded; for protocols that must inspect or build the package (`file:`, `git:`, `exec:`), resolution metadata is produced during fetch.

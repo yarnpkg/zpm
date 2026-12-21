@@ -1,0 +1,7 @@
+{
+  "title": "Plug'n'Play and node_modules",
+  "description": "Pick how packages are laid out on disk.",
+  "open": [
+    "package.json"
+  ]
+}

@@ -15,6 +15,9 @@ use crate::{
     script::ScriptEnvironment,
 };
 
+#[cfg(windows)]
+use super::output::{stream_until_killed, StreamHandles, KILLED_OUTPUT_GRACE_PERIOD};
+
 pub struct TaskRunner {
     prepared: PreparedTask,
     task_id: ContextualTaskId,
@@ -85,9 +88,27 @@ impl TaskRunner {
             .take()
             .ok_or_else(|| Error::TaskExecutionFailed("Failed to capture stderr".to_string()))?;
 
+        #[cfg(windows)]
+        {
+            let handles
+                = StreamHandles::new(&[&child_stdout, &child_stderr]);
+
+            stream_until_killed(
+                stream_output(child_stdout, child_stderr, self.task_id.clone(), self.command_tx.clone()),
+                handles,
+                running.killed(),
+                KILLED_OUTPUT_GRACE_PERIOD,
+            ).await;
+        }
+
+        #[cfg(not(windows))]
         stream_output(child_stdout, child_stderr, self.task_id.clone(), self.command_tx.clone()).await;
 
         let status = running.child.wait().await?;
+
+        // Past this point the task can't be killed anymore; what it left
+        // behind (if anything) is on its own
+        running.release();
 
         // Unregister the process PID via command
         if let Some(pid) = pid {

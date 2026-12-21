@@ -14,7 +14,7 @@ The editor SDKs and settings can be generated using `yarn dlx @yarnpkg/sdks`.
 
 Yarn PnP works by generating a [Node.js loader](https://nodejs.org/api/esm.html#loaders), which has to be injected within the Node.js runtime. Many IDE extensions execute the packages they wrap (Prettier, TypeScript, ...) without consideration for loaders.
 
-The SDKs workaround that by generating indirection packages. When required, these indirection automatically setup the loader before forwarding the `require` calls to the real packages.
+The SDKs work around this by generating thin wrapper packages. When required, these wrappers automatically register the PnP loader before forwarding calls to the real packages.
 :::
 
 ## Usage
@@ -109,7 +109,7 @@ TypeScript support should then work out of the box with [nvim-lspconfig](https:/
 yarn dlx @yarnpkg/sdks vscode
 ```
 
-3. For safety reason VSCode requires you to explicitly activate the custom TS settings:
+3. For security reasons, VS Code requires you to explicitly activate the custom TypeScript settings:
 
    1. Press <kbd>ctrl+shift+p</kbd> in a TypeScript file
    2. Choose "Select TypeScript Version"

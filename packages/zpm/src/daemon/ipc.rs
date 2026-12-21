@@ -6,13 +6,17 @@ use super::scheduler::ContextualTaskId;
 pub const DAEMON_BASE_PORT: u16 = 12197;
 pub const CURRENT_TASK_ENV_NAME: &str = "YARN_CURRENT_TASK";
 pub const DAEMON_SERVER_ENV_NAME: &str = "YARN_DAEMON_SERVER";
-pub const LONG_LIVED_CONTEXT_ID: &str = "4d84fea4-e0d4-4df6-8190-f312b86968b3";
+pub const PERSISTENT_CONTEXT_ID: &str = "4d84fea4-e0d4-4df6-8190-f312b86968b3";
 
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
 pub struct TaskSubscription {
     pub name: String,
     pub args: Vec<String>,
+    /// Workspace in which to run the task; defaults to the request's workspace.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub workspace: Option<String>,
 }
 
 /// Defines the scope of subscription for notifications
@@ -49,6 +53,14 @@ pub enum DaemonRequest {
         status_subscription: SubscriptionScope,
         /// Context ID for task execution. Required for new tasks, inherited from parent for subtasks.
         context_id: Option<String>,
+        /// Skip cross-workspace dependencies pointing outside of the workspaces of the pushed tasks.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        only: Option<bool>,
+        /// Task running the command that pushes these tasks (nested `yarn tasks run`); it doesn't hold a concurrency slot while they run.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        caller_task_id: Option<String>,
     },
     GetTaskOutput {
         #[ts(type = "string")]
@@ -58,7 +70,7 @@ pub enum DaemonRequest {
         task_name: String,
         workspace: Option<String>,
     },
-    ListLongLivedTasks,
+    ListPersistentTasks,
     /// List all tasks declared in workspace taskfiles.
     ListDeclaredTasks,
     /// Cancel all tasks in a given context (used for Ctrl+C handling)
@@ -81,6 +93,13 @@ pub enum DaemonRequest {
     WatchFile {
         path: String,
     },
+    /// Receive the status notifications of every task the daemon runs,
+    /// including the ones pushed by other clients, and their output lines
+    /// too when `output` is set. Sending it again replaces the previous
+    /// watch of the connection.
+    WatchTasks {
+        output: bool,
+    },
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
@@ -88,11 +107,17 @@ pub enum DaemonRequest {
 pub struct BufferedOutputLine {
     pub line: String,
     pub stream: String,
+    /// Position of the line among all the lines the task printed; the same
+    /// as in the `taskOutputLine` notification of the line, so that clients
+    /// can tell which notifications the buffer already contains.
+    #[serde(default)]
+    #[ts(type = "number")]
+    pub index: u64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
-pub struct AttachedLongLivedTask {
+pub struct AttachedPersistentTask {
     #[ts(type = "string")]
     pub task_id: ContextualTaskId,
     #[ts(type = "number")]
@@ -106,10 +131,10 @@ pub struct DaemonMeta {
     pub cwd: String,
 }
 
-/// Status of a long-lived task
+/// Status of a persistent task
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, TS)]
 #[serde(rename_all = "camelCase")]
-pub enum LongLivedTaskStatus {
+pub enum PersistentTaskStatus {
     /// Task is not running
     Stopped,
     /// Task is running
@@ -123,7 +148,7 @@ pub enum LongLivedTaskStatus {
 /// Observable lifecycle state for task events.
 ///
 /// Regular tasks: `Scheduled → Started → Completed / Failed / Cancelled`
-/// Long-lived tasks: `Scheduled → WarmUp → Live → Failed / Completed`
+/// Persistent tasks: `Scheduled → WarmUp → Live → Failed / Completed`
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(tag = "type", rename_all = "kebab-case")]
 pub enum TaskEventState {
@@ -133,11 +158,11 @@ pub enum TaskEventState {
     Started {
         pid: u32,
     },
-    /// Long-lived task process was spawned; warm-up period in progress.
+    /// Persistent task process was spawned; warm-up period in progress.
     WarmUp {
         pid: u32,
     },
-    /// Long-lived task warm-up completed; task is ready to serve.
+    /// Persistent task warm-up completed; task is ready to serve.
     Live {
         pid: u32,
     },
@@ -197,7 +222,7 @@ pub struct TaskEvent {
 pub struct DeclaredTaskInfo {
     pub workspace: String,
     pub task_name: String,
-    pub is_long_lived: bool,
+    pub is_persistent: bool,
 }
 
 /// An error encountered while parsing a workspace taskfile.
@@ -208,16 +233,16 @@ pub struct TaskfileError {
     pub message: String,
 }
 
-/// Information about a long-lived task
+/// Information about a persistent task
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
-pub struct LongLivedTaskInfo {
+pub struct PersistentTaskInfo {
     /// The workspace name
     pub workspace: String,
     /// The task name
     pub task_name: String,
     /// Current status
-    pub status: LongLivedTaskStatus,
+    pub status: PersistentTaskStatus,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
@@ -234,8 +259,8 @@ pub enum DaemonResponse {
         task_ids: Vec<ContextualTaskId>,
         /// Total number of dependency tasks (excluding target tasks)
         dependency_count: usize,
-        /// Long-lived tasks that we attached to (already running)
-        attached_long_lived: Vec<AttachedLongLivedTask>,
+        /// Persistent tasks that we attached to (already running)
+        attached_persistent: Vec<AttachedPersistentTask>,
     },
     TaskOutput {
         #[ts(type = "string")]
@@ -246,8 +271,8 @@ pub enum DaemonResponse {
         success: bool,
         error: Option<String>,
     },
-    LongLivedTaskList {
-        tasks: Vec<LongLivedTaskInfo>,
+    PersistentTaskList {
+        tasks: Vec<PersistentTaskInfo>,
     },
     DeclaredTaskList {
         tasks: Vec<DeclaredTaskInfo>,
@@ -283,6 +308,7 @@ pub enum DaemonResponse {
         encoding: String,
     },
     FileWatched,
+    TasksWatched,
     Error {
         message: String,
     },
@@ -296,6 +322,10 @@ pub enum DaemonNotification {
         task_id: ContextualTaskId,
         line: String,
         stream: String,
+        /// Position of the line among all the lines the task printed
+        #[serde(default)]
+        #[ts(type = "number")]
+        index: u64,
     },
     TaskStarted {
         #[ts(type = "string")]

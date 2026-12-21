@@ -2,8 +2,9 @@ use std::str::FromStr;
 use std::process::Command;
 
 use clipanion::cli;
+use clipanion::core::{completion_env_var, generate_completion_script, Shell};
 use zpm_parsers::{Document, JsonDocument};
-use zpm_utils::{DataType, FromFileString, Note, IoResultExt, Path, ToFileString, ToHumanString};
+use zpm_utils::{DataType, FromFileString, Note, IoResultExt, Path, ToFileString, ToHumanString, PATH_LIST_SEPARATOR};
 
 use crate::errors::Error;
 
@@ -15,12 +16,46 @@ struct ShellProfile {
     rc_line: String,
 
     env_file: Path,
-    env_line: String,
+    env_content: String,
+}
+
+// Sourced by both Bash and Zsh, but possibly also by other POSIX shells (from a
+// `.profile`, for instance), which abort on syntax they don't support; the
+// completion scripts thus live in separate files that only the shell they're
+// written for reads. They need the shell's completion system to be loaded
+// first, otherwise Bash would error on each completion attempt and Zsh would
+// error on startup.
+fn posix_env_script(bin_dir: &str, bash_completion_file: &str, zsh_completion_file: &str) -> String {
+    format!(r#"export PATH="{bin_dir}:$PATH"
+
+if [ -n "${{BASH_VERSION-}}" ] && command -v _init_completion >/dev/null 2>&1; then
+  . "{bash_completion_file}"
+elif [ -n "${{ZSH_VERSION-}}" ] && command -v compdef >/dev/null 2>&1; then
+  . "{zsh_completion_file}"
+fi
+"#)
+}
+
+// Fish autoloads completions from the first folder of `fish_complete_path`
+// that has a file for the command; ours must come first so that it takes
+// precedence over the Yarn completions shipped with Fish. The variable that
+// tells Yarn that completions are enabled is set here, since the completion
+// script would only set it once loaded.
+fn fish_env_script(bin_dir: &str, completions_dir: &str, completion_env_var: &str) -> String {
+    format!(r#"set -x PATH "{bin_dir}:$PATH"
+
+if not contains -- "{completions_dir}" $fish_complete_path
+    set -gp fish_complete_path "{completions_dir}"
+end
+
+set -gx {completion_env_var} 1
+"#)
 }
 
 /// Finish installing Yarn Switch
 ///
-/// This command updates shell profile files so the installed Yarn Switch binary is available on `PATH`.
+/// This command updates shell profile files so the installed Yarn Switch binary is available on `PATH`, and sets up the shell completions for
+/// Bash, Zsh, and Fish.
 ///
 #[cli::command]
 #[cli::path("switch", "postinstall")]
@@ -44,14 +79,20 @@ impl PostinstallCommand {
         println!(
             "Yarn Switch {} was successfully installed into {}",
             DataType::Code.colorize(self.cli_environment.info.version.as_str()),
-            DataType::Path.colorize(bin_dir.as_str())
+            DataType::Path.colorize(&bin_dir.to_native_string())
         );
 
         let Some(home) = self.home_dir.clone().or_else(|| Path::home_dir().unwrap_or_default()) else {
             return;
         };
 
-        self.update_shell_profiles(&home, &bin_dir);
+        // On Windows the bin directory is added to the user's PATH by the
+        // PowerShell installer, which covers every shell (Git Bash included,
+        // which wouldn't understand a `C:/...` entry in a POSIX profile).
+        if !cfg!(windows) {
+            self.update_shell_profiles(&home, &bin_dir);
+        }
+
         self.install_github_path(&bin_dir);
         self.check_volta_interference(&bin_dir);
     }
@@ -64,35 +105,85 @@ impl PostinstallCommand {
     }
 
     fn update_shell_profiles(&self, home: &Path, bin_dir: &Path) {
+        let binary_name
+            = &self.cli_environment.info.binary_name;
+
+        let switch_dir
+            = home.with_join_str(".yarn/switch");
+        let completions_dir
+            = switch_dir.with_join_str("completions");
+
+        let bash_completion_file
+            = completions_dir.with_join_str(format!("{binary_name}.bash"));
+        let zsh_completion_file
+            = completions_dir.with_join_str(format!("{binary_name}.zsh"));
+        let fish_completion_file
+            = completions_dir.with_join_str(format!("{binary_name}.fish"));
+
+        self.write_completions(&completions_dir, &[
+            (Shell::Bash, &bash_completion_file),
+            (Shell::Zsh, &zsh_completion_file),
+            (Shell::Fish, &fish_completion_file),
+        ]);
+
+        let posix_env_file
+            = switch_dir.with_join_str("env");
+        let posix_env_content
+            = posix_env_script(&bin_dir.to_file_string(), &bash_completion_file.to_file_string(), &zsh_completion_file.to_file_string());
+
+        let fish_env_file
+            = switch_dir.with_join_str("env.fish");
+        let fish_env_content
+            = fish_env_script(&bin_dir.to_file_string(), &completions_dir.to_file_string(), &completion_env_var(binary_name));
+
         let profiles = vec![
             ShellProfile {
                 name: "Bash".to_string(),
                 force: self.check_has_binary("bash"),
                 rc_file: home.with_join_str(".bashrc"),
-                rc_line: format!("source \"{}\"\n", home.with_join_str(".yarn/switch/env").to_file_string()),
-                env_file: home.with_join_str(".yarn/switch/env"),
-                env_line: format!("export PATH=\"{}:$PATH\"\n", bin_dir.to_file_string()),
+                rc_line: format!("source \"{}\"\n", posix_env_file.to_file_string()),
+                env_file: posix_env_file.clone(),
+                env_content: posix_env_content.clone(),
             },
             ShellProfile {
                 name: "Zsh".to_string(),
                 force: self.check_has_binary("zsh"),
                 rc_file: home.with_join_str(".zshrc"),
-                rc_line: format!("source \"{}\"\n", home.with_join_str(".yarn/switch/env").to_file_string()),
-                env_file: home.with_join_str(".yarn/switch/env"),
-                env_line: format!("export PATH=\"{}:$PATH\"\n", bin_dir.to_file_string()),
+                rc_line: format!("source \"{}\"\n", posix_env_file.to_file_string()),
+                env_file: posix_env_file,
+                env_content: posix_env_content,
             },
             ShellProfile {
                 name: "Fish".to_string(),
                 force: self.check_has_binary("fish"),
                 rc_file: home.with_join_str(".config/fish/config.fish"),
-                rc_line: format!("source \"{}\"\n", home.with_join_str(".yarn/switch/env.fish").to_file_string()),
-                env_file: home.with_join_str(".yarn/switch/env.fish"),
-                env_line: format!("set -x PATH \"{}:$PATH\"", bin_dir.to_file_string()),
+                rc_line: format!("source \"{}\"\n", fish_env_file.to_file_string()),
+                env_file: fish_env_file,
+                env_content: fish_env_content,
             },
         ];
 
         for profile in profiles {
             self.write_profile(&bin_dir, &profile);
+        }
+    }
+
+    fn write_completions(&self, completions_dir: &Path, completion_files: &[(Shell, &Path)]) {
+        let binary_name
+            = &self.cli_environment.info.binary_name;
+
+        for (shell, completion_file) in completion_files {
+            let completion_script
+                = generate_completion_script(*shell, binary_name);
+
+            if self.write_file(completion_file, &completion_script).is_err() {
+                Note::Warning(format!("
+                    We failed to write the shell completion scripts into {}.
+                    You can still generate them by running {}.
+                ", completions_dir.to_print_string(), DataType::Code.colorize(&format!("{binary_name} --clipanion-completion-script")))).print();
+
+                return;
+            }
         }
     }
 
@@ -109,7 +200,7 @@ impl PostinstallCommand {
             let profile_content
                 = maybe_profile_content.unwrap_or_default();
 
-            if self.write_env(&profile.env_file, &profile.env_line).is_err() {
+            if self.write_file(&profile.env_file, &profile.env_content).is_err() {
                 Note::Warning(format!("
                     We failed to update the environment file referencing the Yarn Switch binary.
                     You may need to manually add the following folder to your PATH:
@@ -131,10 +222,10 @@ impl PostinstallCommand {
         ", profile.name, DataType::Code.colorize(&profile.rc_line))).print();
     }
 
-    fn write_env(&self, env_file: &Path, env_line: &str) -> Result<(), Error> {
-        env_file
+    fn write_file(&self, file: &Path, content: &str) -> Result<(), Error> {
+        file
             .fs_create_parent()?
-            .fs_write_text(env_line)?;
+            .fs_write_text(content)?;
 
         Ok(())
     }
@@ -173,7 +264,7 @@ impl PostinstallCommand {
             = Path::from_str(&github_path).unwrap();
 
         let github_path_file_write_result = github_path_file
-            .fs_append_text(format!("{}\n", bin_dir.to_file_string()));
+            .fs_append_text(format!("{}\n", bin_dir.to_native_string()));
 
         if github_path_file_write_result.is_err() {
             Note::Warning(format!("
@@ -199,7 +290,7 @@ impl PostinstallCommand {
 
     fn check_volta_interference(&self, bin_dir: &Path) {
         let path
-            = format!("{}:{}", bin_dir.to_file_string(), std::env::var("PATH").unwrap_or_default());
+            = format!("{}{}{}", bin_dir.to_native_string(), PATH_LIST_SEPARATOR, std::env::var("PATH").unwrap_or_default());
 
         let output = Command::new("node")
             .env("PATH", path)
@@ -220,8 +311,8 @@ impl PostinstallCommand {
         };
 
         let volta_yarn_path = path_output
-            .split(':')
-            .find(|entry| entry.contains("/tools/image/yarn/"));
+            .split(PATH_LIST_SEPARATOR)
+            .find(|entry| entry.replace('\\', "/").contains("/tools/image/yarn/"));
 
         if let Some(volta_yarn_path) = volta_yarn_path {
             Note::Warning(format!("

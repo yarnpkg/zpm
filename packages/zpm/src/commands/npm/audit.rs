@@ -40,6 +40,24 @@ use crate::{
 /// To understand the dependency tree requiring vulnerable packages, check the raw report with the `--json` flag or use
 /// `yarn why <package>` to get more information as to who depends on them.
 ///
+/// ## Examples
+///
+/// Check the direct dependencies of the active workspace for known security issues
+///
+/// `yarn npm audit`
+///
+/// Audit all direct and transitive dependencies of all workspaces
+///
+/// `yarn npm audit -AR`
+///
+/// Limit auditing to `dependencies` (excludes `devDependencies`)
+///
+/// `yarn npm audit --environment production`
+///
+/// Only report moderate (or more severe) vulnerabilities
+///
+/// `yarn npm audit --severity moderate`
+///
 #[cli::command]
 #[cli::path("npm", "audit")]
 #[cli::category("Npm-related commands")]
@@ -359,15 +377,24 @@ impl Audit {
         let include_dev_dependencies
             = self.environment == "all" || self.environment == "development";
 
-        let mut top_level_descriptors
+        let resolution_trees
+            = install_state.resolution_trees().collect::<Vec<_>>();
+
+        let mut queue
             = Vec::new();
 
         for workspace in &workspaces {
             let workspace_locator
                 = workspace.locator();
 
+            let tree_idx
+                = install_state.workspace_resolution_tree_index(&workspace.name);
+
+            let tree
+                = resolution_trees[tree_idx];
+
             let resolution
-                = install_state.resolution_tree.locator_resolutions
+                = tree.locator_resolutions
                     .get(&workspace_locator);
 
             let Some(resolution) = resolution else {
@@ -386,8 +413,8 @@ impl Audit {
                     continue;
                 }
 
-                if let Some(locator) = install_state.resolution_tree.descriptor_to_locator.get(descriptor) {
-                    top_level_descriptors.push((workspace_locator.clone(), locator.clone()));
+                if let Some(locator) = tree.descriptor_to_locator.get(descriptor) {
+                    queue.push((workspace_locator.clone(), tree_idx, locator.clone()));
                 }
             }
         }
@@ -396,15 +423,23 @@ impl Audit {
             = BTreeMap::new();
         let mut visited
             = BTreeSet::new();
-        let mut queue
-            = top_level_descriptors;
 
-        while let Some((parent, locator)) = queue.pop() {
+        while let Some((parent, tree_idx, locator)) = queue.pop() {
+            // A package may depend on other things from a tree to the next,
+            // so it's followed in each tree that reaches it; a workspace is
+            // followed in the tree it gets its dependencies from, which is
+            // what it's installed with
+            let (tree_idx, locator)
+                = install_state.followed_instance(tree_idx, &locator);
+
+            let tree
+                = resolution_trees[tree_idx];
+
             let physical_locator
                 = locator.physical_locator();
 
             let first_visit
-                = visited.insert(physical_locator.to_file_string());
+                = visited.insert((tree_idx, physical_locator.to_file_string()));
 
             if is_npm_package(&physical_locator) {
                 if let Some(version) = get_npm_version(&physical_locator) {
@@ -420,7 +455,7 @@ impl Audit {
             }
 
             if self.recursive && first_visit {
-                if let Some(resolution) = install_state.resolution_tree.locator_resolutions.get(&locator) {
+                if let Some(resolution) = tree.locator_resolutions.get(&locator) {
                     let workspace
                         = project.workspaces.iter()
                             .find(|workspace| workspace.locator() == physical_locator);
@@ -435,8 +470,8 @@ impl Audit {
                             continue;
                         }
 
-                        if let Some(dep_locator) = install_state.resolution_tree.descriptor_to_locator.get(descriptor) {
-                            queue.push((locator.clone(), dep_locator.clone()));
+                        if let Some(dep_locator) = tree.descriptor_to_locator.get(descriptor) {
+                            queue.push((locator.clone(), tree_idx, dep_locator.clone()));
                         }
                     }
                 }

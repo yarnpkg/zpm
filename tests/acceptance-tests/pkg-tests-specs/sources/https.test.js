@@ -159,7 +159,8 @@ describe(`Https tests`, () => {
           `    npmAuthToken: ${validLogins.fooUser.npmAuthToken}`,
         ].join(`\n`));
 
-        await expect(run(`install`)).rejects.toThrow(/No such file or directory/);
+        // The wording depends on the system (and its locale on Windows)
+        await expect(run(`install`)).rejects.toThrow(/No such file or directory|\(os error 2\)/);
       },
     ),
   );

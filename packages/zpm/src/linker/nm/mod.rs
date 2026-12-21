@@ -1,11 +1,11 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use zpm_primitives::{VersionFilter, Ident, Locator, Reference};
-use zpm_sync::{SyncItem, SyncTemplate, SyncTree};
-use zpm_utils::{FromFileString, IoResultExt, Path, ToHumanString};
+use zpm_sync::{PreserveExtra, SyncItem, SyncTemplate, SyncTree};
+use zpm_utils::{CrossVolumeError, FromFileString, IoResultExt, Path, ToHumanString};
 
 use crate::{
-    build::{self, BuildRequest, BuildRequests}, content_flags, error::Error, fetchers::PackageData, install::Install, linker::{self, LinkResult, helpers::PackageMeta, nm::hoist::{Hoister, WorkTree}, package_map::{self, NodeModulesPackageMapBuilder, PackageMap, persist_package_map, persist_package_map_at}}, project::Project
+    build::{self, BuildRequest, BuildRequests}, content_flags, error::Error, fetchers::PackageData, install::Install, linker::{self, LinkResult, helpers::PackageMeta, nm::hoist::{Hoister, WorkTree}, package_map::{self, NodeModulesPackageMapBuilder, PackageMap, persist_package_map, persist_package_map_at}}, project::Project, shims::{make_relative_cmd_shim, make_relative_sh_shim, read_shebang, RelativeShimTarget}, tree_resolver::ResolutionTree
 };
 
 pub mod hoist;
@@ -72,10 +72,77 @@ fn collect_workspace_binaries(install: &Install, workspace_node: &hoist::WorkNod
     binaries
 }
 
+/// Registers the `.bin` entry for a binary located at `target_path`
+/// (relative to the `.bin` folder). It's a symlink on Unix; Windows ignores
+/// shebangs (and restricts symlinks), so we instead generate a `.cmd` shim
+/// for cmd and PowerShell, plus a shell shim for Git Bash, like npm does.
+/// The shims depend on the target's shebang, so they're only queued in
+/// `bin_shims` here, and written by `write_bin_shims` once the packages
+/// are on disk.
+fn register_bin_entry(workspace_nm_tree: &mut SyncTree, bin_shims: &mut Vec<(Path, Path)>, bin_rel_path: Path, target_path: Path) -> Result<(), Error> {
+    if !cfg!(windows) {
+        workspace_nm_tree.register_entry(bin_rel_path, SyncItem::Symlink {
+            target_path,
+        })?;
+
+        return Ok(());
+    }
+
+    workspace_nm_tree.register_entry(get_cmd_shim_path(&bin_rel_path), SyncItem::Any)?;
+    workspace_nm_tree.register_entry(bin_rel_path.clone(), SyncItem::Any)?;
+
+    bin_shims.push((bin_rel_path, target_path));
+
+    Ok(())
+}
+
+fn get_cmd_shim_path(bin_path: &Path) -> Path {
+    bin_path.dirname().unwrap_or_default()
+        .with_join_str(format!("{}.cmd", bin_path.basename().unwrap_or_default()))
+}
+
+/// Writes the `.bin` shims queued by `register_bin_entry`. Like cmd-shim, we
+/// pick the interpreter from the target's shebang, falling back to its
+/// extension.
+fn write_bin_shims(bin_shims: &[(Path, Path)]) -> Result<(), Error> {
+    use rayon::prelude::*;
+
+    bin_shims.par_iter().try_for_each(|(bin_abs_path, target_path)| -> Result<(), Error> {
+        let target_abs_path
+            = bin_abs_path.dirname().unwrap_or_default()
+                .with_join(target_path);
+
+        let target
+            = RelativeShimTarget::new(target_path, read_shebang(&target_abs_path));
+
+        write_bin_shim(&get_cmd_shim_path(bin_abs_path), make_relative_cmd_shim(target_path, &target))?;
+        write_bin_shim(bin_abs_path, make_relative_sh_shim(target_path, &target))?;
+
+        Ok(())
+    })
+}
+
+fn write_bin_shim(path: &Path, data: String) -> Result<(), Error> {
+    // Writing through a symlink (say, from a previous install made from
+    // WSL) would overwrite the target. The shim is usually missing (first
+    // install), which mustn't cost a `PathError` (and its backtrace)
+    let is_file
+        = path.fs_symlink_metadata_if_exists()?
+            .map(|metadata| metadata.is_file());
+
+    if is_file == Some(false) {
+        path.fs_rm()?;
+    }
+
+    path.fs_change(data, true)?;
+
+    Ok(())
+}
+
 /// Registers bin symlinks in the sync tree for a given node_modules subfolder.
 /// `node_rel_path` is the path within node_modules where dependencies are located
 /// (e.g., "" for top-level, or "foo/node_modules" for nested).
-fn register_bin_symlinks_at_path(workspace_nm_tree: &mut SyncTree, node_rel_path: &Path, binaries: &BTreeMap<String, (Ident, Path)>) -> Result<(), Error> {
+fn register_bin_symlinks_at_path(workspace_nm_tree: &mut SyncTree, bin_shims: &mut Vec<(Path, Path)>, node_rel_path: &Path, binaries: &BTreeMap<String, (Ident, Path)>) -> Result<(), Error> {
     for (bin_name, (dep_ident, bin_path)) in binaries {
         // The symlink will be at <node_rel_path>/.bin/<bin_name>
         // It needs to point to ../<dep_name>/<bin_path>
@@ -88,9 +155,7 @@ fn register_bin_symlinks_at_path(workspace_nm_tree: &mut SyncTree, node_rel_path
             .with_join_str(&dep_ident.as_str())
             .with_join(bin_path);
 
-        workspace_nm_tree.register_entry(bin_symlink_path, SyncItem::Symlink {
-            target_path,
-        })?;
+        register_bin_entry(workspace_nm_tree, bin_shims, bin_symlink_path, target_path)?;
     }
 
     Ok(())
@@ -133,7 +198,8 @@ fn register_workspace_symlinks_at(
         // `project.install_state` isn't attached yet, so consult the
         // Install we were handed.
         let target_locator = target_workspace.locator();
-        if !install.install_state.resolution_tree.locator_resolutions.contains_key(&target_locator) {
+        let target_tree = install.install_state.workspace_resolution_tree(&target_workspace.name);
+        if !target_tree.locator_resolutions.contains_key(&target_locator) {
             continue;
         }
 
@@ -165,7 +231,8 @@ fn register_workspace_symlinks_at(
 
         let target_path
             = workspace_dir
-                .relative_to(&host_abs_path.with_join(&symlink_path).dirname().unwrap_or_default());
+                .relative_to(&host_abs_path.with_join(&symlink_path).dirname().unwrap_or_default())
+                .unwrap_or_else(CrossVolumeError::into_absolute);
 
         let symlink_location
             = host_abs_path.with_join(&symlink_path);
@@ -186,7 +253,7 @@ fn register_workspace_symlinks_at(
     Ok(())
 }
 
-fn register_workspace_bin_symlinks(workspace_nm_tree: &mut SyncTree, workspace_path: &Path, binaries: &BTreeMap<String, (Ident, Path)>) -> Result<(), Error> {
+fn register_workspace_bin_symlinks(workspace_nm_tree: &mut SyncTree, bin_shims: &mut Vec<(Path, Path)>, workspace_path: &Path, binaries: &BTreeMap<String, (Ident, Path)>) -> Result<(), Error> {
     for (bin_name, (_ident, bin_path)) in binaries {
         let target_abs_path
             = workspace_path
@@ -205,9 +272,7 @@ fn register_workspace_bin_symlinks(workspace_nm_tree: &mut SyncTree, workspace_p
             .with_join_str("..")
             .with_join(bin_path);
 
-        workspace_nm_tree.register_entry(bin_symlink_path, SyncItem::Symlink {
-            target_path,
-        })?;
+        register_bin_entry(workspace_nm_tree, bin_shims, bin_symlink_path, target_path)?;
     }
 
     Ok(())
@@ -218,20 +283,25 @@ fn register_workspace_bin_symlinks(workspace_nm_tree: &mut SyncTree, workspace_p
 pub(crate) struct PreviousPackageMap {
     map: PackageMap,
     base_path: Path,
+
+    /// Whether incremental linking is enabled for this pass (it isn't
+    /// with `--force`); the map then only tells which archives the
+    /// folders were materialized from, not that they are intact.
+    trusted: bool,
 }
 
 impl PreviousPackageMap {
-    /// Loads the previous package map, unless incremental linking is
-    /// disabled for this pass (`--force`, or an `nmMode` transition
-    /// that requires rewriting existing folders).
+    /// Loads the previous package map, unless this pass rewrites the
+    /// existing folders from scratch (`nmMode` transitions).
     fn load(project: &Project, install: &Install, package_map_path: &Path, base_path: Path) -> Option<Self> {
-        if install.force || nm_mode_transitioned(project) {
+        if nm_mode_transitioned(project) {
             return None;
         }
 
         Some(Self {
             map: package_map::load_package_map(package_map_path)?,
             base_path,
+            trusted: !install.force,
         })
     }
 
@@ -239,6 +309,18 @@ impl PreviousPackageMap {
         let id = package_map::get_package_id(&self.base_path, &abs_path.without_trailing_separators());
 
         self.map.matches_package(&id, locator, checksum)
+    }
+
+    fn matches_package_content(&self, abs_path: &Path, locator: &Locator, checksum: Option<&zpm_utils::Hash64>) -> bool {
+        let id = package_map::get_package_id(&self.base_path, &abs_path.without_trailing_separators());
+
+        self.map.matches_package_content(&id, locator, checksum)
+    }
+
+    fn hosts_nested_packages(&self, abs_path: &Path) -> bool {
+        let id = package_map::get_package_id(&self.base_path, &abs_path.without_trailing_separators());
+
+        self.map.hosts_nested_packages(&id)
     }
 }
 
@@ -271,11 +353,19 @@ fn generate_workspace_node_modules(
     packages_by_location: &mut BTreeMap<Path, zpm_primitives::Locator>,
     canonical_build_locations: &mut BTreeMap<Locator, Path>,
     force_rebuild_locators: &mut BTreeSet<Locator>,
-    cas_extractions: &mut Vec<(Path, Locator)>,
+    cas_extractions: &mut Vec<(Path, Locator, bool)>,
     clone_extractions: &mut Vec<(Path, Locator)>,
+    bin_shims: &mut Vec<(Path, Path)>,
 ) -> Result<(SyncTree<'static>, Path), Error> {
     let mut package_map_builder
         = package_map_builder;
+
+    // Only a trusted map lets folders be skipped; any map still tells
+    // which archive each folder was materialized from.
+    let content_map
+        = previous_map;
+    let previous_map
+        = previous_map.filter(|previous_map| previous_map.trusted);
 
     let hardlinks_mode = matches!(
         project.config.settings.nm_mode.value,
@@ -313,12 +403,16 @@ fn generate_workspace_node_modules(
     let mut workspace_nm_tree: SyncTree<'static>
         = SyncTree::new();
 
+    let mut workspace_bin_shims
+        = Vec::new();
+
     workspace_nm_tree.dry_run = false;
+    workspace_nm_tree.link_type = project.config.settings.win_link_type.value.into();
 
     let workspace_binaries
         = collect_workspace_binaries(install, &work_tree.nodes[workspace_node_idx]);
 
-    register_workspace_bin_symlinks(&mut workspace_nm_tree, &workspace_dir, &workspace_binaries)?;
+    register_workspace_bin_symlinks(&mut workspace_nm_tree, &mut workspace_bin_shims, &workspace_dir, &workspace_binaries)?;
 
     // Berry's `nmSelfReferences` puts every workspace into the
     // project root's node_modules. Nested workspaces don't get a
@@ -327,9 +421,10 @@ fn generate_workspace_node_modules(
         = workspace.rel_path == Path::new();
 
     if is_root_workspace {
-        // Only top-level workspaces self-reference: nested ones
-        // resolve peers through their parent's node_modules, so
-        // surfacing them at the root would mislead consumers.
+        // Nested workspaces with peer dependencies resolve them
+        // through their parent's node_modules, so surfacing them at
+        // the root would mislead consumers. Without peers, nothing
+        // ties them to their parent and they self-reference as usual.
         let non_root_workspace_paths: std::collections::BTreeSet<&Path> = project.workspaces.iter()
             .map(|ws| &ws.rel_path)
             .filter(|rel_path| !rel_path.is_empty())
@@ -337,7 +432,7 @@ fn generate_workspace_node_modules(
 
         let candidate_workspaces: Vec<(Ident, Path)> = project.workspaces.iter()
             .filter(|ws| {
-                ws.rel_path.iter_path().rev()
+                ws.manifest.remote.peer_dependencies.is_empty() || ws.rel_path.iter_path().rev()
                     .skip(1)
                     .all(|ancestor| !non_root_workspace_paths.contains(&ancestor))
             })
@@ -381,7 +476,7 @@ fn generate_workspace_node_modules(
 
             let rel_path
                 = abs_path
-                    .relative_to(&project.project_cwd);
+                    .relative_to(&project.project_cwd)?;
 
             packages_by_location.insert(rel_path, child_node.locator.clone());
 
@@ -417,8 +512,12 @@ fn generate_workspace_node_modules(
                         );
                     }
 
+                    // Packages may live on another volume (portals), in
+                    // which case both the link and the build location
+                    // have to be absolute
                     let target_path
-                        = package_directory.relative_to(&child_abs_path.dirname().unwrap());
+                        = package_directory.relative_to(&child_abs_path.dirname().unwrap())
+                            .unwrap_or_else(CrossVolumeError::into_absolute);
 
                     workspace_nm_tree.register_entry(child_rel_path, SyncItem::Symlink {
                         target_path: target_path.clone(),
@@ -426,7 +525,7 @@ fn generate_workspace_node_modules(
 
                     canonical_build_locations
                         .entry(child_node.locator.clone())
-                        .or_insert_with(|| package_directory.relative_to(&project.project_cwd));
+                        .or_insert_with(|| package_directory.relative_to(&project.project_cwd).unwrap_or_else(CrossVolumeError::into_absolute));
                 },
 
                 Some(PackageData::Zip {archive_path, package_directory, ..}) => {
@@ -481,6 +580,22 @@ fn generate_workspace_node_modules(
                             previous_map.matches_package(&abs_path, &child_node.locator, checksum)
                         });
 
+                    // A folder that isn't up-to-date still holds the
+                    // files of the same archive when an earlier install
+                    // materialized it here (it's only synced again because
+                    // of `--force`, or of the packages nested inside it).
+                    // Its extra files are then kept, since some may come
+                    // from its build (say, the `build/Release/*.node`
+                    // bindings of native modules); the packages it used to
+                    // host are pruned only by a full template expansion,
+                    // though, unless it still hosts some.
+                    let keeps_extra_files = !assume_up_to_date
+                        && dest_exists
+                        && content_map.is_some_and(|content_map| {
+                            content_map.matches_package_content(&abs_path, &child_node.locator, checksum)
+                                && (has_nested_children || !content_map.hosts_nested_packages(&abs_path))
+                        });
+
                     // Leaf packages with a known checksum can be
                     // materialized as a copy-on-write clone of the
                     // unpacked store instead of file-by-file writes.
@@ -493,30 +608,112 @@ fn generate_workspace_node_modules(
                         && checksum.is_some();
 
                     if hardlinks_mode {
-                        // Hand off to the CAS extractor; `Any` keeps
-                        // the parent walk from treating the folder as
-                        // extraneous while leaving its contents alone.
-                        workspace_nm_tree.register_entry(child_rel_path, SyncItem::Any)?;
+                        // Packages an earlier install nested here have
+                        // to be removed, which `Any` would leave alone.
+                        // Without a map, any `node_modules` counts.
+                        let hosted_nested_packages = !has_nested_children && dest_exists && match previous_map {
+                            Some(previous_map) => previous_map.hosts_nested_packages(&abs_path),
+                            None => dest_abs_path.with_join_str("node_modules").fs_read_dir()
+                                .is_ok_and(|mut entries| entries.next().is_some()),
+                        };
 
+                        if has_nested_children || hosted_nested_packages {
+                            // The extractor owns the package's files; its
+                            // `node_modules` is synced like any other.
+                            workspace_nm_tree.register_entry(child_rel_path.clone(), SyncItem::Folder {
+                                template: None,
+                                assume_up_to_date: false,
+                                preserve_extra: PreserveExtra::All,
+                            })?;
+
+                            let nested_node_modules = if has_nested_children {
+                                SyncItem::Folder {
+                                    template: None,
+                                    assume_up_to_date: false,
+                                    preserve_extra: PreserveExtra::None,
+                                }
+                            } else {
+                                SyncItem::Missing
+                            };
+
+                            workspace_nm_tree.register_entry(child_rel_path.with_join_str("node_modules"), nested_node_modules)?;
+                        } else {
+                            // Hand off to the CAS extractor; `Any` keeps
+                            // the parent walk from treating the folder as
+                            // extraneous while leaving its contents alone.
+                            workspace_nm_tree.register_entry(child_rel_path, SyncItem::Any)?;
+                        }
+
+                        // Nested packages replace whatever the archive
+                        // bundles in `node_modules`, as in classic mode.
                         if !assume_up_to_date {
-                            cas_extractions.push((dest_abs_path.clone(), child_node.locator.clone()));
+                            cas_extractions.push((dest_abs_path.clone(), child_node.locator.clone(), has_nested_children));
                         }
                     } else if use_clone {
                         workspace_nm_tree.register_entry(child_rel_path, SyncItem::Any)?;
                         clone_extractions.push((dest_abs_path.clone(), child_node.locator.clone()));
                     } else {
-                        workspace_nm_tree.register_entry(child_rel_path, SyncItem::Folder {
+                        // Expanding the template otherwise removes the
+                        // files that aren't part of the archive, the ones
+                        // the package build wrote included; it must then
+                        // run again
+                        if !assume_up_to_date && !keeps_extra_files {
+                            force_rebuild_locators.insert(child_node.locator.clone());
+                        }
+
+                        let preserve_extra = match keeps_extra_files {
+                            true => PreserveExtra::All,
+                            false => PreserveExtra::None,
+                        };
+
+                        workspace_nm_tree.register_entry(child_rel_path.clone(), SyncItem::Folder {
                             template: Some(SyncTemplate::Zip {
                                 archive_path: archive_path.clone(),
-                                inner_path: package_directory.relative_to(&archive_path),
+                                inner_path: package_directory.relative_to(&archive_path)?,
                             }),
                             assume_up_to_date,
+                            preserve_extra,
                         })?;
+
+                        // The packages nested inside the folder replace
+                        // the ones it held before (and the ones its
+                        // archive bundles), whatever it keeps otherwise
+                        if keeps_extra_files && has_nested_children {
+                            workspace_nm_tree.register_entry(child_rel_path.with_join_str("node_modules"), SyncItem::Folder {
+                                template: None,
+                                assume_up_to_date: false,
+                                preserve_extra: PreserveExtra::None,
+                            })?;
+                        }
                     }
 
                     canonical_build_locations
                         .entry(child_node.locator.clone())
-                        .or_insert_with(|| dest_abs_path.relative_to(&project.project_cwd));
+                        .or_insert_with(|| dest_abs_path.relative_to(&project.project_cwd).unwrap_or_else(CrossVolumeError::into_absolute));
+                },
+
+                // Lazy packages are extracted here once needed (cf the
+                // `lazy` module); the folder is kept as it is, along with
+                // the packages nested inside it
+                Some(PackageData::MissingZip {..}) if install.install_state.lazy_locators.contains(&child_node.locator.physical_locator()) => {
+                    let has_nested_children
+                        = child_node.children.as_ref().is_some_and(|children| !children.is_empty());
+
+                    if has_nested_children {
+                        workspace_nm_tree.register_entry(child_rel_path.clone(), SyncItem::Folder {
+                            template: None,
+                            assume_up_to_date: false,
+                            preserve_extra: PreserveExtra::All,
+                        })?;
+
+                        workspace_nm_tree.register_entry(child_rel_path.with_join_str("node_modules"), SyncItem::Folder {
+                            template: None,
+                            assume_up_to_date: false,
+                            preserve_extra: PreserveExtra::None,
+                        })?;
+                    } else {
+                        workspace_nm_tree.register_entry(child_rel_path, SyncItem::Any)?;
+                    }
                 },
 
                 Some(PackageData::MissingZip {..}) => {
@@ -524,7 +721,7 @@ fn generate_workspace_node_modules(
                 },
 
                 None => match &child_node.locator.reference {
-                    Reference::Link(params) if params.path.starts_with('/') => {
+                    Reference::Link(params) if Path::from_file_string(&params.path).is_ok_and(|path| path.is_absolute()) => {
                         let target_path
                             = Path::from_file_string(&params.path)?;
 
@@ -560,8 +757,12 @@ fn generate_workspace_node_modules(
             }
         }
 
-        register_bin_symlinks_at_path(&mut workspace_nm_tree, &node_rel_path, &binaries)?;
+        register_bin_symlinks_at_path(&mut workspace_nm_tree, &mut workspace_bin_shims, &node_rel_path, &binaries)?;
     }
+
+    bin_shims.extend(workspace_bin_shims.into_iter().map(|(bin_rel_path, target_path)| {
+        (workspace_abs_path.with_join(&bin_rel_path), target_path)
+    }));
 
     Ok((workspace_nm_tree, workspace_abs_path))
 }
@@ -573,9 +774,10 @@ fn run_workspace_trees(
     project: &Project,
     install: &Install,
     workspace_trees: Vec<(SyncTree<'static>, Path)>,
-    cas_extractions: &[(Path, Locator)],
+    cas_extractions: &[(Path, Locator, bool)],
     clone_store: Option<&Path>,
     clone_extractions: &[(Path, Locator)],
+    bin_shims: &[(Path, Path)],
 ) -> Result<(), Error> {
     tokio::task::block_in_place(|| {
         use rayon::prelude::*;
@@ -628,20 +830,21 @@ fn run_workspace_trees(
             })?;
         }
 
-        run_cas_extractions(project, install, cas_extractions)
+        run_cas_extractions(project, install, cas_extractions)?;
+
+        write_bin_shims(bin_shims)
     })
 }
 
 fn build_requests_from_locations(
     project: &Project,
     install: &Install,
+    tree: &ResolutionTree,
+    island_id: Option<&str>,
     canonical_build_locations: &BTreeMap<Locator, Path>,
     force_rebuild_locators: &BTreeSet<Locator>,
     dependencies_meta: &Vec<(VersionFilter, PackageMeta)>,
 ) -> Result<BuildRequests, Error> {
-    let tree
-        = &install.install_state.resolution_tree;
-
     let mut all_build_entries
         = Vec::<BuildRequest>::new();
     let mut package_build_entries
@@ -666,6 +869,7 @@ fn build_requests_from_locations(
         let info = linker::helpers::get_package_internal_info(
             project,
             install,
+            tree,
             dependencies_meta,
             locator,
             resolution,
@@ -681,6 +885,7 @@ fn build_requests_from_locations(
         all_build_entries.push(build::BuildRequest {
             cwd: build_cwd.clone(),
             locator: locator.clone(),
+            island_id: island_id.map(|island_id| island_id.to_string()),
             build_step: info.build_step,
             allowed_to_fail: tree.optional_builds.contains(locator),
             force_rebuild: force_rebuild_locators.contains(locator),
@@ -716,6 +921,8 @@ pub async fn link_island_nm(
         = Vec::new();
     let mut clone_extractions
         = Vec::new();
+    let mut bin_shims
+        = Vec::new();
     let mut package_maps
         = Vec::new();
     let mut workspace_trees
@@ -724,13 +931,18 @@ pub async fn link_island_nm(
     let clone_store
         = clone_store_for(project);
 
+    // The island only installs what it resolved: the same packages may
+    // have other dependencies in the rest of the project
+    let tree
+        = install.install_state.island_resolution_tree(&island.id);
+
     for workspace_ident in &island.workspace_idents {
         let workspace = project.workspace_by_ident(workspace_ident)?;
         let workspace_locator = workspace.locator();
         let package_map_base_path
             = workspace.path.with_join_str("node_modules");
         let mut package_map_builder
-            = NodeModulesPackageMapBuilder::new_at(project, install, package_map_base_path.clone());
+            = NodeModulesPackageMapBuilder::new_at(project, install, tree, package_map_base_path.clone());
 
         let previous_map = PreviousPackageMap::load(
             project,
@@ -741,7 +953,7 @@ pub async fn link_island_nm(
 
         let mut work_tree = WorkTree::new_for_island_workspace(
             project,
-            &install.install_state,
+            tree,
             workspace_locator,
         );
 
@@ -763,6 +975,7 @@ pub async fn link_island_nm(
             &mut force_rebuild_locators,
             &mut cas_extractions,
             &mut clone_extractions,
+            &mut bin_shims,
         )?);
 
         package_maps.push((
@@ -771,7 +984,7 @@ pub async fn link_island_nm(
         ));
     }
 
-    run_workspace_trees(project, install, workspace_trees, &cas_extractions, clone_store.as_ref(), &clone_extractions)?;
+    run_workspace_trees(project, install, workspace_trees, &cas_extractions, clone_store.as_ref(), &clone_extractions, &bin_shims)?;
 
     for (package_map_path, package_map) in package_maps {
         persist_package_map_at(&package_map_path, &package_map)?;
@@ -783,6 +996,8 @@ pub async fn link_island_nm(
     let build_requests = build_requests_from_locations(
         project,
         install,
+        tree,
+        Some(&island.id),
         &canonical_build_locations,
         &force_rebuild_locators,
         &dependencies_meta,
@@ -821,7 +1036,7 @@ fn nm_mode_transitioned(project: &Project) -> bool {
 fn run_cas_extractions(
     project: &Project,
     install: &Install,
-    cas_extractions: &[(Path, Locator)],
+    cas_extractions: &[(Path, Locator, bool)],
 ) -> Result<(), Error> {
     if cas_extractions.is_empty() {
         return Ok(());
@@ -829,11 +1044,14 @@ fn run_cas_extractions(
 
     use rayon::prelude::*;
 
+    let fallbacks
+        = linker::helpers::CopyFallbacks::new();
+
     match project.config.settings.nm_mode.value {
         zpm_config::NmMode::HardlinksLocal => {
             let local_index = linker::helpers::LocalDedupIndex::new();
 
-            cas_extractions.par_iter().try_for_each(|(dest_abs_path, locator)| {
+            cas_extractions.par_iter().try_for_each(|(dest_abs_path, locator, skip_node_modules)| {
                 let package_data = install.package_data
                     .get(&locator.physical_locator())
                     .unwrap_or_else(|| panic!("Expected package_data for {}", locator.to_print_string()));
@@ -842,21 +1060,27 @@ fn run_cas_extractions(
                     dest_abs_path,
                     package_data,
                     &local_index,
+                    *skip_node_modules,
+                    &fallbacks,
                 ).map(|_| ())
             })?;
+
+            fallbacks.warn_if_any(None, &project.project_cwd);
         },
         zpm_config::NmMode::HardlinksGlobal => {
             let index_root = project.config.settings.global_folder.value
                 .with_join_str("index");
 
-            cas_extractions.par_iter().try_for_each(|(dest_abs_path, locator)| {
+            cas_extractions.par_iter().try_for_each(|(dest_abs_path, locator, skip_node_modules)| {
                 let package_data = install.package_data
                     .get(&locator.physical_locator())
                     .unwrap_or_else(|| panic!("Expected package_data for {}", locator.to_print_string()));
 
-                linker::helpers::fs_extract_archive_with_cas(dest_abs_path, package_data, &index_root)
+                linker::helpers::fs_extract_archive_with_cas(dest_abs_path, package_data, &index_root, *skip_node_modules, &fallbacks)
                     .map(|_| ())
             })?;
+
+            fallbacks.warn_if_any(Some(&index_root), &project.project_cwd);
         },
         zpm_config::NmMode::Classic => {},
     }
@@ -868,10 +1092,8 @@ fn run_cas_extractions(
 /// symlink's target, so without `--preserve-symlinks` it can't see
 /// dependencies hoisted into the parent's node_modules.
 fn warn_about_portals_if_any(install: &Install) {
-    let has_portal = install.install_state
-        .resolution_tree
-        .locator_resolutions
-        .keys()
+    let has_portal = install.install_state.resolution_trees()
+        .flat_map(|tree| tree.locator_resolutions.keys())
         .any(|locator| locator.reference.physical_reference().is_portal());
 
     if !has_portal {
@@ -1011,8 +1233,11 @@ fn check_external_portal_conflicts(
 pub async fn link_project_nm(project: &Project, install: &Install) -> Result<LinkResult, Error> {
     warn_about_portals_if_any(install);
 
+    let tree
+        = &install.install_state.resolution_tree;
+
     let mut work_tree
-        = WorkTree::new(project, &install.install_state);
+        = WorkTree::new(project, tree);
 
     let mut hoister
         = Hoister::new(&mut work_tree);
@@ -1028,13 +1253,15 @@ pub async fn link_project_nm(project: &Project, install: &Install) -> Result<Lin
         = Vec::new();
     let mut clone_extractions
         = Vec::new();
+    let mut bin_shims
+        = Vec::new();
 
     hoister.hoist();
 
     check_external_portal_conflicts(project, install, &work_tree)?;
 
     let mut package_map_builder
-        = NodeModulesPackageMapBuilder::new(project, install);
+        = NodeModulesPackageMapBuilder::new(project, install, tree);
 
     let previous_map = PreviousPackageMap::load(
         project,
@@ -1066,12 +1293,13 @@ pub async fn link_project_nm(project: &Project, install: &Install) -> Result<Lin
             &mut force_rebuild_locators,
             &mut cas_extractions,
             &mut clone_extractions,
+            &mut bin_shims,
         )?);
 
         project_queue.extend_from_slice(&work_tree.nodes[workspace_node_idx].workspaces_idx);
     }
 
-    run_workspace_trees(project, install, workspace_trees, &cas_extractions, clone_store.as_ref(), &clone_extractions)?;
+    run_workspace_trees(project, install, workspace_trees, &cas_extractions, clone_store.as_ref(), &clone_extractions, &bin_shims)?;
 
     persist_package_map(project, &package_map_builder.build()?)?;
 
@@ -1081,6 +1309,8 @@ pub async fn link_project_nm(project: &Project, install: &Install) -> Result<Lin
     let build_requests = build_requests_from_locations(
         project,
         install,
+        tree,
+        None,
         &canonical_build_locations,
         &force_rebuild_locators,
         &dependencies_meta,

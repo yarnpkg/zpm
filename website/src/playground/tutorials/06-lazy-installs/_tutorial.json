@@ -1,0 +1,45 @@
+{
+  "title": "Lazy installs",
+  "description": "Let Yarn install what changed before it runs your scripts.",
+  "open": [
+    "package.json",
+    "app.sh"
+  ],
+  "checks": [
+    {
+      "id": "picocolors-added",
+      "label": "Add picocolors to package.json by hand",
+      "set": {
+        "path": "package.json",
+        "key": [
+          "dependencies",
+          "picocolors"
+        ],
+        "value": "^1.1.1"
+      }
+    },
+    {
+      "id": "immutable",
+      "label": "Forbid lockfile changes in .yarnrc.yml",
+      "set": {
+        "path": ".yarnrc.yml",
+        "key": [
+          "enableImmutableInstalls"
+        ],
+        "value": true
+      }
+    },
+    {
+      "id": "picocolors-again",
+      "label": "Add picocolors to package.json again",
+      "set": {
+        "path": "package.json",
+        "key": [
+          "dependencies",
+          "picocolors"
+        ],
+        "value": "^1.1.1"
+      }
+    }
+  ]
+}

@@ -11,7 +11,13 @@ use futures::Future;
 
 use crate::error::Error;
 
-pub const CACHE_VERSION: usize = 2;
+/// Part of the name of the archives, so that a new version doesn't use the
+/// archives of an older one; to bump whenever the archives we build change.
+/// The checksums of the lockfiles written before then don't match the new
+/// archives anymore, so `LOCKFILE_VERSION` should be bumped as well.
+///
+/// - 3: the data of the large stored files is aligned (cf `ZIP_DATA_ALIGNMENT`)
+pub const CACHE_VERSION: usize = 3;
 
 #[zpm_enum]
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]

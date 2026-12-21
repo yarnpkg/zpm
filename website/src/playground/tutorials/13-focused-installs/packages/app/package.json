@@ -1,0 +1,14 @@
+{
+  "name": "@acme/app",
+  "version": "1.0.0",
+  "scripts": {
+    "installed": "ls ../../node_modules"
+  },
+  "dependencies": {
+    "@acme/utils": "workspace:^",
+    "minimist": "^1.2.8"
+  },
+  "devDependencies": {
+    "@types/minimist": "^1.2.5"
+  }
+}

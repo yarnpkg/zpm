@@ -1,0 +1,19 @@
+{
+  "title": "Constraints",
+  "description": "Enforce rules across the workspaces of a project.",
+  "open": [
+    "yarn.config.cjs",
+    "packages/utils/package.json"
+  ],
+  "checks": [
+    {
+      "id": "ms-rule",
+      "label": "Add a rule about the version of ms",
+      "add": {
+        "path": "yarn.config.cjs",
+        "after": "    }",
+        "text": "    for (const dependency of Yarn.dependencies({ident: `ms`})) {\n      dependency.update(`^2.1.3`);\n    }"
+      }
+    }
+  ]
+}

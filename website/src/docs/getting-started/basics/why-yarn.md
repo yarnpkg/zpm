@@ -7,52 +7,47 @@ sidebar:
   order: 1
 ---
 
-Yarn is an open-source package manager for JavaScript and TypeScript projects. It focuses on correctness, performance, and developer experience — and ships with the tools you'd otherwise need to assemble yourself.
+Yarn is an open-source package manager for JavaScript and TypeScript projects. Written in Rust as of Yarn 6, it focuses on strict dependency resolution, fast installs, and built-in monorepo tooling so you don't have to wire half a dozen separate tools together.
 
-## Correctness by default
+## Strict dependency resolution
 
-Most package managers use a flat `node_modules` layout that lets your code import packages you never declared as dependencies. These *ghost dependencies* cause builds that work today and break tomorrow, when the hoisting layout changes.
+A flat `node_modules` tree lets any package import dependencies it never listed in `package.json`. These *ghost dependencies* work by accident until an unrelated package upgrade shifts the hoisting layout and breaks your build.
 
-Yarn's default install strategy, [Plug'n'Play](/concepts/pnp), eliminates this class of bugs entirely. It replaces `node_modules` with a Node.js loader that enforces your declared dependency tree, so every import is validated at runtime. PnP is supported natively by Vite, Webpack, Esbuild, Rspack, ESLint, and many more.
+Yarn's default install strategy, [Plug'n'Play](/concepts/pnp), replaces `node_modules` with a Node.js loader generated straight from your lockfile. Every import is checked against declared dependencies at runtime, and PnP works natively with Vite, Webpack, esbuild, Rspack, ESLint, and TypeScript (via [Editor SDKs](/getting-started/editor-sdks)).
 
-## Fast and efficient
+## Fast installs
 
-PnP installs avoid copying files into `node_modules` altogether. Dependencies are stored in a content-addressable cache and resolved directly, bringing typical install times down to a few seconds — even on large projects.
+Because Plug'n'Play resolves packages straight from a shared content-addressable cache instead of copying thousands of files into `node_modules`, installs finish in seconds even on large monorepos. With Yarn 6's lazy installs, Yarn also checks automatically whether your manifests or lockfile changed before running scripts, so switching branches no longer leaves you with stale dependencies.
 
-If a few seconds is still too many, [zero-installs](/concepts/zero-installs) lets you check your install artifacts into version control so that `git clone` is all you need. No install step, no waiting.
+If you want clones to work with no install step at all, [zero-installs](/concepts/zero-installs) lets you commit the local cache and PnP map into Git.
 
-Yarn tracks comparative benchmarks continuously on every commit, and publishes them on a [public dashboard](/concepts/performances).
+We run comparative benchmarks continuously on every commit and publish them on the [benchmarks dashboard](/benchmarks/).
 
-## Batteries included
+## Built-in monorepo tooling
 
-Yarn ships features that other package managers leave to third-party tools:
+Several features that normally require separate tools ship directly inside Yarn:
 
-- [**Workspaces**](/concepts/workspaces) are a core part of Yarn's design. Every project is a workspace, and monorepos get first-class support for cross-package references, shared dependency ranges via the `catalog:` protocol, and more.
+- [**Workspaces**](/concepts/workspaces) are built into the core model—every project is a workspace, with `workspace:` references, shared version [catalogs](/protocol/catalog), and focused installs (`yarn workspaces focus`).
+- [**Constraints**](/concepts/constraints) let you validate and auto-fix dependency versions and `package.json` fields across every workspace using JavaScript or TypeScript rules.
+- [**Task dependencies**](/concepts/tasks) provide a `taskfile` runner with sequential and parallel execution, cross-workspace dependency graphs, persistent background tasks, and a terminal/web UI.
+- [**Dependency patching**](/concepts/patches) lets you patch a bug in a third-party package and commit the diff to your repo without forking it.
+- [**Node.js and Python versioning**](/concepts/nvm) read `.node-version` and `.python-version` (or explicit `@yarnpkg/node` dependencies), lock the exact runtime in `yarn.lock`, and download it lazily on first use.
+- [**Workspace profiles**](/concepts/profiles) let you declare shared dev dependencies once in `.yarnrc.yml` and apply them across workspaces.
 
-- [**Constraints**](/concepts/constraints) let you lint and auto-fix your entire dependency tree — enforce version consistency, detect circular dependencies, or validate `package.json` structure across all your workspaces.
+## Choose your linker
 
-- [**Task dependencies**](/concepts/tasks) give you a built-in task runner with sequential and parallel execution, cross-workspace dependencies, and glob patterns — no need for a separate orchestration tool.
+Not every codebase can switch to Plug'n'Play right away. Yarn supports [three linkers](/concepts/node-linkers), all first-class:
 
-- [**Dependency patching**](/concepts/patches) lets you fix a bug in a dependency without forking the repository.
+- **PnP** (default): fastest installs, strict dependency boundaries, and optional zero-installs.
+- **pnpm mode**: a symlinked virtual store backed by hard links to the global store—a practical middle ground between strictness and compatibility.
+- **node-modules mode**: a standard `node_modules` directory when a tool requires one.
 
-- [**Node.js management**](/concepts/nvm) treats Node.js as a project dependency via `@yarnpkg/node`. The version is locked in `yarn.lock`, so every team member and CI runner uses exactly the same one.
-
-- [**Workspace profiles**](/concepts/profiles) let you declare shared dev dependencies once and apply them to any workspace, keeping your monorepo configuration DRY.
-
-## Flexible installation strategies
-
-Not every project can adopt PnP on day one. Yarn supports [three linker modes](/concepts/node-linkers), all stable and production-ready:
-
-- **PnP** (default) — the fastest and strictest option, with content-addressable storage and ghost dependency protection.
-- **pnpm mode** — a symlink-based layout that offers a good middle ground between speed and compatibility.
-- **node-modules mode** — a traditional `node_modules` tree for maximum ecosystem compatibility.
-
-You can start with `node-modules` and migrate to PnP when you're ready. The switch is a single configuration change.
+You can start on `node-modules` and switch linkers later with a single line in `.yarnrc.yml`.
 
 ## Independent and open-source
 
-Yarn isn't proprietary, and it isn't backed by venture capital. It's maintained by an independent team, and its roadmap is driven by community needs rather than commercial strategy.
+Yarn is maintained by an independent open-source team rather than a venture-backed company, and its roadmap is driven by users and contributors.
 
-## How is Yarn different from X?
+## Comparing package managers
 
-Every package manager makes different trade-offs. For a detailed look at how Yarn compares to npm, pnpm, and bun, see our [comparisons page](/getting-started/comparisons).
+For a side-by-side look at how Yarn differs from npm, pnpm, and Bun, see [Comparisons](/getting-started/comparisons).

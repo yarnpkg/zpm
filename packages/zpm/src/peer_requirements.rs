@@ -8,9 +8,9 @@ use std::collections::{BTreeMap, BTreeSet};
 use zpm_primitives::{Descriptor, Ident, Locator, PeerRange, Reference};
 use zpm_utils::{Hash64, ToFileString, ToHumanString};
 
-use crate::{install::InstallState, project::Project};
+use crate::{install::InstallState, project::Project, resolvers::Resolution, tree_resolver::ResolutionTree};
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct PeerRequestNode {
     pub requester: Locator,
     pub range: zpm_semver::Range,
@@ -18,7 +18,7 @@ pub struct PeerRequestNode {
     pub children: BTreeMap<Locator, PeerRequestNode>,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct PeerRequirementNode {
     pub hash: String,
     /// The package supposed to provide the peer dep. For a workspace's
@@ -57,25 +57,83 @@ pub struct PeerData {
     pub warnings: Vec<PeerWarning>,
 }
 
-fn untype_ident(ident: &Ident) -> Option<Ident> {
-    if ident.scope() != Some("@types") {
-        return None;
+pub fn compute(project: &Project, install_state: &InstallState) -> PeerData {
+    let mut data = PeerData {
+        nodes: BTreeMap::new(),
+        warnings: Vec::new(),
+    };
+
+    // Peer dependencies are provided within a tree: each island has its
+    // own, along with the packages it resolved
+    let island_trees = install_state.island_resolution_trees.iter()
+        .filter_map(|(island_id, tree)| Some((Some(island_id), tree, install_state.island_normalized_resolutions.get(island_id)?)));
+
+    let trees
+        = std::iter::once((None, &install_state.resolution_tree, &install_state.normalized_resolutions))
+            .chain(island_trees);
+
+    for (tree_idx, (island_id, tree, normalized_resolutions)) in trees.enumerate() {
+        let tree_data
+            = compute_tree(project, install_state, tree_idx, tree, normalized_resolutions);
+
+        let mut tree_warnings = tree_data.warnings.into_iter()
+            .map(|warning| (warning.hash.clone(), warning))
+            .collect::<BTreeMap<_, _>>();
+
+        for (hash, mut node) in tree_data.nodes {
+            let mut warning
+                = tree_warnings.remove(&hash);
+
+            // The same packages can be in several trees. When they request
+            // and get the same thing everywhere, the requirement is only
+            // reported once; otherwise each tree reports its own, under a
+            // hash of its own
+            if let Some(existing) = data.nodes.get(&hash) {
+                if existing == &node {
+                    continue;
+                }
+
+                let mut tree_hash
+                    = hash.clone();
+
+                while data.nodes.contains_key(&tree_hash) {
+                    let hash_input
+                        = format!("{}|{}", tree_hash, island_id.map_or("", |island_id| island_id.as_str()));
+
+                    tree_hash = format!("p{}", Hash64::from_data(&hash_input).mini());
+                }
+
+                node.hash = tree_hash.clone();
+
+                if let Some(warning) = &mut warning {
+                    warning.hash = tree_hash;
+                }
+            }
+
+            data.warnings.extend(warning);
+            data.nodes.insert(node.hash.clone(), node);
+        }
     }
 
-    let name = ident.name();
-
-    if let Some((scope, name)) = name.split_once("__") {
-        Some(Ident::new(format!("@{scope}/{name}")))
-    } else {
-        Some(Ident::new(name))
-    }
+    data
 }
 
-pub fn compute(project: &Project, install_state: &InstallState) -> PeerData {
-    let tree = &install_state.resolution_tree;
+/// Computes the peer requirements of one of the trees of the project (cf
+/// `InstallState::resolution_trees`).
+fn compute_tree(project: &Project, install_state: &InstallState, tree_idx: usize, tree: &ResolutionTree, normalized_resolutions: &BTreeMap<Locator, Resolution>) -> PeerData {
+    // The workspaces left to another tree are requesters like any other
+    // package (whoever depends on them has to provide what they ask for),
+    // but what this tree resolved under them isn't what they run with:
+    // their own tree is the one reporting on it.
+    let owned
+        = install_state.reachable_locators(tree_idx);
 
     let mut reverse_deps: BTreeMap<Locator, BTreeSet<Locator>> = BTreeMap::new();
     for (parent, resolution) in &tree.locator_resolutions {
+        if !owned.contains(parent) || install_state.is_foreign_workspace(tree_idx, parent) {
+            continue;
+        }
+
         for desc in resolution.dependencies.values() {
             if let Some(loc) = tree.descriptor_to_locator.get(desc) {
                 reverse_deps.entry(loc.clone()).or_default().insert(parent.clone());
@@ -128,23 +186,20 @@ pub fn compute(project: &Project, install_state: &InstallState) -> PeerData {
     let mut rows: Vec<Row> = Vec::new();
 
     for (virtual_locator, resolution) in &tree.locator_resolutions {
-        if !virtual_locator.reference.is_virtual_reference() {
+        if !virtual_locator.reference.is_virtual_reference() || !owned.contains(virtual_locator) {
             continue;
         }
 
         let physical = virtual_locator.physical_locator();
-        let Some(phys_resolution) = install_state.normalized_resolutions.get(&physical) else {
+        let Some(phys_resolution) = normalized_resolutions.get(&physical) else {
             continue;
         };
 
         for (peer_ident, peer_range) in &phys_resolution.peer_dependencies {
-            // Optional peers are silent in berry. Auto-injected
-            // `@types/*` peers are an implementation detail, but
-            // explicitly configured type peers should still be reported.
+            // Optional peers are silent in berry. That covers the `@types/*`
+            // peers Yarn adds by itself, which are recorded as optional;
+            // those a package declares are reported like any other.
             if phys_resolution.optional_peer_dependencies.contains(peer_ident) {
-                continue;
-            }
-            if let Some(untyped_ident) = untype_ident(peer_ident) && phys_resolution.peer_dependencies.contains_key(&untyped_ident) {
                 continue;
             }
 
@@ -308,7 +363,7 @@ pub fn compute(project: &Project, install_state: &InstallState) -> PeerData {
                     .into_iter()
                     .any(|req| !req.range.check(version));
                 if any_unsatisfied {
-                    let range = simplify_ranges_for_display(&direct_requests, version);
+                    let range = combine_requested_ranges(&direct_requests);
                     Some(PeerWarningKind::NodeNotCompatible { range })
                 } else {
                     None
@@ -370,44 +425,14 @@ fn collect_all_requests<'a>(direct: &'a BTreeMap<Locator, PeerRequestNode>) -> V
     iter_requests_with_root(direct).into_iter().map(|(req, _)| req).collect()
 }
 
-/// Best-effort stand-in for berry's `semverUtils.simplifyRanges`.
-/// If one requested range subsumes the others, use it as the canonical
-/// description; otherwise join with ` && `, or return `None` when the
-/// ranges are disjoint (nothing meaningful to print).
-fn simplify_ranges_for_display(
-    direct: &BTreeMap<Locator, PeerRequestNode>,
-    _resolved_version: &zpm_semver::Version,
-) -> Option<String> {
-    let mut ranges: Vec<&zpm_semver::Range> = collect_all_requests(direct).into_iter().map(|r| &r.range).collect();
-    ranges.sort_by_key(|r| r.to_file_string());
-    ranges.dedup_by(|a, b| a.to_file_string() == b.to_file_string());
+/// The range that satisfies every request, as berry's
+/// `semverUtils.simplifyRanges` computes it, or `None` when the requests
+/// can't be satisfied by a same version.
+fn combine_requested_ranges(direct: &BTreeMap<Locator, PeerRequestNode>) -> Option<String> {
+    let requests = collect_all_requests(direct);
 
-    // Any range accepted by all others *is* the intersection.
-    let subsuming_exact = ranges.iter().find(|candidate| {
-        let Some(version) = candidate.exact_version() else {
-            return false;
-        };
-        ranges.iter().all(|other| other.check(&version))
-    });
-
-    if let Some(r) = subsuming_exact {
-        return Some(r.to_file_string());
-    }
-
-    // Disjointness probe: if no candidate is accepted by every range,
-    // there's no overlap.
-    let representative_versions: Vec<zpm_semver::Version> = ranges.iter()
-        .filter_map(|r| r.exact_version())
-        .collect();
-
-    if !representative_versions.is_empty() {
-        let any_overlap = representative_versions.iter().any(|v| ranges.iter().all(|r| r.check(v)));
-        if !any_overlap {
-            return None;
-        }
-    }
-
-    Some(ranges.iter().map(|r| r.to_file_string()).collect::<Vec<_>>().join(" && "))
+    zpm_semver::Range::intersection(requests.iter().map(|request| &request.range))
+        .map(|range| range.to_file_string())
 }
 
 /// Renders the per-requester label for a request, annotating with

@@ -1,7 +1,7 @@
-import {Filename, npath, xfs} from '@yarnpkg/fslib';
+import {Filename, ppath, xfs} from '@yarnpkg/fslib';
 
 const {
-  fs: {writeJson},
+  fs: {writeJson, toCanonicalPortablePath},
 } = require(`pkg-tests-core`);
 
 describe(`Commands`, () => {
@@ -19,8 +19,37 @@ describe(`Commands`, () => {
 
         await expect(xfs.readJsonPromise(`${path}/package.json`)).resolves.toMatchObject({
           resolutions: {
-            [`my-package`]: `portal:${npath.toPortablePath(`${tmp}/my-package`)}`,
+            [`my-package`]: `portal:${toCanonicalPortablePath(`${tmp}/my-package`)}`,
           },
+        });
+      }),
+    );
+
+    test(
+      `it should store a relative path when using --relative`,
+      makeTemporaryEnv({
+        dependencies: {
+          [`my-package`]: `*`,
+        },
+      }, async ({path, run, source}) => {
+        const tmp = await xfs.mktempPromise();
+
+        await writeJson(`${tmp}/my-package/package.json`, {
+          name: `my-package`,
+        });
+
+        await run(`link`, `--relative`, `${tmp}/my-package`);
+
+        await expect(xfs.readJsonPromise(`${path}/package.json`)).resolves.toMatchObject({
+          resolutions: {
+            [`my-package`]: `portal:${ppath.relative(toCanonicalPortablePath(path), toCanonicalPortablePath(`${tmp}/my-package`))}`,
+          },
+        });
+
+        await run(`install`);
+
+        await expect(source(`require('my-package/package.json')`)).resolves.toMatchObject({
+          name: `my-package`,
         });
       }),
     );
@@ -49,7 +78,7 @@ describe(`Commands`, () => {
 
           await expect(xfs.readJsonPromise(`${path}/package.json`)).resolves.toMatchObject({
             resolutions: {
-              [`my-package`]: `portal:${npath.toPortablePath(`${tmp}/my-package`)}`,
+              [`my-package`]: `portal:${toCanonicalPortablePath(`${tmp}/my-package`)}`,
             },
           });
         },
@@ -78,8 +107,8 @@ describe(`Commands`, () => {
 
         await expect(xfs.readJsonPromise(`${path}/package.json`)).resolves.toMatchObject({
           resolutions: {
-            [`workspace-a`]: `portal:${npath.toPortablePath(`${tmp}/my-workspace/packages/workspace-a`)}`,
-            [`workspace-b`]: `portal:${npath.toPortablePath(`${tmp}/my-workspace/packages/workspace-b`)}`,
+            [`workspace-a`]: `portal:${toCanonicalPortablePath(`${tmp}/my-workspace/packages/workspace-a`)}`,
+            [`workspace-b`]: `portal:${toCanonicalPortablePath(`${tmp}/my-workspace/packages/workspace-b`)}`,
           },
         });
       }),
@@ -108,7 +137,7 @@ describe(`Commands`, () => {
 
         await expect(xfs.readJsonPromise(`${path}/package.json`)).resolves.toMatchObject({
           resolutions: {
-            [`workspace-a`]: `portal:${npath.toPortablePath(`${tmp}/my-workspace/packages/workspace-a`)}`,
+            [`workspace-a`]: `portal:${toCanonicalPortablePath(`${tmp}/my-workspace/packages/workspace-a`)}`,
           },
         });
 
@@ -143,8 +172,8 @@ describe(`Commands`, () => {
 
         await expect(xfs.readJsonPromise(`${path}/package.json`)).resolves.toMatchObject({
           resolutions: {
-            [`workspace-a`]: `portal:${npath.toPortablePath(`${tmp}/my-workspace/packages/workspace-a`)}`,
-            [`workspace-b`]: `portal:${npath.toPortablePath(`${tmp}/my-workspace/packages/workspace-b`)}`,
+            [`workspace-a`]: `portal:${toCanonicalPortablePath(`${tmp}/my-workspace/packages/workspace-a`)}`,
+            [`workspace-b`]: `portal:${toCanonicalPortablePath(`${tmp}/my-workspace/packages/workspace-b`)}`,
           },
         });
       }),
@@ -163,7 +192,7 @@ describe(`Commands`, () => {
 
           await expect(xfs.readJsonPromise(`${path}/package.json`)).resolves.toMatchObject({
             resolutions: {
-              [`portal-target`]: `portal:${npath.toPortablePath(target)}`,
+              [`portal-target`]: `portal:${toCanonicalPortablePath(target)}`,
             },
           });
         });
@@ -214,8 +243,8 @@ describe(`Commands`, () => {
         expect(manifest.resolutions).not.toHaveProperty(`workspace-a`);
         await expect(manifest).toMatchObject({
           resolutions: {
-            [`workspace-b`]: `portal:${npath.toPortablePath(`${tmp}/my-workspace/packages/workspace-b`)}`,
-            [`workspace-c`]: `portal:${npath.toPortablePath(`${tmp}/my-workspace/packages/workspace-c`)}`,
+            [`workspace-b`]: `portal:${toCanonicalPortablePath(`${tmp}/my-workspace/packages/workspace-b`)}`,
+            [`workspace-c`]: `portal:${toCanonicalPortablePath(`${tmp}/my-workspace/packages/workspace-c`)}`,
           },
         });
       }),

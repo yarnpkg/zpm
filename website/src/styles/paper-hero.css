@@ -1,0 +1,232 @@
+/* Shared stock, type and controls */
+.paper-hero {
+  --sheet-1:#0e2443;
+  --sheet-2:#173d61;
+  --sheet-3:#276189;
+  --foil:#ffd995;
+  --inset:max(6vw,(100vw - 1280px) / 2);
+  --stage-height:clamp(650px,calc(100svh - 73px),min(64vw, 1020px));
+  position:relative;
+  isolation:isolate;
+  overflow:hidden;
+  display:flex;
+  align-items:center;
+  min-height:var(--stage-height);
+  padding:54px var(--inset);
+}
+[data-theme=light] .paper-hero {
+  --sheet-1:#d2e6ee;
+  --sheet-2:#95c3db;
+  --sheet-3:#5996bb;
+  --foil:#9a6930;
+}
+/* The page's sky (theme.css) shows through; only the foil stars are drawn here. */
+.night-stock {
+  pointer-events:none;
+  position:absolute;
+  inset:0;
+  z-index:-1;
+}
+.night-stock i, .orbit-star::before {
+  position:absolute;display:block;aspect-ratio:3/4;background:var(--foil);
+  clip-path:polygon(50% 0,58% 40%,100% 50%,58% 58%,50% 100%,42% 58%,0 50%,42% 40%);
+}
+.night-stock i {opacity:.72}
+.night-stock i:nth-child(even) {background:var(--accent)}
+.paper-copy {position:relative;width:min(38vw,550px);z-index:1}
+.releases,.paper-links,.paper-links a,#install-box,#copy-btn,.film-toggle {display:flex;align-items:center}
+.releases {gap:9px;flex-wrap:wrap}
+.paper-copy h1 {font-size:clamp(56px,6.6vw,99px);line-height:.98;font-weight:550;letter-spacing:-.05em;margin:.32em 0 .28em -.042em}
+.paper-copy h1 em {display:block;font-weight:380;font-style:normal;color:var(--accent)}
+.paper-copy p {font-size:clamp(17px,1.35vw,21px);line-height:1.55;letter-spacing:-.012em;max-width:26em;text-wrap:pretty;color:var(--fg-dim)}
+.paper-actions {margin-top:32px}
+.paper-links {gap:12px}
+.paper-links a {height:48px;justify-content:center;gap:14px;padding:0 24px;font-size:15px;font-weight:550;letter-spacing:-.012em;border-radius:10px;border:1px solid var(--line-strong);text-decoration:none;transition:transform .16s ease,border-color .16s}
+.paper-links a:first-child {background:var(--fg);color:var(--bg-0);border-color:transparent}
+.paper-links a:hover {transform:translateY(-2px);border-color:var(--fg)}
+#install-box {max-width:518px;gap:11px;margin-top:30px;font-size:clamp(11.5px,.9vw,13.4px);color:var(--fg);padding:7px 7px 7px 16px;border:1px solid var(--card-border);border-radius:11px;background:var(--card);cursor:pointer}
+#install-box code {font-size:inherit;white-space:nowrap;overflow-x:auto;scrollbar-width:thin}
+#install-box code b {font-weight:500;color:var(--accent)}
+#install-box > span {color:var(--fg-mute)}
+#copy-btn {margin-left:auto;justify-content:center;gap:6px;color:var(--fg-dim);border-radius:6px;border:1px solid var(--line);font-size:12px;height:34px;padding:0 10px;cursor:pointer}
+#copy-btn:hover, .film-toggle:hover {color:var(--fg);border-color:var(--fg-dim)}
+.paper-frame {container-type:size;position:absolute;inset:0;overflow:hidden;pointer-events:none;background:#0a1735}
+.paper-frame iframe {
+  border:0;position:absolute;left:50%;top:50%;transform:translate(-50%,-50%);
+  width:max(100cqw,177.778cqh);height:max(56.25cqw,100cqh);max-width:none;
+}
+.film-toggle {position:absolute;bottom:24px;right:26px;justify-content:center;cursor:pointer;width:40px;height:40px;border-radius:50%;border:1px solid #cce4ff6b;color:white;background:#05162dcc;backdrop-filter:blur(8px)}
+.film-toggle:hover {color:white;background:#173d61}
+.film-toggle .play,.film-toggle.paused .pause {display:none}
+.film-toggle.paused .play {display:block}
+
+/* A layered, cut-paper gutter */
+.storybook .theatre {position:absolute;inset:0 0 0 44%}
+.storybook .paper-frame iframe {left:clamp(50%,calc(50% + (136cqh - 100cqw) * .21),62%)}
+.deckle {position:absolute;left:-1px;top:-1px;height:calc(100% + 2px);width:12.5%;pointer-events:none;filter:drop-shadow(7px 4px 8px #0006)}
+.deckle path {filter:drop-shadow(2px 3px 4px #01081755)}
+.storybook .night-stock {right:56%;mask-image:linear-gradient(to right,#000 86%,transparent)}
+.storybook .night-stock i:nth-child(3),.storybook .night-stock i:nth-child(6) {display:none}
+
+/* The repository's concentric circles, made into a window */
+.orbit {justify-content:space-between}
+.orbit .theatre {container-type:inline-size;position:relative;width:min(42.5vw,616px);aspect-ratio:1;margin-right:1.6vw}
+.orbit .paper-frame iframe {left:56.5%}
+.orbit .paper-frame {border-radius:50%;outline:1px solid #ffd995bd;outline-offset:6px;box-shadow:0 16px 70px #0004,0 0 110px #2c8ebb33}
+.paper-rings,.paper-rings::before,.paper-rings::after {position:absolute;border-radius:50%;border:1px solid var(--line-strong)}
+.paper-rings {inset:-6%;pointer-events:none;--motion:paused}
+.paper-rings.moving {--motion:running}
+.paper-rings::before,.paper-rings::after {content:"";inset:-5%;border-color:var(--line)}
+.paper-rings::after {inset:-11%;border-style:dashed}
+/* Counter-rotation keeps the points upright, even on a narrow phone. */
+@keyframes circle-star {
+  from {transform:rotate(0turn) translateY(var(--radius)) rotate(0turn)}
+  to   {transform:rotate(1turn) translateY(var(--radius)) rotate(-1turn)}
+}
+@keyframes catch-light {
+  0%, 100% {opacity:.78; transform:scale(.88)}
+  48% {opacity:1; transform:scale(1.05)}
+}
+.orbit-star {
+  position:absolute;top:50%;left:50%;translate:-50% -50%;
+  width:min(var(--size),5.2cqi);aspect-ratio:3/4;
+  color:var(--foil);
+  animation:circle-star var(--period) linear var(--start) infinite;
+  animation-play-state:var(--motion);
+}
+.orbit-star:nth-child(3n),.orbit-star:nth-child(5n) {color:var(--accent)}
+.orbit-star::before {
+  content:"";inset:0;
+  background:linear-gradient(115deg,currentColor 48%,color-mix(in srgb,currentColor 70%,white) 50%);
+}
+.orbit-star:not(.distant)::before {
+  animation:catch-light 4.8s ease-in-out var(--start) infinite;
+  animation-play-state:var(--motion);
+}
+.orbit-star:not(.distant)::after {
+  content:"";position:absolute;inset:-55%;opacity:.19;
+  background:radial-gradient(closest-side,currentColor,transparent);
+}
+.orbit-star.distant {opacity:.48}
+@media (max-width:900px) {
+  .orbit-star.distant {opacity:.22}
+  .paper-hero.orbit .night-stock {bottom:0}
+}
+.orbit .film-toggle {right:0;bottom:0;background:var(--card);color:var(--fg);border-color:var(--line-strong)}
+
+/* Panorama uses a separate 3:1 camera. Only the sky edge meets the page. */
+.panorama {flex-direction:column;justify-content:space-between;padding:0;min-height:min(100svh - 73px,1050px)}
+.panorama .paper-copy {width:100%;text-align:center;padding:clamp(36px,5.2vh,70px) 20px 24px;margin:auto}
+.panorama .paper-copy h1 {font-size:clamp(56px,6.3vw,100px);margin:.23em 0 .2em}
+.panorama .paper-copy h1 em {display:inline}
+.panorama .paper-copy p {max-width:none;margin:auto;font-size:clamp(17px,1.26vw,20px)}
+.panorama .paper-actions,.panorama .releases {justify-content:center}
+.panorama .paper-actions {display:flex;gap:18px;align-items:center;margin-top:24px}
+.panorama #install-box {margin:0;height:48px}
+.panorama .theatre {position:relative;width:100%;height:33.333vw}
+.panorama .paper-frame {mask-image:linear-gradient(to bottom,transparent,#000 10%)}
+.panorama .paper-frame iframe {width:100cqw;height:100cqh}
+.panorama .night-stock {bottom:30vw}
+.panorama .night-stock i:nth-child(6),.panorama .night-stock i:nth-child(5) {display:none}
+@media(min-width:1650px) {
+  .storybook .theatre {left:calc(50% - 85px)}
+  .storybook .night-stock {right:calc(50% + 85px)}
+  .orbit .theatre {margin-right:0}
+}
+@media(max-width:1300px) {
+  .paper-copy {width:37.5vw}
+  .storybook .theatre {left:45%}
+  .storybook .night-stock {right:55%}
+  .paper-hero {--inset:5vw}
+  #copy-label {position:absolute;clip-path:inset(100%)}
+  #install-box.copied #copy-btn {background:var(--accent-soft)}
+  #install-box.copied #copy-btn svg {display:none}
+  #install-box.copied #copy-btn::before {content:'✓'}
+}
+@media(max-width:1100px) {
+  .paper-hero {--inset:4vw}
+  .paper-copy {width:39vw}
+  .releases {gap:5px}
+  .releases .mono {font-size:10px}
+  .storybook .theatre {left:45%}
+  .storybook .night-stock {right:55%}
+  #install-box {padding-left:12px;gap:7px}
+  #install-box code {font-size:10.5px}
+}
+@media(max-width:900px) {
+  .paper-hero {flex-direction:column;justify-content:center;min-height:auto;padding:0}
+  .paper-hero .night-stock {right:0;bottom:40%;mask-image:none}
+  .paper-hero .paper-copy {width:100%;text-align:center;padding:clamp(34px,6vw,56px) 18px 26px}
+  .paper-hero .paper-copy h1 {font-size:clamp(49px,8.35vw,76px);margin:22px 0 16px}
+  .paper-hero .paper-copy h1 em {display:inline}
+  .paper-hero .paper-copy p {max-width:490px;margin:auto;font-size:17px}
+  .paper-hero .paper-actions {display:flex;flex-direction:column;align-items:center;margin-top:22px;gap:18px}
+  .paper-hero #install-box {width:min(100%,440px);margin:0;height:46px}
+  #install-box code {font-size:clamp(9.7px,2.57vw,12px)}
+  .releases,.paper-links {justify-content:center}
+  .paper-links a {height:44px;font-size:14px}
+  .paper-hero .theatre {position:relative;inset:auto;width:100%;height:auto;aspect-ratio:16/9}
+  .paper-hero .paper-frame iframe {width:max(100cqw,177.778cqh);height:max(56.25cqw,100cqh)}
+  .storybook .deckle {display:none}
+  .storybook .paper-frame {mask-image:linear-gradient(to bottom,transparent,#000 12%)}
+  .orbit .theatre {width:min(73vw,390px);aspect-ratio:1;margin:24px auto 62px}
+  .film-toggle {right:14px;bottom:14px}
+  .orbit .film-toggle {right:-9%;bottom:1%}
+}
+@media(max-width:580px) {
+  .paper-hero .paper-copy h1 {font-size:clamp(46px,13.8vw,72px)}
+  .paper-hero .paper-copy h1 em {display:block}
+  .paper-hero .paper-copy p {line-height:1.45;font-size:16px;max-width:355px;text-wrap:balance}
+  .storybook .theatre {aspect-ratio:1.13}
+  .panorama .theatre {aspect-ratio:1.36}
+  .paper-hero .night-stock i:nth-child(odd) {display:none}
+  .paper-hero .night-stock i:nth-child(even) {opacity:.33}
+  .paper-hero .night-stock i:nth-child(8) {display:none}
+  .paper-hero .releases .mono {font-size:clamp(8px,2.35vw,10px)}
+  .releases > * {gap:4px;padding-right:6px}
+  #install-box > span {display:none}
+  #install-box code {white-space:normal;overflow-wrap:anywhere;text-align:left}
+  #copy-btn {padding:0 7px;flex-shrink:0}
+}
+@media(max-width:368px) {
+  .paper-hero #install-box {height:auto}
+  #install-box code {font-size:11px}
+  #install-box code span {display:block}
+}
+@media(min-width:901px) and (max-width:980px) {
+  #install-box code {font-size:9.9px}
+  #install-box > span {display:none}
+}
+@media(prefers-reduced-motion:reduce) {
+  .paper-links a:hover {transform:none}
+  .paper-hero * {transition:none!important}
+}
+@media(min-width:901px) and (max-height:840px) {
+  .panorama .paper-copy {padding:clamp(16px,calc(100svh - 33.333vw - 304px),34px) 20px 10px}
+  .panorama .paper-copy h1 {font-size:clamp(54px,min(5.85vw,9.25vh),76px);margin:14px 0 11px}
+  .panorama .paper-actions {margin-top:17px}
+  .panorama .paper-copy p {font-size:16.5px}
+}
+@media(min-width:901px) and (max-height:795px) and (min-aspect-ratio:17/10) {
+  .panorama .theatre {margin-top:-14px}
+}
+/* A clean paper cut keeps light mode from washing out the stars. */
+[data-theme=light] .panorama .paper-frame {mask-image:none}
+[data-theme=light] .panorama .theatre::before {
+  content:"";position:absolute;z-index:1;pointer-events:none;
+  top:-16%;height:20%;width:108%;left:-4%;border-radius:0 0 50% 50%;
+  background:var(--bg-0);box-shadow:0 4px var(--sheet-1),0 8px var(--sheet-3),0 14px 12px #0005;
+}
+[data-theme=light] .panorama .theatre {margin-top:0}
+@media (max-width:900px) {
+  [data-theme=light] .storybook .paper-frame {mask-image:none}
+  [data-theme=light] .storybook .theatre::before {
+    content:"";position:absolute;z-index:1;pointer-events:none;
+    top:-16%;height:20%;width:108%;left:-4%;border-radius:0 0 50% 50%;
+    background:var(--bg-0);box-shadow:0 4px var(--sheet-1),0 8px var(--sheet-3),0 14px 12px #0005;
+  }
+}
+/* Clip the upper paper edge to the illustration, clear of the command bar. */
+.panorama .theatre {isolation:isolate; overflow:clip}
+@media (max-width:900px) { .storybook .theatre {isolation:isolate;overflow:clip} }
+.panorama .paper-copy {z-index:2}

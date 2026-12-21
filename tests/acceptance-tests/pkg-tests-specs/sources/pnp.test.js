@@ -8,6 +8,26 @@ const {
 
 describe(`Plug'n'Play`, () => {
   test(
+    `it should read the large files of the packages from their archives`,
+    makeTemporaryEnv(
+      {
+        dependencies: {[`large-files`]: `1.0.0`},
+      },
+      async ({path, run, source}) => {
+        await run(`install`);
+
+        // The data of the files of 4 KiB or more is aligned in the archives,
+        // past an extra field padding their local header
+        await expect(source(`require('large-files')`)).resolves.toEqual(70000);
+
+        await expect(run(`large-files`)).resolves.toMatchObject({
+          stdout: `70000\n`,
+        });
+      },
+    ),
+  );
+
+  test(
     `it should not touch the .pnp.cjs file when it already exists and is up-to-date`,
     makeTemporaryEnv(
       {},
@@ -970,6 +990,30 @@ describe(`Plug'n'Play`, () => {
   );
 
   test(
+    `it should not be enabled for paths matching any of the specified regexes`,
+    makeTemporaryEnv(
+      {},
+      {
+        pnpIgnorePatterns: [`foo/**`, `bar/**`],
+      },
+      async ({path, run, source}) => {
+        await writeFile(`${path}/foo/shouldwork.js`, `module.exports = require('bad-dep');\n`);
+        await writeFile(`${path}/bar/shouldwork.js`, `module.exports = require('bad-dep');\n`);
+        await writeFile(`${path}/doesntwork.js`, `module.exports = require('bad-dep');\n`);
+
+        await run(`install`);
+
+        // Force it to exist so that the scripts would succeed if using the node resolution
+        await writeFile(`${path}/node_modules/bad-dep/index.js`, `module.exports = 42;\n`);
+
+        await expect(source(`require('./doesntwork')`)).rejects.toBeTruthy();
+        await expect(source(`require('./foo/shouldwork')`)).resolves.toBeTruthy();
+        await expect(source(`require('./bar/shouldwork')`)).resolves.toBeTruthy();
+      },
+    ),
+  );
+
+  test(
     `it should not break relative requires for files matching pnpIgnorePatterns`,
     makeTemporaryEnv(
       {},
@@ -1492,6 +1536,19 @@ describe(`Plug'n'Play`, () => {
   test(
     `it should remove the lingering node_modules folders`,
     makeTemporaryEnv({}, async ({path, run, source}) => {
+      await xfs.mkdirpPromise(`${path}/node_modules/foo`);
+
+      await run(`install`);
+
+      await expect(xfs.readdirPromise(path)).resolves.not.toContain(`node_modules`);
+    }),
+  );
+
+  test(
+    `it should remove the lingering node_modules folders even when enableLocalCacheCleanup is false`,
+    makeTemporaryEnv({}, {
+      enableLocalCacheCleanup: false,
+    }, async ({path, run, source}) => {
       await xfs.mkdirpPromise(`${path}/node_modules/foo`);
 
       await run(`install`);

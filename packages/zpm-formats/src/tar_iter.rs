@@ -5,6 +5,20 @@ use zpm_utils::Path;
 
 use crate::{Entry, Error};
 
+/// An archive member, as returned by [`TarIterator::next_record`].
+#[derive(Debug, PartialEq, Eq)]
+pub enum TarRecord<'a> {
+    File(Entry<'a>),
+
+    /// The target is kept as stored in the archive (relative to the link's
+    /// folder, or absolute); it's up to the caller to decide whether it's
+    /// acceptable.
+    Symlink {name: Path, target: String},
+
+    /// The target is the path of another member of the archive.
+    Hardlink {name: Path, target: Path},
+}
+
 pub struct TarIterator<'a> {
     buffer: &'a [u8],
     offset: usize,
@@ -20,30 +34,73 @@ impl<'a> TarIterator<'a> {
         }
     }
 
+    /// PAX records are "<length> <keyword>=<value>\n", where <length> counts
+    /// the whole record. Values aren't always text: `SCHILY.xattr.*` records
+    /// hold raw extended attributes (bsdtar on macOS adds a binary
+    /// `com.apple.provenance` to every file), which may contain newlines and
+    /// aren't UTF-8. Records are thus split on their length when it points at
+    /// a record end (falling back to the next newline when it doesn't), and
+    /// values that aren't UTF-8 are skipped unless they're one we read.
     fn parse_pax_headers(&self, data: &[u8]) -> Result<HashMap<String, String>, Error> {
-        let mut headers = HashMap::new();
-        let content = std::str::from_utf8(data)?;
+        let mut headers
+            = HashMap::new();
 
-        for line in content.lines() {
-            if line.is_empty() {
+        let mut rest
+            = data;
+
+        while !rest.is_empty() {
+            let line_end
+                = rest.iter().position(|&c| c == b'\n')
+                    .map_or(rest.len(), |pos| pos + 1);
+
+            let length
+                = rest.iter().position(|&c| c == b' ')
+                    .and_then(|space_pos| std::str::from_utf8(&rest[..space_pos]).ok())
+                    .and_then(|length| length.parse::<usize>().ok())
+                    .filter(|&length| length > 0 && length <= rest.len() && rest[length - 1] == b'\n')
+                    .unwrap_or(line_end);
+
+            let record
+                = &rest[..length];
+            let record
+                = record.strip_suffix(b"\n").unwrap_or(record);
+
+            rest = &rest[length..];
+
+            let Some(space_pos) = record.iter().position(|&c| c == b' ') else {
                 continue;
-            }
+            };
 
-            // PAX format: "length keyword=value\n"
-            if let Some(space_pos) = line.find(' ') {
-                let keyword_value = &line[space_pos + 1..];
-                if let Some(eq_pos) = keyword_value.find('=') {
-                    let keyword = &keyword_value[..eq_pos];
-                    let value = &keyword_value[eq_pos + 1..];
+            let record
+                = &record[space_pos + 1..];
+
+            let Some(eq_pos) = record.iter().position(|&c| c == b'=') else {
+                continue;
+            };
+
+            let Ok(keyword) = std::str::from_utf8(&record[..eq_pos]) else {
+                continue;
+            };
+
+            match std::str::from_utf8(&record[eq_pos + 1..]) {
+                Ok(value) => {
                     headers.insert(keyword.to_string(), value.to_string());
-                }
+                },
+
+                Err(err) if keyword == "path" || keyword == "linkpath" => {
+                    return Err(err.into());
+                },
+
+                Err(_) => {},
             }
         }
 
         Ok(headers)
     }
 
-    fn parse_entry_at(&mut self, offset: usize, size: usize, pax_headers: &HashMap<String, String>) -> Result<Entry<'a>, Error> {
+    /// The name of the entry whose header starts at `offset`, with the PAX
+    /// and UStar extensions applied.
+    fn parse_name_at(&self, offset: usize, pax_headers: &HashMap<String, String>) -> Result<Path, Error> {
         // First try to get the name from PAX headers
         let name = if let Some(pax_path) = pax_headers.get("path") {
             pax_path.clone()
@@ -78,8 +135,27 @@ impl<'a> TarIterator<'a> {
             return Err(Error::InvalidTarFilePath("empty filename".to_string()));
         }
 
-        let name = clean_name(&name)?
-            .ok_or_else(|| Error::InvalidTarFilePath(name.to_string()))?;
+        clean_name(&name)?
+            .ok_or_else(|| Error::InvalidTarFilePath(name.to_string()))
+    }
+
+    /// The target of the link whose header starts at `offset`, as stored in
+    /// the archive (PAX `linkpath`, or the `linkname` field).
+    fn parse_link_target_at(&self, offset: usize, pax_headers: &HashMap<String, String>) -> Result<String, Error> {
+        if let Some(pax_target) = pax_headers.get("linkpath") {
+            return Ok(pax_target.clone());
+        }
+
+        let target_slice = self.buffer.get(offset + 157..offset + 257)
+            .map(trim_zero)
+            .ok_or(Error::InvalidTarFile)?;
+
+        Ok(std::str::from_utf8(target_slice)?.to_string())
+    }
+
+    fn parse_entry_at(&self, offset: usize, size: usize, pax_headers: &HashMap<String, String>) -> Result<Entry<'a>, Error> {
+        let name
+            = self.parse_name_at(offset, pax_headers)?;
 
         let mode = self.buffer.get(offset + 100..offset + 108)
             .map(|raw| from_oct(&raw) as u32)
@@ -98,7 +174,10 @@ impl<'a> TarIterator<'a> {
         })
     }
 
-    fn next_impl(&mut self) -> Result<Option<Entry<'a>>, Error> {
+    /// Returns the next file or link of the archive. Unlike the `Iterator`
+    /// implementation (which only yields regular files, as package archives
+    /// don't need anything else), links are reported too.
+    pub fn next_record(&mut self) -> Result<Option<TarRecord<'a>>, Error> {
         let mut pax_headers
             = HashMap::new();
 
@@ -115,30 +194,42 @@ impl<'a> TarIterator<'a> {
                     .map(|raw| from_oct(&raw) as usize)
                     .ok_or(Error::InvalidTarFile)?;
 
+            let type_flag
+                = *self.buffer.get(offset + 156)
+                    .ok_or(Error::InvalidTarFile)?;
+
             // round up to the next multiple of 512
             self.offset += 512 + ((size + 511) / 512) * 512;
 
-            let type_flag
-                = self.buffer[offset + 156];
-
-            match type_flag {
+            let record = match type_flag {
                 // Regular file
                 b'0' | 0 => {
-                    match self.parse_entry_at(offset, size, &pax_headers) {
-                        Ok(entry) => {
-                            return Ok(Some(entry));
-                        },
+                    self.parse_entry_at(offset, size, &pax_headers)
+                        .map(TarRecord::File)
+                },
 
-                        Err(Error::InvalidTarFilePath(_)) => {
-                            // Skip invalid entries (like empty filenames)
-                            pax_headers.clear();
-                            continue;
-                        },
+                // Hardlink to a file stored earlier in the archive
+                b'1' => {
+                    self.parse_name_at(offset, &pax_headers).and_then(|name| {
+                        let target
+                            = self.parse_link_target_at(offset, &pax_headers)?;
 
-                        Err(e) => {
-                            return Err(e)
-                        },
-                    }
+                        let target
+                            = clean_name(&target)?
+                                .ok_or_else(|| Error::InvalidTarFilePath(target.to_string()))?;
+
+                        Ok(TarRecord::Hardlink {name, target})
+                    })
+                },
+
+                // Symlink
+                b'2' => {
+                    self.parse_name_at(offset, &pax_headers).and_then(|name| {
+                        let target
+                            = self.parse_link_target_at(offset, &pax_headers)?;
+
+                        Ok(TarRecord::Symlink {name, target})
+                    })
                 },
 
                 // PAX extended header for next file
@@ -168,11 +259,38 @@ impl<'a> TarIterator<'a> {
                 },
 
                 _ => {
-                    // Other types (directories, symlinks, etc.) - skip
-                    // Continue to next entry
+                    // Other types (directories, devices, etc.) - skip
+                    pax_headers.clear();
+                    continue;
+                },
+            };
+
+            match record {
+                Ok(record) => {
+                    return Ok(Some(record));
+                },
+
+                Err(Error::InvalidTarFilePath(_)) => {
+                    // Skip invalid entries (like empty filenames)
+                    pax_headers.clear();
+                    continue;
+                },
+
+                Err(e) => {
+                    return Err(e)
                 },
             }
         }
+    }
+
+    fn next_impl(&mut self) -> Result<Option<Entry<'a>>, Error> {
+        while let Some(record) = self.next_record()? {
+            if let TarRecord::File(entry) = record {
+                return Ok(Some(entry));
+            }
+        }
+
+        Ok(None)
     }
 }
 
@@ -227,6 +345,39 @@ mod tests {
 
         assert_eq!(headers.get("comment"), Some(&"679be5902097ed612fb5062b5549f3f32b6f5f47".to_string()));
         assert_eq!(headers.get("path"), Some(&"strophejs-plugin-stream-management-679be5902097ed612fb5062b5549f3f32b6f5f47/src/strophe.stream-management.js".to_string()));
+    }
+
+    #[test]
+    fn test_pax_header_parsing_binary_xattr() {
+        // As written by bsdtar on macOS (e.g. the cypress@15 npm tarball)
+        let pax_data = b"57 LIBARCHIVE.xattr.com.apple.provenance=AQIAF+h7EYaCXbU\n49 SCHILY.xattr.com.apple.provenance=\x01\x02\x00\x17\xe8{\x11\x86\x82]\xb5\n17 path=a/b/c.js\n";
+
+        let iterator = TarIterator::new(&[]);
+        let headers = iterator.parse_pax_headers(pax_data).unwrap();
+
+        assert_eq!(headers.get("LIBARCHIVE.xattr.com.apple.provenance"), Some(&"AQIAF+h7EYaCXbU".to_string()));
+        assert_eq!(headers.get("SCHILY.xattr.com.apple.provenance"), None);
+        assert_eq!(headers.get("path"), Some(&"a/b/c.js".to_string()));
+    }
+
+    #[test]
+    fn test_pax_header_parsing_value_with_newline() {
+        let pax_data = b"17 comment=a\nb\nc\n13 path=a.js\n";
+
+        let iterator = TarIterator::new(&[]);
+        let headers = iterator.parse_pax_headers(pax_data).unwrap();
+
+        assert_eq!(headers.get("comment"), Some(&"a\nb\nc".to_string()));
+        assert_eq!(headers.get("path"), Some(&"a.js".to_string()));
+    }
+
+    #[test]
+    fn test_pax_header_parsing_binary_path() {
+        let pax_data = b"13 path=\xe8.js\n";
+
+        let iterator = TarIterator::new(&[]);
+
+        assert!(iterator.parse_pax_headers(pax_data).is_err());
     }
 
     #[test]

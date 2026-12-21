@@ -1,0 +1,25 @@
+---
+/*
+  Workbenches (.pg-shell, see playground.css) take the height of the window
+  minus the one of the navigation bar, which wraps on narrow screens.
+*/
+---
+
+<script is:inline>
+  (function() {
+    var nav = document.querySelector(`nav`);
+
+    function syncNavHeight() {
+      document.documentElement.style.setProperty(
+        `--playground-nav-height`,
+        (nav ? nav.getBoundingClientRect().height : 73) + `px`,
+      );
+    }
+
+    syncNavHeight();
+    window.addEventListener(`resize`, syncNavHeight);
+
+    if (nav && `ResizeObserver` in window)
+      new ResizeObserver(syncNavHeight).observe(nav);
+  })();
+</script>

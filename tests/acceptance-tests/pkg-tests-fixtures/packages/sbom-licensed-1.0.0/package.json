@@ -1,0 +1,17 @@
+{
+    "name": "sbom-licensed",
+    "version": "1.0.0",
+    "description": "A package with the metadata an SBOM reports",
+    "license": "MIT",
+    "homepage": "https://example.org/sbom-licensed",
+    "repository": {
+        "type": "git",
+        "url": "git+https://github.com/example/sbom-licensed.git"
+    },
+    "bugs": {
+        "url": "https://github.com/example/sbom-licensed/issues"
+    },
+    "dependencies": {
+        "@scoped/sbom-dual-licensed": "1.0.0"
+    }
+}

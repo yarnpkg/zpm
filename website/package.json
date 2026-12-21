@@ -7,8 +7,9 @@
   "scripts": {
     "dev": "astro dev",
     "build": "puppeteer browsers install chrome && astro build && node --experimental-strip-types scripts/generate-og.ts",
-    "build:browserpod-yarn": "bash scripts/build-browserpod-yarn.sh",
     "preview": "astro preview",
+    "playground:image": "node scripts/playground-image.mjs",
+    "playground:yarn": "node scripts/playground-yarn.mjs",
     "record": "node --experimental-strip-types scripts/record-terminal.ts"
   },
   "dependencies": {
@@ -23,8 +24,9 @@
     "@tanstack/react-router": "^1.169.1",
     "@types/react": "^19.2.14",
     "@types/react-dom": "^19.2.3",
-    "@xterm/addon-fit": "^0.11.0",
-    "@xterm/xterm": "^6.0.0",
+    "@wterm/core": "^0.6.1",
+    "@wterm/dom": "^0.6.1",
+    "@wterm/ghostty": "^0.6.1",
     "algoliasearch": "^5.52.0",
     "astro": "^5.9.3",
     "mermaid": "^11.0.0",
@@ -41,6 +43,8 @@
     "tailwindcss": "^4.2.4",
     "unified": "^11.0.5",
     "unist-util-visit": "^5.1.0",
-    "vite": "^8.0.9"
+    "unkernel": "0.2.0-261126-fd204d3",
+    "vite": "^8.0.9",
+    "yaml": "^2.9.1"
   }
 }

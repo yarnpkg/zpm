@@ -4,6 +4,62 @@ use zpm_primitives::{Descriptor, Ident, Locator, Range};
 use zpm_utils::{DataType, Path, ToHumanString};
 use tokio::task::JoinError;
 
+fn render_patterns(patterns: &[String], singular: &str, plural: &str) -> String {
+    let list = patterns.iter()
+        .map(|pattern| DataType::Code.colorize(pattern))
+        .collect::<Vec<_>>()
+        .join(", ");
+
+    match patterns.len() {
+        1 => format!("Pattern {list} {singular}"),
+        _ => format!("Patterns {list} {plural}"),
+    }
+}
+
+fn render_catalog_hint(catalogs: &[String]) -> String {
+    let options = catalogs.iter()
+        .map(|catalog| match catalog.as_str() {
+            "default" => DataType::Code.colorize("--catalog"),
+            _ => DataType::Code.colorize(&format!("--catalog={catalog}")),
+        })
+        .collect::<Vec<_>>()
+        .join(" or ");
+
+    match catalogs {
+        [catalog] => format!("the {catalog} catalog; use {options} to upgrade its entries"),
+        _ => format!("the {} catalogs; use {options} to upgrade their entries", catalogs.join(", ")),
+    }
+}
+
+/// The options of `yarn add` and `yarn up` that bypass the gates rejecting a
+/// version, as in "pass {}".
+fn render_gate_options(age_gate: bool, trust_gate: bool) -> String {
+    let options = [(age_gate, "--no-time-gate"), (trust_gate, "--no-trust-gate")].into_iter()
+        .filter(|(rejects, _)| *rejects)
+        .map(|(_, option)| DataType::Code.colorize(option))
+        .collect::<Vec<_>>()
+        .join(" and ");
+
+    format!("{options} to {} or {}", DataType::Code.colorize("yarn add"), DataType::Code.colorize("yarn up"))
+}
+
+/// Tells that `npmTrustPolicy` rejects the version that the age gate
+/// rejected, if it does.
+fn render_trust_downgrade_hint(ident: &Ident, trust_downgrade: Option<&crate::npm::TrustDowngrade>) -> String {
+    let Some(downgrade) = trust_downgrade else {
+        return String::new();
+    };
+
+    format!(
+        " {} rejects it as well: it was published {}, whereas {}@{} was published {} before it, which can be the sign of a compromised package.",
+        DataType::Code.colorize("npmTrustPolicy"),
+        downgrade.evidence.to_publication_string(),
+        ident.to_print_string(),
+        downgrade.earlier_version.to_print_string(),
+        downgrade.earlier_evidence.to_publication_string(),
+    )
+}
+
 fn render_backtrace(backtrace: &std::backtrace::Backtrace) -> String {
     if backtrace.status() == std::backtrace::BacktraceStatus::Captured {
         backtrace.to_string().trim_end().to_string()
@@ -33,8 +89,14 @@ pub enum Error {
     #[error("Invalid locator: {0}")]
     LocatorError(#[from] zpm_primitives::LocatorError),
 
+    #[error("Internal error: the lockfile and the manifests don't describe the dependency tree this install resolved ({0}). Something that isn't stored in either of them affects the resolution; `--since` wouldn't notice when it changes.")]
+    UnreconstructibleDependencyTree(String),
+
     #[error("Generic internal error: Please replace this error with a more specific one")]
     ReplaceMe,
+
+    #[error("No workspace selected; use -A,--all, --from, --since, or --recursive")]
+    MissingWorkspaceSelection,
 
     #[error("Unsupported code path")]
     Unsupported,
@@ -47,6 +109,9 @@ pub enum Error {
 
     #[error(transparent)]
     PathError(#[from] zpm_utils::PathError),
+
+    #[error(transparent)]
+    CrossVolumePath(#[from] zpm_utils::CrossVolumeError),
 
     #[error(transparent)]
     SyncError(#[from] zpm_utils::SyncError),
@@ -65,6 +130,33 @@ pub enum Error {
 
     #[error("Invalid npm stage ID ({0}); expected a UUID in the form xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx")]
     InvalidNpmStageId(String),
+
+    #[error("The 'latest' tag cannot be removed.")]
+    CannotRemoveLatestNpmTag,
+
+    #[error("{} is not a tag of package {}", DataType::Code.colorize(tag), ident.to_print_string())]
+    NpmTagNotFound { tag: String, ident: Ident },
+
+    #[error("No version of package {} matches {}", ident.to_print_string(), DataType::Range.colorize(range))]
+    NpmNoVersionMatchesRange { ident: Ident, range: String },
+
+    #[error("Version {} of package {} isn't published on the registry", version.to_print_string(), ident.to_print_string())]
+    NpmVersionNotPublished { ident: Ident, version: zpm_semver::Version },
+
+    #[error("Can only unpublish a single version, or a whole package; tags and ranges aren't supported ({0})")]
+    InvalidNpmUnpublishSelector(String),
+
+    #[error("Refusing to unpublish every version of package {}: the npm registry won't accept new versions of a package unpublished entirely for 24 hours. Run with {} to do this.", .0.to_print_string(), DataType::Code.colorize("--force"))]
+    CannotUnpublishWholeNpmPackage(Ident),
+
+    #[error("Refusing to unpublish version {} of package {}, its last remaining version: the package would be unpublished entirely, and the npm registry wouldn't accept new versions of it for 24 hours. Run with {} to do this.", version.to_print_string(), ident.to_print_string(), DataType::Code.colorize("--force"))]
+    CannotUnpublishLastNpmVersion { ident: Ident, version: zpm_semver::Version },
+
+    #[error("The registry didn't return the revision of package {}, which is required to modify it", .0.to_print_string())]
+    MissingNpmPackumentRevision(Ident),
+
+    #[error("Missing 'name' field in {}", .0.to_print_string())]
+    MissingWorkspaceName(Path),
 
     #[error("Missing environment variable when creating the provenance payload: {0}")]
     MissingEnvironmentVariableForProvenancePayload(String),
@@ -96,11 +188,14 @@ pub enum Error {
     #[error("The lockfile would have been modified by this install, which is explicitly forbidden.")]
     ImmutableLockfileModification,
 
+    #[error("The lockfile lacks the checksums of packages restricted to some systems ({packages}), which this install would have added. Immutable installs require them: run {} without {} on a project whose {} setting lists every system it's installed on (this one is {system}), and commit the result.", DataType::Code.colorize("yarn install"), DataType::Code.colorize("--immutable"), DataType::Code.colorize("systemSet"))]
+    ImmutableLockfileMissingChecksums {packages: String, system: String},
+
     #[error("Cannot autofix a lockfile when running an immutable install.")]
     ImmutableLockfileAutofix,
 
-    #[error("Found an incorrectly formatted package manifest when running an immutable install ({})", .0.to_print_string())]
-    ImmutablePackageManifest(Path),
+    #[error("Some dependencies aren't sorted alphabetically in {}. Installs sort them, which is explicitly forbidden here; run {} without {} and commit the result.", .0, DataType::Code.colorize("yarn install"), DataType::Code.colorize("--immutable"))]
+    ImmutablePackageManifest(String),
 
     #[error("Git returned an error when attempting to autofix the lockfile: {0}")]
     LockfileAutofixGitError(String),
@@ -114,8 +209,11 @@ pub enum Error {
     #[error("No changes found when attempting to diff the folders")]
     EmptyDiff,
 
-    #[error("The lockfile is a v1 lockfile; please first migrate to Yarn Berry then migrate again to Yarn ZPM")]
-    LockfileV1Error,
+    #[error("The lockfile was generated by Yarn Classic (1.x); migrating it requires an install without --immutable (run yarn install, then commit the updated lockfile)")]
+    ClassicLockfileImmutableMigration,
+
+    #[error("The dependencies are locked by {}, which isn't a Yarn lockfile; migrating it requires an install without --immutable (run yarn install, then commit the generated lockfile)", DataType::Path.colorize(.0))]
+    ForeignLockfileImmutableMigration(String),
 
     #[error("Cache entry required but missing for {0:?}.")]
     ImmutableCache(Locator),
@@ -129,8 +227,8 @@ pub enum Error {
     #[error("Request to '{0}' has been blocked because of your configuration settings.")]
     NetworkDisabledError(reqwest::Url),
 
-    #[error("Request to '{0}' has been blocked because it doesn't match any of the patterns in 'approvedGitRepositories'.")]
-    ApprovedGitRepositoriesError(String),
+    #[error("Request to '{0}' has been blocked because it doesn't match any of the patterns in 'approvedSources'. To approve it, add a matching pattern (for example '{0}') to 'approvedSources' in your .yarnrc.yml, or use '**' to approve all git repositories and tarball URLs.")]
+    UnapprovedSourceError(String),
 
     #[error("Unsafe http requests must be explicitly whitelisted in your configuration ({}).", .0.host_str().expect("\"http:\" URL should have a host"))]
     UnsafeHttpError(reqwest::Url),
@@ -165,6 +263,21 @@ pub enum Error {
     #[error("Workspace profile not found ({0})")]
     WorkspaceProfileNotFound(String),
 
+    #[error("{} any dependency declared by the workspaces or the workspace profiles of this project", render_patterns(.0, "doesn't match", "don't match"))]
+    UnmatchedDependencyPatterns(Vec<String>),
+
+    #[error("{} any entry of the {catalog} catalog", render_patterns(patterns, "doesn't match", "don't match"))]
+    UnmatchedCatalogPatterns {
+        catalog: String,
+        patterns: Vec<String>,
+    },
+
+    #[error("{} dependencies whose range is set by {}", render_patterns(patterns, "only matches", "only match"), render_catalog_hint(catalogs))]
+    CatalogDependencyPatterns {
+        patterns: Vec<String>,
+        catalogs: Vec<String>,
+    },
+
     #[error("Catalog not found ({0})")]
     CatalogNotFound(String),
 
@@ -173,6 +286,15 @@ pub enum Error {
 
     #[error("Catalog entry references itself ({catalog}:{})", ident.to_print_string())]
     CatalogCycle { catalog: String, ident: Ident },
+
+    #[error("The {} peer dependency of {} references the {catalog} catalog, which doesn't exist", ident.to_print_string(), locator.to_print_string())]
+    PeerCatalogNotFound { locator: Locator, ident: Ident, catalog: String },
+
+    #[error("The {} peer dependency of {} references the {catalog} catalog, which doesn't have an entry for it", ident.to_print_string(), locator.to_print_string())]
+    PeerCatalogEntryNotFound { locator: Locator, ident: Ident, catalog: String },
+
+    #[error("The {} peer dependency of {} references the {catalog} catalog, whose entry ({range}) can't be used as a peer range", ident.to_print_string(), locator.to_print_string())]
+    InvalidPeerCatalogEntry { locator: Locator, ident: Ident, catalog: String, range: String },
 
     #[error("Package manifest not found ({})", .0.to_print_string())]
     ManifestNotFound(Path),
@@ -214,14 +336,74 @@ pub enum Error {
     #[error("Tag not found ({0})")]
     TagNotFound(String),
 
+    #[error("The `{tag}` tag of {ident} points to an invalid semver version ({version})", tag = .1, ident = .0.to_print_string(), version = .2)]
+    InvalidDistTagVersion(Ident, String, String),
+
+    #[error("The registry lists {version} as a version of {ident}, but it isn't a valid semver version", version = .1, ident = .0.to_print_string())]
+    InvalidRegistryVersion(Ident, String),
+
     #[error("Package not found ({})", .0.to_print_string())]
     PackageNotFound(Ident),
 
     #[error("No matching variant found for {}", .0.to_print_string())]
     NoMatchingVariantFound(Locator),
 
+    #[error("Encountered a stack overflow when resolving peer dependencies: the dependency tree is more than {max_depth} levels deep (… → {}). This is usually caused by a dependency cycle through peer dependencies, or by an extremely deep dependency chain.", stack_excerpt.iter().map(|locator| locator.to_print_string()).collect::<Vec<_>>().join(" → "))]
+    StackOverflowResolution {
+        max_depth: usize,
+        stack_excerpt: Vec<Locator>,
+    },
+
     #[error("No candidates found for {}", .0.to_print_string())]
     NoCandidatesFound(Range),
+
+    #[error("Node.js {0} isn't available for {1}: the builds for musl-based systems are made separately from the releases they follow, and not for all of them")]
+    MissingNodeBuild(String, String),
+
+    #[error(
+        "No candidates old enough for {}: {} requires versions to be at least {} old, and the newest one that matches, {}@{}, was published on {}.{} To install it anyway, add it to {}, or pass {}.",
+        range.to_print_string(),
+        DataType::Code.colorize("npmMinimalAgeGate"),
+        minimal_age.to_print_string(),
+        ident.to_print_string(),
+        version.to_print_string(),
+        released.format("%Y-%m-%d %H:%M UTC"),
+        render_trust_downgrade_hint(ident, trust_downgrade.as_deref()),
+        DataType::Code.colorize("npmPreapprovedPackages"),
+        render_gate_options(true, trust_downgrade.is_some()),
+    )]
+    NoCandidatesOldEnough {
+        range: Range,
+        ident: Ident,
+        version: zpm_semver::Version,
+        released: chrono::DateTime<chrono::Utc>,
+        minimal_age: std::time::Duration,
+        /// Set when `npmTrustPolicy` rejects the version as well, in which
+        /// case both have to be bypassed to install it.
+        trust_downgrade: Option<Box<crate::npm::TrustDowngrade>>,
+    },
+
+    #[error(
+        "No candidates trusted enough for {}: {} rejects the versions published with weaker trust evidence than an earlier version, and the newest one that matches, {}@{}, was published {}, whereas {}@{} was published {} before it. This can be the sign of a compromised package. To install it anyway, add it to {}, or pass {}.",
+        range.to_print_string(),
+        DataType::Code.colorize("npmTrustPolicy"),
+        ident.to_print_string(),
+        version.to_print_string(),
+        evidence.to_publication_string(),
+        ident.to_print_string(),
+        earlier_version.to_print_string(),
+        earlier_evidence.to_publication_string(),
+        DataType::Code.colorize("npmPreapprovedPackages"),
+        render_gate_options(false, true),
+    )]
+    NoCandidatesTrustedEnough {
+        range: Range,
+        ident: Ident,
+        version: zpm_semver::Version,
+        evidence: crate::npm::TrustEvidence,
+        earlier_version: zpm_semver::Version,
+        earlier_evidence: crate::npm::TrustEvidence,
+    },
 
     #[error("I/O error ({inner})\n\n{}", render_backtrace(backtrace))]
     IoError {
@@ -274,10 +456,10 @@ pub enum Error {
     #[error("Remote error ({0:?})")]
     RemoteRegistryError(Arc<reqwest::Error>),
 
-    #[error("An error occured while reading the lockfile from disk")]
+    #[error("An error occurred while reading the lockfile from disk")]
     LockfileReadError(Arc<std::io::Error>),
 
-    #[error("An error occured while parsing the lockfile: {0}")]
+    #[error("An error occurred while parsing the lockfile: {0}")]
     LockfileParseError(zpm_parsers::Error),
 
     #[error("Can't perform this operation without a git root")]
@@ -289,13 +471,25 @@ pub enum Error {
     #[error("No merge base could be found between any of HEAD and {args}", args = .0.join(", "))]
     NoMergeBaseFound(Vec<String>),
 
-    #[error("An error occured while parsing the Yarn Berry lockfile: {0}")]
+    #[error("Can't find the commit to compare the project with ({0}); the history of the repository may need to be fetched first")]
+    ReportBaseNotFound(String),
+
+    #[error("Can't find the commit the branch forked from; fetch the history of the repository (with actions/checkout, by setting {} to 0), or use {} to tell which ref to compare the project with", DataType::Code.colorize("fetch-depth"), DataType::Code.colorize("--since"))]
+    ReportBaseUnknown,
+
+    #[error("Publishing a report on a pull request requires a GitHub token; set the {} environment variable", DataType::Code.colorize("GITHUB_TOKEN"))]
+    GithubTokenNotFound,
+
+    #[error("Publishing a report requires running from a GitHub Actions workflow triggered by a pull request")]
+    GithubPullRequestNotFound,
+
+    #[error("GitHub refused the pull request artifact (HTTP {status}): {message}")]
+    GithubArtifactError { status: u16, message: String },
+
+    #[error("An error occurred while parsing the Yarn Berry lockfile: {0}")]
     LegacyLockfileParseError(Arc<serde_yaml::Error>),
 
-    #[error("Failed to read pnpm node_modules directory")]
-    PnpmNodeModulesReadError,
-
-    #[error("An error occured while parsing your configuration: {0}")]
+    #[error("An error occurred while parsing your configuration: {0}")]
     ConfigurationParseError(Arc<dyn std::error::Error + Send + Sync>),
 
     #[error("Lockfile generation error: {0}")]
@@ -324,6 +518,15 @@ pub enum Error {
 
     #[error("Invalid dedupe strategy ({0})")]
     InvalidDedupeStrategy(String),
+
+    #[error("Invalid SBOM format ({0}); expected cyclonedx or spdx")]
+    InvalidSbomFormat(String),
+
+    #[error("Invalid report export format ({0}); expected html")]
+    InvalidReportExportFormat(String),
+
+    #[error("Invalid SOURCE_DATE_EPOCH ({0}); expected a number of seconds since the Unix epoch")]
+    InvalidSourceDateEpoch(String),
 
     #[error("Invalid Git specifier")]
     InvalidGitSpecifier,
@@ -391,6 +594,9 @@ pub enum Error {
     #[error("Binary not found ({0})")]
     BinaryNotFound(String),
 
+    #[error("Usage Error: Couldn't find a binary named \"{}\" for package \"{}\"", .0, .1.to_print_string())]
+    BinaryNotFoundForPackage(String, Locator),
+
     #[error("Task file parse error: {0}")]
     TaskParseError(#[source] zpm_tasks::Error),
 
@@ -421,6 +627,18 @@ pub enum Error {
     #[error("Task push failed: {0}")]
     TaskPushFailed(String),
 
+    #[error("The task interface requires an interactive terminal")]
+    TasksUiRequiresTerminal,
+
+    #[error("The task interface failed: {0}")]
+    TasksUiFailed(String),
+
+    #[error("The upgrade interface requires an interactive terminal; use {} to upgrade dependencies without it", DataType::Code.colorize("yarn up"))]
+    UpgradeInteractiveRequiresTerminal,
+
+    #[error("The upgrade interface failed: {0}")]
+    UpgradeInteractiveFailed(String),
+
     #[error("Task execution failed: {0}")]
     TaskExecutionFailed(String),
 
@@ -432,6 +650,9 @@ pub enum Error {
 
     #[error("Binary failed to spawn: {error} ({}, in {})", DataType::Code.colorize(name), path.to_print_string())]
     SpawnFailed { name: String, path: Path, error: Arc<Box<dyn std::error::Error + Send + Sync>> },
+
+    #[error("Running scripts on Windows requires bash; install Git for Windows (https://gitforwindows.org) or add a bash executable to your PATH")]
+    ScriptShellNotFound,
 
     #[error("The project at {} must be trusted before Yarn can run install scripts; run {} to trust it.", .0.to_print_string(), DataType::Code.colorize(&format!("yarn switch trust --set true {}", .0.to_print_string())))]
     ProjectTrustRequired(Path),
@@ -499,6 +720,9 @@ pub enum Error {
     #[error("Invalid diff line ({0})")]
     InvalidDiffLine(String),
 
+    #[error("Invalid path in patch file ({0})")]
+    InvalidPatchPath(String),
+
     #[error("Hunk integrity check failed")]
     HunkIntegrityCheckFailed,
 
@@ -517,14 +741,49 @@ pub enum Error {
     #[error("Missing target path")]
     MissingToPath,
 
+    #[error("The patch file for {} doesn't exist: {}{}", package.to_print_string(), path.to_print_string(), dependent.as_ref().map(|dependent| format!(" (referenced by {})", dependent.to_print_string())).unwrap_or_default())]
+    PatchFileNotFound {
+        path: Path,
+        package: Locator,
+        dependent: Option<Locator>,
+    },
+
     #[error("Patched file not found ({})", .0.to_print_string())]
     PatchedFileNotFound(Path),
 
     #[error("Unmatched hunk")]
     UnmatchedHunk(usize),
 
-    #[error("Invalid resolution")]
+    #[error("Invalid resolution: {0}")]
     InvalidResolution(String),
+
+    #[error("The workspaces of the {island} island disagree on the version to use: {} and {} differ, and an island only has one", first.to_print_string(), second.to_print_string())]
+    ConflictingIslandEngines {
+        island: String,
+        first: Path,
+        second: Path,
+    },
+
+    #[error("{} sets {key} to {existing}, but {project} would set it to {value}; remove the {key} line from {} and run the import again", path.to_print_string(), path.to_print_string())]
+    ConflictingImportedSetting {
+        path: Path,
+        key: String,
+        existing: String,
+        value: String,
+        project: String,
+    },
+
+    #[error("{} is lazy, but isn't an archive that can be extracted", .0.to_print_string())]
+    LazyPackageNotArchive(Locator),
+
+    #[error("Couldn't extract {} to {}", .0.to_print_string(), .1)]
+    LazyPackageExtraction(Locator, String),
+
+    #[error("{} doesn't provide a binary named {}", .0.to_print_string(), .1)]
+    LazyBinaryNotFound(Locator, String),
+
+    #[error("{} is lazy, but the last install didn't reserve a location for it; run an install first", .0.to_print_string())]
+    LazyPackageNotLinked(Locator),
 
     #[error("Bad resolution")]
     BadResolution(Descriptor, Locator),
@@ -553,16 +812,13 @@ pub enum Error {
     #[error("Your version of npm doesn't support workspaces")]
     UnsupportedNpmWorkspaces(zpm_semver::Version),
 
-    #[error("Declining a version bump is only allowed when using the `--deferred` flag or when `preferDeferredVersions` is enabled")]
-    VersionDeclineNotAllowed,
-
     #[error("Cache cleanup is disabled (the `enableCacheClean` setting is `false`)")]
     CacheCleanDisabled,
 
-    #[error("Cannot use {0} as a version bump strategy when using the `--deferred` flag or when `preferDeferredVersions` is enabled and `--immediate` isn't set")]
-    InvalidDeferredVersionBump(String),
+    #[error("Invalid strategy: \"{}\". Expected a valid semver or one of \"major\", \"minor\", \"patch\", \"premajor\", \"preminor\", \"prepatch\", \"prerelease\", \"decline\".{}", .0, .1.as_ref().map(|suggestion| format!(" Did you mean to use \"{}\"?", suggestion)).unwrap_or_default())]
+    InvalidVersionStrategy(String, Option<String>),
 
-    #[error("Can't bump the version if there wasn't a version to begin with - use 0.0.0 as initial version then run the command again.")]
+    #[error("Can't bump the version if there wasn't a version to begin with - set an initial version then run the command again.")]
     NoVersionFoundForActiveWorkspace,
 
     #[error("No existing version found for workspace {}", .0.to_print_string())]
@@ -571,14 +827,11 @@ pub enum Error {
     #[error("Recursive version apply is not implemented yet")]
     RecursiveVersionApplyNotImplemented,
 
-    #[error("Can't bump the version to one that would be lower than the current one (trying to bump {} from version {} to version {})", .0.to_print_string(), .1.to_print_string(), .2.to_print_string())]
+    #[error("Cannot bump {} to a lower version ({}) than the current one ({}); use --force to bypass this check", .0.to_print_string(), .2.to_print_string(), .1.to_print_string())]
     VersionBumpLowerThanCurrent(Ident, zpm_semver::Version, zpm_semver::Version),
 
-    #[error("Can't bump the version to one that would be lower than the current deferred one ({})", .0.to_print_string())]
+    #[error("Can't bump the version to one that would be lower than the current deferred one ({}); use --force to bypass this check", .0.to_print_string())]
     VersionBumpLowerThanDeferred(zpm_semver::Version),
-
-    #[error("The project doesn't seem to require a version bump.")]
-    NoVersionBumpRequiredForProject,
 
     #[error("No versioning file found")]
     VersioningFileNotFound,
@@ -646,7 +899,7 @@ impl From<std::io::Error> for Error {
     fn from(error: std::io::Error) -> Self {
         Error::IoError {
             inner: Arc::new(error),
-            backtrace: Arc::new(std::backtrace::Backtrace::capture()),
+            backtrace: Arc::new(zpm_utils::capture_backtrace()),
         }
     }
 }

@@ -1,0 +1,101 @@
+{
+  "title": "Workspace profiles",
+  "description": "Share development dependencies between workspaces.",
+  "open": [
+    ".yarnrc.yml",
+    "packages/api/package.json",
+    "packages/web/package.json"
+  ],
+  "checks": [
+    {
+      "id": "profile",
+      "label": "Define the testing profile",
+      "set": {
+        "path": ".yarnrc.yml",
+        "key": [
+          "workspaceProfiles",
+          "testing",
+          "devDependencies"
+        ],
+        "value": {
+          "chai": "^6.2.2",
+          "uvu": "^0.5.6"
+        }
+      }
+    },
+    {
+      "id": "api-clean",
+      "label": "Remove the tools from @acme/api",
+      "unset": {
+        "path": "packages/api/package.json",
+        "key": [
+          "devDependencies"
+        ]
+      }
+    },
+    {
+      "id": "api-extends",
+      "label": "Make @acme/api extend the profile",
+      "set": {
+        "path": "packages/api/package.json",
+        "key": [
+          "extends"
+        ],
+        "value": [
+          "testing"
+        ]
+      }
+    },
+    {
+      "id": "web-clean",
+      "label": "Remove uvu from @acme/web",
+      "unset": {
+        "path": "packages/web/package.json",
+        "key": [
+          "devDependencies",
+          "uvu"
+        ]
+      }
+    },
+    {
+      "id": "web-extends",
+      "label": "Make @acme/web extend the profile",
+      "set": {
+        "path": "packages/web/package.json",
+        "key": [
+          "extends"
+        ],
+        "value": [
+          "testing"
+        ]
+      }
+    },
+    {
+      "id": "cli-extends",
+      "label": "Make @acme/cli extend the profile",
+      "set": {
+        "path": "packages/cli/package.json",
+        "key": [
+          "extends"
+        ],
+        "value": [
+          "testing"
+        ]
+      }
+    },
+    {
+      "id": "default-profile",
+      "label": "Add prettier to the default profile",
+      "set": {
+        "path": ".yarnrc.yml",
+        "key": [
+          "workspaceProfiles",
+          "default",
+          "devDependencies",
+          "prettier"
+        ],
+        "value": "^3.6.2"
+      }
+    }
+  ]
+}

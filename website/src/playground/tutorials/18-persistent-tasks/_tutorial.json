@@ -1,0 +1,44 @@
+{
+  "title": "Persistent tasks",
+  "description": "Keep a TypeScript compiler watching in the background, and follow it from the terminal.",
+  "open": [
+    "taskfile",
+    "src/index.ts"
+  ],
+  "checks": [
+    {
+      "id": "watch-task",
+      "label": "Declare a persistent watch task",
+      "add": {
+        "path": "taskfile",
+        "text": "@persistent\nwatch:\n  yarn tsc --watch --preserveWatchOutput"
+      }
+    },
+    {
+      "id": "mistake",
+      "label": "Pass a second argument to greet",
+      "replace": {
+        "path": "src/index.ts",
+        "line": "console.log(greet(`world`));",
+        "with": "console.log(greet(`world`, `!!!`));"
+      }
+    },
+    {
+      "id": "fix",
+      "label": "Let greet take that argument",
+      "replace": {
+        "path": "src/greet.ts",
+        "line": "export const greet = (name: string) => `Hello, ${name}!`;",
+        "with": "export const greet = (name: string, mark = `!`) => `Hello, ${name}${mark}`;"
+      }
+    },
+    {
+      "id": "start-task",
+      "label": "Add a task that depends on the watcher",
+      "add": {
+        "path": "taskfile",
+        "text": "start: watch\n  yarn node dist/index.js"
+      }
+    }
+  ]
+}

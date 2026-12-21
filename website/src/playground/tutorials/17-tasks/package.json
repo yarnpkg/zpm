@@ -1,0 +1,7 @@
+{
+  "name": "tasks-demo",
+  "private": true,
+  "workspaces": [
+    "packages/*"
+  ]
+}

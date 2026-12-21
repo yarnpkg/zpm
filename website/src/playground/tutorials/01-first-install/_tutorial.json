@@ -1,0 +1,7 @@
+{
+  "title": "Your first install",
+  "description": "Install a project and look at what Yarn generates.",
+  "open": [
+    "package.json"
+  ]
+}

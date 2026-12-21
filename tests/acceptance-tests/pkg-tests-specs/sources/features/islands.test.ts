@@ -1,5 +1,7 @@
-import {PortablePath, xfs, npath} from '@yarnpkg/fslib';
-import {yarn}                     from 'pkg-tests-core';
+import {PortablePath, xfs, npath}         from '@yarnpkg/fslib';
+import {fs as fsUtils, misc, tests, yarn} from 'pkg-tests-core';
+
+const {setPackageWhitelist} = tests;
 
 async function readLockfile(path: PortablePath) {
   const raw = await xfs.readFilePromise(`${path}/yarn.lock` as PortablePath, `utf8`);
@@ -12,6 +14,25 @@ function getIslandNames(lockfile: any): Array<string> {
 
 function getIslandDescriptorKeys(lockfile: any, islandName: string): Array<string> {
   return Object.keys(lockfile.islands?.[islandName] ?? {});
+}
+
+async function readLockfileSource(path: PortablePath) {
+  return await xfs.readFilePromise(`${path}/yarn.lock` as PortablePath, `utf8`);
+}
+
+// Finds the entry a package has in a section of the lockfile, whether
+// it's the one of the project (`entries`) or the one of an island
+function findLockfileEntry(section: any, ident: string): any {
+  const key = Object.keys(section ?? {}).find(key => {
+    return key.split(`, `).some(descriptor => descriptor.startsWith(`${ident}@`));
+  });
+
+  return typeof key !== `undefined` ? section[key] : undefined;
+}
+
+// The locators a section of the lockfile resolves to
+function getLockedLocators(section: any): Array<string> {
+  return [...new Set(Object.values<any>(section ?? {}).map(entry => entry.resolution.resolution))].sort();
 }
 
 describe(`Features`, () => {
@@ -1824,7 +1845,7 @@ describe(`Features`, () => {
           await expect(xfs.lstatPromise(binDir)).resolves.toBeDefined();
 
           // Bin symlinks should be created for the dependency
-          const binSymlink = await xfs.readlinkPromise(
+          const binSymlink = await fsUtils.readBinTarget(
             npath.toPortablePath(`${path}/packages/workspace-a/node_modules/.bin/has-bin-entries`),
           );
           expect(binSymlink).toContain(`has-bin-entries`);
@@ -2060,6 +2081,1222 @@ describe(`Features`, () => {
             name: `is-number`,
             version: `1.0.0`,
           });
+        },
+      ),
+    );
+
+    test(
+      `it should keep what an island resolves apart from what the other workspaces resolve`,
+      makeTemporaryMonorepoEnv(
+        {
+          workspaces: [`packages/*`],
+          dependencies: {
+            [`one-fixed-dep`]: `1.0.0`,
+          },
+        },
+        {
+          [`packages/workspace-a`]: {
+            name: `workspace-a`,
+            version: `1.0.0`,
+            dependencies: {
+              [`one-fixed-dep`]: `1.0.0`,
+            },
+            resolutions: {
+              [`one-fixed-dep/no-deps`]: `-`,
+            },
+          },
+        },
+        async ({path, run, source}) => {
+          await yarn.writeConfiguration(path, {
+            unstableIslands: {
+              main: {
+                workspaces: [`workspace-a`],
+                linker: `node-modules`,
+              },
+            },
+          });
+
+          await run(`install`);
+
+          const lockfileSource = await readLockfileSource(path);
+          const lockfile = JSON.parse(lockfileSource);
+
+          // The package has its dependency everywhere but in the island
+          expect(findLockfileEntry(lockfile.entries, `one-fixed-dep`).resolution).toEqual({
+            resolution: `one-fixed-dep@npm:1.0.0`,
+            version: `1.0.0`,
+            dependencies: {[`no-deps`]: `1.0.0`},
+          });
+
+          expect(findLockfileEntry(lockfile.islands.main, `one-fixed-dep`).resolution).toEqual({
+            resolution: `one-fixed-dep@npm:1.0.0`,
+            version: `1.0.0`,
+          });
+
+          // Reading the lockfile back must not let one replace the other
+          await run(`install`, `--immutable`);
+          await expect(readLockfileSource(path)).resolves.toEqual(lockfileSource);
+
+          await run(`install`);
+          await expect(readLockfileSource(path)).resolves.toEqual(lockfileSource);
+
+          // And what's installed is what the lockfile says
+          await expect(source(`require('one-fixed-dep')`)).resolves.toMatchObject({
+            dependencies: {[`no-deps`]: {version: `1.0.0`}},
+          });
+
+          await expect(source(`require('one-fixed-dep')`, {cwd: `${path}/packages/workspace-a` as PortablePath})).rejects.toMatchObject({
+            externalException: {
+              code: `MODULE_NOT_FOUND`,
+              message: expect.stringContaining(`Cannot find module 'no-deps'`),
+            },
+          });
+        },
+      ),
+    );
+
+    test(
+      `it should install what the project locked rather than what an island later resolved`,
+      makeTemporaryMonorepoEnv(
+        {
+          workspaces: [`packages/*`],
+          dependencies: {
+            [`one-range-dep`]: `1.0.0`,
+          },
+        },
+        {
+          [`packages/workspace-a`]: {
+            name: `workspace-a`,
+            version: `1.0.0`,
+          },
+        },
+        async ({path, run, source}) => {
+          await yarn.writeConfiguration(path, {
+            unstableIslands: {
+              main: {
+                workspaces: [`workspace-a`],
+                linker: `node-modules`,
+              },
+            },
+          });
+
+          await setPackageWhitelist(new Map([[`no-deps`, new Set([`1.0.0`])]]), async () => {
+            await run(`install`);
+          });
+
+          // The island starts depending on the package once a newer release
+          // of its dependency is out; the project keeps the one it locked
+          await xfs.writeJsonPromise(`${path}/packages/workspace-a/package.json` as PortablePath, {
+            name: `workspace-a`,
+            version: `1.0.0`,
+            dependencies: {
+              [`one-range-dep`]: `1.0.0`,
+            },
+          });
+
+          await run(`install`);
+
+          const lockfile = await readLockfile(path);
+
+          expect(findLockfileEntry(lockfile.entries, `no-deps`).resolution.version).toEqual(`1.0.0`);
+          expect(findLockfileEntry(lockfile.islands.main, `no-deps`).resolution.version).toEqual(`1.1.0`);
+
+          await expect(source(`require('one-range-dep')`)).resolves.toMatchObject({
+            dependencies: {[`no-deps`]: {version: `1.0.0`}},
+          });
+
+          await expect(source(`require('one-range-dep')`, {cwd: `${path}/packages/workspace-a` as PortablePath})).resolves.toMatchObject({
+            dependencies: {[`no-deps`]: {version: `1.1.0`}},
+          });
+        },
+      ),
+    );
+
+    for (const nodeLinker of [`pnp`, `pnpm`, `node-modules`]) {
+      test(
+        `it shouldn't apply the resolutions of an island to the other workspaces (${nodeLinker})`,
+        makeTemporaryMonorepoEnv(
+          {
+            workspaces: [`packages/*`],
+            dependencies: {
+              [`one-fixed-dep`]: `1.0.0`,
+            },
+          },
+          {
+            [`packages/workspace-a`]: {
+              name: `workspace-a`,
+              version: `1.0.0`,
+              dependencies: {
+                [`one-fixed-dep`]: `1.0.0`,
+              },
+              resolutions: {
+                [`one-fixed-dep/no-deps`]: `2.0.0`,
+              },
+            },
+          },
+          {
+            nodeLinker,
+          },
+          async ({path, run, source}) => {
+            await yarn.writeConfiguration(path, {
+              nodeLinker,
+              unstableIslands: {
+                main: {
+                  workspaces: [`workspace-a`],
+                  linker: `node-modules`,
+                },
+              },
+            });
+
+            await run(`install`);
+
+            await expect(source(`require('one-fixed-dep')`)).resolves.toMatchObject({
+              dependencies: {[`no-deps`]: {version: `1.0.0`}},
+            });
+
+            await expect(source(`require('one-fixed-dep')`, {cwd: `${path}/packages/workspace-a` as PortablePath})).resolves.toMatchObject({
+              dependencies: {[`no-deps`]: {version: `2.0.0`}},
+            });
+          },
+        ),
+      );
+    }
+
+    for (const [remover, other] of [[`a`, `b`], [`b`, `a`]]) {
+      test(
+        `it should keep what two islands resolve apart from each other (the dependency is removed in island ${remover})`,
+        makeTemporaryMonorepoEnv(
+          {
+            workspaces: [`packages/*`],
+          },
+          {
+            [`packages/workspace-${remover}`]: {
+              name: `workspace-${remover}`,
+              version: `1.0.0`,
+              dependencies: {
+                [`one-fixed-dep`]: `1.0.0`,
+              },
+              resolutions: {
+                [`one-fixed-dep/no-deps`]: `-`,
+              },
+            },
+            [`packages/workspace-${other}`]: {
+              name: `workspace-${other}`,
+              version: `1.0.0`,
+              dependencies: {
+                [`one-fixed-dep`]: `1.0.0`,
+              },
+            },
+          },
+          async ({path, run, source}) => {
+            await yarn.writeConfiguration(path, {
+              unstableIslands: {
+                a: {workspaces: [`workspace-a`], linker: `node-modules`},
+                b: {workspaces: [`workspace-b`], linker: `node-modules`},
+              },
+            });
+
+            await run(`install`);
+
+            await expect(source(`require('one-fixed-dep')`, {cwd: `${path}/packages/workspace-${other}` as PortablePath})).resolves.toMatchObject({
+              dependencies: {[`no-deps`]: {version: `1.0.0`}},
+            });
+
+            await expect(source(`require('one-fixed-dep')`, {cwd: `${path}/packages/workspace-${remover}` as PortablePath})).rejects.toMatchObject({
+              externalException: {
+                code: `MODULE_NOT_FOUND`,
+                message: expect.stringContaining(`Cannot find module 'no-deps'`),
+              },
+            });
+          },
+        ),
+      );
+    }
+
+    test(
+      `it should describe a package as it is in the island of whoever asks`,
+      makeTemporaryMonorepoEnv(
+        {
+          workspaces: [`packages/*`],
+          dependencies: {
+            [`one-fixed-dep`]: `1.0.0`,
+          },
+        },
+        {
+          [`packages/workspace-a`]: {
+            name: `workspace-a`,
+            version: `1.0.0`,
+            dependencies: {
+              [`one-fixed-dep`]: `1.0.0`,
+            },
+            resolutions: {
+              [`one-fixed-dep/no-deps`]: `2.0.0`,
+            },
+          },
+        },
+        async ({path, run}) => {
+          await yarn.writeConfiguration(path, {
+            unstableIslands: {
+              main: {
+                workspaces: [`workspace-a`],
+                linker: `node-modules`,
+              },
+            },
+          });
+
+          await run(`install`);
+
+          const islandCwd = `${path}/packages/workspace-a` as PortablePath;
+
+          const getDependencies = async (cwd: PortablePath) => {
+            const {stdout} = await run(`info`, `one-fixed-dep`, `--json`, {cwd});
+            return misc.parseJsonStream(stdout).map((entry: any) => entry.children.Dependencies);
+          };
+
+          await expect(getDependencies(path)).resolves.toEqual([[
+            {descriptor: `no-deps@npm:1.0.0`, locator: `no-deps@npm:1.0.0`},
+          ]]);
+
+          await expect(getDependencies(islandCwd)).resolves.toEqual([[
+            {descriptor: `no-deps@npm:2.0.0`, locator: `no-deps@npm:2.0.0`},
+          ]]);
+
+          // The package depends on both versions, each in its own tree
+          const {stdout: whyStdout} = await run(`why`, `no-deps`, `--json`);
+
+          expect(misc.parseJsonStream(whyStdout)).toEqual([{
+            value: `one-fixed-dep@npm:1.0.0`,
+            children: {
+              [`no-deps@npm:1.0.0`]: {descriptor: `no-deps@npm:1.0.0`, locator: `no-deps@npm:1.0.0`},
+              [`no-deps@npm:2.0.0`]: {descriptor: `no-deps@npm:2.0.0`, locator: `no-deps@npm:2.0.0`},
+            },
+          }]);
+
+          const {stdout: recursiveWhyStdout} = await run(`why`, `-R`, `no-deps`, `--json`);
+
+          const getPath = (entry: any): Array<string> => {
+            const [firstChild] = Object.values<any>(entry.children ?? {});
+            const value = entry.value?.locator ?? entry.value;
+
+            return typeof firstChild !== `undefined`
+              ? [value, ...getPath(firstChild)]
+              : [value];
+          };
+
+          expect(misc.parseJsonStream(recursiveWhyStdout).map(getPath)).toEqual([
+            [`root-workspace@workspace:.`, `one-fixed-dep@npm:1.0.0`, `no-deps@npm:1.0.0`],
+            [`workspace-a@workspace:packages/workspace-a`, `one-fixed-dep@npm:1.0.0`, `no-deps@npm:2.0.0`],
+          ]);
+        },
+      ),
+    );
+
+    // The Node.js linkers install the dependencies of a workspace next to
+    // it, from the tree of its island: that's what the workspace runs with,
+    // whoever depends on it and whatever they call it
+    for (const dependencyName of [`workspace-a`, `aliased`]) {
+      test(
+        `it should describe a workspace of an island as it is in the island when the project depends on it (as ${dependencyName})`,
+        makeTemporaryMonorepoEnv(
+          {
+            workspaces: [`packages/*`],
+            dependencies: {
+              [dependencyName]: `workspace:workspace-a`,
+            },
+          },
+          {
+            [`packages/workspace-a`]: {
+              name: `workspace-a`,
+              version: `1.0.0`,
+              dependencies: {
+                [`one-fixed-dep`]: `1.0.0`,
+              },
+              resolutions: {
+                [`one-fixed-dep/no-deps`]: `2.0.0`,
+              },
+            },
+          },
+          async ({path, run}) => {
+            await yarn.writeConfiguration(path, {
+              unstableIslands: {
+                main: {
+                  workspaces: [`workspace-a`],
+                  linker: `node-modules`,
+                },
+              },
+            });
+
+            await xfs.writeFilePromise(`${path}/yarn.config.cjs` as PortablePath, [
+              `exports.constraints = ({Yarn}) => {`,
+              `  for (const dependency of Yarn.dependencies())`,
+              `    console.log(\`dependency: \${dependency.workspace.ident} > \${dependency.ident} = \${dependency.resolution?.ident}\`);`,
+              `  for (const pkg of Yarn.packages())`,
+              `    console.log(\`package: \${pkg.ident}@\${pkg.version}\`);`,
+              `};`,
+            ].join(`\n`));
+
+            await run(`install`);
+
+            // Every command is run from the root workspace, which reaches
+            // the packages of the island through its dependency
+            const {stdout: infoStdout} = await run(`info`, `-R`, `--json`);
+            const info = misc.parseJsonStream(infoStdout);
+
+            expect(info.map((entry: any) => entry.value)).toEqual([
+              `no-deps@npm:2.0.0`,
+              `one-fixed-dep@npm:1.0.0`,
+              `root-workspace@workspace:root-workspace`,
+              `workspace-a@workspace:workspace-a`,
+            ]);
+
+            expect(info[1].children.Dependencies).toEqual([
+              {descriptor: `no-deps@npm:2.0.0`, locator: `no-deps@npm:2.0.0`},
+            ]);
+
+            const {stdout: whyStdout} = await run(`why`, `no-deps`, `--json`);
+
+            expect(misc.parseJsonStream(whyStdout)).toEqual([{
+              value: `one-fixed-dep@npm:1.0.0`,
+              children: {
+                [`no-deps@npm:2.0.0`]: {descriptor: `no-deps@npm:2.0.0`, locator: `no-deps@npm:2.0.0`},
+              },
+            }]);
+
+            const {stdout: recursiveWhyStdout} = await run(`why`, `-R`, `no-deps`, `--json`);
+
+            const getPath = (entry: any): Array<string> => {
+              const [firstChild] = Object.values<any>(entry.children ?? {});
+              const value = entry.value?.locator ?? entry.value;
+
+              return typeof firstChild !== `undefined`
+                ? [value, ...getPath(firstChild)]
+                : [value];
+            };
+
+            expect(misc.parseJsonStream(recursiveWhyStdout).map(getPath)).toEqual([
+              [`root-workspace@workspace:.`, `workspace-a@workspace:packages/workspace-a`],
+              [`workspace-a@workspace:packages/workspace-a`, `one-fixed-dep@npm:1.0.0`, `no-deps@npm:2.0.0`],
+            ]);
+
+            const {stdout: constraintsStdout} = await run(`constraints`);
+            const constraintsLines = constraintsStdout.trim().split(`\n`).sort();
+
+            expect(constraintsLines).toEqual([
+              `dependency: root-workspace > ${dependencyName} = workspace-a`,
+              `dependency: workspace-a > one-fixed-dep = one-fixed-dep`,
+              `package: no-deps@2.0.0`,
+              `package: one-fixed-dep@1.0.0`,
+              `package: root-workspace@0.0.0`,
+              `package: workspace-a@0.0.0`,
+            ]);
+
+            const {stdout: sbomStdout} = await run(`info`, `--sbom`);
+            const sbom = JSON.parse(sbomStdout);
+
+            expect(sbom.components.map((component: any) => `${component.name}@${component.version}`)).toEqual([
+              `no-deps@2.0.0`,
+              `one-fixed-dep@1.0.0`,
+              `workspace-a@1.0.0`,
+            ]);
+
+            const unplugged = [{locator: `no-deps@npm:2.0.0`, version: `2.0.0`}];
+
+            const {stdout: unplugStdout} = await run(`unplug`, `-R`, `no-deps`, `--json`);
+            expect(misc.parseJsonStream(unplugStdout)).toEqual(unplugged);
+
+            const {stdout: unplugAllStdout} = await run(`unplug`, `-A`, `-R`, `no-deps`, `--json`);
+            expect(misc.parseJsonStream(unplugAllStdout)).toEqual(unplugged);
+          },
+        ),
+      );
+    }
+
+    for (const nodeLinker of [`pnp`, `node-modules`]) {
+      test(
+        `it should leave the dependencies of a workspace of an island to the island (${nodeLinker})`,
+        makeTemporaryMonorepoEnv(
+          {
+            workspaces: [`packages/*`],
+            dependencies: {
+              [`workspace-a`]: `workspace:*`,
+            },
+          },
+          {
+            [`packages/workspace-a`]: {
+              name: `workspace-a`,
+              version: `1.0.0`,
+              dependencies: {
+                [`one-fixed-dep`]: `1.0.0`,
+              },
+              resolutions: {
+                [`one-fixed-dep/no-deps`]: `2.0.0`,
+              },
+            },
+          },
+          async ({path, run, source}) => {
+            await yarn.writeConfiguration(path, {
+              nodeLinker,
+              unstableIslands: {
+                main: {
+                  workspaces: [`workspace-a`],
+                  linker: `node-modules`,
+                },
+              },
+            });
+
+            await run(`install`);
+
+            // The island installs the dependencies of its workspace next to
+            // it; the project would resolve them without the `resolutions`
+            // of the island, for nothing
+            const lockfile = await readLockfile(path);
+
+            expect(getLockedLocators(lockfile.entries)).toEqual([]);
+            expect(getLockedLocators(lockfile.islands.main)).toEqual([
+              `no-deps@npm:2.0.0`,
+              `one-fixed-dep@npm:1.0.0`,
+            ]);
+
+            if (nodeLinker === `pnp`)
+              await expect(xfs.readFilePromise(`${path}/.pnp.cjs` as PortablePath, `utf8`)).resolves.not.toContain(`one-fixed-dep`);
+            else
+              await expect(xfs.readdirPromise(`${path}/node_modules` as PortablePath)).resolves.not.toContain(`one-fixed-dep`);
+
+            await expect(source(`require(require.resolve('no-deps/package.json', {paths: [require.resolve('one-fixed-dep', {paths: [require.resolve('workspace-a/package.json')]})]})).version`)).resolves.toEqual(`2.0.0`);
+          },
+        ),
+      );
+    }
+
+    test(
+      `it should leave the dependencies of a workspace outside of the islands to the project`,
+      makeTemporaryMonorepoEnv(
+        {
+          workspaces: [`packages/*`],
+        },
+        {
+          [`packages/workspace-a`]: {
+            name: `workspace-a`,
+            version: `1.0.0`,
+            dependencies: {
+              [`workspace-b`]: `workspace:*`,
+            },
+          },
+          [`packages/workspace-b`]: {
+            name: `workspace-b`,
+            version: `1.0.0`,
+            dependencies: {
+              [`one-range-dep`]: `1.0.0`,
+            },
+          },
+        },
+        async ({path, run, source}) => {
+          await yarn.writeConfiguration(path, {
+            unstableIslands: {
+              main: {
+                workspaces: [`workspace-a`],
+                linker: `node-modules`,
+              },
+            },
+          });
+
+          await run(`install`);
+
+          const lockfile = await readLockfile(path);
+
+          expect(getLockedLocators(lockfile.entries)).toEqual([
+            `no-deps@npm:1.1.0`,
+            `one-range-dep@npm:1.0.0`,
+          ]);
+
+          expect(getLockedLocators(lockfile.islands.main)).toEqual([]);
+
+          await expect(source(`require.resolve('one-range-dep/package.json', {paths: [require.resolve('workspace-b/package.json')]})`, {cwd: `${path}/packages/workspace-a` as PortablePath})).resolves.toContain(`one-range-dep`);
+
+          // The island doesn't depend on what the workspace depends on, so
+          // changing it doesn't solve the island again
+          const islandHash = lockfile.__islandHashes.main;
+
+          await xfs.writeJsonPromise(`${path}/packages/workspace-b/package.json` as PortablePath, {
+            name: `workspace-b`,
+            version: `1.0.0`,
+            dependencies: {
+              [`no-deps`]: `2.0.0`,
+            },
+          });
+
+          await run(`install`);
+
+          const updatedLockfile = await readLockfile(path);
+
+          expect(getLockedLocators(updatedLockfile.entries)).toEqual([`no-deps@npm:2.0.0`]);
+          expect(updatedLockfile.__islandHashes.main).toEqual(islandHash);
+        },
+      ),
+    );
+
+    test(
+      `it should solve an island whatever the workspaces outside of it that it depends on depend on`,
+      makeTemporaryMonorepoEnv(
+        {
+          workspaces: [`packages/*`],
+        },
+        {
+          [`packages/workspace-a`]: {
+            name: `workspace-a`,
+            version: `1.0.0`,
+            dependencies: {
+              [`no-deps`]: `2.0.0`,
+              [`workspace-b`]: `workspace:*`,
+            },
+          },
+          [`packages/workspace-b`]: {
+            name: `workspace-b`,
+            version: `1.0.0`,
+            dependencies: {
+              [`no-deps`]: `^1.0.0`,
+            },
+          },
+        },
+        async ({path, run, source}) => {
+          await yarn.writeConfiguration(path, {
+            unstableIslands: {
+              main: {
+                workspaces: [`workspace-a`],
+                linker: `node-modules`,
+              },
+            },
+          });
+
+          // The island has a single version of each package, but it doesn't
+          // install the dependencies of the workspace: they don't conflict
+          await run(`install`);
+
+          const cwd = `${path}/packages/workspace-a` as PortablePath;
+
+          await expect(source(`require('no-deps/package.json').version`, {cwd})).resolves.toEqual(`2.0.0`);
+          await expect(source(`require(require.resolve('no-deps/package.json', {paths: [require.resolve('workspace-b/package.json')]})).version`, {cwd})).resolves.toEqual(`1.1.0`);
+        },
+      ),
+    );
+
+    for (const [location, dependencyVersion, islandVersion] of [[`in`, `1.1.0`, `1.0.0`], [`outside of`, `1.0.0`, `1.1.0`]]) {
+      test(
+        `it should audit what a workspace of an island is installed with (the vulnerable version is only ${location} the island)`,
+        makeTemporaryMonorepoEnv(
+          {
+            workspaces: [`packages/*`],
+            dependencies: {
+              [`workspace-a`]: `workspace:*`,
+            },
+          },
+          {
+            [`packages/workspace-a`]: {
+              name: `workspace-a`,
+              version: `1.0.0`,
+              dependencies: {
+                [`vulnerable-dep`]: dependencyVersion,
+              },
+              resolutions: {
+                [`vulnerable-dep/vulnerable`]: islandVersion,
+              },
+            },
+          },
+          async ({path, run}) => {
+            await yarn.writeConfiguration(path, {
+              unstableIslands: {
+                main: {
+                  workspaces: [`workspace-a`],
+                  linker: `node-modules`,
+                },
+              },
+            });
+
+            await run(`install`);
+
+            // The project leaves the dependencies of the workspace to the
+            // island, so the only version of the package is the island's
+            const lockfile = await readLockfile(path);
+
+            expect(getLockedLocators(lockfile.entries)).toEqual([]);
+            expect(getLockedLocators(lockfile.islands.main).filter(locator => locator.startsWith(`vulnerable@`))).toEqual([`vulnerable@npm:${islandVersion}`]);
+
+            // Both run from the root workspace, which only reaches the
+            // package through the workspace of the island
+            for (const flags of [[`--recursive`], [`--all`, `--recursive`]]) {
+              const audit = run(`npm`, `audit`, ...flags, `--json`);
+
+              if (islandVersion === `1.0.0`) {
+                await expect(audit).rejects.toThrow(/"Tree Versions":\["1\.0\.0"\]/);
+              } else {
+                await expect(audit).resolves.toMatchObject({stdout: ``});
+              }
+            }
+          },
+        ),
+      );
+    }
+
+    test(
+      `it should report the peer dependencies an island doesn't satisfy for a workspace the project depends on`,
+      makeTemporaryMonorepoEnv(
+        {
+          workspaces: [`packages/*`],
+          dependencies: {
+            [`workspace-a`]: `workspace:*`,
+          },
+        },
+        {
+          [`packages/workspace-a`]: {
+            name: `workspace-a`,
+            version: `1.0.0`,
+            dependencies: {
+              [`peer-deps-fixed`]: `1.0.0`,
+              [`no-deps`]: `1.0.0`,
+            },
+            resolutions: {
+              [`no-deps`]: `2.0.0`,
+            },
+          },
+        },
+        async ({path, run}) => {
+          await yarn.writeConfiguration(path, {
+            unstableIslands: {
+              main: {
+                workspaces: [`workspace-a`],
+                linker: `node-modules`,
+              },
+            },
+          });
+
+          // The project leaves the dependencies of the workspace to the
+          // island, whose resolution doesn't satisfy the peer dependency
+          const {stdout: installStdout} = await run(`install`);
+          expect(installStdout).toContain(`no-deps is listed by your project with version 2.0.0`);
+
+          const {stdout} = await run(`explain`, `peer-requirements`);
+          expect(stdout).toMatch(/^p[a-f0-9]{6} → ✘ workspace-a@workspace:workspace-a provides no-deps \(2\.0\.0\) to peer-deps-fixed@npm:1\.0\.0\n$/);
+        },
+      ),
+    );
+
+    test(
+      `it should describe the instance a package has in the island of whoever asks`,
+      makeTemporaryMonorepoEnv(
+        {
+          workspaces: [`packages/*`],
+          dependencies: {
+            [`forward-peer-deps`]: `1.0.0`,
+            [`no-deps`]: `1.0.0`,
+          },
+        },
+        {
+          [`packages/workspace-a`]: {
+            name: `workspace-a`,
+            version: `1.0.0`,
+            dependencies: {
+              [`forward-peer-deps`]: `1.0.0`,
+              [`no-deps`]: `2.0.0`,
+            },
+          },
+        },
+        async ({path, run}) => {
+          await yarn.writeConfiguration(path, {
+            unstableIslands: {
+              main: {
+                workspaces: [`workspace-a`],
+                linker: `node-modules`,
+              },
+            },
+          });
+
+          await run(`install`);
+
+          // The package has an instance in each tree, which depends on an
+          // instance of `peer-deps` that gets the `no-deps` of that tree
+          const getProvidedPeer = async (cwd: PortablePath) => {
+            const {stdout: parentStdout} = await run(`info`, `forward-peer-deps`, `--virtuals`, `--json`, {cwd});
+            const [parent] = misc.parseJsonStream(parentStdout);
+
+            const [{locator: dependencyLocator}] = parent.children.Dependencies;
+
+            const {stdout: dependencyStdout} = await run(`info`, `-A`, `-R`, `peer-deps`, `--virtuals`, `--json`, {cwd});
+            const dependency = misc.parseJsonStream(dependencyStdout).find((entry: any) => entry.value === dependencyLocator);
+
+            return dependency.children[`Peer dependencies`].find((peer: any) => peer.ident === `no-deps`).locator;
+          };
+
+          await expect(getProvidedPeer(path)).resolves.toEqual(`no-deps@npm:1.0.0`);
+          await expect(getProvidedPeer(`${path}/packages/workspace-a` as PortablePath)).resolves.toEqual(`no-deps@npm:2.0.0`);
+        },
+      ),
+    );
+
+    test(
+      `it should tell in which island a package depends on another one`,
+      makeTemporaryMonorepoEnv(
+        {
+          workspaces: [`packages/*`],
+          dependencies: {
+            [`no-deps`]: `1.1.0`,
+            [`one-fixed-dep`]: `1.0.0`,
+          },
+        },
+        {
+          [`packages/workspace-a`]: {
+            name: `workspace-a`,
+            version: `1.0.0`,
+            dependencies: {
+              [`no-deps`]: `2.0.0`,
+            },
+          },
+          [`packages/workspace-b`]: {
+            name: `workspace-b`,
+            version: `1.0.0`,
+            dependencies: {
+              [`one-fixed-dep`]: `1.0.0`,
+            },
+            resolutions: {
+              [`one-fixed-dep/no-deps`]: `2.0.0`,
+            },
+          },
+          [`packages/workspace-c`]: {
+            name: `workspace-c`,
+            version: `1.0.0`,
+            dependencies: {
+              [`one-fixed-dep`]: `1.0.0`,
+            },
+          },
+        },
+        async ({path, run}) => {
+          await yarn.writeConfiguration(path, {
+            unstableIslands: {
+              a: {
+                workspaces: [`workspace-a`],
+                linker: `node-modules`,
+              },
+              b: {
+                workspaces: [`workspace-b`],
+                linker: `node-modules`,
+              },
+            },
+          });
+
+          await run(`install`);
+
+          const getDependents = async (ident: string) => {
+            const {stdout} = await run(`info`, `-A`, `-R`, ident, `--dependents`, `--json`);
+            return Object.fromEntries(misc.parseJsonStream(stdout).map((entry: any) => [entry.value, entry.children.Dependents]));
+          };
+
+          // The same package depends on another version of `no-deps` in the
+          // island that has a resolution for it
+          await expect(getDependents(`no-deps`)).resolves.toEqual({
+            [`no-deps@npm:1.0.0`]: [
+              {locator: `one-fixed-dep@npm:1.0.0`},
+            ],
+            [`no-deps@npm:1.1.0`]: [
+              {locator: `root-workspace@workspace:root-workspace`},
+            ],
+            [`no-deps@npm:2.0.0`]: [
+              {locator: `one-fixed-dep@npm:1.0.0`, island: `b`},
+              {locator: `workspace-a@workspace:workspace-a`, island: `a`},
+            ],
+          });
+
+          await expect(getDependents(`one-fixed-dep`)).resolves.toEqual({
+            [`one-fixed-dep@npm:1.0.0`]: [
+              {locator: `root-workspace@workspace:root-workspace`},
+              {locator: `workspace-b@workspace:workspace-b`, island: `b`},
+              {locator: `workspace-c@workspace:workspace-c`},
+            ],
+          });
+
+          // Nothing is said for the tree of the workspaces outside of the
+          // islands
+          const {stdout} = await run(`info`, `-A`, `-R`, `no-deps`, `--dependents`);
+
+          expect(stdout).toContain(`one-fixed-dep@npm:1.0.0 (island b)\n`);
+          expect(stdout).toContain(`workspace-a@workspace:workspace-a (island a)\n`);
+          expect(stdout).toContain(`root-workspace@workspace:root-workspace\n`);
+          expect(stdout.match(/\(island/g)).toHaveLength(2);
+        },
+      ),
+    );
+
+    test(
+      `it should build a package once for the project and once for the island that also installs it`,
+      makeTemporaryMonorepoEnv(
+        {
+          workspaces: [`packages/*`],
+          dependencies: {
+            [`no-deps-scripted`]: `1.0.0`,
+          },
+        },
+        {
+          [`packages/workspace-a`]: {
+            name: `workspace-a`,
+            version: `1.0.0`,
+            dependencies: {
+              [`no-deps-scripted`]: `1.0.0`,
+            },
+          },
+        },
+        async ({path, run, source}) => {
+          await yarn.writeConfiguration(path, {
+            unstableIslands: {
+              main: {
+                workspaces: [`workspace-a`],
+                linker: `node-modules`,
+              },
+            },
+          });
+
+          const islandCwd = `${path}/packages/workspace-a` as PortablePath;
+
+          // Each copy records the scripts it ran, along with a random
+          // number that changes if it gets built again
+          const getBuilds = async (): Promise<Array<any>> => [
+            await source(`[require('no-deps-scripted/log'), require('no-deps-scripted/rnd')]`),
+            await source(`[require('no-deps-scripted/log'), require('no-deps-scripted/rnd')]`, {cwd: islandCwd}),
+          ];
+
+          await run(`install`);
+
+          const builds = await getBuilds();
+
+          expect(builds.map(([log]) => log)).toEqual([
+            [`preinstall`, `install`, `postinstall`],
+            [`preinstall`, `install`, `postinstall`],
+          ]);
+
+          // A change that doesn't concern the package doesn't build it again
+          await xfs.writeJsonPromise(`${path}/packages/workspace-a/package.json` as PortablePath, {
+            name: `workspace-a`,
+            version: `1.0.0`,
+            dependencies: {
+              [`no-deps-scripted`]: `1.0.0`,
+              [`no-deps`]: `1.0.0`,
+            },
+          });
+
+          await run(`install`);
+
+          await expect(getBuilds()).resolves.toEqual(builds);
+        },
+      ),
+    );
+
+    for (const islandCount of [1, 2]) {
+      const islandsLabel = islandCount === 1
+        ? `a single island`
+        : `islands that don't resolve their packages the same way`;
+
+      const getIslands = () => {
+        const islands: Record<string, any> = {
+          a: {workspaces: [`workspace-a`], linker: `node-modules`},
+        };
+
+        if (islandCount > 1)
+          islands.b = {workspaces: [`workspace-b`], linker: `node-modules`};
+
+        return islands;
+      };
+
+      test(
+        `it should install again a project with a link: dependency (${islandsLabel})`,
+        makeTemporaryMonorepoEnv(
+          {
+            workspaces: [`packages/*`],
+          },
+          {
+            [`packages/workspace-a`]: {
+              name: `workspace-a`,
+              version: `1.0.0`,
+              dependencies: {
+                [`one-fixed-dep`]: `1.0.0`,
+                [`local`]: `link:../local`,
+              },
+            },
+            [`packages/workspace-b`]: {
+              name: `workspace-b`,
+              version: `1.0.0`,
+              dependencies: {
+                [`one-fixed-dep`]: `1.0.0`,
+              },
+              resolutions: {
+                [`one-fixed-dep/no-deps`]: `-`,
+              },
+            },
+          },
+          async ({path, run}) => {
+            await xfs.mkdirPromise(`${path}/packages/local` as PortablePath);
+            await xfs.writeFilePromise(`${path}/packages/local/index.js` as PortablePath, `module.exports = 42;\n`);
+
+            await yarn.writeConfiguration(path, {
+              unstableIslands: getIslands(),
+            });
+
+            await run(`install`);
+
+            const lockfileSource = await readLockfileSource(path);
+
+            // The lockfile doesn't store what link: dependencies resolve
+            // to; the second install has to find it out again
+            await run(`install`);
+            await expect(readLockfileSource(path)).resolves.toEqual(lockfileSource);
+
+            await run(`install`, `--immutable`);
+
+            await expect(
+              xfs.realpathPromise(`${path}/packages/workspace-a/node_modules/local` as PortablePath),
+            ).resolves.toEqual(await xfs.realpathPromise(`${path}/packages/local` as PortablePath));
+          },
+        ),
+      );
+
+      test(
+        `it should install a fresh clone when a link: dependency stands in for a peer dependency (${islandsLabel})`,
+        makeTemporaryMonorepoEnv(
+          {
+            workspaces: [`packages/*`],
+          },
+          {
+            // fallback-peer-deps lists no-deps both as a dependency and
+            // as a peer dependency: it uses its own when nobody provides
+            // it one
+            [`packages/workspace-a`]: {
+              name: `workspace-a`,
+              version: `1.0.0`,
+              dependencies: {
+                [`fallback-peer-deps`]: `1.0.0`,
+              },
+              resolutions: {
+                [`fallback-peer-deps/no-deps`]: `link:../fallback`,
+              },
+            },
+            [`packages/workspace-b`]: {
+              name: `workspace-b`,
+              version: `1.0.0`,
+              dependencies: {
+                [`fallback-peer-deps`]: `1.0.0`,
+              },
+              resolutions: {
+                [`fallback-peer-deps/no-deps`]: `-`,
+              },
+            },
+          },
+          async ({path, run}) => {
+            await xfs.mkdirPromise(`${path}/packages/fallback` as PortablePath);
+
+            await yarn.writeConfiguration(path, {
+              unstableIslands: getIslands(),
+            });
+
+            await run(`install`);
+
+            const lockfileSource = await readLockfileSource(path);
+
+            // What a fresh clone looks like: the lockfile, nothing installed
+            await xfs.removePromise(`${path}/.yarn` as PortablePath);
+            await xfs.removePromise(`${path}/node_modules` as PortablePath);
+            await xfs.removePromise(`${path}/packages/workspace-a/node_modules` as PortablePath);
+            await xfs.removePromise(`${path}/packages/workspace-b/node_modules` as PortablePath);
+
+            await run(`install`);
+            await expect(readLockfileSource(path)).resolves.toEqual(lockfileSource);
+
+            await expect(
+              xfs.existsPromise(`${path}/packages/workspace-a/node_modules/fallback-peer-deps` as PortablePath),
+            ).resolves.toBe(true);
+          },
+        ),
+      );
+
+      test(
+        `it should resolve the locked islands again when the package extensions change (${islandsLabel})`,
+        makeTemporaryMonorepoEnv(
+          {
+            workspaces: [`packages/*`],
+          },
+          {
+            [`packages/workspace-a`]: {
+              name: `workspace-a`,
+              version: `1.0.0`,
+              dependencies: {
+                [`one-fixed-dep`]: `1.0.0`,
+              },
+            },
+            [`packages/workspace-b`]: {
+              name: `workspace-b`,
+              version: `1.0.0`,
+              dependencies: {
+                [`one-fixed-dep`]: `1.0.0`,
+              },
+              resolutions: {
+                [`one-fixed-dep/no-deps`]: `-`,
+              },
+            },
+          },
+          async ({path, run}) => {
+            await yarn.writeConfiguration(path, {
+              unstableIslands: getIslands(),
+            });
+
+            await run(`install`);
+
+            expect(findLockfileEntry((await readLockfile(path)).islands.a, `one-fixed-dep`).resolution.dependencies).toEqual({
+              [`no-deps`]: `npm:1.0.0`,
+            });
+
+            await yarn.writeConfiguration(path, {
+              unstableIslands: getIslands(),
+              packageExtensions: {
+                [`one-fixed-dep@*`]: {
+                  dependencies: {
+                    [`no-deps-bins`]: `1.0.0`,
+                  },
+                },
+              },
+            });
+
+            await run(`install`);
+
+            const lockfile = await readLockfile(path);
+
+            expect(findLockfileEntry(lockfile.islands.a, `one-fixed-dep`).resolution.dependencies).toEqual({
+              [`no-deps`]: `npm:1.0.0`,
+              [`no-deps-bins`]: `npm:1.0.0`,
+            });
+
+            expect(findLockfileEntry(lockfile.islands.a, `no-deps-bins`)).toBeDefined();
+
+            await expect(
+              xfs.existsPromise(`${path}/packages/workspace-a/node_modules/no-deps-bins` as PortablePath),
+            ).resolves.toBe(true);
+          },
+        ),
+      );
+    }
+
+    test(
+      `it should resolve the locked islands again when a catalog changes`,
+      makeTemporaryMonorepoEnv(
+        {
+          workspaces: [`packages/*`],
+        },
+        {
+          [`packages/workspace-a`]: {
+            name: `workspace-a`,
+            version: `1.0.0`,
+            dependencies: {
+              [`no-deps`]: `catalog:`,
+            },
+          },
+        },
+        async ({path, run, source}) => {
+          const unstableIslands = {
+            main: {
+              workspaces: [`workspace-a`],
+              linker: `node-modules`,
+            },
+          };
+
+          await yarn.writeConfiguration(path, {
+            unstableIslands,
+            catalog: {
+              [`no-deps`]: `1.0.0`,
+            },
+          });
+
+          await run(`install`);
+
+          await expect(
+            source(`require('no-deps')`, {cwd: `${path}/packages/workspace-a` as PortablePath}),
+          ).resolves.toMatchObject({
+            name: `no-deps`,
+            version: `1.0.0`,
+          });
+
+          await yarn.writeConfiguration(path, {
+            unstableIslands,
+            catalog: {
+              [`no-deps`]: `2.0.0`,
+            },
+          });
+
+          await run(`install`);
+
+          await expect(
+            source(`require('no-deps')`, {cwd: `${path}/packages/workspace-a` as PortablePath}),
+          ).resolves.toMatchObject({
+            name: `no-deps`,
+            version: `2.0.0`,
+          });
+        },
+      ),
+    );
+
+    test(
+      `it should keep the optional peer dependencies of each island`,
+      makeTemporaryMonorepoEnv(
+        {
+          workspaces: [`packages/*`],
+        },
+        {
+          [`packages/workspace-a`]: {
+            name: `workspace-a`,
+            version: `1.0.0`,
+            dependencies: {
+              [`optional-peer-deps`]: `1.0.0`,
+            },
+            resolutions: {
+              [`optional-peer-deps/no-deps`]: `-`,
+            },
+          },
+          [`packages/workspace-b`]: {
+            name: `workspace-b`,
+            version: `1.0.0`,
+            dependencies: {
+              [`optional-peer-deps`]: `1.0.0`,
+            },
+          },
+        },
+        async ({path, run}) => {
+          await yarn.writeConfiguration(path, {
+            unstableIslands: {
+              a: {workspaces: [`workspace-a`], linker: `node-modules`},
+              b: {workspaces: [`workspace-b`], linker: `node-modules`},
+            },
+          });
+
+          await run(`install`);
+
+          const lockfileSource = await readLockfileSource(path);
+          const lockfile = JSON.parse(lockfileSource);
+
+          // The island that removed the peer dependency mustn't keep
+          // listing it as optional, nor take it away from the other one
+          expect(findLockfileEntry(lockfile.islands.a, `optional-peer-deps`).resolution).toEqual({
+            resolution: `optional-peer-deps@npm:1.0.0`,
+            version: `1.0.0`,
+          });
+
+          expect(findLockfileEntry(lockfile.islands.b, `optional-peer-deps`).resolution).toEqual({
+            resolution: `optional-peer-deps@npm:1.0.0`,
+            version: `1.0.0`,
+            peerDependencies: {
+              [`@types/no-deps`]: `*`,
+              [`no-deps`]: `*`,
+            },
+            optionalPeerDependencies: [
+              `@types/no-deps`,
+              `no-deps`,
+            ],
+          });
+
+          await run(`install`, `--immutable`);
+          await expect(readLockfileSource(path)).resolves.toEqual(lockfileSource);
         },
       ),
     );

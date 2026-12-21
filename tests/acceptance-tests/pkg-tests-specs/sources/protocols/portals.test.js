@@ -1,5 +1,6 @@
-const {xfs} = require(`@yarnpkg/fslib`);
+const {npath, xfs} = require(`@yarnpkg/fslib`);
 const {
+  fs: {toYarnPath},
   tests: {getPackageDirectoryPath},
 } = require(`pkg-tests-core`);
 
@@ -20,6 +21,31 @@ describe(`Protocols`, () => {
         });
       }),
     );
+
+    // The three only differ on Windows: `/C:/foo` is what every Yarn version
+    // writes into the manifests (and the only form Berry reads), while
+    // `C:\foo` and `C:/foo` are what users type.
+    for (const [form, format] of [
+      [`portable`, path => npath.toPortablePath(path)],
+      [`native`, path => npath.fromPortablePath(path)],
+      [`forward-slash native`, path => toYarnPath(path)],
+    ]) {
+      test(
+        `it should support absolute paths in their ${form} form`,
+        makeTemporaryEnv({
+          dependencies: {
+            [`no-deps`]: getPackageDirectoryPath(`no-deps`, `1.0.0`).then(dirPath => `portal:${format(dirPath)}`),
+          },
+        }, async ({path, run, source}) => {
+          await run(`install`);
+
+          await expect(source(`require('no-deps/package.json')`)).resolves.toMatchObject({
+            name: `no-deps`,
+            version: `1.0.0`,
+          });
+        }),
+      );
+    }
 
     test(
       `it should take into account portals' own dependencies`,

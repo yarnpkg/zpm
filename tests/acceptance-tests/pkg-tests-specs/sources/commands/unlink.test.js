@@ -1,7 +1,7 @@
-import {npath, xfs} from '@yarnpkg/fslib';
+import {xfs} from '@yarnpkg/fslib';
 
 const {
-  fs: {writeJson},
+  fs: {writeJson, toCanonicalPortablePath},
 } = require(`pkg-tests-core`);
 
 describe(`Commands`, () => {
@@ -19,7 +19,7 @@ describe(`Commands`, () => {
 
         await expect(xfs.readJsonPromise(`${path}/package.json`)).resolves.toMatchObject({
           resolutions: {
-            [`my-package`]: `portal:${npath.toPortablePath(`${tmp}/my-package`)}`,
+            [`my-package`]: `portal:${toCanonicalPortablePath(`${tmp}/my-package`)}`,
           },
         });
 
@@ -61,8 +61,8 @@ describe(`Commands`, () => {
 
           await expect(xfs.readJsonPromise(`${path}/package.json`)).resolves.toEqual(expect.objectContaining({
             resolutions: {
-              [`my-package-a`]: `portal:${npath.toPortablePath(`${tmp}/my-package-a`)}`,
-              [`my-package-b`]: `portal:${npath.toPortablePath(`${tmp}/my-package-b`)}`,
+              [`my-package-a`]: `portal:${toCanonicalPortablePath(`${tmp}/my-package-a`)}`,
+              [`my-package-b`]: `portal:${toCanonicalPortablePath(`${tmp}/my-package-b`)}`,
             },
           }));
 
@@ -72,7 +72,7 @@ describe(`Commands`, () => {
 
           await expect(xfs.readJsonPromise(`${path}/package.json`)).resolves.toEqual(expect.objectContaining({
             resolutions: {
-              [`my-package-a`]: `portal:${npath.toPortablePath(`${tmp}/my-package-a`)}`,
+              [`my-package-a`]: `portal:${toCanonicalPortablePath(`${tmp}/my-package-a`)}`,
             },
           }));
         },
@@ -111,8 +111,8 @@ describe(`Commands`, () => {
 
           await expect(xfs.readJsonPromise(`${path}/package.json`)).resolves.toEqual(expect.objectContaining({
             resolutions: {
-              [`my-package-a`]: `portal:${npath.toPortablePath(`${tmp}/my-package-a`)}`,
-              [`my-package-b`]: `portal:${npath.toPortablePath(`${tmp}/my-package-b`)}`,
+              [`my-package-a`]: `portal:${toCanonicalPortablePath(`${tmp}/my-package-a`)}`,
+              [`my-package-b`]: `portal:${toCanonicalPortablePath(`${tmp}/my-package-b`)}`,
             },
           }));
 
@@ -122,8 +122,8 @@ describe(`Commands`, () => {
 
           await expect(xfs.readJsonPromise(`${path}/package.json`)).resolves.not.toEqual(expect.objectContaining({
             resolutions: expect.objectContaining({
-              [`my-package-a`]: `portal:${npath.toPortablePath(`${tmp}/my-package-a`)}`,
-              [`my-package-b`]: `portal:${npath.toPortablePath(`${tmp}/my-package-b`)}`,
+              [`my-package-a`]: `portal:${toCanonicalPortablePath(`${tmp}/my-package-a`)}`,
+              [`my-package-b`]: `portal:${toCanonicalPortablePath(`${tmp}/my-package-b`)}`,
             }),
           }));
         },
@@ -162,8 +162,8 @@ describe(`Commands`, () => {
 
           await expect(xfs.readJsonPromise(`${path}/package.json`)).resolves.toEqual(expect.objectContaining({
             resolutions: {
-              [`my-package-a`]: `portal:${npath.toPortablePath(`${tmp}/my-package-a`)}`,
-              [`my-package-b`]: `portal:${npath.toPortablePath(`${tmp}/my-package-b`)}`,
+              [`my-package-a`]: `portal:${toCanonicalPortablePath(`${tmp}/my-package-a`)}`,
+              [`my-package-b`]: `portal:${toCanonicalPortablePath(`${tmp}/my-package-b`)}`,
             },
           }));
 
@@ -173,12 +173,12 @@ describe(`Commands`, () => {
 
           await expect(xfs.readJsonPromise(`${path}/package.json`)).resolves.toEqual(expect.objectContaining({
             resolutions: {
-              [`my-package-a`]: `portal:${npath.toPortablePath(`${tmp}/my-package-a`)}`,
+              [`my-package-a`]: `portal:${toCanonicalPortablePath(`${tmp}/my-package-a`)}`,
             },
           }));
           await expect(xfs.readJsonPromise(`${path}/package.json`)).resolves.not.toEqual(expect.objectContaining({
             resolutions: {
-              [`my-package-b`]: `portal:${npath.toPortablePath(`${tmp}/my-package-b`)}`,
+              [`my-package-b`]: `portal:${toCanonicalPortablePath(`${tmp}/my-package-b`)}`,
             },
           }));
         },
@@ -212,9 +212,9 @@ describe(`Commands`, () => {
 
         await expect(xfs.readJsonPromise(`${path}/package.json`)).resolves.toEqual(expect.objectContaining({
           resolutions: {
-            [`my-package`]: `portal:${npath.toPortablePath(`${tmp}/my-package`)}`,
-            [`workspace-a`]: `portal:${npath.toPortablePath(`${tmp}/my-workspace/packages/workspace-a`)}`,
-            [`workspace-b`]: `portal:${npath.toPortablePath(`${tmp}/my-workspace/packages/workspace-b`)}`,
+            [`my-package`]: `portal:${toCanonicalPortablePath(`${tmp}/my-package`)}`,
+            [`workspace-a`]: `portal:${toCanonicalPortablePath(`${tmp}/my-workspace/packages/workspace-a`)}`,
+            [`workspace-b`]: `portal:${toCanonicalPortablePath(`${tmp}/my-workspace/packages/workspace-b`)}`,
           },
         }));
 
@@ -222,7 +222,7 @@ describe(`Commands`, () => {
 
         await expect(xfs.readJsonPromise(`${path}/package.json`)).resolves.toEqual(expect.objectContaining({
           resolutions: {
-            [`my-package`]: `portal:${npath.toPortablePath(`${tmp}/my-package`)}`,
+            [`my-package`]: `portal:${toCanonicalPortablePath(`${tmp}/my-package`)}`,
           },
         }));
       }),
@@ -254,10 +254,10 @@ describe(`Commands`, () => {
 
           await expect(xfs.readJsonPromise(`${path}/package.json`)).resolves.toEqual(expect.objectContaining({
             resolutions: {
-              [`my-package-a`]: `portal:${npath.toPortablePath(`${tmp}/my-package-a`)}`,
-              [`my-package-b`]: `portal:${npath.toPortablePath(`${tmp}/my-package-b`)}`,
-              [`my-package-c`]: `portal:${npath.toPortablePath(`${tmp}/my-package-c`)}`,
-              [`my-package-d`]: `portal:${npath.toPortablePath(`${tmp}/my-package-d`)}`,
+              [`my-package-a`]: `portal:${toCanonicalPortablePath(`${tmp}/my-package-a`)}`,
+              [`my-package-b`]: `portal:${toCanonicalPortablePath(`${tmp}/my-package-b`)}`,
+              [`my-package-c`]: `portal:${toCanonicalPortablePath(`${tmp}/my-package-c`)}`,
+              [`my-package-d`]: `portal:${toCanonicalPortablePath(`${tmp}/my-package-d`)}`,
             },
           }));
 
@@ -267,14 +267,14 @@ describe(`Commands`, () => {
 
           await expect(xfs.readJsonPromise(`${path}/package.json`)).resolves.toEqual(expect.objectContaining({
             resolutions: {
-              [`my-package-c`]: `portal:${npath.toPortablePath(`${tmp}/my-package-c`)}`,
+              [`my-package-c`]: `portal:${toCanonicalPortablePath(`${tmp}/my-package-c`)}`,
             },
           }));
           await expect(xfs.readJsonPromise(`${path}/package.json`)).resolves.not.toEqual(expect.objectContaining({
             resolutions: {
-              [`my-package-a`]: `portal:${npath.toPortablePath(`${tmp}/my-package-a`)}`,
-              [`my-package-b`]: `portal:${npath.toPortablePath(`${tmp}/my-package-b`)}`,
-              [`my-package-d`]: `portal:${npath.toPortablePath(`${tmp}/my-package-d`)}`,
+              [`my-package-a`]: `portal:${toCanonicalPortablePath(`${tmp}/my-package-a`)}`,
+              [`my-package-b`]: `portal:${toCanonicalPortablePath(`${tmp}/my-package-b`)}`,
+              [`my-package-d`]: `portal:${toCanonicalPortablePath(`${tmp}/my-package-d`)}`,
             },
           }));
         },

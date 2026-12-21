@@ -213,6 +213,9 @@ pub async fn handle_connection(
     // Notification receivers from subscriptions
     let mut notification_receivers: Vec<mpsc::UnboundedReceiver<DaemonNotification>> = Vec::new();
 
+    // Subscription of the `watchTasks` request, replaced when it's sent again
+    let mut watch_guard: Option<SubscriptionGuard> = None;
+
     // Subscribe to global notifications (e.g. taskfile changes)
     let mut global_rx = {
         let (tx, rx) = oneshot::channel();
@@ -278,12 +281,25 @@ pub async fn handle_connection(
                         let request_id = envelope.request_id;
                         let request = envelope.request;
 
-                        let subscription_id = setup_subscription_if_needed(
-                            &request,
-                            &ctx.command_tx,
-                            &mut subscription_guards,
-                            &mut notification_receivers,
-                        ).await;
+                        let subscription_id = match &request {
+                            DaemonRequest::WatchTasks { output } => {
+                                setup_watch_subscription(
+                                    *output,
+                                    &ctx.command_tx,
+                                    &mut watch_guard,
+                                    &mut notification_receivers,
+                                ).await
+                            },
+
+                            _ => {
+                                setup_subscription_if_needed(
+                                    &request,
+                                    &ctx.command_tx,
+                                    &mut subscription_guards,
+                                    &mut notification_receivers,
+                                ).await
+                            },
+                        };
 
                         let response = dispatch_request(
                             request,
@@ -408,6 +424,32 @@ async fn setup_subscription_if_needed(
     ).await?;
 
     guards.push(SubscriptionGuard::new(sub_id, command_tx.clone()));
+    receivers.push(rx);
+    Some(sub_id)
+}
+
+/// Subscribe to the notifications of every task (no context, full tree),
+/// replacing the previous watch of the connection. The previous receiver ends
+/// once the coordinator drops its sender.
+async fn setup_watch_subscription(
+    output: bool,
+    command_tx: &CommandSender,
+    watch_guard: &mut Option<SubscriptionGuard>,
+    receivers: &mut Vec<mpsc::UnboundedReceiver<DaemonNotification>>,
+) -> Option<SubscriptionId> {
+    let output_scope
+        = if output {SubscriptionScope::FullTree} else {SubscriptionScope::None};
+
+    *watch_guard = None;
+
+    let (sub_id, rx) = create_subscription_if_needed(
+        output_scope,
+        SubscriptionScope::FullTree,
+        None,
+        command_tx,
+    ).await?;
+
+    *watch_guard = Some(SubscriptionGuard::new(sub_id, command_tx.clone()));
     receivers.push(rx);
     Some(sub_id)
 }

@@ -1,0 +1,36 @@
+{
+  "packages": [
+    "bash",
+    "bat",
+    "git",
+    "libgcc"
+  ],
+  "apks": {
+    "main": {
+      "bash-5.3.9-r1.apk": "95f4f976bdf2f4ca18ff41c32916eb6d7b12a0dae12504d55d04427460d6542f",
+      "brotli-libs-1.2.1-r0.apk": "f802b9d5a329c216f02e73607cb8f662c434767e41686367ac0afcf6d0d45d64",
+      "c-ares-1.34.9-r0.apk": "1bda7f36597a3f6d616b0c8bd25cd611299bf353ec5ee2ae102e97694885c2f1",
+      "git-2.54.1-r0.apk": "6a9dc5e00013a8daecedd1c2951ec16fc69f0e5ade6847db81e86a9e658323b7",
+      "less-702-r0.apk": "21cd153170e11b656e2e96c60356cc184f0466879c9d94e35a7e2815c73446a1",
+      "libcurl-8.23.0-r0.apk": "64ae89f6e5d318ed5209778232191806ce49644ce9e09540b7d7830a5330d127",
+      "libexpat-2.11.0-r0.apk": "cf19455af9c5c9dcd3915294d299f743553855519431bba38577b8c4a23c4373",
+      "libgcc-15.2.0-r5.apk": "369aaa6e9d099a737bad6dd3e6c2fe7bb1547ca26d22b94ee0411228f709b403",
+      "libidn2-2.3.8-r0.apk": "d02ffda4510652f89c5fb89cd2e7ff721afb0c74e7d75476ad60bebe7ac0ae20",
+      "libncursesw-6.6_p20260516-r0.apk": "51a7aa4b3ec40b144d0801c0544e0a9f62e2a41d04b6067bb5e95786040741c6",
+      "libpsl-0.21.5-r3.apk": "b31e91371425d5f80c1db5cba2a849956b65c802add0b49de844b2ca961aa8da",
+      "libssh2-1.11.1-r4.apk": "c72b94198dd37e5cdc9c0e584d031eb31f9b24b5cf87be48032c9e247fd9e7eb",
+      "libunistring-1.4.2-r0.apk": "58abfcbce2459071c505771a572a79953d6043d72b643ed0d5285ca39cdaf85c",
+      "ncurses-terminfo-base-6.6_p20260516-r0.apk": "e0c546b9461bdce206a90bc720cb69aa4628b5a5b8d908c3e5084e00f28f6a9d",
+      "nghttp2-libs-1.70.0-r0.apk": "7ef451f4dcdc065aa872c2f3c78b9d9bb4348caa5bcc70dee0c9e1fcf8e4c1fd",
+      "oniguruma-6.9.10-r0.apk": "df2b17f23b16edb362db6cc4750c4e51afe91573616c2c123365b94fdec29036",
+      "pcre2-10.49-r0.apk": "03efd0b29f7f38deb10a9ccb54f56e19683eb7ac27eb1f347e6dbd2e59ea000d",
+      "readline-8.3.3-r1.apk": "9f0ae0923c02b0d6aba62e9173542b65396ba3f0efefcbf087ea32f1120e7b34",
+      "zstd-libs-1.6.0-r1.apk": "923a9b5fffbc8272ce65b67fa7f768a9e3ea55c395b36030dc11635f29645eae"
+    },
+    "community": {
+      "bat-0.26.1-r0.apk": "52ccdac06ffb9de455b8c1377a3991390545aeb50f429552af77136a9a8239e4",
+      "libgit2-1.9.7-r0.apk": "0ba746f6f97f2d3592f01dd05a75c8953c248a7995bd56c1d857c5f29ae154b9",
+      "llhttp-9.4.4-r0.apk": "5994677d4f9843f4d9d0953d510d8bc494ed204a1eccc0cb5c61f2a7313fabe9"
+    }
+  }
+}

@@ -1,7 +1,7 @@
 mod context_registry;
 mod event_history;
 mod file_watcher;
-mod long_lived_registry;
+mod persistent_registry;
 mod output_buffer;
 mod process_registry;
 mod subscription_manager;
@@ -11,11 +11,11 @@ mod taskfile_watcher;
 pub use context_registry::ContextRegistry;
 pub use event_history::{EventHistory, now_ms};
 pub use file_watcher::FileWatcher;
-pub use long_lived_registry::LongLivedRegistry;
+pub use persistent_registry::PersistentRegistry;
 pub use output_buffer::OutputBuffer;
 pub use process_registry::ProcessRegistry;
 pub use subscription_manager::{SubscriptionId, SubscriptionManager};
-pub use task_graph::{TaskGraph, LONG_LIVED_ATTRIBUTE};
+pub use task_graph::{PersistentDependency, TaskGraph, TaskState};
 pub use taskfile_watcher::TaskfileWatcher;
 
 // Re-export scheduler types that are used across the coordinator
@@ -50,12 +50,16 @@ pub struct CoordinatorState {
     pub graph: TaskGraph,
     pub contexts: ContextRegistry,
     pub processes: ProcessRegistry,
-    pub long_lived: LongLivedRegistry,
+    pub persistent: PersistentRegistry,
     pub subscriptions: SubscriptionManager,
     pub output: OutputBuffer,
     pub event_history: EventHistory,
     pub taskfile_watcher: TaskfileWatcher,
     pub file_watcher: FileWatcher,
+    /// Number of terminal transitions so far; lets the coordinator detect
+    /// that a scheduling pass made progress (e.g. script-less tasks
+    /// completing synchronously) and that another pass is needed.
+    pub closed_tasks_counter: u64,
 }
 
 impl CoordinatorState {
@@ -70,20 +74,27 @@ impl CoordinatorState {
             graph: TaskGraph::new(),
             contexts: ContextRegistry::new(),
             processes: ProcessRegistry::new(),
-            long_lived: LongLivedRegistry::new(),
+            persistent: PersistentRegistry::new(),
             subscriptions: SubscriptionManager::new(),
             output: OutputBuffer::new(output_buffer_max_lines, max_closed_tasks),
             event_history: EventHistory::new(),
             taskfile_watcher: TaskfileWatcher::new(taskfile_notify_tx),
             file_watcher: FileWatcher::new(file_notify_tx, project_cwd),
+            closed_tasks_counter: 0,
         }
     }
 
     /// Clean up all registries for a task that has reached a terminal state.
     /// Called by every transition that ends a task (complete, fail, cancel).
     fn close_task(&mut self, task_id: &ContextualTaskId) -> CloseTaskEffect {
+        self.closed_tasks_counter += 1;
+
         // 1. Decrement the context's active task counter
         self.contexts.decrement(&task_id.context_id);
+        if !self.contexts.is_active(&task_id.context_id) {
+            self.graph.context_callers.remove(&task_id.context_id);
+            self.graph.context_prerequisites.remove(&task_id.context_id);
+        }
 
         // 2. Output buffer: mark closed, may trigger eviction of old closed tasks
         let evicted = self.output.mark_closed(task_id.clone());
@@ -96,8 +107,8 @@ impl CoordinatorState {
             }
         }
 
-        // 3. Long-lived registry (no-op if not long-lived)
-        self.long_lived.remove(&task_id.task_id);
+        // 3. Persistent registry (no-op if not persistent)
+        self.persistent.remove(&task_id.task_id);
 
         // 4. Process registry: take PID if still registered
         let pid = self.processes.take_pid_for_task(task_id);
@@ -142,8 +153,13 @@ impl CoordinatorState {
         if self.graph.try_complete_task(task_id) {
             self.on_task_completed(task_id, exit_code)
         } else if self.graph.has_failed_subtask(task_id) {
-            // Subtask already failed - fail the parent (no signal for propagated failure)
-            self.fail_task(task_id, 1, None)
+            // Subtask already failed - fail the parent with the subtask's exit
+            // code, as if it had failed while the parent was waiting (no signal
+            // for propagated failure). Cancelled subtasks have no exit code.
+            let exit_code
+                = self.graph.get_subtask_failure_exit_code(task_id).unwrap_or(1);
+
+            self.fail_task(task_id, exit_code, None)
         } else {
             // Task stays in WaitingForSubtasks until all subtasks complete
             TransitionEffects::default()
@@ -205,13 +221,17 @@ impl CoordinatorState {
         }
 
         // Propagate failure to parents that are waiting for subtasks
-        // (propagated failures have no signal — only the original task does)
+        // (propagated failures have no signal — only the original task does).
+        // Parents whose script is still running remember the exit code, so
+        // that they fail with it once their script exits.
         let parents = self.graph.find_parents(task_id);
         for parent in parents {
             if self.graph.get_waiting_exit_code(&parent).is_some() {
                 let parent_effects = self.fail_task(&parent, exit_code, None);
                 effects.notifications.extend(parent_effects.notifications);
                 effects.pids_to_kill.extend(parent_effects.pids_to_kill);
+            } else if !self.graph.is_script_finished(&parent) {
+                self.graph.record_subtask_failure(&parent, exit_code);
             }
         }
 
@@ -256,8 +276,12 @@ impl CoordinatorState {
             .cloned()
             .collect();
 
-        // 2. Sort in topological order (dependencies first, alphabetical tiebreak)
-        let sorted = topological_sort(&tasks_to_cancel, &self.graph.resolved.tasks);
+        // 2. Sort in topological order (dependencies first, alphabetical tiebreak),
+        // following what the pushes of this context resolved
+        let sorted = match self.graph.context_prerequisites.get(context_id) {
+            Some(prerequisites) => topological_sort(&tasks_to_cancel, prerequisites),
+            None => tasks_to_cancel,
+        };
 
         for task_id in &sorted {
             let task_effects = self.cancel_task(task_id);
@@ -278,13 +302,13 @@ impl CoordinatorState {
         effects
     }
 
-    /// Handle warm-up completion for a long-lived task.
+    /// Handle warm-up completion for a persistent task.
     /// Returns empty effects if the task is already terminal (guards against
     /// the timer firing after task failure).
     ///
     /// Stale timers from a previous run are prevented by aborting the timer's
-    /// tokio task when the long-lived task is stopped (see `stop_long_lived`
-    /// and `LongLivedRegistry::remove`).
+    /// tokio task when the persistent task is stopped (see `stop_persistent`
+    /// and `PersistentRegistry::remove`).
     pub fn warm_up_complete(
         &mut self,
         task_id: &ContextualTaskId,
@@ -298,7 +322,7 @@ impl CoordinatorState {
         }
 
         self.graph.mark_warm_up_complete(task_id);
-        self.long_lived.mark_warm_up_complete(base_task_id);
+        self.persistent.mark_warm_up_complete(base_task_id);
 
         effects.notifications.push(DaemonNotification::TaskWarmUpComplete {
             task_id: task_id.clone(),
@@ -307,7 +331,7 @@ impl CoordinatorState {
         effects
     }
 
-    /// Stop a long-lived task by task ID. Removes the long-lived registry
+    /// Stop a persistent task by task ID. Removes the persistent registry
     /// entry and returns the PID to kill.
     ///
     /// Does NOT call close_task — the process is still alive after we send
@@ -315,16 +339,16 @@ impl CoordinatorState {
     /// normal task_script_finished → fail_task → close_task path handles
     /// the full cleanup. This avoids double-eviction of output buffers
     /// and lets add_task re-register the task cleanly on restart.
-    pub fn stop_long_lived(
+    pub fn stop_persistent(
         &mut self,
         task_id: &zpm_tasks::TaskId,
         contextual_task_id: &ContextualTaskId,
     ) -> TransitionEffects {
         let mut effects = TransitionEffects::default();
 
-        // Remove from long-lived registry first so that a subsequent
+        // Remove from persistent registry first so that a subsequent
         // PushTasks for the same task doesn't attach to the dying instance.
-        self.long_lived.remove(task_id);
+        self.persistent.remove(task_id);
 
         // Check if spawning (between spawn and PID registration)
         if self.processes.mark_spawning_pending_cancel(contextual_task_id) {
@@ -422,4 +446,169 @@ fn topological_sort(
     debug_assert_eq!(result.len(), tasks.len(), "topological_sort: cycle detected — {} tasks not processed", tasks.len() - result.len());
 
     result
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    use zpm_primitives::Ident;
+    use zpm_tasks::TaskName;
+
+    use super::super::{ipc::PERSISTENT_CONTEXT_ID, scheduler::dependencies};
+
+    fn task(name: &str) -> ContextualTaskId {
+        ContextualTaskId::new(TaskId {
+            workspace: Ident::new("test-package"),
+            task_name: TaskName::new(name).unwrap(),
+        }, "context".to_string())
+    }
+
+    /// A state where `parent` is running and has pushed `subtask`.
+    fn state_with_subtask() -> (CoordinatorState, ContextualTaskId, ContextualTaskId) {
+        let (file_tx, _)
+            = mpsc::unbounded_channel();
+        let (taskfile_tx, _)
+            = mpsc::unbounded_channel();
+
+        let mut state
+            = CoordinatorState::new(100, 100, file_tx, taskfile_tx, std::env::temp_dir());
+
+        let parent
+            = task("parent");
+        let subtask
+            = task("subtask");
+
+        for task_id in [&parent, &subtask] {
+            state.graph.set_as_target(task_id);
+            state.contexts.increment(&task_id.context_id);
+        }
+
+        state.graph.subtasks.entry(parent.clone()).or_default().insert(subtask.clone());
+        state.graph.parents.entry(subtask.clone()).or_default().insert(parent.clone());
+
+        (state, parent, subtask)
+    }
+
+    fn completed_exit_code(effects: &TransitionEffects, task_id: &ContextualTaskId) -> Option<i32> {
+        effects.notifications.iter().find_map(|notification| match notification {
+            DaemonNotification::TaskCompleted { task_id: id, exit_code, .. } if id == task_id
+                => Some(*exit_code),
+
+            _
+                => None,
+        })
+    }
+
+    #[test]
+    fn parent_fails_with_subtask_exit_code_when_subtask_fails_after_parent_script() {
+        let (mut state, parent, subtask)
+            = state_with_subtask();
+
+        let effects
+            = state.task_script_finished(&parent, 0, None);
+        assert_eq!(completed_exit_code(&effects, &parent), None);
+
+        let effects
+            = state.task_script_finished(&subtask, 55, None);
+        assert_eq!(completed_exit_code(&effects, &subtask), Some(55));
+        assert_eq!(completed_exit_code(&effects, &parent), Some(55));
+    }
+
+    #[test]
+    fn parent_fails_with_subtask_exit_code_when_subtask_fails_before_parent_script() {
+        let (mut state, parent, subtask)
+            = state_with_subtask();
+
+        let effects
+            = state.task_script_finished(&subtask, 55, None);
+        assert_eq!(completed_exit_code(&effects, &subtask), Some(55));
+        assert_eq!(completed_exit_code(&effects, &parent), None);
+
+        let effects
+            = state.task_script_finished(&parent, 0, None);
+        assert_eq!(completed_exit_code(&effects, &parent), Some(55));
+    }
+
+    #[test]
+    fn parent_keeps_its_own_exit_code_when_its_script_fails_after_a_subtask_failure() {
+        let (mut state, parent, subtask)
+            = state_with_subtask();
+
+        state.task_script_finished(&subtask, 55, None);
+
+        let effects
+            = state.task_script_finished(&parent, 66, None);
+        assert_eq!(completed_exit_code(&effects, &parent), Some(66));
+    }
+    /// A state where `client`, in the context of a run, depends on the
+    /// persistent `server`, which lives in the persistent context.
+    fn state_with_persistent_dependency() -> (CoordinatorState, ContextualTaskId, ContextualTaskId) {
+        let (file_tx, _)
+            = mpsc::unbounded_channel();
+        let (taskfile_tx, _)
+            = mpsc::unbounded_channel();
+
+        let mut state
+            = CoordinatorState::new(100, 100, file_tx, taskfile_tx, std::env::temp_dir());
+
+        let client
+            = task("client");
+        let server
+            = ContextualTaskId::new(task("server").task_id, PERSISTENT_CONTEXT_ID.to_string());
+
+        for (task_id, is_persistent) in [(&client, false), (&server, true)] {
+            state.graph.context_prerequisites
+                .entry(task_id.context_id.clone())
+                .or_default()
+                .insert(task_id.task_id.clone(), vec![]);
+            state.graph.prepared.insert(task_id.clone(), PreparedTask {
+                script: "true".to_string(),
+                cwd: zpm_utils::Path::new(),
+                env: Default::default(),
+                prefix: String::new(),
+                args: vec![],
+                is_persistent,
+            });
+
+            state.contexts.increment(&task_id.context_id);
+        }
+
+        state.graph.add_cross_context_prerequisites(&client, vec![server.clone()]);
+
+        (state, client, server)
+    }
+
+    #[test]
+    fn task_waits_for_the_warm_up_of_a_persistent_dependency_living_in_another_context() {
+        let (mut state, client, server)
+            = state_with_persistent_dependency();
+
+        let no_running_task
+            = std::collections::HashSet::new();
+
+        assert_eq!(dependencies::find_ready_tasks(&state.graph, &no_running_task, 10), vec![server.clone()]);
+
+        let running
+            = std::collections::HashSet::from([server.clone()]);
+
+        assert_eq!(dependencies::find_ready_tasks(&state.graph, &running, 10), vec![]);
+
+        state.warm_up_complete(&server, &server.task_id);
+
+        assert_eq!(dependencies::find_ready_tasks(&state.graph, &running, 10), vec![client]);
+    }
+
+    #[test]
+    fn task_is_cancelled_when_a_persistent_dependency_fails_before_it_started() {
+        let (mut state, client, server)
+            = state_with_persistent_dependency();
+
+        state.task_script_finished(&server, 1, None);
+
+        let no_running_task
+            = std::collections::HashSet::new();
+
+        assert_eq!(dependencies::find_tasks_to_fail(&state.graph, &no_running_task), vec![client]);
+    }
 }

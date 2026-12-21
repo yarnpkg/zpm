@@ -8,16 +8,14 @@ use zpm_primitives::{Descriptor, Ident, PeerRange, descriptor_map_deserializer, 
 use zpm_switch::PackageManagerField;
 use zpm_utils::{Path, Requirements, ToFileString};
 use bin::BinField;
-use exports::ExportsField;
-use imports::ImportsField;
+use conditional_target::ConditionalTargetField;
 use resolutions::ResolutionsField;
 use serde::{Deserialize, Serialize};
 
 pub mod bin;
 pub mod browser;
-pub mod exports;
+pub mod conditional_target;
 pub mod helpers;
-pub mod imports;
 pub mod resolutions;
 
 #[derive(Clone, Debug, Deserialize, Serialize, Archive, rkyv::Serialize, rkyv::Deserialize)]
@@ -146,6 +144,11 @@ pub struct RemoteManifest {
     #[serde(default)]
     #[serde(skip_serializing_if = "Option::is_none")]
     pub dist: Option<DistManifest>,
+
+    #[serde(default)]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde_as(deserialize_as = "DefaultOnError")]
+    pub bin: Option<BinField>,
 }
 
 #[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq, Eq, Archive, rkyv::Serialize, rkyv::Deserialize)]
@@ -166,11 +169,11 @@ pub struct PublishConfig {
 
     #[serde(default)]
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub exports: Option<ExportsField>,
+    pub exports: Option<ConditionalTargetField>,
 
     #[serde(default)]
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub imports: Option<ImportsField>,
+    pub imports: Option<ConditionalTargetField>,
 
     #[serde(default)]
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -212,6 +215,7 @@ pub enum ManifestNpmPublishAccess {
     Restricted,
 }
 
+#[serde_as]
 #[derive(Clone, Debug, Default, Deserialize, Serialize, Archive, rkyv::Serialize, rkyv::Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Manifest {
@@ -245,11 +249,11 @@ pub struct Manifest {
 
     #[serde(default)]
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub exports: Option<ExportsField>,
+    pub exports: Option<ConditionalTargetField>,
 
     #[serde(default)]
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub imports: Option<ImportsField>,
+    pub imports: Option<ConditionalTargetField>,
 
     #[serde(default)]
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -258,10 +262,6 @@ pub struct Manifest {
     #[serde(default)]
     #[serde(skip_serializing_if = "Option::is_none")]
     pub browser: Option<BrowserField>,
-
-    #[serde(default)]
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub bin: Option<BinField>,
 
     #[serde(default)]
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -367,5 +367,42 @@ impl Manifest {
     pub fn iter_peer_dependencies(&self) -> impl Iterator<Item = PeerDependency<'_>> {
         self.remote.peer_dependencies.iter()
             .map(|(ident, range)| PeerDependency { ident, range })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn it_should_parse_imports_with_the_exports_grammar() {
+        let imports_text
+            = r##"{"#a":["./a.js","./b.js"],"#b":{"node":["./n.js"],"default":null}}"##;
+
+        let manifest
+            = helpers::parse_manifest(&format!(r#"{{"imports":{imports_text}}}"#)).unwrap();
+
+        let imports
+            = manifest.imports.unwrap();
+
+        let path = |raw: &str| ConditionalTargetField::Path(zpm_utils::RawPath {
+            path: Path::try_from(raw).unwrap(),
+            raw: raw.to_string(),
+        });
+
+        assert_eq!(imports, ConditionalTargetField::Map(vec![
+            ("#a".to_string(), ConditionalTargetField::Array(vec![path("./a.js"), path("./b.js")])),
+            ("#b".to_string(), ConditionalTargetField::Map(vec![
+                ("node".to_string(), ConditionalTargetField::Array(vec![path("./n.js")])),
+                ("default".to_string(), ConditionalTargetField::Null),
+            ])),
+        ]));
+
+        let paths = imports.paths()
+            .map(|path| path.raw.as_str())
+            .collect::<Vec<_>>();
+
+        assert_eq!(paths, vec!["./a.js", "./b.js", "./n.js"]);
+        assert_eq!(serde_json::to_string(&imports).unwrap(), imports_text);
     }
 }

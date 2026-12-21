@@ -1,0 +1,29 @@
+{
+  "title": "Patching dependencies",
+  "description": "Fix a bug in a dependency without forking it.",
+  "open": [
+    "package.json"
+  ],
+  "checks": [
+    {
+      "id": "patch-file",
+      "label": "Write the patch file",
+      "add": {
+        "path": ".yarn/patches/ms-npm-2.1.3.patch",
+        "text": "diff --git a/index.js b/index.js\n--- a/index.js\n+++ b/index.js\n@@ -8,3 +8,3 @@\n var d = h * 24;\n var w = d * 7;\n-var y = d * 365.25;\n+var y = d * 365;"
+      }
+    },
+    {
+      "id": "patch-reference",
+      "label": "Make package.json refer to the patch",
+      "set": {
+        "path": "package.json",
+        "key": [
+          "dependencies",
+          "ms"
+        ],
+        "value": "patch:ms@^2.1.3#~/.yarn/patches/ms-npm-2.1.3.patch"
+      }
+    }
+  ]
+}

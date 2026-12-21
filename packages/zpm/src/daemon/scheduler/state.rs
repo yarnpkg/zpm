@@ -68,5 +68,5 @@ pub struct PreparedTask {
     pub env: BTreeMap<String, String>,
     pub prefix: String,
     pub args: Vec<String>,
-    pub is_long_lived: bool,
+    pub is_persistent: bool,
 }

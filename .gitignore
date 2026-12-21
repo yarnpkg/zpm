@@ -5,6 +5,9 @@
 !/website/.astro/content.d.ts
 !/website/.astro/types.d.ts
 
+# Copied at build time by website/plugins/playground-assets.mjs
+/website/public/playground/licenses
+
 /artifacts
 /target
 /local

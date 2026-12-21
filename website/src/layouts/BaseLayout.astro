@@ -1,11 +1,11 @@
 ---
 import Nav from '../components/Nav.astro';
 import '../styles/tailwind.css';
+import '../styles/theme.css';
 import '../styles/search.css';
 
 interface Props {
   title: string;
-  variant?: 'index' | 'docs';
   activePage?: string;
   description?: string;
   canonicalPath?: string;
@@ -13,8 +13,7 @@ interface Props {
   ogImage?: string;
 }
 
-const { title, variant = `index`, activePage, description, canonicalPath, ogType = `website`, ogImage } = Astro.props;
-const isDocs = variant === `docs`;
+const { title, activePage, description, canonicalPath, ogType = `website`, ogImage } = Astro.props;
 const canonicalUrl = new URL(canonicalPath ?? Astro.url.pathname, Astro.site).href;
 const pathname = Astro.url.pathname.replace(/\.html$/, ``).replace(/\/$/, ``) || `/index`;
 const ogImageUrl = ogImage ?? new URL(`/og${pathname}.png`, Astro.site).href;
@@ -49,16 +48,10 @@ const ogImageUrl = ogImage ?? new URL(`/og${pathname}.png`, Astro.site).href;
 </head>
 <body class="m-0 p-0 overflow-x-hidden antialiased">
 
-<div class="sky fixed inset-0 z-0"></div>
+<div class="sky fixed inset-0 z-0 pointer-events-none" aria-hidden="true"></div>
 
-<canvas id="stars" class="stars-canvas fixed inset-0 z-[1] pointer-events-none"></canvas>
-
-{isDocs && (
-  <div class="fixed inset-0 z-[2] pointer-events-none bg-[color-mix(in_oklch,var(--bg-0)_35%,transparent)]"></div>
-)}
-
-<div class="relative z-[3]">
-  <Nav variant={variant} activePage={activePage} />
+<div class="relative z-[1]">
+  <Nav activePage={activePage} />
   <slot />
 </div>
 

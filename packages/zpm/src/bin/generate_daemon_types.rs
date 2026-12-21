@@ -2,9 +2,9 @@ use std::{env, fs, path::PathBuf};
 
 use ts_rs::{Config, TS};
 use zpm::daemon::{
-    AttachedLongLivedTask, BufferedOutputLine, DaemonMessage, DaemonMeta, DaemonNotification,
-    DaemonRequest, DaemonRequestEnvelope, DaemonResponse, DeclaredTaskInfo, LongLivedTaskInfo,
-    LongLivedTaskStatus, SubscriptionScope, TaskEvent, TaskEventState, TaskSubscription,
+    AttachedPersistentTask, BufferedOutputLine, DaemonMessage, DaemonMeta, DaemonNotification,
+    DaemonRequest, DaemonRequestEnvelope, DaemonResponse, DeclaredTaskInfo, PersistentTaskInfo,
+    PersistentTaskStatus, SubscriptionScope, TaskEvent, TaskEventState, TaskSubscription,
     TaskfileError,
 };
 
@@ -79,14 +79,14 @@ fn render() -> String {
         to_exported_declaration::<DaemonRequestEnvelope>(&config),
         to_exported_declaration::<DaemonRequest>(&config),
         to_exported_declaration::<BufferedOutputLine>(&config),
-        to_exported_declaration::<AttachedLongLivedTask>(&config),
+        to_exported_declaration::<AttachedPersistentTask>(&config),
         to_exported_declaration::<DaemonMeta>(&config),
-        to_exported_declaration::<LongLivedTaskStatus>(&config),
+        to_exported_declaration::<PersistentTaskStatus>(&config),
         to_exported_declaration::<TaskEventState>(&config),
         to_exported_declaration::<TaskEvent>(&config),
         to_exported_declaration::<DeclaredTaskInfo>(&config),
         to_exported_declaration::<TaskfileError>(&config),
-        to_exported_declaration::<LongLivedTaskInfo>(&config),
+        to_exported_declaration::<PersistentTaskInfo>(&config),
         to_exported_declaration::<DaemonResponse>(&config),
         to_exported_declaration::<DaemonNotification>(&config),
         to_exported_declaration::<DaemonMessage>(&config),

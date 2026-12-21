@@ -48,7 +48,44 @@ You can extend multiple profiles, and they will all be merged together. The `def
 
 ## Profile inheritance
 
-Profiles can extend other profiles, allowing you to build up complex configurations from simpler building blocks. When a profile extends another, all of its dev dependencies are inherited. If multiple profiles define the same dependency, the workspace's own `devDependencies` take precedence, followed by profiles applied later in the resolution order.
+Profiles can extend other profiles, allowing you to build up complex configurations from simpler building blocks. When a profile extends another, all of its dev dependencies are inherited.
+
+## Precedence
+
+When the same dependency is defined in several places, the most specific definition wins:
+
+1. The workspace's own `devDependencies`.
+
+2. Profiles listed directly in the workspace's `extends` field. If two listed profiles define the same dependency, the later one wins.
+
+3. Profiles inherited transitively through `extends` chains. A profile always overrides the profiles it extends, and an inherited profile never overrides one the workspace lists directly. Between two profiles at the same depth, the one listed later wins (along with its ancestors).
+
+4. The `default` profile and anything it extends. It only fills in dependencies that nothing else defines, even if named in an `extends` list.
+
+For example, with this configuration:
+
+```yaml
+workspaceProfiles:
+  default:
+    devDependencies:
+      "eslint": "^9.0.0"
+      "prettier": "^3.6.0"
+
+  legacy-lint:
+    devDependencies:
+      "eslint": "^8.57.0"
+```
+
+A workspace with `"extends": ["legacy-lint"]` gets ESLint 8 and Prettier 3, while every other workspace gets ESLint 9 and Prettier 3. A workspace listing `eslint` in its own `devDependencies` uses that range regardless of any profile.
+
+## Upgrading profile dependencies
+
+`yarn up` updates matching entries inside `workspaceProfiles` in `.yarnrc.yml` right alongside matching entries in workspace `package.json` files, preserving any `patch:` or alias wrapper:
+
+```bash
+# Updates `typescript` in every profile and workspace that declares it
+yarn up typescript
+```
 
 ## Limitations
 

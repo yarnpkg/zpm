@@ -21,6 +21,16 @@ fn get_branch_ref(branch: &str) -> String {
 ///
 /// This command clones or updates a ZPM repository, builds a fresh Yarn binary, and links the current project to that binary through Yarn Switch.
 ///
+/// ## Examples
+///
+/// Build Yarn from the `main` branch
+///
+/// `yarn set version from sources`
+///
+/// Build Yarn from a pull request
+///
+/// `yarn set version from sources --branch 1234`
+///
 #[cli::command]
 #[cli::path("set", "version", "from", "sources")]
 #[cli::category("Configuration commands")]
@@ -67,7 +77,7 @@ impl SetVersionFromSources {
         println!();
 
         let bundle_path
-            = target.with_join_str("target/release/yarn-bin");
+            = target.with_join_str(format!("target/release/yarn-bin{}", std::env::consts::EXE_SUFFIX));
 
         if !bundle_path.fs_exists() {
             run_build(&target).await?;
@@ -82,7 +92,7 @@ impl SetVersionFromSources {
         let mut env
             = ScriptEnvironment::new()?;
 
-        run_command(&mut env, "yarn", &["switch", "link", bundle_path.as_str()]).await?;
+        run_command(&mut env, "yarn", &["switch", "link", &bundle_path.to_native_string()]).await?;
 
         Ok(())
     }

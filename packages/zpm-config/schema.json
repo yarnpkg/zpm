@@ -3,12 +3,13 @@
   "type": "object",
   "title": "Settings",
   "propertyAliases": {
+    "approvedSources": ["approvedGitRepositories"],
     "enableAutoTypes": ["tsEnableAutoTypes"]
   },
   "properties": {
-    "approvedGitRepositories": {
+    "approvedSources": {
       "type": "array",
-      "description": "Array of glob patterns for git repository URLs that are allowed to be fetched. An empty list blocks all git dependencies.",
+      "description": "Glob patterns of the git repositories and tarball URLs that dependencies can be fetched from, wherever they appear in the dependency tree (lockfile entries and cached packages included). The default empty list blocks every git and tarball URL dependency; npm registry packages, local paths (`file:`, `portal:`, `link:`), and workspaces aren't affected. Patterns are matched against the full URL (`*` doesn't match `/`, `**` matches anything): tarball URLs as written in the dependency (`https://example.com/tarballs/*`), GitHub repositories as both `https://github.com/<owner>/<repo>.git` and `git@github.com:<owner>/<repo>.git` whichever way the dependency is written, and other git repositories as written minus their fragment and the `git+` prefix of `git+https:` URLs, so that their ssh and https forms need separate patterns. Formerly `approvedGitRepositories`, which still works as an alias.",
       "items": {
         "type": "string"
       },
@@ -17,10 +18,19 @@
     "changesetBaseRefs": {
       "type": "array",
       "description": "The list of git refs to use as base for changeset detection. Defaults to ['main', 'master'] if not set.",
+      "affectsInstall": false,
       "items": {
         "type": "string"
       },
       "default": ["main", "master"]
+    },
+    "changesetGlobalFiles": {
+      "type": "array",
+      "description": "Glob patterns (relative to the project root) of files whose change marks every workspace as changed during changeset detection (similar to turbo's globalDependencies).",
+      "items": {
+        "type": "string"
+      },
+      "default": []
     },
     "cloneConcurrency": {
       "type": "usize",
@@ -29,22 +39,31 @@
     },
     "compressionLevel": {
       "type": ["zpm_formats::CompressionAlgorithm", "null"],
-      "description": "The compression level to use for the packed file"
+      "description": "The Deflate compression level (0-9) used for the cache archives; archives are stored uncompressed when unset"
     },
     "daemonOutputBufferMaxLines": {
       "type": "usize",
       "description": "Maximum number of output lines to keep in memory per task in the daemon",
+      "affectsInstall": false,
       "default": 1000
     },
     "daemonMaxClosedTasks": {
       "type": "usize",
       "description": "Maximum number of completed/failed tasks whose output buffers are kept in memory by the daemon",
+      "affectsInstall": false,
       "default": 100
     },
     "daemonDefaultWarmupPeriod": {
       "type": "std::time::Duration",
-      "description": "Default warm-up period for long-lived tasks in the daemon. After a long-lived task starts, dependents are unblocked once this period elapses.",
+      "unit": "s",
+      "description": "Default warm-up period for persistent tasks in the daemon. After a persistent task starts, dependents are unblocked once this period elapses. Values without unit are in seconds.",
+      "affectsInstall": false,
       "default": "1s"
+    },
+    "taskConcurrency": {
+      "type": "usize",
+      "description": "Maximum number of task processes the daemon runs at the same time, across all `yarn tasks run` invocations. Persistent tasks don't count toward the limit. Defaults to the number of CPUs.",
+      "default": "crate::default_task_concurrency()"
     },
     "defaultSemverRangePrefix": {
       "type": "zpm_semver::RangeKind",
@@ -55,6 +74,11 @@
       "type": "zpm_utils::Path",
       "description": "Folder where the versioning files are stored.",
       "default": ".yarn/versions"
+    },
+    "enableAutoDedupe": {
+      "type": "boolean",
+      "description": "Whether to automatically deduplicate dependencies using the highest strategy during full-project installs",
+      "default": false
     },
     "enableAutoTypes": {
       "type": "boolean",
@@ -83,7 +107,7 @@
     },
     "enableLocalCacheCleanup": {
       "type": "boolean",
-      "description": "Whether to remove unused packages from the local cache after each install",
+      "description": "Whether to remove unused packages from the local cache after each install (only applies when `enableGlobalCache` is false and `cacheFolder` is left to its default)",
       "default": true
     },
     "enableImmutableCache": {
@@ -98,12 +122,14 @@
     },
     "enableImmutableInstalls": {
       "type": "boolean",
-      "description": "Whether to report errors when a package would be added or removed from the cache",
-      "default": false
+      "description": "Whether to report errors when an install would modify the lockfile or files matched by immutablePatterns",
+      "affectsInstall": false,
+      "default": "crate::is_ci(context)"
     },
     "immutablePatterns": {
       "type": "array",
       "description": "List of glob patterns whose checksum must not change during an --immutable install",
+      "affectsInstall": false,
       "items": {
         "type": "zpm_utils::Glob"
       }
@@ -121,6 +147,7 @@
     "enableProgressBars": {
       "type": "boolean",
       "description": "Whether to show progress bars in the output",
+      "affectsInstall": false,
       "default": "zpm_utils::is_terminal()"
     },
     "enableScripts": {
@@ -136,6 +163,7 @@
     "enableTimers": {
       "type": "boolean",
       "description": "Whether to show timers in the output",
+      "affectsInstall": false,
       "default": true
     },
     "enableTransparentWorkspaces": {
@@ -155,12 +183,12 @@
     },
     "globalFolder": {
       "type": "zpm_utils::Path",
-      "description": "The folder where the global cache will be stored",
-      "default": "Path::home_dir().unwrap().unwrap().with_join_str(\".yarn/zpm\")"
+      "description": "The folder where global files (package cache, metadata cache, content-addressed store, ...) will be stored",
+      "default": "crate::compute_global_folder(context)"
     },
     "initScope": {
       "type": "string",
-      "description": "Scope used when creating packages via the init command",
+      "description": "Scope used when creating packages via the init command (not currently used)",
       "default": "yarnpkg"
     },
     "injectEnvironmentFiles": {
@@ -181,9 +209,10 @@
       "description": "Proxy to use when making an HTTP request"
     },
     "httpTimeout": {
-      "type": "u64",
-      "description": "Amount of time to wait in milliseconds before cancelling pending HTTP requests",
-      "default": 60000
+      "type": "std::time::Duration",
+      "unit": "ms",
+      "description": "Amount of time an HTTP request can go without receiving any data before being cancelled. Values without unit are in milliseconds, as in Yarn 4.",
+      "default": "1m"
     },
     "httpsCaFilePath": {
       "type": ["zpm_utils::Path", "null"],
@@ -230,12 +259,13 @@
     },
     "lazyInstallMode": {
       "type": "crate::LazyInstallMode",
-      "description": "Whether lazy installs should install only the active workspace and its dependencies or the entire project",
+      "description": "Whether lazy installs always install the entire project (`all`), or keep a focused install focused (`focused`): when the previous install was made by `yarn workspaces focus`, they only add the active workspace and the workspaces it depends on to it. Without a previous focused install (a fresh clone, or after `yarn install`), lazy installs install the entire project in both modes.",
+      "affectsInstall": false,
       "default": "all"
     },
     "networkSettings": {
       "type": "object",
-      "description": "Configuration specific to each network setting",
+      "description": "Network settings overriding the global ones for the hostnames matching each glob pattern",
       "additionalKeys": {
         "type": "zpm_utils::Glob"
       },
@@ -266,6 +296,11 @@
       "type": "string",
       "description": "The URL to use for downloading Node.js distributions",
       "default": "https://nodejs.org/dist"
+    },
+    "nodeUnofficialDistUrl": {
+      "type": "string",
+      "description": "The URL to use for downloading the unofficial Node.js builds, which is where the builds for musl-based systems come from",
+      "default": "https://unofficial-builds.nodejs.org/download/release"
     },
     "nodeLinker": {
       "type": "crate::NodeLinker",
@@ -299,7 +334,7 @@
     },
     "winLinkType": {
       "type": "crate::WinLinkType",
-      "description": "On Windows, choose between true symlinks and NTFS junctions for node_modules; a no-op on every other platform",
+      "description": "On Windows, choose between true symlinks and NTFS junctions for node_modules (symlinks fall back to junctions when the user lacks the privilege to create them, which requires Developer Mode); a no-op on every other platform",
       "default": "symlinks"
     },
     "npmAlwaysAuth": {
@@ -327,19 +362,30 @@
     },
     "npmMinimalAgeGate": {
       "type": "std::time::Duration",
-      "description": "Minimum age of a package version to be considered for installation. Can be used to prevent installing very new packages, either because they tend to be more likely to include accidental bugs, or because of supply-chain security concerns.",
+      "unit": "m",
+      "description": "Minimum age of a package version to be considered for installation. Can be used to prevent installing very new packages, either because they tend to be more likely to include accidental bugs, or because of supply-chain security concerns. Values without unit are in minutes, as in Yarn 4.",
       "default": "1d"
     },
     "npmPreapprovedPackages": {
       "type": "array",
-      "description": "List of package descriptors (package@range) that bypass the minimum age check. Use this for packages that you trust or that need to be installed immediately.",
+      "description": "List of package descriptors (package@range) that bypass the minimum age check and the trust policy. Use this for packages that you trust or that need to be installed immediately.",
       "items": {
         "type": "zpm_primitives::VersionFilter"
       }
     },
+    "npmTrustPolicy": {
+      "type": "crate::NpmTrustPolicy",
+      "description": "Whether npm package versions published with weaker trust evidence than the versions published before them can be installed. With `no-downgrade`, a version is rejected if a version published before it had stronger evidence (from strongest to weakest: a staged publish, a trusted publisher, a provenance attestation, none); prereleases only count when the rejected version is a prerelease itself. Such a downgrade can be the sign of a compromised package. Versions matching `npmPreapprovedPackages` bypass the check, and `--no-trust-gate` disables it (along with its `packageRules` and `sourceRules` overrides) for a `yarn add` or `yarn up` command.",
+      "default": "off"
+    },
+    "npmTrustPolicyIgnoreAfter": {
+      "type": ["std::time::Duration", "null"],
+      "unit": "m",
+      "description": "Skips the `npmTrustPolicy` check for the versions published more than this duration ago, since a downgrade that has been public for that long is unlikely to be an undetected compromise. Values without unit are in minutes, like for `npmMinimalAgeGate`."
+    },
     "npmAuthIdent": {
       "type": ["string", "null"],
-      "description": "The username to use for authentication when querying the npm registry"
+      "description": "The username and password (username:password), or their Base64 encoding, to use for npm authentication"
     },
     "npmAuthToken": {
       "type": ["zpm_utils::Secret<String>", "null"],
@@ -347,7 +393,7 @@
     },
     "npmPublishProvenance": {
       "type": "boolean",
-      "description": "Whether to generate and publish provenance information when publishing packages",
+      "description": "Whether to generate and publish provenance information when publishing packages (not currently used; use --provenance or publishConfig.provenance)",
       "default": false
     },
     "npmPublishAccess": {
@@ -371,7 +417,7 @@
           },
           "npmAuthIdent": {
             "type": ["string", "null"],
-            "description": "The username to use for authentication when querying the npm registry"
+            "description": "The username and password (username:password), or their Base64 encoding, to use for npm authentication"
           },
           "npmAuthToken": {
             "type": ["zpm_utils::Secret<String>", "null"],
@@ -387,8 +433,52 @@
     },
     "pypiRegistryServer": {
       "type": "string",
-      "description": "The URL of the default PyPI registry server",
-      "default": "https://pypi.org"
+      "description": "The URL of the default PyPI index. Must point to a PEP 503 / PEP 691 Simple API root (for example https://pypi.org/simple/); https://pypi.org is accepted as an alias for https://pypi.org/simple/.",
+      "default": "https://pypi.org/simple/"
+    },
+    "pythonVersion": {
+      "type": "string",
+      "description": "The Python version (`3.12` or `3.12.11`) used to resolve PyPI packages and to provision the interpreter of venv islands",
+      "default": "3.12"
+    },
+    "pythonDownloads": {
+      "type": "boolean",
+      "description": "Whether Yarn may download a managed CPython build (python-build-standalone) when no matching interpreter is found on the system",
+      "default": true
+    },
+    "pythonPreference": {
+      "type": "crate::PythonPreference",
+      "description": "Whether to prefer the managed CPython builds ('managed') or interpreters found on the PATH ('system')",
+      "default": "managed"
+    },
+    "pythonDownloadMirror": {
+      "type": "string",
+      "description": "The base URL of the python-build-standalone releases",
+      "default": "https://github.com/astral-sh/python-build-standalone/releases/download"
+    },
+    "pypiAuthToken": {
+      "type": ["zpm_utils::Secret<String>", "null"],
+      "description": "The token sent as a Bearer token when querying PyPI indexes"
+    },
+    "pypiAuthIdent": {
+      "type": ["zpm_utils::Secret<String>", "null"],
+      "description": "The `username:password` pair sent as Basic credentials when querying PyPI indexes"
+    },
+    "pypiMinimalAgeGate": {
+      "type": "std::time::Duration",
+      "unit": "m",
+      "description": "Minimum age of a PyPI release file (based on its upload time) to be considered for installation. Files whose index doesn't report an upload time are never filtered. Values without unit are in minutes, like for `npmMinimalAgeGate`.",
+      "default": "0s"
+    },
+    "pypiMacosTarget": {
+      "type": "string",
+      "description": "The macOS version used to select macOS wheels (wheels requiring a newer macOS are ignored)",
+      "default": "14.0"
+    },
+    "pypiManylinuxTarget": {
+      "type": "string",
+      "description": "The glibc version used to select manylinux wheels (wheels requiring a newer glibc are ignored)",
+      "default": "2.34"
     },
     "npmScopes": {
       "type": "object",
@@ -411,11 +501,16 @@
           },
           "npmAuthIdent": {
             "type": ["string", "null"],
-            "description": "The username to use for authentication when querying the npm registry"
+            "description": "The username and password (username:password), or their Base64 encoding, to use for npm authentication"
           },
           "npmAuthToken": {
             "type": ["zpm_utils::Secret<String>", "null"],
             "description": "The token to use for authentication when querying the npm registry"
+          },
+          "npmMinimalAgeGate": {
+            "type": ["std::time::Duration", "null"],
+            "unit": "m",
+            "description": "Minimum age of an npm package version to be considered for packages of this scope (values without unit are in minutes)"
           }
         }
       }
@@ -445,11 +540,29 @@
           },
           "pypiRegistryServer": {
             "type": ["string", "null"],
-            "description": "The URL of the PyPI registry server to use for matching packages"
+            "description": "The URL of the PyPI index to use for matching packages"
+          },
+          "pypiMinimalAgeGate": {
+            "type": ["std::time::Duration", "null"],
+            "unit": "m",
+            "description": "Minimum age of a PyPI release file to be considered for matching packages (values without unit are in minutes)"
+          },
+          "pypiAuthToken": {
+            "type": ["zpm_utils::Secret<String>", "null"],
+            "description": "The Bearer token to use for PyPI authentication for matching packages"
+          },
+          "pypiAuthIdent": {
+            "type": ["zpm_utils::Secret<String>", "null"],
+            "description": "The `username:password` pair to use for PyPI authentication for matching packages"
           },
           "npmMinimalAgeGate": {
             "type": ["std::time::Duration", "null"],
-            "description": "Minimum age of an npm package version to be considered for matching packages"
+            "unit": "m",
+            "description": "Minimum age of an npm package version to be considered for matching packages (values without unit are in minutes)"
+          },
+          "npmTrustPolicy": {
+            "type": ["crate::NpmTrustPolicy", "null"],
+            "description": "Whether to reject the versions of matching packages published with weaker trust evidence than the versions published before them (`no-downgrade`) or not (`off`)"
           },
           "npmAlwaysAuth": {
             "type": ["boolean", "null"],
@@ -457,7 +570,7 @@
           },
           "npmAuthIdent": {
             "type": ["string", "null"],
-            "description": "The username to use for npm authentication for matching packages"
+            "description": "The username and password (username:password), or their Base64 encoding, to use for npm authentication"
           },
           "npmAuthToken": {
             "type": ["zpm_utils::Secret<String>", "null"],
@@ -479,11 +592,29 @@
           },
           "registryFilter": {
             "type": ["string", "null"],
-            "description": "The normalized registry URL this rule applies to"
+            "description": "The registry URL this rule applies to, with or without its protocol"
           },
           "npmMinimalAgeGate": {
             "type": ["std::time::Duration", "null"],
-            "description": "Minimum age of an npm package version to be considered from matching sources"
+            "unit": "m",
+            "description": "Minimum age of an npm package version to be considered from matching sources (values without unit are in minutes)"
+          },
+          "npmTrustPolicy": {
+            "type": ["crate::NpmTrustPolicy", "null"],
+            "description": "Whether to reject the package versions from matching sources published with weaker trust evidence than the versions published before them (`no-downgrade`) or not (`off`)"
+          },
+          "pypiMinimalAgeGate": {
+            "type": ["std::time::Duration", "null"],
+            "unit": "m",
+            "description": "Minimum age of a PyPI release file to be considered from matching indexes (values without unit are in minutes)"
+          },
+          "pypiAuthToken": {
+            "type": ["zpm_utils::Secret<String>", "null"],
+            "description": "The Bearer token to use for PyPI authentication with matching indexes"
+          },
+          "pypiAuthIdent": {
+            "type": ["zpm_utils::Secret<String>", "null"],
+            "description": "The `username:password` pair to use for PyPI authentication with matching indexes"
           },
           "npmAlwaysAuth": {
             "type": ["boolean", "null"],
@@ -491,7 +622,7 @@
           },
           "npmAuthIdent": {
             "type": ["string", "null"],
-            "description": "The username to use for npm authentication for matching sources"
+            "description": "The username and password (username:password), or their Base64 encoding, to use for npm authentication"
           },
           "npmAuthToken": {
             "type": ["zpm_utils::Secret<String>", "null"],
@@ -502,7 +633,7 @@
     },
     "packageExtensions": {
       "type": "object",
-      "description": "Configuration specific to each package extension",
+      "description": "Dependencies and peer dependencies to add to the packages matching each descriptor",
       "additionalKeys": {
         "type": "zpm_primitives::SemverDescriptor"
       },
@@ -600,7 +731,7 @@
     "pnpmStoreFolder": {
       "type": "string",
       "description": "The folder to use for the Pnpm store",
-      "default": "node_modules/.pnpm"
+      "default": "node_modules/.yarn/store"
     },
     "preferDeferredVersions": {
       "type": "boolean",
@@ -609,12 +740,12 @@
     },
     "preferInteractive": {
       "type": "boolean",
-      "description": "Whether to use interactive prompts by default when running yarn commands",
+      "description": "Whether to use interactive prompts by default when running yarn commands (not currently used)",
       "default": false
     },
     "preferTruncatedLines": {
       "type": "boolean",
-      "description": "Whether to prefer truncating lines in the terminal output",
+      "description": "Whether to prefer truncating lines in the terminal output (not currently used)",
       "default": false
     },
     "preferReuse": {
@@ -623,14 +754,15 @@
       "default": false
     },
     "slowNetworkTimeout": {
-      "type": "u64",
-      "description": "The timeout in milliseconds to wait for a network request to complete before considering it slow",
-      "default": 5000
+      "type": "std::time::Duration",
+      "unit": "ms",
+      "description": "The time to wait for a network request to complete before considering it slow. Values without unit are in milliseconds.",
+      "default": "5s"
     },
     "supportedArchitectures": {
       "type": "array",
       "oneOrMany": true,
-      "description": "The list of architectures we need to download in the cache. Can either be a single entry (whose fields are combined together as a cross product) or a list of entries (each entry being matched independently).",
+      "description": "Legacy name of systemSet, used when systemSet isn't set. Can either be a single entry (whose fields are combined together as a cross product) or a list of entries (each entry being matched independently).",
       "items": {
         "type": "object",
         "title": "SupportedArchitectures",
@@ -653,6 +785,33 @@
         }
       }
     },
+    "systemFetch": {
+      "type": "crate::SystemFetch",
+      "description": "Which of the packages restricted to some systems (os, cpu, libc) get downloaded, on top of those of the current system: those of every system in systemSet ('eager'), those whose checksum the lockfile records, whatever their system ('eager-lockfile'), those of the systems in systemSet whose checksum is missing from the lockfile ('lazy-lockfile'), or none ('lazy'). Defaults to 'eager-lockfile' in hardened mode, 'lazy' on CI, and 'lazy-lockfile' otherwise.",
+      "default": "crate::default_system_fetch(context)"
+    },
+    "systemSet": {
+      "type": "array",
+      "description": "The systems the project is installed on. The lockfile records the checksums of the packages Yarn downloads for them (cf systemFetch), which immutable installs require. Fields that aren't set match any value, and 'current' stands for the system Yarn runs on. Defaults to the current system and Linux x64 (glibc).",
+      "items": {
+        "type": "object",
+        "title": "SystemSetEntry",
+        "properties": {
+          "cpu": {
+            "type": ["zpm_utils::Cpu", "null"],
+            "description": "The CPU architecture of the system (for example 'x64' or 'arm64'), or null to match them all."
+          },
+          "libc": {
+            "type": ["zpm_utils::Libc", "null"],
+            "description": "The standard C library of the system ('glibc' or 'musl'), or null to match them all."
+          },
+          "os": {
+            "type": ["zpm_utils::Os", "null"],
+            "description": "The operating system of the system (for example 'darwin', 'linux', or 'win32'), or null to match them all."
+          }
+        }
+      }
+    },
     "unstableIslands": {
       "type": "object",
       "description": "Configuration of resolution islands. Each island resolves its transitive dependencies in isolation using a constraint solver (pubgrub), producing at most one version of each package per island.",
@@ -670,20 +829,35 @@
           "linker": {
             "type": "crate::IslandLinker",
             "description": "The linker to use for workspaces in this island. Supported values are 'node-modules' and 'venv'."
+          },
+          "pythonVersion": {
+            "type": ["string", "null"],
+            "description": "The Python version used by this island (overrides the .python-version files of the island and of the project, and the global pythonVersion setting)"
+          },
+          "pypiSeedLockfile": {
+            "type": ["string", "null"],
+            "description": "Path (relative to the project root) of a uv.lock whose versions are preferred when the island has no entry in yarn.lock yet. Used by `yarn import uv` so migrating doesn't upgrade anything."
+          },
+          "pypiConstraints": {
+            "type": "array",
+            "description": "PEP 508 requirements restricting the versions the island may select for a package, without adding the package to the island (equivalent to uv's constraint-dependencies)",
+            "items": {
+              "type": "string"
+            }
           }
         }
       }
     },
     "unsafeHttpWhitelist": {
       "type": "array",
-      "description": "The patterns to whitelist when using unsafe HTTP",
+      "description": "Hostname glob patterns for which plain HTTP requests are allowed",
       "items": {
         "type": "zpm_utils::Glob"
       }
     },
     "virtualFolder": {
       "type": "zpm_utils::Path",
-      "description": "The folder to use for the virtual folder",
+      "description": "The folder where virtual packages are stored",
       "default": ".yarn/__virtual__"
     },
     "workspaceProfiles": {
@@ -695,14 +869,14 @@
         "properties": {
           "extends": {
             "type": "array",
-            "description": "The extends to add to the workspace profile",
+            "description": "Other workspace profiles to apply along with this one",
             "items": {
               "type": "string"
             }
           },
           "devDependencies": {
             "type": "object",
-            "description": "The dev dependencies to add to the workspace profile",
+            "description": "The dev dependencies added to the workspaces using this profile",
             "additionalKeys": {
               "type": "zpm_primitives::Ident"
             },

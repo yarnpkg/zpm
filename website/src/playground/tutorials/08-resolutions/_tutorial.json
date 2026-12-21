@@ -1,0 +1,21 @@
+{
+  "title": "Dependency overrides",
+  "description": "Decide which version a dependency of a dependency resolves to.",
+  "open": [
+    "package.json"
+  ],
+  "checks": [
+    {
+      "id": "override",
+      "label": "Override the minimist that optimist asks for",
+      "set": {
+        "path": "package.json",
+        "key": [
+          "resolutions",
+          "optimist/minimist"
+        ],
+        "value": "^0.2.4"
+      }
+    }
+  ]
+}

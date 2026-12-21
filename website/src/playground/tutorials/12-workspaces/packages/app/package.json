@@ -1,0 +1,10 @@
+{
+  "name": "@acme/app",
+  "version": "1.0.0",
+  "scripts": {
+    "build": "mkdir -p dist && cat ../utils/dist/index.js index.js > dist/bundle.js && echo Built @acme/app"
+  },
+  "dependencies": {
+    "@acme/utils": "workspace:^"
+  }
+}

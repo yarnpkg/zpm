@@ -4,16 +4,23 @@ mod runner;
 pub mod history;
 pub mod list;
 pub mod push;
-pub mod run_buffered;
-pub mod run_interlaced;
-pub mod run_silent_dependencies;
+pub mod run;
+mod run_buffered;
+mod run_errors_only;
+mod run_interlaced;
+mod run_silent_dependencies;
 pub mod stats;
 pub mod stop;
+pub mod ui;
 
-use zpm_tasks::{parse, TaskName};
+use zpm_tasks::TaskName;
 
 use crate::project::Project;
 
+/// Whether the active workspace has a task with this name: declared in its
+/// own taskfile, inherited from the root `@defaultTask` defaults, or included
+/// from another taskfile. This is the lookup `yarn tasks run` selects its
+/// targets with, so that `yarn run` falls back to the same tasks.
 pub fn task_exists(project: &Project, task_name: &str) -> bool {
     let Ok(task_name) = TaskName::new(task_name) else {
         return false;
@@ -23,19 +30,8 @@ pub fn task_exists(project: &Project, task_name: &str) -> bool {
         return false;
     };
 
-    let task_file_path = workspace.taskfile_path();
+    let defaults
+        = project.workspace_task_defaults();
 
-    if !task_file_path.fs_exists() {
-        return false;
-    }
-
-    let Ok(task_file_content) = task_file_path.fs_read_text() else {
-        return false;
-    };
-
-    let Ok(task_file) = parse(&task_file_content) else {
-        return false;
-    };
-
-    task_file.tasks.contains_key(task_name.as_str())
+    project.find_workspace_task(workspace, &task_name, &defaults).is_some()
 }

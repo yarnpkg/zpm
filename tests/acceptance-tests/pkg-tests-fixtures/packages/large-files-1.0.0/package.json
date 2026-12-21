@@ -1,0 +1,7 @@
+{
+  "name": "large-files",
+  "version": "1.0.0",
+  "bin": {
+    "large-files": "./bin.js"
+  }
+}

@@ -82,6 +82,62 @@ describe(`Commands`, () => {
     );
 
     test(
+      `it should tell the optional peer dependencies that aren't provided from the missing ones`,
+      makeTemporaryEnv({
+        dependencies: {
+          [`peer-deps`]: `1.0.0`,
+          [`optional-peer-deps`]: `1.0.0`,
+        },
+      }, async ({path, run, source}) => {
+        await run(`install`);
+
+        const getPeerDependencies = async (name: string) => {
+          const {stdout} = await run(`info`, name, `--virtuals`, `--json`);
+          const data = stdout.match(/.*\n/g)!.map(line => JSON.parse(line));
+
+          return data.find(entry => entry.value.startsWith(`${name}@virtual:`)).children[`Peer dependencies`];
+        };
+
+        // The peer on the types of a peer dependency is added by Yarn, and is never required
+        await expect(getPeerDependencies(`peer-deps`)).resolves.toEqual([
+          {ident: `@types/no-deps`, locator: null, optional: true},
+          {ident: `no-deps`, locator: null, optional: false},
+        ]);
+
+        await expect(getPeerDependencies(`optional-peer-deps`)).resolves.toEqual([
+          {ident: `@types/no-deps`, locator: null, optional: true},
+          {ident: `no-deps`, locator: null, optional: true},
+        ]);
+
+        const {stdout} = await run(`info`, `peer-deps`, `--virtuals`);
+
+        expect(stdout).toContain(`@types/no-deps → not provided (optional)`);
+        expect(stdout).toContain(`no-deps → ✘`);
+        expect(stdout).not.toContain(`@types/no-deps → ✘`);
+      }),
+    );
+
+    test(
+      `it should print the packages that provide the peer dependencies`,
+      makeTemporaryEnv({
+        dependencies: {
+          [`optional-peer-deps`]: `1.0.0`,
+          [`no-deps`]: `1.0.0`,
+        },
+      }, async ({path, run, source}) => {
+        await run(`install`);
+
+        const {stdout} = await run(`info`, `optional-peer-deps`, `--virtuals`, `--json`);
+        const data = stdout.match(/.*\n/g)!.map(line => JSON.parse(line));
+
+        expect(data.find(entry => entry.value.startsWith(`optional-peer-deps@virtual:`)).children[`Peer dependencies`]).toEqual([
+          {ident: `@types/no-deps`, locator: null, optional: true},
+          {ident: `no-deps`, locator: `no-deps@npm:1.0.0`, optional: true},
+        ]);
+      }),
+    );
+
+    test(
       `it shouldn't print info for other workspaces by default`,
       makeTemporaryEnv({
         workspaces: [

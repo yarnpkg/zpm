@@ -2,86 +2,130 @@
 category: concepts
 slug: concepts/nvm
 title: Node.js versioning
-description: Pin the version of Node.js used in your application
+description: Pin the version of Node.js (and Python) used in your project.
 sidebar:
   order: 3
 ---
 
-One of the subtle causes of "works on my machine" bugs comes from differences in Node.js versions between developers. While tools like nvm, fnm, or Volta help manage local Node.js installations, they require each team member to manually configure their environment. Yarn takes a different approach by letting you declare Node.js as a project dependency, ensuring everyone uses exactly the same version without any extra setup.
+Version managers like nvm, fnm, or Volta help switch Node.js versions locally, but they still rely on every developer and CI runner configuring their own environment. Yarn treats the runtime as part of the project instead: declared in the repository, locked in `yarn.lock`, and installed automatically when needed.
 
-## The `@yarnpkg/node` dependency
+## Version files
 
-Yarn provides a special `@yarnpkg/node` package that you can add to your dependencies just like any other package. When installed, Yarn will download the appropriate Node.js binary for your platform directly from [nodejs.org](https://nodejs.org/) and make it available to your project.
+Most projects want one Node.js version across all scripts and workspaces. Write it in a `.node-version` file at the root of the project—the same file nvm, fnm, and similar tools read. New projects created with `yarn init` already include one set to the latest major release of Node.js. Python works the same way with `.python-version`:
+
+```bash
+echo 24 > .node-version
+echo 3.13 > .python-version
+```
+
+Yarn interprets the first version in each file as a semver range: `24` resolves to the latest 24.x release, `24.11.1` pins that exact release, and `v` (`v24`) or `cpython-` (`cpython-3.13`) prefixes are accepted. Values Yarn cannot resolve (`lts/*`, `system`, `pypy3.10`, ...) are ignored with a warning so other tools can still use them.
+
+When a version file is present, Yarn adds the matching builtin package—`@yarnpkg/node` for Node.js, or `@yarnpkg/python` for [python-build-standalone](https://github.com/astral-sh/python-build-standalone) CPython builds—to the root workspace and locks it in `yarn.lock`. Its binaries (`node`, or `python` and `python3`) are exposed on the `PATH` of every script in the project, including child workspaces and dependency build scripts, without adding extra edges to the dependency graph.
+
+Engines declared via version files are **lazy by default**: a fresh clone doesn't download Node.js or Python during `yarn install`; Yarn fetches the locked binary the first time a command invokes `node` or `python` (so CI jobs that never run JavaScript or Python don't pay for the download). You can override this in two ways:
+
+- Run `yarn install --fetch-lazy` to download lazy binaries upfront (for example when building a Docker or CI image).
+- Set `dependenciesMeta["@yarnpkg/node"].lazy` (or `@yarnpkg/python`) to `false` in the root `package.json` to always download it during install.
+
+For Python projects, the Python engine is downloaded eagerly whenever a [venv island](/protocol/pypi#python-version) needs it as its interpreter, and also sets the default Python version for islands that don't specify `pythonVersion`. Because a single Python patch version may exist across multiple `python-build-standalone` builds, Yarn records the release tag in the lockfile (for example `@yarnpkg/python@builtin:3.13.1-20241206`). Ranges resolve against the latest release; pin a build-qualified version if you need an older release. Builds are fetched from [`pythonDownloadMirror`](/configuration/yarnrc#field-pythondownloadmirror).
+
+Like other development dependencies, engines aren't installed during `--production` installs.
+
+### Island version files
+
+[Islands](/protocol/pypi) can override the root runtime versions: placing a `.node-version` or `.python-version` file inside any workspace belonging to an island overrides the root version files for that entire island while leaving the rest of the project untouched:
+
+```text
+.node-version            24
+.python-version          3.13
+packages/
+  legacy-api/
+    .node-version        20     (the island of legacy-api uses Node.js 20)
+    .python-version      3.11   (and Python 3.11)
+```
+
+Island engines are resolved with the island, stored in the island's section of `yarn.lock`, and downloaded with the island rather than lazily. All workspaces in an island share one version per engine.
+
+## Using the managed Node.js
+
+Once configured, Yarn injects the managed `node` binary into your environment automatically:
+
+- **Package scripts:** any script calling `node` (or a Node-based tool like `tsc` or `vitest`) uses the project's locked Node.js version.
+- **Direct CLI commands:** `yarn node --version`, `yarn node script.js`, and `yarn exec node --version` all run the project's Node.js.
+
+## Per-workspace versions and explicit `@yarnpkg/node`
+
+The version in `.node-version` acts as the project-wide default. If a specific workspace needs a different major version (for example, a legacy service still on Node.js 22), declare `@yarnpkg/node` directly in that workspace's `devDependencies`:
 
 ```json
 {
-  "name": "my-app",
-  "dependencies": {
+  "name": "@acme/legacy-web",
+  "devDependencies": {
     "@yarnpkg/node": "builtin:^22.0.0"
   }
 }
 ```
 
-The range here works similarly to semver ranges - Yarn will resolve it to the highest available Node.js version that satisfies your constraint. Once resolved, this version gets locked in your `yarn.lock` file, guaranteeing that every developer and CI environment uses the exact same Node.js release.
+You can also run `yarn add --dev @yarnpkg/node@^22` (Yarn recognizes `@yarnpkg/node` as a builtin package automatically).
 
-## Why manage Node.js through Yarn?
-
-There are several advantages to managing Node.js as a dependency:
-
-- **Zero configuration** - CI and team members don't need to install nvm or any other version manager. Just `yarn install` and they're ready to go.
-
-- **Version locking** - The exact Node.js version is recorded and cached along with all other dependencies in your project.
-
-- **Per-project versions** - Different projects can use different Node.js versions without any manual switching. Yarn handles it automatically.
-
-- **Per-workspace versions** - You can easily override the Node.js version to use for a single workspace or a set of workspaces through [profiles](/concepts/profiles).
-
-## Using the managed Node.js
-
-Once installed, the managed Node.js binary is available through the `node` binary that Yarn injects into your environment. You can use it in several ways:
-
-### Through Yarn scripts
-
-Package scripts automatically use the project's Node.js version:
-
-```json
-{
-  "scripts": {
-    "start": "node server.js"
-  }
-}
-```
-
-### Through `yarn node` / `yarn exec`
-
-Both commands will run Node.js with the correct environment setup:
-
-```bash
-yarn node --version
-yarn node script.js
-yarn exec node --version
-```
-
-## Monorepo support
-
-In a monorepo, you typically want all workspaces to use the same Node.js version. Rather than adding `@yarnpkg/node` to each workspace's `package.json`, you can use [workspace profiles](/concepts/profiles) to declare it once:
+If several workspaces share an override in a monorepo, group it in a [workspace profile](/concepts/profiles):
 
 ```yaml
 workspaceProfiles:
-  default:
+  legacy-node:
     devDependencies:
       "@yarnpkg/node": "builtin:^22.0.0"
 ```
 
-Since the `default` profile is automatically applied to all workspaces, every package in your monorepo will use the same Node.js version without any additional configuration. This keeps your Node.js version centralized and easy to update.
+Workspaces that add `"extends": ["legacy-node"]` to their `package.json` run on Node.js 22 while every other workspace continues using `.node-version`. A workspace's own `devDependencies` always wins over profiles and `.node-version`.
+
+### Marking explicit `@yarnpkg/node` dependencies as lazy
+
+Engines declared through `.node-version` are lazy automatically. If you declare `@yarnpkg/node` explicitly in `package.json` instead and want the same on-demand download behavior, mark it as lazy in the root `package.json`:
+
+```json
+{
+  "dependenciesMeta": {
+    "@yarnpkg/node": {
+      "lazy": true
+    }
+  }
+}
+```
+
+Any package with binaries can be marked `lazy: true` the same way. Regular npm packages are fetched once when added so `yarn.lock` records their checksum, then downloaded lazily on fresh clones; `@yarnpkg/node` skips that initial download because its platform-specific archives aren't checksummed in `yarn.lock`.
+
+## Upgrading Node.js
+
+Because the resolved Node.js version is locked in `yarn.lock`, Yarn won't silently upgrade it on regular installs. To update it:
+
+```bash
+# Move the lockfile to the latest release matching your current range (or .node-version)
+yarn up -R @yarnpkg/node
+
+# Upgrade an explicit @yarnpkg/node dependency to the latest Node.js release
+yarn up @yarnpkg/node
+
+# Switch an explicit dependency to a specific range
+yarn up @yarnpkg/node@builtin:^24.0.0
+```
+
+When using `.node-version`, change the version in `.node-version` and run `yarn install` to move to a new major release.
 
 ## Platform support
 
-The `@yarnpkg/node` package automatically downloads the correct binary for your operating system and architecture. Currently supported platforms include:
+`@yarnpkg/node` downloads the build matching your operating system, architecture, and C library:
 
-- Linux (x64, arm64)
-- macOS (x64, arm64)
+- Linux (`x64`, `arm64`), both glibc and musl
+- macOS (`x64`, `arm64`)
+- Windows (`x64`, `arm64`)
 
-When working in a team with mixed platforms, Yarn will store metadata about all required platform variants in the lockfile, but each developer will only downloads the binary they need for their platform (configurable through `supportedArchitectures`).
+On mixed-platform teams, Yarn records metadata for every target platform in `yarn.lock`, along with the checksums of the binaries of the systems listed in [`systemSet`](/configuration/yarnrc#field-systemset), while each developer only installs the binary for their own machine.
 
-This ensures the lockfile remains consistent across the entire team while keeping installs as lightweight as possible.
+### Alpine and other musl-based systems
+
+Official Node.js Linux builds link against glibc and won't run on musl-based distributions like Alpine. On musl systems, Yarn automatically installs the Node.js project's [unofficial musl builds](https://unofficial-builds.nodejs.org) without any extra configuration.
+
+Both glibc and musl variants are recorded in `yarn.lock` together, so an Alpine container gets the musl binary while Ubuntu and macOS machines get the official builds. Because unofficial musl builds are published slightly after official releases (and not for every release), resolving on a musl system only picks versions that have a musl build; if a release resolved on glibc lacks a musl build yet, Yarn reports that clearly when installing on musl.
+
+Both download sources can be pointed at internal mirrors via [`nodeDistUrl`](/configuration/yarnrc#field-nodedisturl) and [`nodeUnofficialDistUrl`](/configuration/yarnrc#field-nodeunofficialdisturl).

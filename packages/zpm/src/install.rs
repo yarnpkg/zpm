@@ -1,26 +1,26 @@
-use std::{collections::{BTreeMap, BTreeSet, HashSet}, sync::{Arc, LazyLock, Mutex}};
+use std::{borrow::Cow, collections::{BTreeMap, BTreeSet, HashSet, btree_map}, sync::{Arc, LazyLock, Mutex}};
 
 use chrono::{DateTime, Utc};
 use colored::Colorize;
 use futures::future::{BoxFuture, FutureExt};
 use futures::stream::{FuturesUnordered, StreamExt};
-use rayon::iter::{IntoParallelIterator, ParallelIterator};
+use rayon::iter::{IntoParallelIterator, IntoParallelRefIterator, ParallelIterator};
 use zpm_config::PackageExtension;
-use zpm_primitives::{Descriptor, GitRange, Ident, Locator, PatchRange, PeerRange, Range, Reference, RegistrySemverRange, RegistryTagRange, SemverDescriptor, SemverPeerRange, WorkspaceIdentRange};
-use zpm_utils::{DataType, Hash64, IoResultExt, Path, SystemSet, ToHumanString, UrlEncoded};
+use zpm_primitives::{CatalogRange, Descriptor, GitRange, Ident, Locator, PatchRange, PeerRange, Range, Reference, RegistrySemverRange, RegistryTagRange, SemverDescriptor, SemverPeerRange, ShorthandReference, WorkspaceIdentRange, WorkspaceIdentReference};
+use zpm_utils::{DataType, Hash64, IoResultExt, Path, ToHumanString, UrlEncoded};
 use rkyv::Archive;
 use serde::{Deserialize, Serialize};
 use zpm_utils::{FromFileString, ToFileString};
 
 use crate::{
-    build, cache::CompositeCache, constraints::check_constraints, content_flags::ContentFlags, error::Error, fetchers::{PackageData, SyncFetchAttempt, fetch_locator, patch::has_builtin_patch, try_fetch_locator_sync}, graph::WaitMap, http_npm, linker, lockfile::{Lockfile, LockfileCatalogs, LockfileEntry, LockfileMetadata, LockfilePackageExtension, LockfileProject, catalogs_from_config}, manifest::resolutions::{ResolutionSelector, ResolutionsField}, primitives_exts::{InnerDependencyKind, RangeExt}, project::{InstallMode, Project}, report::{self, ReportContext, async_section, current_report, with_context_result}, resolvers::{Resolution, SyncResolutionAttempt, catalog::{catalog_name, lookup_catalog_entry_in}, resolve_descriptor, resolve_locator, try_resolve_descriptor_sync}, tree_resolver::{ResolutionTree, TreeResolver}
+    build, cache::CompositeCache, constraints::check_constraints, content_flags::ContentFlags, ecosystems::EcosystemInputs, error::Error, fetchers::{PackageData, SyncFetchAttempt, fetch_locator, patch::has_builtin_patch, try_fetch_locator_sync}, graph::WaitMap, http_npm, linker, lockfile::{Lockfile, LockfileCatalogs, LockfileEntry, LockfileIsland, LockfileMetadata, LockfilePackageExtension, LockfileProject, LockfileWorkspaceProfiles, catalogs_from_config, workspace_profiles_from_config}, overrides::{OverrideAction, OverrideMatcher, OverrideRule, OverrideSet}, primitives_exts::{InnerDependencyKind, RangeExt}, project::{InstallMode, Project}, report::{self, ReportContext, async_section, current_report, with_context_result}, resolvers::{Resolution, SyncResolutionAttempt, catalog::{catalog_name, lookup_catalog_entry_in, lookup_catalog_peer_range_in}, resolve_descriptor, resolve_locator, try_resolve_descriptor_sync}, tree_resolver::{ResolutionTree, TreeResolver}
 };
 
 #[derive(Clone)]
 pub struct InstallContext<'a> {
     pub package_cache: Option<&'a CompositeCache>,
     pub project: Option<&'a Project>,
-    pub systems: Option<&'a Vec<SystemSet>>,
+    pub system_fetch: Option<&'a crate::system_fetch::SystemFetchPolicy>,
     pub check_checksums: bool,
     pub check_resolutions: bool,
     pub prune_dev_dependencies: bool,
@@ -35,12 +35,28 @@ pub struct InstallContext<'a> {
     /// The `catalogs`, `resolutions` and `packageExtensions` settings, as
     /// consumed by the normalization
     pub catalogs: Arc<LockfileCatalogs>,
-    pub dependency_overrides: Arc<ResolutionsField>,
+    pub dependency_overrides: Arc<OverrideSet>,
     pub package_extensions: Arc<BTreeMap<SemverDescriptor, LockfilePackageExtension>>,
+    /// The `workspaceProfiles` setting, as consumed by the workspace resolver
+    pub workspace_profiles: Arc<LockfileWorkspaceProfiles>,
     /// Off-thread tracker for metadata cache writes. The owner must
     /// call `drain` before returning so pending writes aren't dropped
     /// when the runtime shuts down.
     pub background_writes: Option<Arc<http_npm::BackgroundWrites>>,
+    /// What each ecosystem resolves its packages with; islands have
+    /// their own.
+    pub ecosystems: EcosystemInputs,
+    /// Which packages are lazy (cf the `lazy` module); none without it.
+    pub lazy_policy: Option<Arc<crate::lazy::LazyPolicy>>,
+    /// The lazy packages to download anyway.
+    pub fetch_lazy: crate::lazy::FetchLazy,
+    /// The workspaces whose dependencies this resolution leaves to the tree
+    /// they belong to: the Node.js linkers install the dependencies of a
+    /// workspace next to it, from its own tree, so whoever depends on it
+    /// gets the workspace alone. Those are the workspaces of the islands
+    /// when resolving the project, and the workspaces outside of the island
+    /// when resolving an island linked with Node.js (cf `island_context`).
+    pub leaf_workspaces: BTreeSet<Ident>,
 }
 
 /// What one field of a `packageExtensions` rule did to the packages the
@@ -61,7 +77,7 @@ pub enum RuleEffect {
 #[derive(Debug, Default)]
 pub struct RuleUsage {
     pub catalog_entries: BTreeMap<String, BTreeSet<Ident>>,
-    pub dependency_overrides: BTreeSet<ResolutionSelector>,
+    pub dependency_overrides: BTreeSet<OverrideMatcher>,
     pub package_extensions: BTreeMap<SemverDescriptor, BTreeMap<ExtensionFieldKey, RuleEffect>>,
 }
 
@@ -109,7 +125,7 @@ impl<'a> Default for InstallContext<'a> {
         Self {
             package_cache: None,
             project: None,
-            systems: None,
+            system_fetch: None,
             check_checksums: false,
             check_resolutions: false,
             prune_dev_dependencies: false,
@@ -122,7 +138,12 @@ impl<'a> Default for InstallContext<'a> {
             catalogs: Arc::new(BTreeMap::new()),
             dependency_overrides: Arc::default(),
             package_extensions: Arc::new(BTreeMap::new()),
+            workspace_profiles: Arc::new(BTreeMap::new()),
             background_writes: None,
+            ecosystems: EcosystemInputs::default(),
+            lazy_policy: None,
+            fetch_lazy: crate::lazy::FetchLazy::None,
+            leaf_workspaces: BTreeSet::new(),
         }
     }
 }
@@ -144,13 +165,18 @@ impl<'a> InstallContext<'a> {
             .collect();
 
         let dependency_overrides = project
-            .map(|project| project.root_workspace().manifest.resolutions.clone())
+            .map(|project| project.root_workspace().manifest.resolutions.to_rules().collect::<OverrideSet>())
+            .unwrap_or_default();
+
+        let workspace_profiles = project
+            .map(|project| workspace_profiles_from_config(&project.config.settings.workspace_profiles))
             .unwrap_or_default();
 
         self.project = project;
         self.catalogs = Arc::new(catalogs);
         self.dependency_overrides = Arc::new(dependency_overrides);
         self.package_extensions = Arc::new(package_extensions);
+        self.workspace_profiles = Arc::new(workspace_profiles);
         self
     }
 
@@ -189,8 +215,18 @@ impl<'a> InstallContext<'a> {
         self
     }
 
-    pub fn with_systems(mut self, systems: Option<&'a Vec<SystemSet>>) -> Self {
-        self.systems = systems;
+    pub fn with_system_fetch(mut self, system_fetch: Option<&'a crate::system_fetch::SystemFetchPolicy>) -> Self {
+        self.system_fetch = system_fetch;
+        self
+    }
+
+    pub fn with_lazy_policy(mut self, lazy_policy: Option<Arc<crate::lazy::LazyPolicy>>) -> Self {
+        self.lazy_policy = lazy_policy;
+        self
+    }
+
+    pub fn set_fetch_lazy(mut self, fetch_lazy: crate::lazy::FetchLazy) -> Self {
+        self.fetch_lazy = fetch_lazy;
         self
     }
 
@@ -241,11 +277,12 @@ impl IntoResolutionResult for FetchResult {
 
         let original_resolution = resolution.clone();
 
-        let (dependencies, peer_dependencies)
+        let (dependencies, peer_dependencies, optional_peer_dependencies)
             = normalize_resolutions(context, &resolution)?;
 
         resolution.dependencies = dependencies;
         resolution.peer_dependencies = peer_dependencies;
+        resolution.optional_peer_dependencies = optional_peer_dependencies;
 
         Ok(ResolutionResult {
             resolution,
@@ -260,14 +297,25 @@ struct InstallMaps {
     resolution_map: Arc<WaitMap<Descriptor, ResolutionResult>>,
     fetch_map: Arc<WaitMap<Locator, FetchResult>>,
     resolution_tx: tokio::sync::mpsc::UnboundedSender<ResolutionEvent>,
+    /// The lazy packages the install didn't download
+    lazy_locators: Mutex<BTreeSet<Locator>>,
 }
 
 /// The work unlocked by resolving a descriptor. Child resolutions and the
 /// package fetch can be scheduled independently.
 struct ResolutionEvent {
+    has_variants: bool,
     children: Vec<Descriptor>,
     locator: Locator,
     is_mock_request: bool,
+    /// The descriptor that was resolved
+    descriptor: Descriptor,
+    /// Whether the lazy policy matches the package itself
+    is_lazy: bool,
+    /// Whether the resolution lists binaries, which lazy packages need to
+    /// be usable before being downloaded
+    has_binaries: bool,
+    variants: Vec<Descriptor>,
 }
 
 /// Resolve a single descriptor. The initializer emits a [`ResolutionEvent`]
@@ -306,6 +354,10 @@ async fn resolve_all<'a>(
     let mut scheduled
         = HashSet::new();
 
+    // The variants of lazy packages are lazy as well
+    let mut lazy_variants
+        = HashSet::new();
+
     for descriptor in roots {
         if scheduled.insert(descriptor.clone()) {
             resolving.push(resolve_one(descriptor, ctx, lockfile, maps));
@@ -333,13 +385,33 @@ async fn resolve_all<'a>(
             },
         };
 
-        if let Completed::ResolutionEvent(event) = completed {
-            fetching.push(ensure_fetched(
-                event.locator,
-                event.is_mock_request,
-                ctx,
-                maps,
-            ));
+        if let Completed::ResolutionEvent(mut event) = completed {
+            let is_lazy
+                = event.is_lazy || lazy_variants.contains(&event.descriptor);
+
+            if is_lazy && event.has_variants {
+                lazy_variants.extend(event.variants.iter().cloned());
+            }
+
+            if is_lazy && !event.has_variants && !event.is_mock_request && should_skip_lazy_fetch(&event, ctx, lockfile) {
+                event.is_mock_request = true;
+                maps.lazy_locators.lock().unwrap().insert(event.locator.clone());
+            }
+
+            // Packages with per-platform variants (PyPI releases shipping
+            // platform wheels) have no artifact of their own; the variants
+            // are fetched instead, as in island resolutions
+            if event.has_variants {
+                let _ = maps.fetch_map.entry(event.locator.clone())
+                    .set(Ok(FetchResult::new(PackageData::Abstract)));
+            } else {
+                fetching.push(ensure_fetched(
+                    event.locator,
+                    event.is_mock_request,
+                    ctx,
+                    maps,
+                ));
+            }
 
             for child in event.children {
                 // Deduplicate at queue insertion time. Checking the OnceCell
@@ -350,6 +422,33 @@ async fn resolve_all<'a>(
             }
         }
     }
+}
+
+/// Whether the install can skip downloading a lazy package. It can't
+/// when the lockfile doesn't record its checksum yet (typically because the
+/// package was just added to the project), when its binaries aren't known
+/// (it couldn't be used at all), or when it's already in the cache (it's
+/// then installed like any other package).
+fn should_skip_lazy_fetch(event: &ResolutionEvent, ctx: &InstallContext<'_>, lockfile: &Lockfile) -> bool {
+    if ctx.fetch_lazy == crate::lazy::FetchLazy::All {
+        return false;
+    }
+
+    if !event.has_binaries {
+        return false;
+    }
+
+    let has_lockfile_checksum = lockfile.entries.get(&event.locator)
+        .is_some_and(|entry| entry.checksum.is_some());
+
+    if !has_lockfile_checksum {
+        return false;
+    }
+
+    let is_cached = ctx.package_cache
+        .is_some_and(|cache| matches!(cache.check_cache_entry(event.locator.clone(), ".zip"), Ok(Some(_))));
+
+    !is_cached
 }
 
 /// The actual resolution logic for a single descriptor.
@@ -381,7 +480,7 @@ fn resolve_descriptor_impl<'a>(
                             verify_resolution_consistency(&descriptor, &result.resolution.locator)
                         }).await.map_err(Arc::new)?;
                     }
-                    enqueue_resolution(&result, ctx, maps);
+                    enqueue_resolution(&result, &descriptor, ctx, lockfile, maps);
                     return Ok(result);
                 },
 
@@ -407,7 +506,7 @@ fn resolve_descriptor_impl<'a>(
                         ).await.map_err(|_| Error::TaskTimeout)?
                     }).await.map_err(Arc::new)?;
 
-                    enqueue_resolution(&result, ctx, maps);
+                    enqueue_resolution(&result, &descriptor, ctx, lockfile, maps);
                     return Ok(result);
                 },
             }
@@ -497,7 +596,7 @@ fn resolve_descriptor_impl<'a>(
             ).await.map_err(|_| Error::TaskTimeout)?
         }).await.map_err(Arc::new)?;
 
-        enqueue_resolution(&result, ctx, maps);
+        enqueue_resolution(&result, &descriptor, ctx, lockfile, maps);
 
         Ok(result)
     }.boxed()
@@ -507,15 +606,19 @@ fn resolve_descriptor_impl<'a>(
 /// The scheduler runs them independently so both pipelines can overlap.
 fn enqueue_resolution(
     result: &ResolutionResult,
+    descriptor: &Descriptor,
     ctx: &InstallContext<'_>,
+    lockfile: &Lockfile,
     maps: &InstallMaps,
 ) {
-    let systems
-        = ctx.systems.unwrap();
-    let mut is_mock_request
-        = !result.resolution.requirements.validate_any(systems);
+    let system_fetch
+        = ctx.system_fetch.unwrap();
     let locator
         = result.resolution.locator.clone();
+    let has_lockfile_checksum = lockfile.entries.get(&locator)
+        .is_some_and(|entry| entry.checksum.is_some());
+    let mut is_mock_request
+        = !system_fetch.should_fetch(&result.resolution.requirements, has_lockfile_checksum);
 
     // Under --check-cache, refetch + verify stale-arch zips that still
     // sit on disk; leave never-cached archs alone.
@@ -534,8 +637,21 @@ fn enqueue_resolution(
             .cloned()
             .collect();
 
+    let has_variants
+        = !result.resolution.variants.is_empty();
+
+    let is_lazy
+        = ctx.lazy_policy.as_ref()
+            .is_some_and(|policy| policy.is_lazy(&locator, &result.resolution.version));
+
+    let has_binaries
+        = !result.resolution.bin.is_empty();
+
+    let variants
+        = result.resolution.variants.clone();
+
     maps.resolution_tx
-        .send(ResolutionEvent {children, locator, is_mock_request})
+        .send(ResolutionEvent {children, locator, is_mock_request, has_variants, descriptor: descriptor.clone(), is_lazy, has_binaries, variants})
         .expect("resolution receiver cannot close during resolution");
 }
 
@@ -845,7 +961,40 @@ fn check_resolution_cache(ctx: &InstallContext<'_>, lockfile: &Lockfile, descrip
         return Ok(Some(CacheHit::Pinned(locator.clone())));
     }
 
+    if enforced_resolution.is_none() {
+        if let Some(locator) = preferred_resolution(ctx, lockfile, descriptor) {
+            return Ok(Some(CacheHit::Pinned(locator)));
+        }
+    }
+
     Ok(None)
+}
+
+/// Lockfiles imported from other package managers don't always record the
+/// ranges each version was locked for; the npm descriptors they don't pin
+/// resolve to the highest version they list that satisfies them, if any.
+fn preferred_resolution(ctx: &InstallContext<'_>, lockfile: &Lockfile, descriptor: &Descriptor) -> Option<Locator> {
+    // Aliases are resolved through their inner descriptor
+    let Range::RegistrySemver(params) = &descriptor.range else {
+        return None;
+    };
+
+    if params.ident.is_some() {
+        return None;
+    }
+
+    let versions
+        = lockfile.preferred_versions.get(&descriptor.ident)?;
+
+    // Workspaces are resolved from the project, whatever the range
+    if ctx.project.is_some_and(|project| project.workspace_by_ident(&descriptor.ident).is_ok()) {
+        return None;
+    }
+
+    let version = versions.iter().rev()
+        .find(|version| params.range.check(version))?;
+
+    Some(Locator::new(descriptor.ident.clone(), ShorthandReference {version: version.clone()}.into()))
 }
 
 // Legacy types kept for compatibility with resolver/fetcher function signatures.
@@ -879,9 +1028,33 @@ impl InstallOpResult {
 pub struct InstallState {
     pub last_installed_at: u128,
     pub installed_workspaces: Option<BTreeSet<Ident>>,
+
+    /// Whether the installed workspaces were installed without their
+    /// devDependencies (`yarn workspaces focus --production`); their
+    /// coverage then only includes production dependencies.
+    pub production: bool,
+
     pub install_config_hash: Option<Hash64>,
+
+    /// The `ContentFlags::VERSION` the content flags were computed with;
+    /// flags from another version are recomputed rather than reused.
+    pub content_flags_version: u32,
     pub content_flags: BTreeMap<Locator, ContentFlags>,
+
+    /// The dependency tree of the workspaces that aren't part of an island
     pub resolution_tree: ResolutionTree,
+
+    /// The dependency tree of each island, whose roots are the workspaces
+    /// of the island. The trees are kept apart: a package can be in several
+    /// of them, and have other dependencies in each (cf `resolution_trees`).
+    pub island_resolution_trees: BTreeMap<String, ResolutionTree>,
+
+    /// The islands linked as Python environments. An environment holds a
+    /// single set of packages, so such an island installs everything its
+    /// workspaces reach, including what the workspaces of other trees
+    /// depend on (cf `is_foreign_workspace`).
+    pub venv_islands: BTreeSet<String>,
+
     pub descriptor_to_locator: BTreeMap<Descriptor, Locator>,
     pub normalized_resolutions: BTreeMap<Locator, Resolution>,
     pub packages_by_location: BTreeMap<Path, Locator>,
@@ -889,6 +1062,9 @@ pub struct InstallState {
     pub optional_packages: BTreeSet<Locator>,
     pub disabled_locators: BTreeSet<Locator>,
     pub conditional_locators: BTreeSet<Locator>,
+    /// The lazy packages the install didn't download (cf the `lazy` module)
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub lazy_locators: BTreeSet<Locator>,
     pub island_descriptor_to_locator: BTreeMap<String, BTreeMap<Descriptor, Locator>>,
     pub island_normalized_resolutions: BTreeMap<String, BTreeMap<Locator, Resolution>>,
 
@@ -906,11 +1082,22 @@ pub struct InstallState {
     pub nm_mode: Option<String>,
 
     /// Modification time of the lockfile as of when this install state
-    /// was written. The manifest mtime guard can't see out-of-band
-    /// lockfile edits (a `git pull` touching only `yarn.lock`), so the
-    /// up-to-date fast path compares against this instead.
+    /// was written; `None` when the project had no lockfile (focused
+    /// installs don't create it). The manifest mtime guard can't see
+    /// out-of-band lockfile edits (a `git pull` touching only
+    /// `yarn.lock`), so `Project::check_install` compares against this
+    /// instead.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub lockfile_changed_at: Option<u128>,
+
+    /// Whether the install went through everything a full install does
+    /// after linking: the builds, and the constraints when they're
+    /// enabled. It's only set once those steps actually ran and passed,
+    /// so it stays off when they were skipped (`--mode=skip-build`, lazy
+    /// installs don't check constraints), interrupted, or when they
+    /// failed. The packages are in place either way.
+    #[serde(default)]
+    pub complete: bool,
 }
 
 impl Default for InstallState {
@@ -918,9 +1105,13 @@ impl Default for InstallState {
         Self {
             last_installed_at: 0,
             installed_workspaces: Some(BTreeSet::new()),
+            production: false,
             install_config_hash: None,
+            content_flags_version: ContentFlags::VERSION,
             content_flags: BTreeMap::new(),
             resolution_tree: ResolutionTree::default(),
+            island_resolution_trees: BTreeMap::new(),
+            venv_islands: BTreeSet::new(),
             descriptor_to_locator: BTreeMap::new(),
             normalized_resolutions: BTreeMap::new(),
             packages_by_location: BTreeMap::new(),
@@ -928,12 +1119,178 @@ impl Default for InstallState {
             optional_packages: BTreeSet::new(),
             disabled_locators: BTreeSet::new(),
             conditional_locators: BTreeSet::new(),
+            lazy_locators: BTreeSet::new(),
             island_descriptor_to_locator: BTreeMap::new(),
             island_normalized_resolutions: BTreeMap::new(),
             cache_checksums: BTreeMap::new(),
             nm_mode: None,
             lockfile_changed_at: None,
+            complete: false,
         }
+    }
+}
+
+static EMPTY_RESOLUTION_TREE: ResolutionTree
+    = ResolutionTree::new();
+
+impl InstallState {
+    /// The dependency trees of the project: the one of the workspaces that
+    /// aren't part of an island, then the one of each island.
+    ///
+    /// Each island resolves its dependencies on its own, so the same package
+    /// can be in several trees with other dependencies in each (and the same
+    /// range can resolve to another version). A package must thus be read
+    /// from the tree of whoever depends on it.
+    pub fn resolution_trees(&self) -> impl Iterator<Item = &ResolutionTree> {
+        std::iter::once(&self.resolution_tree)
+            .chain(self.island_resolution_trees.values())
+    }
+
+    /// The dependency tree of an island; it's empty for the islands the
+    /// install didn't resolve anything for.
+    pub fn island_resolution_tree(&self, island_id: &str) -> &ResolutionTree {
+        self.island_resolution_trees.get(island_id)
+            .unwrap_or(&EMPTY_RESOLUTION_TREE)
+    }
+
+    /// The tree a workspace gets its dependencies from: the one of its
+    /// island if it's part of one, the one of the project otherwise.
+    ///
+    /// A workspace may also be in other trees (the workspaces of another
+    /// island can depend on it), but only this one has everything it
+    /// depends on.
+    pub fn workspace_resolution_tree(&self, workspace: &Ident) -> &ResolutionTree {
+        self.island_resolution_trees.values()
+            .find(|tree| tree.roots.iter().any(|root| &root.ident == workspace))
+            .unwrap_or(&self.resolution_tree)
+    }
+
+    /// Same as `workspace_resolution_tree`, but returns the index the tree
+    /// has in `resolution_trees`.
+    pub fn workspace_resolution_tree_index(&self, workspace: &Ident) -> usize {
+        self.island_resolution_trees.values()
+            .position(|tree| tree.roots.iter().any(|root| &root.ident == workspace))
+            .map_or(0, |island_idx| island_idx + 1)
+    }
+
+    /// The index in `resolution_trees` of the tree a workspace gets its
+    /// dependencies from, given one of its locators (which may be virtual,
+    /// or name the workspace through an alias); `None` for the packages
+    /// that aren't workspaces.
+    pub fn locator_resolution_tree_index(&self, locator: &Locator) -> Option<usize> {
+        match locator.reference.physical_reference() {
+            Reference::WorkspaceIdent(params) => Some(self.workspace_resolution_tree_index(&params.ident)),
+            _ => None,
+        }
+    }
+
+    /// The island a tree (an index in `resolution_trees`) belongs to;
+    /// `None` for the tree of the workspaces outside of the islands.
+    pub fn resolution_tree_island_id(&self, tree_idx: usize) -> Option<&str> {
+        tree_idx.checked_sub(1)
+            .and_then(|island_idx| self.island_resolution_trees.keys().nth(island_idx))
+            .map(|island_id| island_id.as_str())
+    }
+
+    /// Whether a tree (an index in `resolution_trees`) is the one of an
+    /// island linked as Python environments (cf `venv_islands`).
+    fn is_venv_tree(&self, tree_idx: usize) -> bool {
+        self.resolution_tree_island_id(tree_idx)
+            .is_some_and(|island_id| self.venv_islands.contains(island_id))
+    }
+
+    /// Whether a package found in the given tree (an index in
+    /// `resolution_trees`) is a workspace that this tree leaves to another
+    /// one.
+    ///
+    /// The Node.js linkers install the dependencies of a workspace next to
+    /// it, from the tree the workspace gets its dependencies from: what
+    /// another tree resolved for the workspace and under it isn't what
+    /// the workspace runs with. The Python environments are the exception:
+    /// each of them holds everything its workspace reaches, whichever tree
+    /// the workspaces it depends on belong to.
+    pub fn is_foreign_workspace(&self, tree_idx: usize, locator: &Locator) -> bool {
+        !self.is_venv_tree(tree_idx) && self.locator_resolution_tree_index(locator)
+            .is_some_and(|workspace_tree_idx| workspace_tree_idx != tree_idx)
+    }
+
+    /// The package to read when following a dependency of the given tree
+    /// (an index in `resolution_trees`): the package itself in that tree,
+    /// unless it's a workspace the tree leaves to another one (cf
+    /// `is_foreign_workspace`), which is then read from its own tree.
+    /// Whatever the dependency called it (a virtual instance, an alias), a
+    /// workspace is in its own tree under the locator of
+    /// `Workspace::locator`.
+    pub fn followed_instance(&self, tree_idx: usize, locator: &Locator) -> (usize, Locator) {
+        if self.is_foreign_workspace(tree_idx, locator) {
+            if let Reference::WorkspaceIdent(params) = locator.reference.physical_reference() {
+                let workspace_locator
+                    = Locator::new(params.ident.clone(), WorkspaceIdentReference {ident: params.ident.clone()}.into());
+
+                return (self.workspace_resolution_tree_index(&params.ident), workspace_locator);
+            }
+        }
+
+        (tree_idx, locator.clone())
+    }
+
+    /// The packages of a tree (an index in `resolution_trees`) that its own
+    /// workspaces reach, stopping at the workspaces the tree leaves to
+    /// another one (cf `is_foreign_workspace`): those are part of the
+    /// result, but not what the tree resolved under them.
+    pub fn reachable_locators(&self, tree_idx: usize) -> BTreeSet<&Locator> {
+        let mut reachable
+            = BTreeSet::new();
+
+        let Some(tree) = self.resolution_trees().nth(tree_idx) else {
+            return reachable;
+        };
+
+        let workspaces = tree.locator_resolutions.keys()
+            .filter(|locator| locator.reference.is_workspace_reference());
+
+        let roots = tree.roots.iter()
+            .filter_map(|descriptor| tree.descriptor_to_locator.get(descriptor));
+
+        let mut queue = workspaces.chain(roots)
+            .filter(|locator| !self.is_foreign_workspace(tree_idx, locator))
+            .collect::<Vec<_>>();
+
+        while let Some(locator) = queue.pop() {
+            if !reachable.insert(locator) || self.is_foreign_workspace(tree_idx, locator) {
+                continue;
+            }
+
+            if let Some(resolution) = tree.locator_resolutions.get(locator) {
+                queue.extend(resolution.dependencies.values()
+                    .filter_map(|descriptor| tree.descriptor_to_locator.get(descriptor)));
+            }
+        }
+
+        reachable
+    }
+
+    /// The packages each tree is responsible for, with the tree they are
+    /// in and its index in `resolution_trees`: what `reachable_locators`
+    /// returns, minus the workspaces left to another tree. A package can
+    /// be listed by several trees, with other dependencies in each.
+    pub fn owned_resolutions(&self) -> Vec<(usize, &ResolutionTree, &Resolution)> {
+        let mut owned
+            = vec![];
+
+        for (tree_idx, tree) in self.resolution_trees().enumerate() {
+            for locator in self.reachable_locators(tree_idx) {
+                if self.is_foreign_workspace(tree_idx, locator) {
+                    continue;
+                }
+
+                if let Some(resolution) = tree.locator_resolutions.get(locator) {
+                    owned.push((tree_idx, tree, resolution));
+                }
+            }
+        }
+
+        owned
     }
 }
 
@@ -945,13 +1302,18 @@ pub struct Install {
     pub install_state: InstallState,
     pub roots: BTreeSet<Descriptor>,
     pub installed_workspaces: Option<BTreeSet<Ident>>,
+    pub production: bool,
     pub resolved_islands: Vec<crate::island::ResolvedIsland>,
+    /// The Python version of the `.python-version` file, which islands
+    /// without their own `pythonVersion` use instead of the global setting.
+    pub engine_python_version: Option<String>,
     pub skip_build: bool,
     pub skip_link_step: bool,
     pub skip_lockfile_update: bool,
     pub constraints_check: bool,
     pub inline_builds: bool,
     pub force: bool,
+    pub refused_manifest_changes: Option<String>,
     pub rule_usage: Arc<Mutex<RuleUsage>>,
 }
 
@@ -966,13 +1328,6 @@ impl Install {
     /// `emitPeerDependencyWarnings`.
     fn report_peer_diagnostics(&self, project: &Project) {
         report::if_active(|report| {
-            let data
-                = crate::peer_requirements::compute(project, &self.install_state);
-
-            if data.warnings.is_empty() {
-                return;
-            }
-
             let data
                 = crate::peer_requirements::compute(project, &self.install_state);
 
@@ -1095,6 +1450,13 @@ impl Install {
     pub async fn link_and_build(mut self, project: &mut Project) -> Result<InstallResult, Error> {
         self.report_package_extension_diagnostics(project).await;
 
+        // The steps that follow the link step; the install is only recorded
+        // as complete once they all went through.
+        let mut builds_done
+            = false;
+        let mut constraints_done
+            = !project.config.settings.enable_constraints_checks.value;
+
         if !self.skip_lockfile_update {
             let resolutions
                 = self.lockfile.entries.values()
@@ -1102,11 +1464,32 @@ impl Install {
 
             self.lockfile.project
                 = LockfileProject::from_project(project, resolutions)?;
+
+            // Every install the tests run doubles as a check that nothing
+            // but the lockfile and the manifests shapes the dependency tree
+            if std::env::var_os("YARN_IS_TEST_ENV").is_some() {
+                crate::lockfile_tree::check_reconstructible(project, &self.lockfile, &self.install_state, self.production)?;
+            }
+        }
+
+        // The lockfile won't change anymore, so this is where we find out
+        // whether the install is allowed to write it: an install that isn't
+        // (see `--immutable`) must fail before it changes the project
+        let lockfile_update = if self.skip_lockfile_update {
+            None
+        } else {
+            Some(project.prepare_lockfile(&self.lockfile)?)
+        };
+
+        // Same for the manifests, which the lockfile error takes precedence
+        // over: fixing the lockfile sorts them too
+        if let Some(refused_manifest_changes) = self.refused_manifest_changes.take() {
+            return Err(Error::ImmutablePackageManifest(refused_manifest_changes));
         }
 
         if self.skip_link_step {
-            if !self.skip_lockfile_update {
-                project.write_lockfile(&self.lockfile)?;
+            if let Some(lockfile_update) = lockfile_update {
+                project.write_lockfile(lockfile_update)?;
             }
         } else {
             self.install_state.last_installed_at
@@ -1135,28 +1518,33 @@ impl Install {
             self.install_state.installed_workspaces
                 = self.installed_workspaces.clone();
 
+            self.install_state.production
+                = self.production;
+
             self.install_state.install_config_hash
                 = Some(project.install_config_hash());
 
             // The lockfile must hit the disk before we record its mtime
             // in the install state, so the state is only persisted once
             // everything it vouches for actually exists.
-            if !self.skip_lockfile_update {
-                project.write_lockfile(&self.lockfile)?;
+            if let Some(lockfile_update) = lockfile_update {
+                project.write_lockfile(lockfile_update)?;
             }
+
+            self.install_state.lockfile_changed_at
+                = project.lockfile_changed_at()?;
 
             let has_pending_builds
                 = !link_result.build_requests.entries.is_empty();
 
-            // The freshness marker only goes in once the builds went
-            // through: stamping earlier would let an interrupted (or
-            // `--mode=skip-build`) install pass the fast path with
-            // builds still pending.
-            self.install_state.lockfile_changed_at = if has_pending_builds {
-                None
-            } else {
-                project.lockfile_changed_at()?
-            };
+            builds_done
+                = !has_pending_builds;
+
+            // Saying that the install is complete before its last steps
+            // went through would let an interrupted (or `--mode=skip-build`)
+            // install pass for one that has nothing left to do.
+            self.install_state.complete
+                = builds_done && constraints_done;
 
             project.attach_install_state(self.install_state)?;
 
@@ -1167,28 +1555,24 @@ impl Install {
                 let build_result
                     = async_section("Building packages", build_future).await;
 
-                let build_succeeded = match &build_result {
-                    Ok(build) => build.build_errors.is_empty(),
-                    Err(_) => false,
-                };
-
-                if build_succeeded {
-                    if let Some(mut install_state) = project.install_state.take() {
-                        install_state.lockfile_changed_at = project.lockfile_changed_at()?;
-                        project.attach_install_state(install_state)?;
-                    }
-                }
-
                 match build_result {
                     Err(e) => return Err(e),
                     Ok(build) if !build.build_errors.is_empty() => return Err(Error::SilentError),
                     Ok(_) => {},
                 }
+
+                builds_done = true;
+            } else if !self.skip_build {
+                // The packages this install doesn't build anymore (say, the
+                // dev dependencies of a production install) must be built
+                // again once they come back, since their folders and the
+                // files their builds wrote may be gone by then
+                build::BuildState::prune(project, &link_result.build_requests).await?;
             }
         }
 
         if self.constraints_check {
-            let constraints_result = async_section("Checking constraints", async {
+            async_section("Checking constraints", async {
                 let output
                     = check_constraints(project, false).await?;
 
@@ -1197,11 +1581,17 @@ impl Install {
                 }
 
                 Ok(())
-            }).await;
+            }).await?;
 
-            if let Err(e) = constraints_result {
-                invalidate_install_freshness(project)?;
-                return Err(e);
+            constraints_done = true;
+        }
+
+        // Without a link step the state is still the one of the previous
+        // install, which this one has nothing to say about.
+        if !self.skip_link_step && builds_done && constraints_done {
+            if let Some(mut install_state) = project.install_state.take_if(|install_state| !install_state.complete) {
+                install_state.complete = true;
+                project.attach_install_state(install_state)?;
             }
         }
 
@@ -1214,19 +1604,6 @@ impl Install {
             package_data: self.package_data,
         })
     }
-}
-
-/// Drops the freshness marker from the persisted install state so the
-/// next `yarn install` can't take the up-to-date fast path — used when
-/// an install completed its link step but failed afterwards (builds,
-/// constraints), leaving the project in a state that needs another pass.
-fn invalidate_install_freshness(project: &mut Project) -> Result<(), Error> {
-    if let Some(mut install_state) = project.install_state.take() {
-        install_state.lockfile_changed_at = None;
-        project.attach_install_state(install_state)?;
-    }
-
-    Ok(())
 }
 
 pub struct InstallManager<'a> {
@@ -1253,6 +1630,7 @@ impl<'a> InstallManager<'a> {
     }
 
     pub fn with_context(mut self, context: InstallContext<'a>) -> Self {
+        self.result.production = context.prune_dev_dependencies;
         self.context = context;
         self
     }
@@ -1282,6 +1660,11 @@ impl<'a> InstallManager<'a> {
         self
     }
 
+    pub fn with_refused_manifest_changes(mut self, refused_manifest_changes: Option<String>) -> Self {
+        self.result.refused_manifest_changes = refused_manifest_changes;
+        self
+    }
+
     pub fn with_skip_link_step(mut self, skip_link_step: bool) -> Self {
         self.result.skip_link_step = skip_link_step;
         self
@@ -1305,6 +1688,7 @@ impl<'a> InstallManager<'a> {
             resolution_map: Arc::new(WaitMap::new()),
             fetch_map: Arc::new(WaitMap::new()),
             resolution_tx,
+            lazy_locators: Mutex::new(BTreeSet::new()),
         };
 
         let lockfile
@@ -1320,7 +1704,7 @@ impl<'a> InstallManager<'a> {
                     }).await;
                 }
 
-                let has_string_bin = matches!(workspace.manifest.bin, Some(crate::manifest::bin::BinField::String(_)));
+                let has_string_bin = matches!(workspace.manifest.remote.bin, Some(crate::manifest::bin::BinField::String(_)));
                 if has_string_bin && workspace.manifest.name.is_none() {
                     crate::report::if_active_async(|report| {
                         report.warn(format!(
@@ -1342,12 +1726,34 @@ impl<'a> InstallManager<'a> {
             }
         }
 
+        if let Some(project) = self.context.project {
+            for ignored in &project.ignored_version_files {
+                crate::report::if_active_async(|report| {
+                    report.warn(format!(
+                        "{}: {} isn't a version Yarn can install; the file is ignored",
+                        ignored.path.to_file_string(),
+                        DataType::Code.colorize(&ignored.content),
+                    ));
+                }).await;
+            }
+        }
+
+        // The Python engine of the project replaces the global pythonVersion
+        // setting, for islands and PyPI packages alike
+        if self.context.ecosystems.pypi.python_version.is_none() {
+            self.result.engine_python_version
+                = crate::builtins::python::resolve_engine_python_version(&self.context, &lockfile).await?;
+
+            self.context.ecosystems.pypi.python_version
+                = self.result.engine_python_version.clone();
+        }
+
         // --- Island resolution ---
         // Resolve islands from project config and partition roots between
         // island resolution (pubgrub) and greedy resolution.
         let project = self.context.project;
 
-        let resolved_islands = if let Some(project) = project {
+        let mut resolved_islands = if let Some(project) = project {
             let island_config = &project.config.settings.unstable_islands;
             if !island_config.is_empty() {
                 Some(crate::island::resolve_islands(island_config, &project.workspaces)?)
@@ -1358,6 +1764,19 @@ impl<'a> InstallManager<'a> {
             None
         };
 
+        // The islands with a `.python-version` of their own resolve their
+        // PyPI packages for it, so its version must be known upfront
+        if let (Some(project), Some(islands)) = (project, resolved_islands.as_mut()) {
+            for island in islands.iter_mut() {
+                let Some(range) = project.island_engines.get(&island.id).and_then(|engines| engines.python.as_ref()) else {
+                    continue;
+                };
+
+                island.engine_python_version
+                    = crate::builtins::python::resolve_island_python_version(&self.context, &lockfile, &island.id, range).await?;
+            }
+        }
+
         // Island workspaces are fully handled by pubgrub — they don't go
         // through greedy resolution or the PnP linker. Remove them from roots.
         let island_workspace_idents: BTreeSet<Ident> = resolved_islands.as_ref()
@@ -1366,6 +1785,12 @@ impl<'a> InstallManager<'a> {
 
         self.result.roots.retain(|d| !island_workspace_idents.contains(&d.ident));
         let roots = self.result.roots.clone();
+
+        // The islands install the dependencies of their workspaces
+        // themselves; the workspaces outside of them that depend on one get
+        // it without what it depends on
+        self.context.leaf_workspaces
+            = island_workspace_idents.clone();
 
         async_section("Installing packages", async {
             let greedy_future = resolve_all(roots, &self.context, &lockfile, &maps, resolution_rx);
@@ -1386,6 +1811,52 @@ impl<'a> InstallManager<'a> {
                 // Merge island results into install state and fetch packages
                 let mut island_locators = Vec::new();
 
+                // The packages whose dependencies aren't the same in all the
+                // islands using them. PyPI locators don't encode the Python
+                // version, but their dependencies are evaluated against the
+                // island's targets: another island (say, on an older Python)
+                // may have different ones.
+                let mut diverging_locators
+                    = BTreeSet::new();
+
+                // What the first island to have a package made of it
+                let mut first_views: BTreeMap<&Locator, &Resolution>
+                    = BTreeMap::new();
+
+                // Lockfile entries are shared (for checksum tracking etc.)
+                for island_result in &island_results {
+                    for (locator, resolution) in &island_result.normalized_resolutions {
+                        island_locators.push(locator.clone());
+
+                        let first_view
+                            = *first_views.entry(locator).or_insert(resolution);
+
+                        if first_view != resolution {
+                            diverging_locators.insert(locator.clone());
+                        }
+
+                        let entry = self.result.lockfile.entries
+                            .entry(locator.clone())
+                            .or_insert_with(|| LockfileEntry {
+                                checksum: None,
+                                resolution: resolution.clone(),
+                            });
+
+                        // Islands targeting different Python versions list
+                        // different variants for the same release; the
+                        // entry keeps all of them, for the fetch below to
+                        // know the package has some, and each island only
+                        // resolves (and selects) its own.
+                        for variant in &resolution.variants {
+                            if !entry.resolution.variants.contains(variant) {
+                                entry.resolution.variants.push(variant.clone());
+                            }
+                        }
+
+                        entry.resolution.variants.sort();
+                    }
+                }
+
                 for island_result in island_results {
                     let island_id = island_result.island_id.clone();
 
@@ -1396,27 +1867,60 @@ impl<'a> InstallManager<'a> {
                     self.result.install_state.island_normalized_resolutions
                         .insert(island_id.clone(), island_result.normalized_resolutions.clone());
 
-                    // Lockfile entries are shared (for checksum tracking etc.)
-                    for (locator, resolution) in &island_result.normalized_resolutions {
-                        island_locators.push(locator.clone());
-                        self.result.lockfile.entries
-                            .entry(locator.clone())
-                            .or_insert_with(|| LockfileEntry {
-                                checksum: None,
-                                resolution: resolution.clone(),
-                            });
+                    if let Some(input_hash) = &island_result.input_hash {
+                        let shares_diverging_packages = island_result.normalized_resolutions.keys()
+                            .any(|locator| diverging_locators.contains(locator));
+
+                        self.result.lockfile.island_hashes
+                            .insert(island_id.clone(), crate::island::locked_island_hash(input_hash, shares_diverging_packages));
                     }
 
-                    // Store island descriptor→locator in lockfile
-                    self.result.lockfile.islands
-                        .insert(island_id, island_result.descriptor_to_locator);
+                    // Each island stores what it resolved, along with the
+                    // dependencies its packages have in it
+                    self.result.lockfile.islands.insert(island_id, LockfileIsland {
+                        resolutions: island_result.descriptor_to_locator,
+                        packages: island_result.normalized_resolutions,
+                    });
                 }
 
                 // Fetch all island-resolved packages so package_data is
-                // available for checksum computation and linking.
-                let fetch_futures = island_locators.into_iter().map(|locator| {
-                    ensure_fetched(locator, false, &self.context, &maps)
-                });
+                // available for checksum computation and linking. Packages
+                // with per-platform variants have no artifact of their own,
+                // and variants for other platforms may only be mocked.
+                let system_fetch
+                    = self.context.system_fetch.unwrap();
+
+                let mut fetch_futures
+                    = vec![];
+
+                for locator in island_locators {
+                    let resolution
+                        = &self.result.lockfile.entries[&locator].resolution;
+
+                    if !resolution.variants.is_empty() {
+                        let _ = maps.fetch_map.entry(locator.clone())
+                            .set(Ok(FetchResult::new(PackageData::Abstract)));
+
+                        continue;
+                    }
+
+                    let has_lockfile_checksum = self.initial_lockfile.entries.get(&locator)
+                        .is_some_and(|entry| entry.checksum.is_some());
+
+                    let is_mock_request
+                        = !system_fetch.should_fetch(&resolution.requirements, has_lockfile_checksum);
+
+                    if resolution.requirements.is_conditional() {
+                        self.result.install_state.conditional_locators.insert(locator.clone());
+
+                        if is_mock_request {
+                            self.result.install_state.disabled_locators.insert(locator.clone());
+                        }
+                    }
+
+                    fetch_futures.push(ensure_fetched(locator, is_mock_request, &self.context, &maps));
+                }
+
                 futures::future::join_all(fetch_futures).await;
             } else {
                 greedy_future.await;
@@ -1431,6 +1935,9 @@ impl<'a> InstallManager<'a> {
             if !errors.is_empty() {
                 return Err(Error::SilentError);
             }
+
+            self.result.install_state.lazy_locators
+                = std::mem::take(&mut *maps.lazy_locators.lock().unwrap());
 
             let resolution_map
                 = Arc::try_unwrap(maps.resolution_map)
@@ -1449,18 +1956,38 @@ impl<'a> InstallManager<'a> {
                 self.record_resolution(resolution, original_resolution, package_data)?;
             }
 
-            for (locator, result) in fetch_map.into_results() {
-                let Ok(FetchResult {package_data, ..}) = result else {
-                    unreachable!("Already handled above");
-                };
+            let fetches = fetch_map.into_results()
+                .into_iter()
+                .map(|(locator, result)| {
+                    let Ok(FetchResult {package_data, ..}) = result else {
+                        unreachable!("Already handled above");
+                    };
 
-                self.record_fetch(locator, package_data)?;
-            }
+                    (locator, package_data)
+                })
+                .collect();
+
+            self.record_fetches(fetches)?;
 
             Ok::<(), Error>(())
         }).await?;
 
         let check_checksums = self.context.check_checksums;
+
+        // The previous install shadowed the checksums of the archives it saw
+        // in its state, including those the lockfile doesn't record (the
+        // packages of other systems only get theirs once downloaded, cf the
+        // systemFetch setting). Cache archives are deterministic for a given
+        // install configuration, so when it didn't change we can trust that
+        // shadow like we trust the lockfile checksums, rather than re-hashing
+        // archives that often weigh 100MB+ on every install.
+        let current_install_config_hash = self.context.project
+            .map(|project| project.install_config_hash());
+
+        let reusable_cache_checksums = self.previous_state
+            .filter(|_| !check_checksums)
+            .filter(|state| state.install_config_hash.is_some() && state.install_config_hash == current_install_config_hash)
+            .map(|state| &state.cache_checksums);
 
         let missing_checksums = self.result.lockfile.entries.values()
             .filter(|entry| {
@@ -1470,13 +1997,25 @@ impl<'a> InstallManager<'a> {
                     return true;
                 }
 
-                let previous_entry
-                    = self.initial_lockfile.entries.get(&entry.resolution.locator);
+                let locator
+                    = &entry.resolution.locator;
 
-                let has_checksum
-                    = previous_entry.map_or(false, |s| s.checksum.is_some());
+                // Freshly fetched archives were hashed as they were written
+                // to the cache; that checksum takes precedence below anyway.
+                let has_fresh_checksum = self.result.package_data.get(locator)
+                    .is_some_and(|package_data| package_data.checksum().is_some());
 
-                !has_checksum
+                if has_fresh_checksum {
+                    return false;
+                }
+
+                let has_lockfile_checksum = self.initial_lockfile.entries.get(locator)
+                    .is_some_and(|previous_entry| previous_entry.checksum.is_some());
+
+                let has_cache_checksum = reusable_cache_checksums
+                    .is_some_and(|cache_checksums| cache_checksums.contains_key(locator));
+
+                !has_lockfile_checksum && !has_cache_checksum
             })
             .flat_map(|entry| {
                 let package_data = self.result.package_data.get(&entry.resolution.locator)
@@ -1522,35 +2061,31 @@ impl<'a> InstallManager<'a> {
 
             // Under --check-cache, prefer freshly-hashed late_checksums
             // over the lockfile's record so tampered files surface.
-            let mut checksum = package_data.checksum()
+            let checksum = package_data.checksum()
                 .or_else(|| if self.context.check_checksums {
                     late_checksums.get(&entry.resolution.locator).cloned()
                 } else {
                     None
                 })
                 .or_else(|| previous_checksum.cloned())
-                .or_else(|| late_checksums.get(&entry.resolution.locator).cloned());
+                .or_else(|| late_checksums.get(&entry.resolution.locator).cloned())
+                .or_else(|| reusable_cache_checksums.and_then(|cache_checksums| cache_checksums.get(&entry.resolution.locator)).cloned());
 
             let is_conditional_locator
                 = self.result.install_state.conditional_locators
                     .contains(&entry.resolution.locator);
 
-            // Shadow the checksum in install state before the
-            // conditional-locator scrub clears it from the lockfile;
-            // this shadow is what --check-cache compares against.
+            // Shadow the checksum in install state; it's what --check-cache
+            // compares against when the lockfile doesn't record one.
             if let Some(cs) = &checksum {
                 self.result.install_state.cache_checksums
                     .insert(entry.resolution.locator.clone(), cs.clone());
             }
 
-            if is_conditional_locator {
-                checksum = None;
-            }
-
-            // Conditional locators keep their checksum in install
-            // state (not the lockfile, which has to stay arch-stable);
-            // here we compare the fresh hash to that shadow.
-            if self.context.check_checksums && is_conditional_locator {
+            // The packages of other systems get their checksum recorded in
+            // the lockfile once an install downloads them; until then, the
+            // only thing we can compare a fresh hash to is that shadow.
+            if self.context.check_checksums && is_conditional_locator && previous_checksum.is_none() {
                 let recomputed = late_checksums.get(&entry.resolution.locator);
                 if let (Some(recomputed), Some(previous_cache_checksum)) = (recomputed, previous_cache_checksum) {
                     if recomputed != previous_cache_checksum {
@@ -1602,50 +2137,46 @@ impl<'a> InstallManager<'a> {
             entry.checksum = checksum;
         }
 
-        // Build resolution tree. If islands are configured, run a separate
-        // TreeResolver per island (isolated peer dep context) and one for
-        // greedy-resolved workspaces, then merge the results.
-        if resolved_islands.is_some() && !self.result.install_state.island_descriptor_to_locator.is_empty() {
-            // Greedy tree: only non-island workspace roots.
-            let mut merged_tree = TreeResolver::default()
-                .with_resolutions(&self.result.install_state.descriptor_to_locator, &self.result.install_state.normalized_resolutions)?
-                .with_roots(self.result.roots.clone())
-                .run();
+        self.unlink_other_systems();
 
-            // Per-island trees (isolated peer dep context per island)
-            for (island_id, island_d2l) in &self.result.install_state.island_descriptor_to_locator {
-                if island_d2l.is_empty() {
-                    continue;
-                }
+        // The workspaces that aren't part of an island make one tree, and
+        // each island makes its own. They must not be merged: a descriptor
+        // can resolve to another locator from an island to the next, and a
+        // locator can have other dependencies (the islands apply the
+        // `resolutions` of their workspaces, Python packages depend on other
+        // things from one interpreter to the next, ...).
+        self.result.install_state.resolution_tree = TreeResolver::default()
+            .with_resolutions(&self.result.install_state.descriptor_to_locator, &self.result.install_state.normalized_resolutions)?
+            .with_roots(self.result.roots.clone())
+            .run()?;
 
-                let island_resolutions = self.result.install_state.island_normalized_resolutions
-                    .get(island_id)
-                    .cloned()
-                    .unwrap_or_default();
+        for island in resolved_islands.iter().flatten() {
+            let Some(island_descriptor_to_locator) = self.result.install_state.island_descriptor_to_locator.get(&island.id) else {
+                continue;
+            };
 
-                // Island roots: only descriptors that are actually in the island d2l
-                let island_roots: BTreeSet<Descriptor> = island_d2l.keys()
-                    .cloned()
-                    .collect();
+            let Some(island_resolutions) = self.result.install_state.island_normalized_resolutions.get(&island.id) else {
+                continue;
+            };
 
-                let island_tree = TreeResolver::default()
-                    .with_resolutions(island_d2l, &island_resolutions)?
-                    .with_roots(island_roots)
-                    .run();
+            // The tree resolver expects its roots to be resolved
+            let island_roots = island.root_descriptors.iter()
+                .filter(|descriptor| island_descriptor_to_locator.contains_key(*descriptor))
+                .cloned()
+                .collect();
 
-                // Merge island tree into the combined tree
-                merged_tree.descriptor_to_locator.extend(island_tree.descriptor_to_locator);
-                merged_tree.locator_resolutions.extend(island_tree.locator_resolutions);
-                merged_tree.optional_builds.extend(island_tree.optional_builds);
-                merged_tree.roots.extend(island_tree.roots);
+            let island_tree = TreeResolver::default()
+                .with_resolutions(island_descriptor_to_locator, island_resolutions)?
+                .with_roots(island_roots)
+                .run()?;
+
+            self.result.install_state.island_resolution_trees
+                .insert(island.id.clone(), island_tree);
+
+            if island.linker == zpm_config::IslandLinker::Venv {
+                self.result.install_state.venv_islands
+                    .insert(island.id.clone());
             }
-
-            self.result.install_state.resolution_tree = merged_tree;
-        } else {
-            self.result.install_state.resolution_tree = TreeResolver::default()
-                .with_resolutions(&self.result.install_state.descriptor_to_locator, &self.result.install_state.normalized_resolutions)?
-                .with_roots(self.result.roots.clone())
-                .run();
         }
 
         self.result.lockfile.resolutions = self.result.install_state.descriptor_to_locator.clone();
@@ -1689,12 +2220,15 @@ impl<'a> InstallManager<'a> {
         });
 
         if resolution.requirements.is_conditional() {
-            let systems
-                = self.context.systems.unwrap();
+            let system_fetch
+                = self.context.system_fetch.unwrap();
+
+            let has_lockfile_checksum = self.initial_lockfile.entries.get(&locator)
+                .is_some_and(|entry| entry.checksum.is_some());
 
             self.result.install_state.conditional_locators.insert(locator.clone());
 
-            if !resolution.requirements.validate_any(systems) {
+            if !system_fetch.should_fetch(&resolution.requirements, has_lockfile_checksum) {
                 self.result.install_state.disabled_locators.insert(locator.clone());
             }
         }
@@ -1706,20 +2240,85 @@ impl<'a> InstallManager<'a> {
         Ok(())
     }
 
+    /// The packages of the other systems of `systemSet` get downloaded for
+    /// the lockfile to record their checksums, but they're only installed on
+    /// the systems they're meant for; the linkers skip the packages they
+    /// don't have the archive of.
+    fn unlink_other_systems(&mut self) {
+        let Some(system_fetch) = self.context.system_fetch else {
+            return;
+        };
+
+        for locator in &self.result.install_state.conditional_locators {
+            let is_for_current_system = self.result.install_state.normalized_resolutions.get(locator)
+                .is_none_or(|resolution| system_fetch.is_for_current_system(&resolution.requirements));
+
+            if is_for_current_system {
+                continue;
+            }
+
+            // They're then treated just like the packages that weren't
+            // downloaded: their content flags would otherwise lead the
+            // linkers to extract them (because of their build scripts, for
+            // instance), and the next install mustn't trust them, in case
+            // it runs on the system they're meant for
+            if let Some(package_data) = self.result.package_data.get_mut(locator) {
+                if let PackageData::Zip {archive_path, context_directory, package_directory, ..} = package_data {
+                    *package_data = PackageData::MissingZip {
+                        archive_path: archive_path.clone(),
+                        context_directory: context_directory.clone(),
+                        package_directory: package_directory.clone(),
+                    };
+
+                    self.result.install_state.content_flags.insert(locator.clone(), ContentFlags::default());
+                    self.result.install_state.disabled_locators.insert(locator.clone());
+                }
+            }
+
+            // The lazy packages are extracted once needed, which these
+            // never are; we didn't download them either, so the flags
+            // recorded for them don't describe their content
+            if self.result.install_state.lazy_locators.remove(locator) {
+                self.result.install_state.disabled_locators.insert(locator.clone());
+            }
+        }
+    }
+
     fn record_descriptor(&mut self, descriptor: Descriptor, locator: Locator) {
         self.result.install_state.descriptor_to_locator.insert(descriptor, locator);
     }
 
     fn record_fetch(&mut self, locator: Locator, package_data: PackageData) -> Result<(), Error> {
-        let content_flags
+        self.record_fetches(vec![(locator, package_data)])
+    }
+
+    /// Records fetched packages along with their content flags. Packages
+    /// the previous install didn't know about need their archives to be
+    /// inspected, which is IO we parallelize across all of them.
+    fn record_fetches(&mut self, fetches: Vec<(Locator, PackageData)>) -> Result<(), Error> {
+        let previous_state
             = self.previous_state
-                .and_then(|previous_state| previous_state.content_flags.get(&locator))
-                .cloned()
-                .map_or_else(|| ContentFlags::extract(&locator, &package_data), Ok)?;
+                .filter(|previous_state| previous_state.content_flags_version == ContentFlags::VERSION);
 
-        self.result.package_data.insert(locator.clone(), package_data);
+        let content_flags = fetches.par_iter()
+            .map(|(locator, package_data)| {
+                previous_state
+                    // Packages that weren't meant for the systems of the
+                    // previous install weren't fetched, so the flags it
+                    // recorded for them don't describe their content.
+                    .filter(|previous_state| !previous_state.disabled_locators.contains(locator))
+                    // Same for the lazy packages it didn't download
+                    .filter(|previous_state| !previous_state.lazy_locators.contains(locator))
+                    .and_then(|previous_state| previous_state.content_flags.get(locator))
+                    .cloned()
+                    .map_or_else(|| ContentFlags::extract(locator, package_data), Ok)
+            })
+            .collect::<Result<Vec<_>, Error>>()?;
 
-        self.result.install_state.content_flags.insert(locator, content_flags);
+        for ((locator, package_data), content_flags) in fetches.into_iter().zip(content_flags) {
+            self.result.package_data.insert(locator.clone(), package_data);
+            self.result.install_state.content_flags.insert(locator, content_flags);
+        }
 
         Ok(())
     }
@@ -1734,7 +2333,7 @@ impl<'a> InstallManager<'a> {
  */
 pub struct DependencyNormalizer<'a> {
     pub catalogs: &'a LockfileCatalogs,
-    pub dependency_overrides: &'a ResolutionsField,
+    pub dependency_overrides: Cow<'a, OverrideSet>,
     pub package_extensions: &'a BTreeMap<SemverDescriptor, LockfilePackageExtension>,
     pub root_workspace: Locator,
     pub rule_usage: Option<&'a Mutex<RuleUsage>>,
@@ -1747,7 +2346,7 @@ impl<'a> DependencyNormalizer<'a> {
 
         Self {
             catalogs: &context.catalogs,
-            dependency_overrides: &context.dependency_overrides,
+            dependency_overrides: Cow::Borrowed(&context.dependency_overrides),
             package_extensions: &context.package_extensions,
             root_workspace: project.root_workspace().locator(),
             rule_usage: Some(&context.rule_usage),
@@ -1757,10 +2356,98 @@ impl<'a> DependencyNormalizer<'a> {
     pub fn from_lockfile(lockfile: &'a Lockfile, root_workspace: Locator) -> Self {
         Self {
             catalogs: &lockfile.project.catalogs,
-            dependency_overrides: &lockfile.project.dependency_overrides,
+            dependency_overrides: Cow::Owned(lockfile.project.dependency_overrides.to_rules().collect()),
             package_extensions: &lockfile.project.package_extensions,
             root_workspace,
             rule_usage: None,
+        }
+    }
+}
+
+/**
+ * Replaces a reference to a catalog by the range the catalog stores for the
+ * dependency, recording that the entry is in use (the lockfile only keeps
+ * those). The range we get back can itself reference a catalog.
+ */
+fn expand_catalog_entry(normalizer: &DependencyNormalizer<'_>, ident: &Ident, params: &CatalogRange, expanded_catalog_entries: &mut BTreeSet<(String, Ident)>) -> Result<Range, Error> {
+    let catalog_name
+        = catalog_name(params);
+
+    if !expanded_catalog_entries.insert((catalog_name.to_string(), ident.clone())) {
+        return Err(Error::CatalogCycle {
+            catalog: catalog_name.to_string(),
+            ident: ident.clone(),
+        });
+    }
+
+    let catalog_range
+        = lookup_catalog_entry_in(normalizer.catalogs, params, ident)?;
+
+    if let Some(rule_usage) = normalizer.rule_usage {
+        let mut rule_usage = rule_usage.lock().unwrap();
+
+        let catalog_usage = match rule_usage.catalog_entries.get_mut(catalog_name) {
+            Some(catalog_usage) => catalog_usage,
+            None => rule_usage.catalog_entries.entry(catalog_name.to_string()).or_default(),
+        };
+
+        if !catalog_usage.contains(ident) {
+            catalog_usage.insert(ident.clone());
+        }
+    }
+
+    Ok(catalog_range)
+}
+
+/**
+ * The rule of the project matching a dependency, if any. Rules are matched
+ * against the range the dependency is declared with and, when none matches
+ * and that range references a catalog, against the ranges the catalogs
+ * expand it into: `foo@^1.0.0` (the kind of key `yarn patch-commit -s`
+ * writes) must apply to `foo: catalog:` when the catalog says `^1.0.0`.
+ */
+fn find_dependency_override<'n>(normalizer: &'n DependencyNormalizer<'_>, resolution: &Resolution, descriptor: &Descriptor) -> Result<Option<&'n OverrideRule>, Error> {
+    let find = |descriptor: &Descriptor| {
+        normalizer.dependency_overrides.find(&resolution.locator.ident, &resolution.version, descriptor)
+    };
+
+    let mut matching
+        = find(descriptor);
+
+    if matching.is_none() && normalizer.dependency_overrides.has_rules_for(&descriptor.ident) {
+        // This expansion doesn't replace the one happening when the
+        // dependency gets normalized, so it tracks its own cycles
+        let mut expanded_catalog_entries
+            = BTreeSet::new();
+
+        let mut expanded
+            = descriptor.clone();
+
+        while matching.is_none() {
+            let Range::Catalog(params) = &expanded.range else {
+                break;
+            };
+
+            expanded.range
+                = expand_catalog_entry(normalizer, &expanded.ident, params, &mut expanded_catalog_entries)?;
+
+            matching
+                = find(&expanded);
+        }
+    }
+
+    Ok(matching)
+}
+
+/**
+ * Records that a rule got applied, as the lockfile only keeps those.
+ */
+fn record_override_usage(normalizer: &DependencyNormalizer<'_>, rule: &OverrideRule) {
+    if let Some(rule_usage) = normalizer.rule_usage {
+        let mut rule_usage = rule_usage.lock().unwrap();
+
+        if !rule_usage.dependency_overrides.contains(&rule.matcher) {
+            rule_usage.dependency_overrides.insert(rule.matcher.clone());
         }
     }
 }
@@ -1781,23 +2468,14 @@ fn normalize_resolution(normalizer: &DependencyNormalizer<'_>, descriptor: &mut 
  */
 fn normalize_resolution_rec(normalizer: &DependencyNormalizer<'_>, descriptor: &mut Descriptor, resolution: &Resolution, apply_overrides: bool, expanded_catalog_entries: &mut BTreeSet<(String, Ident)>) -> Result<(), Error> {
     if apply_overrides {
-        let candidate_resolutions = normalizer.dependency_overrides
-            .get_by_ident(&descriptor.ident);
-
-        let resolution_override = candidate_resolutions
-            .and_then(|overrides| {
-                overrides.iter().find(|(rule, _)| rule.matches(&resolution.locator, &resolution.version, descriptor))
-                    .and_then(|(rule, range)| range.as_ref().map(|range| (rule, range.clone())))
+        let resolution_override = find_dependency_override(normalizer, resolution, descriptor)?
+            .and_then(|rule| match &rule.action {
+                OverrideAction::Replace(range) => Some((rule, range.clone())),
+                OverrideAction::Remove => None,
             });
 
         if let Some((rule, replacement_range)) = resolution_override {
-            if let Some(rule_usage) = normalizer.rule_usage {
-                let mut rule_usage = rule_usage.lock().unwrap();
-
-                if !rule_usage.dependency_overrides.contains(rule) {
-                    rule_usage.dependency_overrides.insert(rule.clone());
-                }
-            }
+            record_override_usage(normalizer, rule);
 
             descriptor.range = replacement_range;
 
@@ -1820,31 +2498,8 @@ fn normalize_resolution_rec(normalizer: &DependencyNormalizer<'_>, descriptor: &
 
     match &mut descriptor.range {
         Range::Catalog(params) => {
-            if !expanded_catalog_entries.insert((catalog_name(params).to_string(), descriptor.ident.clone())) {
-                return Err(Error::CatalogCycle {
-                    catalog: catalog_name(params).to_string(),
-                    ident: descriptor.ident.clone(),
-                });
-            }
-
-            let catalog_range
-                = lookup_catalog_entry_in(normalizer.catalogs, params, &descriptor.ident)?;
-
-            if let Some(rule_usage) = normalizer.rule_usage {
-                let mut rule_usage = rule_usage.lock().unwrap();
-
-                let catalog_usage = match rule_usage.catalog_entries.get_mut(catalog_name(params)) {
-                    Some(catalog_usage) => catalog_usage,
-                    None => rule_usage.catalog_entries.entry(catalog_name(params).to_string()).or_default(),
-                };
-
-                if !catalog_usage.contains(&descriptor.ident) {
-                    catalog_usage.insert(descriptor.ident.clone());
-                }
-            }
-
             descriptor.range
-                = catalog_range;
+                = expand_catalog_entry(normalizer, &descriptor.ident, params, expanded_catalog_entries)?;
 
             if descriptor.range.details().require_binding {
                 descriptor.parent = Some(normalizer.root_workspace.clone());
@@ -1893,28 +2548,60 @@ static BUILTIN_EXTENSIONS: LazyLock<BTreeMap<SemverDescriptor, PackageExtension>
     extension_map
 });
 
-pub fn normalize_resolutions(context: &InstallContext<'_>, resolution: &Resolution) -> Result<(BTreeMap<Ident, Descriptor>, BTreeMap<Ident, PeerRange>), Error> {
+/// The dependencies of a package once the project's rules are applied to
+/// them, along with its peer dependencies and those of them that are
+/// optional.
+pub type NormalizedDependencies = (BTreeMap<Ident, Descriptor>, BTreeMap<Ident, PeerRange>, BTreeSet<Ident>);
+
+pub fn normalize_resolutions(context: &InstallContext<'_>, resolution: &Resolution) -> Result<NormalizedDependencies, Error> {
     normalize_resolutions_with(&DependencyNormalizer::from_context(context), resolution)
 }
 
-fn is_removed_dependency(normalizer: &DependencyNormalizer<'_>, resolution: &Resolution, descriptor: &Descriptor) -> bool {
-    let matching = normalizer.dependency_overrides.get_by_ident(&descriptor.ident)
-        .and_then(|rules| rules.iter().find(|(rule, _)| rule.matches(&resolution.locator, &resolution.version, descriptor)));
-    let Some((rule, None)) = matching else {
-        return false;
+fn is_removed_dependency(normalizer: &DependencyNormalizer<'_>, resolution: &Resolution, descriptor: &Descriptor) -> Result<bool, Error> {
+    let matching
+        = find_dependency_override(normalizer, resolution, descriptor)?;
+
+    let Some(rule) = matching.filter(|rule| rule.action == OverrideAction::Remove) else {
+        return Ok(false);
     };
-    if let Some(usage) = normalizer.rule_usage {
-        usage.lock().unwrap().dependency_overrides.insert(rule.clone());
-    }
-    true
+
+    record_override_usage(normalizer, rule);
+
+    Ok(true)
 }
 
-pub fn normalize_resolutions_with(normalizer: &DependencyNormalizer<'_>, resolution: &Resolution) -> Result<(BTreeMap<Ident, Descriptor>, BTreeMap<Ident, PeerRange>), Error> {
+/**
+ * Drops the entries of the map that a rule of the project removes.
+ */
+fn remove_dependencies<T>(normalizer: &DependencyNormalizer<'_>, resolution: &Resolution, dependencies: &mut BTreeMap<Ident, T>, to_descriptor: impl Fn(&Ident, &T) -> Descriptor) -> Result<(), Error> {
+    let mut removed
+        = Vec::new();
+
+    for (ident, value) in dependencies.iter() {
+        if is_removed_dependency(normalizer, resolution, &to_descriptor(ident, value))? {
+            removed.push(ident.clone());
+        }
+    }
+
+    for ident in removed {
+        dependencies.remove(&ident);
+    }
+
+    Ok(())
+}
+
+pub fn normalize_resolutions_with(normalizer: &DependencyNormalizer<'_>, resolution: &Resolution) -> Result<NormalizedDependencies, Error> {
     let mut dependencies
         = resolution.dependencies.clone();
 
     let mut peer_dependencies
         = resolution.peer_dependencies.clone();
+
+    // Peers get added below, and some are made optional; whoever asks
+    // whether a peer is required must get the answer from here rather than
+    // from what the package declared.
+    let mut optional_peer_dependencies
+        = resolution.optional_peer_dependencies.clone();
 
     if let Reference::Git(params) = &resolution.locator.reference {
         for descriptor in resolution.dependencies.values() {
@@ -1993,8 +2680,7 @@ pub fn normalize_resolutions_with(normalizer: &DependencyNormalizer<'_>, resolut
                     if resolution.optional_peer_dependencies.contains(peer_dependency) {
                         usage.record_extension(descriptor, key, RuleEffect::Redundant);
                     } else {
-                        // Flag-only: `optional_peer_dependencies` comes
-                        // from the original manifest and isn't mutated here.
+                        optional_peer_dependencies.insert(peer_dependency.clone());
                         usage.record_extension(descriptor, key, RuleEffect::Used);
                     }
                 }
@@ -2015,10 +2701,40 @@ pub fn normalize_resolutions_with(normalizer: &DependencyNormalizer<'_>, resolut
                     peer_dependencies.insert(peer_dependency.clone(), range.value.clone());
                 }
             }
+
+            for (peer_dependency, meta) in extension.peer_dependencies_meta.iter() {
+                if meta.optional.value == Some(true) {
+                    optional_peer_dependencies.insert(peer_dependency.clone());
+                }
+            }
         }
     }
 
-    dependencies.retain(|_, descriptor| !is_removed_dependency(normalizer, resolution, descriptor));
+    // Workspaces can reference catalogs in their peer dependencies; they
+    // never reach the published packages (`yarn pack` replaces them), so a
+    // stray one coming from elsewhere degrades the same way as the other
+    // peer ranges we can't use.
+    for (ident, peer_range) in peer_dependencies.iter_mut() {
+        let PeerRange::Catalog(params) = peer_range else {
+            continue;
+        };
+
+        if !resolution.locator.reference.is_workspace_reference() {
+            *peer_range = SemverPeerRange {range: zpm_semver::Range::any()}.into();
+            continue;
+        }
+
+        *peer_range = lookup_catalog_peer_range_in(normalizer.catalogs, params, &resolution.locator, ident, |catalog_name| {
+            if let Some(rule_usage) = normalizer.rule_usage {
+                rule_usage.lock().unwrap().catalog_entries
+                    .entry(catalog_name.to_string())
+                    .or_default()
+                    .insert(ident.clone());
+            }
+        })?;
+    }
+
+    remove_dependencies(normalizer, resolution, &mut dependencies, |_, descriptor| descriptor.clone())?;
 
     // Some protocols need to know about the package that declares the
     // dependency (for example the `portal:` protocol, which always points
@@ -2032,11 +2748,11 @@ pub fn normalize_resolutions_with(normalizer: &DependencyNormalizer<'_>, resolut
         normalize_resolution(normalizer, descriptor, resolution, true)?;
     }
 
-    let mut retain_peer = |ident: &Ident, range: &mut PeerRange| {
-        let descriptor = Descriptor::new(ident.clone(), range.to_range());
-        !is_removed_dependency(normalizer, resolution, &descriptor)
+    let peer_descriptor = |ident: &Ident, range: &PeerRange| {
+        Descriptor::new(ident.clone(), range.to_range())
     };
-    peer_dependencies.retain(&mut retain_peer);
+
+    remove_dependencies(normalizer, resolution, &mut peer_dependencies, peer_descriptor)?;
 
     for name in peer_dependencies.keys().filter(|ident| ident.scope() != Some("@types")).cloned().collect::<Vec<_>>() {
         let types_ident
@@ -2046,56 +2762,163 @@ pub fn normalize_resolutions_with(normalizer: &DependencyNormalizer<'_>, resolut
             continue;
         }
 
-        peer_dependencies.entry(types_ident)
-            .or_insert(SemverPeerRange {range: zpm_semver::Range::from_file_string("*").unwrap()}.into());
+        // The types of a peer dependency are there for the packages that
+        // need them to type-check; nothing requires them, unless the
+        // package asks for them itself.
+        if let btree_map::Entry::Vacant(entry) = peer_dependencies.entry(types_ident.clone()) {
+            entry.insert(SemverPeerRange {range: zpm_semver::Range::from_file_string("*").unwrap()}.into());
+            optional_peer_dependencies.insert(types_ident);
+        }
     }
 
-    peer_dependencies.retain(&mut retain_peer);
+    remove_dependencies(normalizer, resolution, &mut peer_dependencies, peer_descriptor)?;
 
-    Ok((dependencies, peer_dependencies))
+    optional_peer_dependencies
+        .retain(|ident| peer_dependencies.contains_key(ident));
+
+    Ok((dependencies, peer_dependencies, optional_peer_dependencies))
 }
 
 #[cfg(test)]
 mod tests {
+    use zpm_utils::FromFileString;
+
     use super::*;
 
-    fn resolution(locator: &str, dependencies: &[&str]) -> Resolution {
-        let mut resolution
-            = Resolution::new_empty(Locator::from_file_string(locator).unwrap(), zpm_semver::Version::from_file_string("1.0.0").unwrap());
+    fn locator(source: &str) -> Locator {
+        Locator::from_file_string(source).unwrap()
+    }
 
-        for descriptor in dependencies {
-            let descriptor
-                = Descriptor::from_file_string(descriptor).unwrap();
+    fn descriptor(source: &str) -> Descriptor {
+        Descriptor::from_file_string(source).unwrap()
+    }
 
-            resolution.dependencies.insert(descriptor.ident.clone(), descriptor);
+    /// Builds a tree out of `(package, [(dependency range, dependency)])`
+    /// entries, whose roots are the given workspaces.
+    fn tree(roots: &[&str], packages: &[(&str, &[(&str, &str)])]) -> ResolutionTree {
+        let mut tree
+            = ResolutionTree::default();
+
+        for root in roots {
+            let root_descriptor
+                = descriptor(&format!("{root}@workspace:^"));
+
+            tree.descriptor_to_locator.insert(root_descriptor.clone(), locator(&format!("{root}@workspace:{root}")));
+            tree.roots.insert(root_descriptor);
         }
 
-        resolution
+        for (package, dependencies) in packages {
+            let mut resolution
+                = Resolution::new_empty(locator(package), zpm_semver::Version::default());
+
+            for (dependency_descriptor, dependency_locator) in *dependencies {
+                let dependency_descriptor
+                    = descriptor(dependency_descriptor);
+
+                tree.descriptor_to_locator.insert(dependency_descriptor.clone(), locator(dependency_locator));
+                resolution.dependencies.insert(dependency_descriptor.ident.clone(), dependency_descriptor);
+            }
+
+            tree.locator_resolutions.insert(resolution.locator.clone(), resolution);
+        }
+
+        tree
+    }
+
+    /// A project whose root depends on a workspace of a node-modules
+    /// island, twice (once through an alias); a workspace of a Python
+    /// island depends on that same workspace. Each tree resolved the
+    /// dependency of the shared workspace on its own.
+    fn install_state() -> InstallState {
+        let mut install_state
+            = InstallState::default();
+
+        install_state.resolution_tree = tree(&["root"], &[
+            ("root@workspace:root", &[("lib@workspace:lib", "lib@workspace:lib"), ("aliased@workspace:lib", "aliased@workspace:lib"), ("shared@npm:1.0.0", "shared@npm:1.0.0")]),
+            ("lib@workspace:lib", &[("dep@npm:^1.0.0", "dep@npm:1.0.0")]),
+            ("aliased@workspace:lib", &[("dep@npm:^1.0.0", "dep@npm:1.0.0")]),
+            ("dep@npm:1.0.0", &[]),
+            ("shared@npm:1.0.0", &[]),
+        ]);
+
+        install_state.island_resolution_trees.insert("node".to_string(), tree(&["lib"], &[
+            ("lib@workspace:lib", &[("dep@npm:^1.0.0", "dep@npm:2.0.0")]),
+            ("dep@npm:2.0.0", &[("shared@npm:1.0.0", "shared@npm:1.0.0")]),
+            ("shared@npm:1.0.0", &[]),
+        ]));
+
+        install_state.island_resolution_trees.insert("python".to_string(), tree(&["app"], &[
+            ("app@workspace:app", &[("lib@workspace:lib", "lib@workspace:lib")]),
+            ("lib@workspace:lib", &[("dep@npm:^1.0.0", "dep@npm:1.5.0")]),
+            ("dep@npm:1.5.0", &[]),
+        ]));
+
+        install_state.venv_islands.insert("python".to_string());
+
+        install_state
+    }
+
+    fn owned(install_state: &InstallState, tree_idx: usize) -> Vec<String> {
+        let mut owned = install_state.owned_resolutions().into_iter()
+            .filter(|(owner_idx, _, _)| *owner_idx == tree_idx)
+            .map(|(_, _, resolution)| resolution.locator.to_file_string())
+            .collect::<Vec<_>>();
+
+        owned.sort();
+        owned
     }
 
     #[test]
-    fn removal_resolutions_remove_dependencies_and_synthesized_peers() {
-        let mut package = resolution("parent@npm:1.0.0", &["child@^1", "keep@^1"]);
-        package.peer_dependencies.insert(Ident::new("react-native"), PeerRange::from_file_string("*").unwrap());
-        package.peer_dependencies.insert(Ident::new("peer"), PeerRange::from_file_string("*").unwrap());
-        let overrides = serde_json::from_str(r#"{"parent/child":null,"parent/peer":null,"@types/react-native":null}"#).unwrap();
-        let normalizer = DependencyNormalizer {
-            catalogs: &BTreeMap::new(),
-            dependency_overrides: &overrides,
-            package_extensions: &BTreeMap::new(),
-            root_workspace: Locator::from_file_string("root@workspace:.").unwrap(),
-            rule_usage: None,
-        };
-        let (dependencies, peers) = normalize_resolutions_with(&normalizer, &package).unwrap();
-        assert!(!dependencies.contains_key(&Ident::new("child")));
-        assert!(dependencies.contains_key(&Ident::new("keep")));
-        assert!(!peers.contains_key(&Ident::new("peer")));
-        assert!(!peers.contains_key(&Ident::new("@types/peer")));
-        assert!(!peers.contains_key(&Ident::new("@types/react-native")));
-        assert!(peers.contains_key(&Ident::new("react-native")));
-        package.locator = Locator::from_file_string("unrelated@npm:1.0.0").unwrap();
-        assert!(normalize_resolutions_with(&normalizer, &package).unwrap().0.contains_key(&Ident::new("child")));
-        let serialized = serde_json::to_string(&overrides).unwrap();
-        assert_eq!(serialized, r#"{"parent/child":"-","parent/peer":"-","@types/react-native":"-"}"#);
+    fn workspaces_are_read_from_the_tree_they_get_their_dependencies_from() {
+        let install_state
+            = install_state();
+
+        assert_eq!(install_state.workspace_resolution_tree_index(&Ident::new("root")), 0);
+        assert_eq!(install_state.workspace_resolution_tree_index(&Ident::new("lib")), 1);
+        assert_eq!(install_state.workspace_resolution_tree_index(&Ident::new("app")), 2);
+
+        let lib
+            = locator("lib@workspace:lib");
+
+        // However the project names the workspace of the island, it's
+        // followed in the tree of the island, under its own locator
+        assert_eq!(install_state.followed_instance(0, &lib), (1, lib.clone()));
+        assert_eq!(install_state.followed_instance(0, &locator("aliased@workspace:lib")), (1, lib.clone()));
+        assert_eq!(install_state.followed_instance(0, &lib.virtualized_for(&locator("root@workspace:root"))), (1, lib.clone()));
+
+        // The other packages, and the workspaces of the tree itself, stay
+        assert_eq!(install_state.followed_instance(0, &locator("shared@npm:1.0.0")), (0, locator("shared@npm:1.0.0")));
+        assert_eq!(install_state.followed_instance(1, &lib), (1, lib.clone()));
+    }
+
+    #[test]
+    fn python_environments_keep_the_workspaces_of_other_trees() {
+        let install_state
+            = install_state();
+
+        let lib
+            = locator("lib@workspace:lib");
+
+        // The environment of `app` holds what the island resolved for `lib`
+        assert!(!install_state.is_foreign_workspace(2, &lib));
+        assert_eq!(install_state.followed_instance(2, &lib), (2, lib.clone()));
+
+        assert_eq!(owned(&install_state, 2), vec!["app@workspace:app", "dep@npm:1.5.0", "lib@workspace:lib"]);
+    }
+
+    #[test]
+    fn trees_are_not_responsible_for_what_they_resolved_under_foreign_workspaces() {
+        let install_state
+            = install_state();
+
+        let reachable = install_state.reachable_locators(0).into_iter()
+            .map(|locator| locator.to_file_string())
+            .collect::<Vec<_>>();
+
+        // The workspace of the island is reached, but not followed
+        assert_eq!(reachable, vec!["aliased@workspace:lib", "lib@workspace:lib", "root@workspace:root", "shared@npm:1.0.0"]);
+
+        assert_eq!(owned(&install_state, 0), vec!["root@workspace:root", "shared@npm:1.0.0"]);
+        assert_eq!(owned(&install_state, 1), vec!["dep@npm:2.0.0", "lib@workspace:lib", "shared@npm:1.0.0"]);
     }
 }

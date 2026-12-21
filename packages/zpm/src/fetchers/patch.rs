@@ -70,24 +70,31 @@ pub async fn fetch_locator<'a>(context: &InstallContext<'a>, locator: &Locator, 
             unpack_brotli_data(compressed_patch)?
         },
 
-        path if path.starts_with("~/") => {
-            project.project_cwd
-                .with_join_str(&path[2..])
-                .fs_read_text_with_zip()?
-        },
-
-        path if Path::try_from(path).map(|path| path.is_absolute()).unwrap_or(false) => {
-            Path::try_from(path)?
-                .fs_read_text_with_zip()?
-        },
-
         path => {
-            let parent_data
-                = parent_data.expect("Expected parent data to be fetched when the patchfile is relative to the parent package");
+            let patch_path = if let Some(project_relative_path) = path.strip_prefix("~/") {
+                project.project_cwd
+                    .with_join_str(project_relative_path)
+            } else if Path::try_from(path).map(|path| path.is_absolute()).unwrap_or(false) {
+                Path::try_from(path)?
+            } else {
+                let parent_data
+                    = parent_data.expect("Expected parent data to be fetched when the patchfile is relative to the parent package");
 
-            parent_data.package_data.context_directory()
-                .with_join_str(path)
-                .fs_read_text_with_zip()?
+                parent_data.package_data.context_directory()
+                    .with_join_str(path)
+            };
+
+            // A patch file that doesn't exist is a mistake in the project rather
+            // than an I/O failure; the error must tell which file is expected.
+            patch_path.fs_read_text_with_zip().map_err(|err| match err.io_kind() {
+                Some(std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory) => Error::PatchFileNotFound {
+                    path: patch_path.clone(),
+                    package: params.inner.0.clone(),
+                    dependent: locator.parent.as_deref().cloned(),
+                },
+
+                _ => err.into(),
+            })?
         },
     };
 

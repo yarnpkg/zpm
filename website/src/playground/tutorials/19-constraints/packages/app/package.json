@@ -1,0 +1,8 @@
+{
+  "name": "@acme/app",
+  "version": "1.0.0",
+  "license": "MIT",
+  "dependencies": {
+    "ms": "^2.1.3"
+  }
+}

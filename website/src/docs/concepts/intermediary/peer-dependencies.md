@@ -19,18 +19,18 @@ In particular, you'll note this requirement doesn't mention anything about other
 
 ## Peer dependencies
 
-The problem however is that while regular dependencies work well enough when you don't care whether you use or not the same dependency as any other package, it sometimes happen that you do care. Take those cases:
+Regular dependencies work well when you don't care whether two packages share the same copy of a library. Sometimes, though, you do care:
 
-- You write a development server and want to provide an integration for various optional packages. You don't want to install them all by default, but you want to be able to import them when present.
+- You're writing a dev server with integrations for optional packages. You don't want to install all of them by default, only import them when the user has them.
 
-- You write a library (`my-react-component`) that uses primitives from another core library (`react`), and you need to ensure that you use exactly the same instance of that library as every other package that uses it to make sure global data structures (such as context) are shared.
+- You're writing a library (`my-react-component`) built on top of a core library (`react`), and you need the exact same instance as the host application so shared state (like React context or hooks) works.
 
-- Your public interface relies on types provided from another library, and those types have high chance to be wildly different between different versions (`@types/node` or `@types/react`).
+- Your public API exposes types from another package (`@types/node` or `@types/react`) whose definitions differ across major versions.
 
-In those cases `dependencies` won't make the cut, because the package will just ensure that you get "a" version that matches what you asked for, but not necessarily the same version as other packages. That's where `peerDependencies` come in!
+In those cases `dependencies` isn't enough, because it only guarantees *a* matching version—not necessarily the *same* instance the host uses. That's what `peerDependencies` are for.
 
-Peer dependencies may look similar to regular dependencies, but are quite different. For one, they only work with semver ranges (except for the `workspace:` and `catalog:` special protocols). That's because the package manager never "installs" them - it just adds an edge in the dependency graph that goes from your package to the relevant dependency node from your *parent package*.
+Peer dependencies look similar to regular dependencies, but behave very differently. They only accept semver ranges (plus `workspace:` and `catalog:`), because the package manager never installs them for you—it wires your package to the version provided by its *parent package*.
 
-Said another way, the peer dependency contract is written as such: "If the install is valid, a package with a peer dependency is guaranteed to obtain the exact same instance of this dependency when they import it as if the dependency was imported by the parent package in the dependency graph".
+Put formally, the peer dependency contract says: *"If the install is valid, a package declaring a peer dependency is guaranteed to receive the exact same instance of that dependency as its parent in the dependency graph."*
 
-It's still a mouthful, but it's very simple at its core: instead of declaring the dependency yourself, you leave it up to the package that uses you to declare it. They are in control of the version you'll get (although you can still validate it matches your expectations by providing a semver range), and you can be sure that the version you get is the same as the version that your sibling packages will also get, provided they also declare the same peer dependency!
+In short: instead of installing the dependency yourself, you let the package that consumes you provide it. The consumer controls the version (validated against your semver range), and you share the same instance as every sibling package declaring the same peer dependency.

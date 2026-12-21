@@ -1,7 +1,7 @@
-import {npath, xfs} from '@yarnpkg/fslib';
+import {xfs} from '@yarnpkg/fslib';
 
 const {
-  fs: {writeFile},
+  fs: {writeFile, toYarnPath},
   misc: {parseJsonStream},
 } = require(`pkg-tests-core`);
 
@@ -17,7 +17,7 @@ describe(`Features`, () => {
             `key`,
           )).toMatchObject({
             [`cacheFolder`]: {
-              effective: npath.fromPortablePath(`${path}/.yarn/cache`),
+              effective: toYarnPath(`${path}/.yarn/cache`),
             },
           });
         },
@@ -38,7 +38,7 @@ describe(`Features`, () => {
             `key`,
           )).toMatchObject({
             [`cacheFolder`]: {
-              effective: npath.fromPortablePath(`${path}/.yarn/cache`),
+              effective: toYarnPath(`${path}/.yarn/cache`),
             },
           });
         },
@@ -60,7 +60,7 @@ describe(`Features`, () => {
             `key`,
           )).toMatchObject({
             [`cacheFolder`]: {
-              effective: npath.fromPortablePath(`${path}/subfolder/.yarn/cache`),
+              effective: toYarnPath(`${path}/subfolder/.yarn/cache`),
             },
           });
         },

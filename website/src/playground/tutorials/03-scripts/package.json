@@ -1,0 +1,8 @@
+{
+  "name": "scripts-demo",
+  "private": true,
+  "scripts": {
+    "hello": "echo \"Hello from $npm_package_name!\"",
+    "build": "mkdir -p dist && date > dist/build.txt && echo \"Wrote dist/build.txt\""
+  }
+}

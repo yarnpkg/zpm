@@ -8,9 +8,10 @@ use zpm_config::Setting;
 use zpm_git::{GitRange, GitSource, GitTreeish};
 use zpm_primitives::AnonymousSemverRange;
 use zpm_utils::{repeat_until_ok, Path};
-use zpm_utils::FromFileString;
+use zpm_utils::{FromFileString, ToFileString};
 
 use crate::{
+    approved_sources::check_approved_url,
     error::Error,
     github,
     http::HttpConfig,
@@ -76,8 +77,10 @@ pub async fn diff_folders(original: &Path, user: &Path) -> Result<String, Error>
             "--no-index",
             "--no-renames",
             "--text",
-            original.as_str(),
-            user.as_str()
+            // Git quotes the paths containing backslashes in its output, which
+            // would prevent us from stripping them below
+            &original.to_file_string(),
+            &user.to_file_string()
         ])
 
         .await?
@@ -113,53 +116,12 @@ pub async fn diff_folders(original: &Path, user: &Path) -> Result<String, Error>
     Ok(diff)
 }
 
-fn glob_to_regex(glob: &str) -> String {
-    let mut result = String::from("^");
-    let chars: Vec<char> = glob.chars().collect();
-    let mut i = 0;
-
-    while i < chars.len() {
-        if chars[i] == '*' && i + 1 < chars.len() && chars[i + 1] == '*' {
-            result.push_str(".*");
-            i += 2;
-        } else if chars[i] == '*' {
-            result.push_str("[^/]*");
-            i += 1;
-        } else if chars[i] == '?' {
-            result.push_str("[^/]");
-            i += 1;
-        } else {
-            if "\\^$.|+()[]{}".contains(chars[i]) {
-                result.push('\\');
-            }
-            result.push(chars[i]);
-            i += 1;
-        }
-    }
-
-    result.push('$');
-    result
-}
-
-fn matches_approved_git_repository(url: &str, patterns: &[Setting<String>]) -> bool {
-    if patterns.is_empty() {
-        return false;
-    }
-
-    patterns.iter().any(|pattern| {
-        let regex_str = glob_to_regex(&pattern.value);
-        Regex::new(&regex_str).map_or(false, |re| re.is_match(url))
-    })
-}
-
-fn validate_repo_url(url: &str, config: &HttpConfig, approved_repos: &[Setting<String>]) -> Result<(), Error> {
+fn validate_repo_url(url: &str, config: &HttpConfig, approved_sources: &[Setting<String>]) -> Result<(), Error> {
     let git_url
         = GitUrl::parse(url)
             .map_err(|_| Error::InvalidGitUrl(url.to_owned()))?;
 
-    if !matches_approved_git_repository(url, approved_repos) {
-        return Err(Error::ApprovedGitRepositoriesError(url.to_owned()));
-    }
+    check_approved_url(url, approved_sources)?;
 
     if let Some(host) = git_url.host {
         let host_url
@@ -175,9 +137,9 @@ fn validate_repo_url(url: &str, config: &HttpConfig, approved_repos: &[Setting<S
     Ok(())
 }
 
-async fn ls_remote(repo: &GitSource, config: &HttpConfig, approved_repos: &[Setting<String>]) -> Result<BTreeMap<String, String>, Error> {
+async fn ls_remote(repo: &GitSource, config: &HttpConfig, approved_sources: &[Setting<String>]) -> Result<BTreeMap<String, String>, Error> {
     repeat_until_ok(repo.to_urls(), |url| async move {
-        validate_repo_url(&url, config, approved_repos)?;
+        validate_repo_url(&url, config, approved_sources)?;
 
         let output = ScriptEnvironment::new()?
             .with_env(make_git_env())
@@ -201,29 +163,32 @@ async fn ls_remote(repo: &GitSource, config: &HttpConfig, approved_repos: &[Sett
     }).await
 }
 
-pub async fn resolve_git_treeish(git_range: &GitRange, config: &HttpConfig, approved_repos: &[Setting<String>]) -> Result<String, Error> {
-    match &git_range.treeish {
+pub async fn resolve_git_treeish(git_range: &GitRange, config: &HttpConfig, approved_sources: &[Setting<String>]) -> Result<String, Error> {
+    // Errors from `ls_remote` (unapproved repository, disabled network,
+    // unreachable remote, ...) must be reported as-is; only the ref lookup
+    // below is allowed to fall through to the next candidate.
+    let refs
+        = ls_remote(&git_range.repo, config, approved_sources).await?;
+
+    resolve_treeish_from_refs(&refs, &git_range.treeish)
+}
+
+fn resolve_treeish_from_refs(refs: &BTreeMap<String, String>, treeish: &GitTreeish) -> Result<String, Error> {
+    match treeish {
         GitTreeish::AnythingGoes(treeish) => {
-            if let Ok(result) = resolve_git_treeish_stricter(&git_range.repo, GitTreeish::Commit(treeish.clone()), config, approved_repos).await {
-                Ok(result)
-            } else if let Ok(result) = resolve_git_treeish_stricter(&git_range.repo, GitTreeish::Tag(treeish.clone()), config, approved_repos).await {
-                Ok(result)
-            } else if let Ok(result) = resolve_git_treeish_stricter(&git_range.repo, GitTreeish::Head(treeish.clone()), config, approved_repos).await {
-                Ok(result)
-            } else {
-                Err(Error::InvalidGitSpecifier)
-            }
+            resolve_treeish_from_refs_stricter(refs, GitTreeish::Commit(treeish.clone()))
+                .or_else(|_| resolve_treeish_from_refs_stricter(refs, GitTreeish::Tag(treeish.clone())))
+                .or_else(|_| resolve_treeish_from_refs_stricter(refs, GitTreeish::Head(treeish.clone())))
+                .map_err(|_| Error::InvalidGitSpecifier)
         },
 
         _ => {
-            resolve_git_treeish_stricter(&git_range.repo, git_range.treeish.clone(), config, approved_repos).await
+            resolve_treeish_from_refs_stricter(refs, treeish.clone())
         },
     }
 }
 
-async fn resolve_git_treeish_stricter(repo: &GitSource, treeish: GitTreeish, config: &HttpConfig, approved_repos: &[Setting<String>]) -> Result<String, Error> {
-    let refs = ls_remote(repo, config, approved_repos).await?;
-
+fn resolve_treeish_from_refs_stricter(refs: &BTreeMap<String, String>, treeish: GitTreeish) -> Result<String, Error> {
     match treeish {
         GitTreeish::AnythingGoes(_) => {
             unreachable!();
@@ -251,7 +216,7 @@ async fn resolve_git_treeish_stricter(repo: &GitSource, treeish: GitTreeish, con
         }
 
         GitTreeish::Semver(tag) => {
-            let mut candidates: Vec<(String, zpm_semver::Version)> = refs.into_iter()
+            let mut candidates: Vec<(&String, zpm_semver::Version)> = refs.iter()
                 .filter(|(k, _)| k.starts_with("refs/tags/") && !k.ends_with("^{}"))
                 .filter_map(|(k, _)| zpm_semver::Version::from_file_string(&k[10..]).ok().map(|v| (k, v)))
                 .filter(|(_, v)| tag.check(v))
@@ -300,24 +265,26 @@ pub async fn clone_repository(context: &InstallContext<'_>, source: &GitSource, 
     let project = context.project
         .expect("The project is required for cloning repositories");
 
-    let approved_repos = &project.config.settings.approved_git_repositories;
+    let approved_sources = &project.config.settings.approved_sources;
     let http_config = &project.http_client.config;
 
     // Validate that at least one of the source's canonical URLs is approved
-    // before attempting any clone path. Without this, the GitHub tarball
-    // fast-path in `download_into` would bypass `approvedGitRepositories`.
+    // (and reachable) before attempting any clone path. Without this, the
+    // GitHub tarball fast-path in `download_into` would bypass
+    // `approvedSources`. The git fetcher already checked the approval before
+    // looking up the cache, but it doesn't check the network settings.
     let source_urls = source.to_urls();
     let mut last_validation_err: Option<Error> = None;
     let mut any_approved = false;
     for url in &source_urls {
-        match validate_repo_url(url, http_config, approved_repos) {
+        match validate_repo_url(url, http_config, approved_sources) {
             Ok(()) => { any_approved = true; break; }
             Err(err) => { last_validation_err = Some(err); }
         }
     }
     if !any_approved {
         return Err(last_validation_err.unwrap_or_else(|| {
-            Error::ApprovedGitRepositoriesError(source_urls.first().cloned().unwrap_or_default())
+            Error::UnapprovedSourceError(source_urls.first().cloned().unwrap_or_default())
         }));
     }
 
@@ -334,7 +301,7 @@ pub async fn clone_repository(context: &InstallContext<'_>, source: &GitSource, 
             .await
             .expect("The clone limiter semaphore should not be closed");
 
-    git_clone_into(source, commit, &clone_dir, http_config, approved_repos).await?;
+    git_clone_into(source, commit, &clone_dir, http_config, approved_sources).await?;
     Ok(clone_dir)
 }
 
@@ -346,13 +313,13 @@ async fn download_into(source: &GitSource, commit: &str, download_dir: &Path, ht
     Ok(None)
 }
 
-async fn git_clone_into(source: &GitSource, commit: &str, clone_dir: &Path, config: &HttpConfig, approved_repos: &[Setting<String>]) -> Result<(), Error> {
+async fn git_clone_into(source: &GitSource, commit: &str, clone_dir: &Path, config: &HttpConfig, approved_sources: &[Setting<String>]) -> Result<(), Error> {
     repeat_until_ok(source.to_urls(), |clone_url| async move {
-        validate_repo_url(&clone_url, config, approved_repos)?;
+        validate_repo_url(&clone_url, config, approved_sources)?;
 
         ScriptEnvironment::new()?
             .with_env(make_git_env())
-            .run_exec("git", &["clone", "-c", "core.autocrlf=false", &clone_url, clone_dir.as_str()])
+            .run_exec("git", &["clone", "-c", "core.autocrlf=false", &clone_url, &clone_dir.to_native_string()])
             .await?
             .ok()?;
 
@@ -367,4 +334,61 @@ async fn git_clone_into(source: &GitSource, commit: &str, clone_dir: &Path, conf
         .ok()?;
 
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const COMMIT_HASH: &str = "b3562c2798507869edb767da869cd7b85487726d";
+    const TAG_HASH: &str = "6e923f7d98a0afbe5b9c7db9d0f0029c1936746c";
+    const HEAD_HASH: &str = "4bcc600d20e3a53ea27fa52c4d1fc49cc2d0eabb";
+
+    fn refs() -> BTreeMap<String, String> {
+        BTreeMap::from([
+            ("HEAD".to_string(), HEAD_HASH.to_string()),
+            ("refs/heads/main".to_string(), HEAD_HASH.to_string()),
+            ("refs/tags/v1.0.1".to_string(), TAG_HASH.to_string()),
+        ])
+    }
+
+    #[test]
+    fn resolves_anything_goes_as_a_commit() {
+        let result
+            = resolve_treeish_from_refs(&refs(), &GitTreeish::AnythingGoes(COMMIT_HASH.to_string()));
+
+        assert_eq!(result.unwrap(), COMMIT_HASH);
+    }
+
+    #[test]
+    fn resolves_anything_goes_as_a_tag() {
+        let result
+            = resolve_treeish_from_refs(&refs(), &GitTreeish::AnythingGoes("v1.0.1".to_string()));
+
+        assert_eq!(result.unwrap(), TAG_HASH);
+    }
+
+    #[test]
+    fn resolves_anything_goes_as_a_head() {
+        let result
+            = resolve_treeish_from_refs(&refs(), &GitTreeish::AnythingGoes("main".to_string()));
+
+        assert_eq!(result.unwrap(), HEAD_HASH);
+    }
+
+    #[test]
+    fn reports_unknown_anything_goes_as_an_invalid_specifier() {
+        let result
+            = resolve_treeish_from_refs(&refs(), &GitTreeish::AnythingGoes("does-not-exist".to_string()));
+
+        assert!(matches!(result, Err(Error::InvalidGitSpecifier)));
+    }
+
+    #[test]
+    fn reports_strict_treeish_errors_as_is() {
+        let result
+            = resolve_treeish_from_refs(&refs(), &GitTreeish::Head("does-not-exist".to_string()));
+
+        assert!(matches!(result, Err(Error::InvalidGitBranch(branch)) if branch == "does-not-exist"));
+    }
 }

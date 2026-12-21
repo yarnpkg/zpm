@@ -17,4 +17,5 @@ pub mod print_changed_workspaces;
 pub mod print_hoisting;
 pub mod print_platform;
 pub mod resolve_task;
+pub mod run_lazy_binary;
 pub mod sync_fs;
