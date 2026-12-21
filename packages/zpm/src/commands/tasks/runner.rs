@@ -1,11 +1,11 @@
-use std::{collections::HashSet, io::Write, process::ExitStatus, sync::Arc};
+use std::{collections::{BTreeSet, HashSet}, io::Write, process::ExitStatus, sync::Arc};
 
 pub use zpm_utils::exit_status_from_code;
 
 use async_trait::async_trait;
 use uuid::Uuid;
 use zpm_primitives::Ident;
-use zpm_tasks::TaskName;
+use zpm_tasks::{TaskId, TaskName};
 use zpm_utils::ToFileString;
 
 use super::helpers::{format_task_id, is_persistent_task, print_attach_header, print_detach_footer};
@@ -251,6 +251,38 @@ async fn select_targets(project: &Project, selection: &WorkspaceSelection<'_>, n
     Ok(targets)
 }
 
+/// The workspaces whose dependencies the tasks of a run may need: those of
+/// the targets, and those of the tasks they depend on. Only focused lazy
+/// installs care; the others install all the workspaces anyway.
+fn task_install_roots(project: &Project, active_workspace: &Ident, targets: &[(Ident, String)], only: bool) -> BTreeSet<Ident> {
+    let mut roots
+        = BTreeSet::from([active_workspace.clone()]);
+
+    if project.config.settings.lazy_install_mode.value != zpm_config::LazyInstallMode::Focused {
+        return roots;
+    }
+
+    let task_ids
+        = targets.iter()
+            .filter_map(|(workspace, name)| Some(TaskId {
+                workspace: workspace.clone(),
+                task_name: TaskName::new(name).ok()?,
+            }))
+            .collect::<Vec<_>>();
+
+    roots.extend(task_ids.iter().map(|task_id| task_id.workspace.clone()));
+
+    let workspace_filter
+        = only.then(|| task_ids.iter().map(|task_id| task_id.workspace.clone()).collect::<BTreeSet<_>>());
+
+    // Invalid taskfiles are for the daemon to report
+    if let Ok(resolution) = project.resolve_tasks(&task_ids, workspace_filter.as_ref()) {
+        roots.extend(resolution.resolved.tasks.keys().map(|task_id| task_id.workspace.clone()));
+    }
+
+    roots
+}
+
 pub async fn run_tasks(
     handler: &mut impl TaskRunHandler,
     names: &[String],
@@ -260,13 +292,37 @@ pub async fn run_tasks(
     let mut project
         = Project::new(None).await?;
 
-    project.lazy_install().await?;
-
     let workspace
         = project.active_workspace()?;
 
+    let workspace_ident
+        = workspace.name.clone();
+
     let workspace_name
         = workspace.name.to_file_string();
+
+    let targets = match &options.selection {
+        None => names.iter()
+            .map(|name| (workspace_ident.clone(), name.clone()))
+            .collect::<Vec<_>>(),
+
+        Some(selection) => {
+            select_targets(&project, selection, names).await?
+        },
+    };
+
+    // The tasks run in parallel, and each of them may call Yarn; install
+    // what they all need now, rather than letting each of them find out
+    // that its own workspace is missing from a focused install
+    let install_roots
+        = task_install_roots(&project, &workspace_ident, &targets, options.only);
+
+    project.lazy_install_workspaces(install_roots, true).await?;
+
+    if targets.is_empty() {
+        handler.on_nothing_to_run();
+        return Ok(exit_status_from_code(0));
+    }
 
     let task_subscriptions = match &options.selection {
         None => names.iter().map(|name| TaskSubscription {
@@ -275,21 +331,11 @@ pub async fn run_tasks(
             workspace: None,
         }).collect::<Vec<_>>(),
 
-        Some(selection) => {
-            let targets
-                = select_targets(&project, selection, names).await?;
-
-            if targets.is_empty() {
-                handler.on_nothing_to_run();
-                return Ok(exit_status_from_code(0));
-            }
-
-            targets.into_iter().map(|(workspace, name)| TaskSubscription {
-                name,
-                args: args.to_vec(),
-                workspace: Some(workspace.to_file_string()),
-            }).collect::<Vec<_>>()
-        },
+        Some(_) => targets.into_iter().map(|(workspace, name)| TaskSubscription {
+            name,
+            args: args.to_vec(),
+            workspace: Some(workspace.to_file_string()),
+        }).collect::<Vec<_>>(),
     };
 
     let project_cwd

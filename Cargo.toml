@@ -11,6 +11,7 @@ members = [
     "packages/zpm-parsers",
     "packages/zpm-primitives",
     "packages/zpm-semver",
+    "packages/zpm-shell",
     "packages/zpm-switch",
     "packages/zpm-sync",
     "packages/zpm-tasks",
@@ -30,6 +31,7 @@ zpm-macro-helpers = { path = "packages/zpm-macro-helpers" }
 zpm-parsers = { path = "packages/zpm-parsers" }
 zpm-primitives = { path = "packages/zpm-primitives" }
 zpm-semver = { path = "packages/zpm-semver" }
+zpm-shell = { path = "packages/zpm-shell" }
 zpm-switch = { path = "packages/zpm-switch" }
 zpm-sync = { path = "packages/zpm-sync" }
 zpm-tasks = { path = "packages/zpm-tasks" }

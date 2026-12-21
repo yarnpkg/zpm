@@ -18,7 +18,7 @@ powershell -c "irm https://repo.yarnpkg.com/install.ps1 | iex"
 ```
 
 :::note
-Package scripts are executed by bash. On Windows, Yarn uses the bash shipped with [Git for Windows](https://gitforwindows.org/), or any other `bash.exe` found in your `PATH` (except for the WSL launcher, since scripts must run on the host).
+Package scripts run through Yarn's [portable shell](/appendix/lifecycle-scripts#shell), which behaves the same on every platform. The scripts of [tasks](/concepts/tasks) are executed by bash; on Windows, Yarn uses the bash shipped with [Git for Windows](https://gitforwindows.org/), or any other `bash.exe` found in your `PATH` (except for the WSL launcher, since scripts must run on the host).
 :::
 
 :::caution

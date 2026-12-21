@@ -5944,6 +5944,7 @@ dependencies = [
  "zpm-parsers",
  "zpm-primitives",
  "zpm-semver",
+ "zpm-shell",
  "zpm-switch",
  "zpm-sync",
  "zpm-tasks",
@@ -6088,8 +6089,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "zpm-shell"
+version = "0.0.0"
+dependencies = [
+ "fancy-regex",
+ "libc",
+ "thiserror 2.0.18",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
 name = "zpm-switch"
-version = "6.0.0-rc.24"
+version = "6.0.0-rc.25"
 dependencies = [
  "assert_cmd",
  "base64 0.22.1",

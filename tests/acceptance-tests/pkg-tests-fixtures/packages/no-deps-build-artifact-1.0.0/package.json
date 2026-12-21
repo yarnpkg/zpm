@@ -1,0 +1,7 @@
+{
+    "name": "no-deps-build-artifact",
+    "version": "1.0.0",
+    "scripts": {
+        "install": "node scripts/build.js"
+    }
+}

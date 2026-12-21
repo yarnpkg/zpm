@@ -41,6 +41,20 @@ Also for npm compatibility, packages with a `binding.gyp` file at their root and
 Avoid `postinstall` scripts whenever possible: they slow down installs and introduce security risks, and many projects disable them by default. Because build script output is hidden unless `--inline-builds` is passed, don't use `postinstall` to print messages to users.
 :::
 
+## Shell
+
+Yarn runs package scripts (lifecycle scripts, but also those of `yarn run` and the commands of `yarn exec`) through a shell of its own rather than through the one of the system, so they behave the same on Linux, macOS, and Windows. It supports the syntax that scripts commonly rely on:
+
+- Command lists (`&&`, `||`, `;`), pipes (`|`, `|&`), subshells (`(...)`), groups (`{ ...; }`), and background jobs (`&`).
+- Redirections (`>`, `>>`, `<`, `<<<`, `2>&1`); `/dev/null` works on every platform.
+- Variables (`$FOO`, `${FOO:-default}`, `${FOO:=default}`, `${FOO:+alternative}`), assignments (`FOO=bar`, `FOO=bar command`), command substitutions (`$(...)`), and arithmetic expansions (`$((...))`).
+- Glob patterns (`*.js`, `src/**/*.ts`, `*.{js,ts}`), which fail the command when they don't match any file.
+- The `cd`, `pwd`, `echo`, `exit`, `sleep`, `wait`, `true`, `false`, `:`, and `unset` builtins.
+
+The arguments given to a script (as in `yarn run build --watch`) are available as `$0`, `$1`, ..., `$@`, `$*`, and `$#`. Scripts that don't reference them get them appended to their last command.
+
+Control flow (`if`, `for`, `while`, `case`), functions, and `export` aren't supported, and the shell doesn't provide the usual Unix utilities (`rm`, `cp`, `mkdir`, ...), which Windows lacks: move complex logic to a Node.js script instead.
+
 ## Environment variables
 
 When Yarn runs scripts and binaries, it sets the following environment variables:

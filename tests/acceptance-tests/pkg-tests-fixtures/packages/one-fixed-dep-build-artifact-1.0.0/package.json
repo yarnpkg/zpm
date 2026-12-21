@@ -1,0 +1,10 @@
+{
+    "name": "one-fixed-dep-build-artifact",
+    "version": "1.0.0",
+    "dependencies": {
+        "no-deps": "1.0.0"
+    },
+    "scripts": {
+        "install": "node scripts/build.js"
+    }
+}

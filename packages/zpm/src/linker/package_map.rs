@@ -33,6 +33,19 @@ impl PackageMap {
     /// True when the previous install materialized `id` from the exact
     /// same package archive, and nothing was nested inside its folder.
     pub(crate) fn matches_package(&self, id: &str, locator: &Locator, checksum: Option<&Hash64>) -> bool {
+        if !self.matches_package_content(id, locator, checksum) {
+            return false;
+        }
+
+        // A package that previously hosted nested packages can't be
+        // skipped wholesale: the nested folders may have to disappear,
+        // and only a template expansion prunes them.
+        !self.hosts_nested_packages(id)
+    }
+
+    /// True when the previous install materialized this exact archive at
+    /// `id`, regardless of the packages it nested inside it.
+    pub(crate) fn matches_package_content(&self, id: &str, locator: &Locator, checksum: Option<&Hash64>) -> bool {
         let Some(previous) = self.packages.get(id) else {
             return false;
         };
@@ -41,14 +54,7 @@ impl PackageMap {
             return false;
         }
 
-        if previous.checksum.is_none() || previous.checksum.as_ref() != checksum {
-            return false;
-        }
-
-        // A package that previously hosted nested packages can't be
-        // skipped wholesale: the nested folders may have to disappear,
-        // and only a template expansion prunes them.
-        !self.hosts_nested_packages(id)
+        previous.checksum.is_some() && previous.checksum.as_ref() == checksum
     }
 
     /// True when packages were nested inside the folder of `id`.
