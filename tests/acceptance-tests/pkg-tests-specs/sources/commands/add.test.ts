@@ -322,6 +322,94 @@ describe(`Commands`, () => {
     );
 
     test(
+      `it should add a new development dependency to the current project (--prefer-dev)`,
+      makeTemporaryEnv({}, async ({path, run, source}) => {
+        await run(`add`, `no-deps`, `--prefer-dev`);
+
+        const manifest = await xfs.readJsonPromise(ppath.join(path, Filename.manifest));
+
+        expect(manifest).toMatchObject({
+          devDependencies: {
+            [`no-deps`]: `^2.0.0`,
+          },
+        });
+
+        expect(manifest).not.toHaveProperty(`dependencies`);
+        expect(manifest).not.toHaveProperty(`optionalDependencies`);
+        expect(manifest).not.toHaveProperty(`peerDependencies`);
+      }),
+    );
+
+    test(
+      `it should upgrade the existing optional dependency in the current project (--prefer-dev)`,
+      makeTemporaryEnv({
+        optionalDependencies: {
+          [`no-deps`]: `1.0.0`,
+        },
+      }, async ({path, run, source}) => {
+        await run(`add`, `no-deps`, `--prefer-dev`);
+
+        const manifest = await xfs.readJsonPromise(ppath.join(path, Filename.manifest));
+
+        expect(manifest).toMatchObject({
+          optionalDependencies: {
+            [`no-deps`]: `^2.0.0`,
+          },
+        });
+
+        expect(manifest).not.toHaveProperty(`dependencies`);
+        expect(manifest).not.toHaveProperty(`devDependencies`);
+        expect(manifest).not.toHaveProperty(`peerDependencies`);
+      }),
+    );
+
+    test(
+      `it should add an existing peer dependency as development dependency when added using --prefer-dev`,
+      makeTemporaryEnv({
+        peerDependencies: {
+          [`no-deps`]: `*`,
+        },
+      }, async ({path, run, source}) => {
+        await run(`add`, `no-deps`, `--prefer-dev`);
+
+        const manifest = await xfs.readJsonPromise(ppath.join(path, Filename.manifest));
+
+        expect(manifest).toMatchObject({
+          devDependencies: {
+            [`no-deps`]: `^2.0.0`,
+          },
+          peerDependencies: {
+            [`no-deps`]: `*`,
+          },
+        });
+
+        expect(manifest).not.toHaveProperty(`dependencies`);
+        expect(manifest).not.toHaveProperty(`optionalDependencies`);
+      }),
+    );
+
+    test(
+      `it should add a new peer dependency and a new development dependency to the current project when using --peer and --prefer-dev together`,
+      makeTemporaryEnv({}, async ({path, run, source}) => {
+        await run(`add`, `no-deps`, `-P`, `--prefer-dev`);
+
+        const manifest = await xfs.readJsonPromise(ppath.join(path, Filename.manifest));
+
+        expect(manifest).toMatchObject({
+          devDependencies: {
+            [`no-deps`]: `^2.0.0`,
+          },
+          peerDependencies: {
+            [`no-deps`]: `*`,
+          },
+        });
+
+        expect(manifest).not.toHaveProperty(`dependencies`);
+        expect(manifest).not.toHaveProperty(`optionalDependencies`);
+      }),
+    );
+
+    test(
       `it should add a new regular dependency to the current project (resolved tag)`,
       makeTemporaryEnv({}, async ({path, run, source}) => {
         await run(`add`, `no-deps@latest`);
@@ -367,13 +455,17 @@ describe(`Commands`, () => {
           [`no-deps`]: `1.0.0`,
         },
       }, async ({path, run, source}) => {
-        await run(`add`, `no-deps`);
+        await run(`add`, `no-deps`, `--prefer-dev`);
 
-        await expect(xfs.readJsonPromise(ppath.join(path, Filename.manifest))).resolves.toMatchObject({
+        const manifest = await xfs.readJsonPromise(ppath.join(path, Filename.manifest));
+
+        expect(manifest).toMatchObject({
           dependencies: {
             [`no-deps`]: `^2.0.0`,
           },
         });
+
+        expect(manifest).not.toHaveProperty(`devDependencies`);
       }),
     );
 
@@ -418,7 +510,7 @@ describe(`Commands`, () => {
           [`no-deps`]: `1.0.0`,
         },
       }, async ({path, run, source}) => {
-        await run(`add`, `no-deps`);
+        await run(`add`, `no-deps`, `--prefer-dev`);
 
         await expect(xfs.readJsonPromise(ppath.join(path, Filename.manifest))).resolves.toMatchObject({
           devDependencies: {

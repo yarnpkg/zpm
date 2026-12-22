@@ -316,6 +316,13 @@ impl Add {
             // useful. In the future I'd like to instead set it to the current major/rc.
             let peer = self.peer;
 
+            // Same as `--dev`, except that the dependencies already listed in another field stay there
+            if self.prefer_dev && !optional
+                && !active_workspace.manifest.remote.dependencies.contains_key(&resolution.descriptor.ident)
+                && !active_workspace.manifest.remote.optional_dependencies.contains_key(&resolution.descriptor.ident) {
+                dev = true;
+            }
+
             if !dev && !optional && !peer {
                 if active_workspace.manifest.dev_dependencies.contains_key(&resolution.descriptor.ident) {
                     dev = true;
