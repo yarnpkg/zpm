@@ -63,7 +63,7 @@ impl Ecosystem for NpmEcosystem {
             NpmRange::AnonymousSemver(params)
                 => Some(IslandVersionSet::from_semver_range(&params.range)),
 
-            NpmRange::RegistrySemver(params)
+            NpmRange::RegistrySemver(params) if params.ident.is_none()
                 => Some(IslandVersionSet::from_semver_range(&params.range)),
 
             _ => None,

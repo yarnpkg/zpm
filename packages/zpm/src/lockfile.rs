@@ -503,7 +503,10 @@ impl Serialize for Lockfile {
         for (island_id, island) in &self.islands {
             let mut island_entries_map: BTreeMap<Locator, MultiKeyLockfileEntry> = BTreeMap::new();
             for (descriptor, locator) in &island.resolutions {
-                if descriptor.range.details().transient_resolution {
+                // The rest of the project locks the packages the aliases stand
+                // for, and resolves the aliases from them; an island only has
+                // the aliases, so they're what tells which versions it uses
+                if is_transient_resolution(descriptor) && !descriptor.range.is_alias() {
                     continue;
                 }
 

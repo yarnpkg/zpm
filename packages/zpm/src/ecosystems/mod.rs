@@ -88,6 +88,10 @@ pub trait Ecosystem {
     /// The versions the range accepts, for the ranges the solver can pick
     /// a candidate for. The other ones are resolved on the spot, and the
     /// solver only gets to take or leave what they resolve to.
+    ///
+    /// The aliases aren't about the package they're installed as, so they
+    /// don't have any: the solver goes through what they stand for instead
+    /// (cf `Range::alias_target`).
     fn version_set(range: &Self::Range<'_>) -> Option<IslandVersionSet>;
 
     /// Whether only packages of the ecosystem can be in the set.
@@ -107,7 +111,7 @@ pub trait Ecosystem {
 
     /// Whether the version satisfies the constraints the island puts on
     /// the package, on top of what its dependents ask for.
-    fn accepts(_ctx: &InstallContext<'_>, _ident: &Ident, _reference: &Self::Reference) -> bool {
+    fn accepts(_ctx: &InstallContext<'_>, _reference: &Self::Reference) -> bool {
         true
     }
 
@@ -280,8 +284,8 @@ impl<'a> EcosystemReference<'a> {
         })
     }
 
-    pub fn accepts(&self, ctx: &InstallContext<'_>, ident: &Ident) -> bool {
-        dispatch!(match self; EcosystemReference(reference), E => E::accepts(ctx, ident, reference))
+    pub fn accepts(&self, ctx: &InstallContext<'_>) -> bool {
+        dispatch!(match self; EcosystemReference(reference), E => E::accepts(ctx, reference))
     }
 
     pub async fn resolve_locator(&self, ctx: &InstallContext<'_>, locator: &Locator) -> Result<ResolutionResult, Error> {

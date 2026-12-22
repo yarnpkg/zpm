@@ -3578,5 +3578,343 @@ describe(`Features`, () => {
         },
       ),
     );
+
+    test(
+      `it should install aliased packages from the package they stand for`,
+      makeTemporaryMonorepoEnv(
+        {
+          workspaces: [`packages/*`],
+        },
+        {
+          [`packages/workspace-a`]: {
+            name: `workspace-a`,
+            version: `1.0.0`,
+            dependencies: {
+              [`aliased`]: `npm:no-deps@^1.0.0`,
+              // The registry also has a package under that name
+              [`no-deps-bins`]: `npm:no-deps@^1.0.0`,
+              [`aliased-tag`]: `npm:no-deps@latest`,
+            },
+          },
+        },
+        async ({path, run, source}) => {
+          await yarn.writeConfiguration(path, {
+            unstableIslands: {
+              main: {
+                workspaces: [`workspace-a`],
+                linker: `node-modules`,
+              },
+            },
+          });
+
+          await run(`install`);
+
+          const cwd = `${path}/packages/workspace-a` as PortablePath;
+
+          await expect(source(`require('aliased')`, {cwd})).resolves.toMatchObject({name: `no-deps`, version: `1.1.0`});
+          await expect(source(`require('no-deps-bins')`, {cwd})).resolves.toMatchObject({name: `no-deps`, version: `1.1.0`});
+          await expect(source(`require('aliased-tag')`, {cwd})).resolves.toMatchObject({name: `no-deps`, version: `2.0.0`});
+
+          const lockfileSource = await readLockfileSource(path);
+
+          expect(getLockedLocators(JSON.parse(lockfileSource).islands.main)).toEqual([
+            `aliased-tag@npm:no-deps@2.0.0`,
+            `aliased@npm:no-deps@1.1.0`,
+            `no-deps-bins@npm:no-deps@1.1.0`,
+          ]);
+
+          await run(`install`, `--immutable`);
+          await expect(readLockfileSource(path)).resolves.toEqual(lockfileSource);
+        },
+      ),
+    );
+
+    test(
+      `it should install an alias next to a direct dependency on the same package`,
+      makeTemporaryMonorepoEnv(
+        {
+          workspaces: [`packages/*`],
+        },
+        {
+          [`packages/workspace-a`]: {
+            name: `workspace-a`,
+            version: `1.0.0`,
+            dependencies: {
+              [`aliased`]: `npm:no-deps@^1.0.0`,
+              [`no-deps`]: `^2.0.0`,
+            },
+          },
+        },
+        async ({path, run, source}) => {
+          await yarn.writeConfiguration(path, {
+            unstableIslands: {
+              main: {
+                workspaces: [`workspace-a`],
+                linker: `node-modules`,
+              },
+            },
+          });
+
+          await run(`install`);
+
+          const cwd = `${path}/packages/workspace-a` as PortablePath;
+
+          await expect(source(`require('aliased')`, {cwd})).resolves.toMatchObject({name: `no-deps`, version: `1.1.0`});
+          await expect(source(`require('no-deps')`, {cwd})).resolves.toMatchObject({name: `no-deps`, version: `2.0.0`});
+        },
+      ),
+    );
+
+    test(
+      `it should pick a version of an aliased package that suits all its dependents`,
+      makeTemporaryMonorepoEnv(
+        {
+          workspaces: [`packages/*`],
+        },
+        {
+          [`packages/workspace-a`]: {
+            name: `workspace-a`,
+            version: `1.0.0`,
+            dependencies: {
+              [`aliased`]: `npm:no-deps@^1.0.0`,
+            },
+          },
+          [`packages/workspace-b`]: {
+            name: `workspace-b`,
+            version: `1.0.0`,
+            dependencies: {
+              [`aliased`]: `npm:no-deps@~1.0.0`,
+            },
+          },
+        },
+        async ({path, run}) => {
+          await yarn.writeConfiguration(path, {
+            unstableIslands: {
+              main: {
+                workspaces: [`workspace-*`],
+                linker: `node-modules`,
+              },
+            },
+          });
+
+          await run(`install`);
+
+          expect(getLockedLocators((await readLockfile(path)).islands.main)).toEqual([
+            `aliased@npm:no-deps@1.0.1`,
+          ]);
+
+          // The version that got locked is kept as long as it's in range
+          await xfs.writeJsonPromise(`${path}/packages/workspace-b/package.json` as PortablePath, {
+            name: `workspace-b`,
+            version: `1.0.0`,
+          });
+
+          await run(`install`);
+
+          expect(getLockedLocators((await readLockfile(path)).islands.main)).toEqual([
+            `aliased@npm:no-deps@1.0.1`,
+          ]);
+        },
+      ),
+    );
+
+    test(
+      `it should not take an aliased package for the one it's named after`,
+      makeTemporaryMonorepoEnv(
+        {
+          workspaces: [`packages/*`],
+        },
+        {
+          [`packages/workspace-a`]: {
+            name: `workspace-a`,
+            version: `1.0.0`,
+            dependencies: {
+              [`no-deps-bins`]: `npm:no-deps@1.0.0`,
+            },
+          },
+        },
+        async ({path, run, source}) => {
+          await yarn.writeConfiguration(path, {
+            unstableIslands: {
+              main: {
+                workspaces: [`workspace-a`],
+                linker: `node-modules`,
+              },
+            },
+          });
+
+          await run(`install`);
+
+          // The version locked for the alias is in the new range, but it's
+          // the one of another package
+          await xfs.writeJsonPromise(`${path}/packages/workspace-a/package.json` as PortablePath, {
+            name: `workspace-a`,
+            version: `1.0.0`,
+            dependencies: {
+              [`no-deps-bins`]: `1.0.0`,
+            },
+          });
+
+          await run(`install`);
+
+          await expect(
+            source(`require('no-deps-bins/package.json')`, {cwd: `${path}/packages/workspace-a` as PortablePath}),
+          ).resolves.toMatchObject({name: `no-deps-bins`, version: `1.0.0`});
+        },
+      ),
+    );
+
+    test(
+      `it should install the aliases its packages depend on`,
+      makeTemporaryMonorepoEnv(
+        {
+          workspaces: [`packages/*`],
+        },
+        {
+          [`packages/workspace-a`]: {
+            name: `workspace-a`,
+            version: `1.0.0`,
+            dependencies: {
+              [`one-dep-alias-bins`]: `1.0.0`,
+            },
+          },
+        },
+        async ({path, run}) => {
+          await yarn.writeConfiguration(path, {
+            unstableIslands: {
+              main: {
+                workspaces: [`workspace-a`],
+                linker: `node-modules`,
+              },
+            },
+          });
+
+          await run(`install`);
+
+          expect(getLockedLocators((await readLockfile(path)).islands.main)).toContain(`@fixture/old@npm:has-bin-entries@1.0.0`);
+
+          await run(`install`, `--immutable`);
+        },
+      ),
+    );
+
+    test(
+      `it should not link an alias to the workspace that has the name of its package`,
+      makeTemporaryMonorepoEnv(
+        {
+          workspaces: [`packages/*`],
+        },
+        {
+          [`packages/workspace-a`]: {
+            name: `workspace-a`,
+            version: `1.0.0`,
+            dependencies: {
+              [`aliased`]: `npm:no-deps@^1.0.0`,
+            },
+          },
+          [`packages/no-deps`]: {
+            name: `no-deps`,
+            version: `1.0.0`,
+          },
+        },
+        async ({path, run, source}) => {
+          await yarn.writeConfiguration(path, {
+            unstableIslands: {
+              main: {
+                workspaces: [`workspace-a`],
+                linker: `node-modules`,
+              },
+            },
+          });
+
+          // The second install reuses the island from the lockfile
+          for (const args of [[], [`--immutable`]]) {
+            await run(`install`, ...args);
+
+            await expect(
+              source(`require('aliased')`, {cwd: `${path}/packages/workspace-a` as PortablePath}),
+            ).resolves.toMatchObject({name: `no-deps`, version: `1.1.0`});
+          }
+        },
+      ),
+    );
+
+    test(
+      `it should resolve aliased PyPI packages from the package they stand for`,
+      makeTemporaryMonorepoEnv(
+        {
+          workspaces: [`packages/*`],
+        },
+        {
+          [`packages/workspace-a`]: {
+            name: `workspace-a`,
+            version: `1.0.0`,
+            dependencies: {
+              [`aliased`]: `pypi:pypi-no-deps@<1.1`,
+              [`aliased-extras`]: `pypi:pypi-extra-provider@>=1.0#extras=tools`,
+              [`aliased-variants`]: `pypi:pypi-universal2@>=1.0`,
+            },
+          },
+        },
+        async ({path, run}) => {
+          await yarn.writeConfiguration(path, {
+            pypiRegistryServer: `${await tests.startPackageServer()}/simple/`,
+            unstableIslands: {
+              main: {
+                workspaces: [`workspace-a`],
+                linker: `venv`,
+              },
+            },
+          });
+
+          await run(`install`);
+
+          const lockfileSource = await readLockfileSource(path);
+          const locators = getLockedLocators(JSON.parse(lockfileSource).islands.main);
+
+          expect(locators).toEqual(expect.arrayContaining([
+            `aliased-extras@pypi:pypi-extra-provider@1.0.0`,
+            `aliased-variants@pypi:pypi-universal2@1.0.0`,
+            `aliased@pypi:pypi-no-deps@1.0.0`,
+            `pypi-entry-points@pypi:1.0.0`,
+          ]));
+
+          await run(`install`, `--immutable`);
+          await expect(readLockfileSource(path)).resolves.toEqual(lockfileSource);
+        },
+      ),
+    );
+
+    test(
+      `it should tell which aliases don't match any version`,
+      makeTemporaryMonorepoEnv(
+        {
+          workspaces: [`packages/*`],
+        },
+        {
+          [`packages/workspace-a`]: {
+            name: `workspace-a`,
+            version: `1.0.0`,
+            dependencies: {
+              [`aliased`]: `npm:no-deps@^99.0.0`,
+            },
+          },
+        },
+        async ({path, run}) => {
+          await yarn.writeConfiguration(path, {
+            unstableIslands: {
+              main: {
+                workspaces: [`workspace-a`],
+                linker: `node-modules`,
+              },
+            },
+          });
+
+          await expect(run(`install`)).rejects.toMatchObject({
+            stdout: expect.stringContaining(`no version matches aliased@npm:no-deps@^99.0.0`),
+          });
+        },
+      ),
+    );
   });
 });

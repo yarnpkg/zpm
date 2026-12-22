@@ -6,6 +6,7 @@ use std::rc::Rc;
 
 use pubgrub::{DependencyProvider, Dependencies, PackageResolutionStatistics, VersionSet};
 use zpm_primitives::{Descriptor, Ident, Locator};
+use zpm_utils::ToFileString;
 
 use crate::error::Error;
 use crate::install::InstallContext;
@@ -34,6 +35,8 @@ impl From<Error> for IslandResolutionError {
         }
     }
 }
+
+type IslandDependencies = Dependencies<IslandPackage, IslandVersionSet, String>;
 
 /// Priority tiers for pubgrub package selection.
 ///
@@ -126,9 +129,9 @@ impl<'a> IslandDependencyProvider<'a> {
 
     /// Whether the version satisfies the constraints the island puts on
     /// the package (they only exist for the packages of a registry).
-    fn satisfies_constraints(&self, ident: &Ident, version: &IslandVersion) -> bool {
+    fn satisfies_constraints(&self, version: &IslandVersion) -> bool {
         EcosystemReference::of(&version.0)
-            .map_or(true, |reference| reference.accepts(self.ctx, ident))
+            .map_or(true, |reference| reference.accepts(self.ctx))
     }
 
     /// The versions the registry of an ecosystem has for a package, the
@@ -154,10 +157,40 @@ impl<'a> IslandDependencyProvider<'a> {
         Ok(candidates)
     }
 
-    /// Convert a map of dependency descriptors into IslandVersionSets for pubgrub.
+    /// The versions a dependency accepts, if the solver can pick one amongst
+    /// several (cf `Ecosystem::version_set`).
     ///
-    /// Semver ranges are converted directly. Non-semver ranges are resolved
-    /// on the spot via `resolve_descriptor` and injected as exact singletons.
+    /// The versions of an alias are those of the package it stands for. They
+    /// are listed one by one, so that they can't be mistaken for versions of
+    /// the package that has the name of the alias.
+    fn version_set(&self, descriptor: &Descriptor) -> Result<Option<IslandVersionSet>, IslandResolutionError> {
+        let Some(target) = descriptor.range.alias_target() else {
+            return Ok(EcosystemRange::of(&descriptor.range).and_then(|range| range.version_set()));
+        };
+
+        let Some(range) = EcosystemRange::of(&target.range) else {
+            return Ok(None);
+        };
+
+        let Some(version_set) = range.version_set() else {
+            return Ok(None);
+        };
+
+        // `foo@npm:foo@^1.0.0` is a longer way to write `foo@npm:^1.0.0`
+        if target.ident == descriptor.ident {
+            return Ok(Some(version_set));
+        }
+
+        let candidates
+            = self.fetch_candidates(range.ecosystem(), &target.ident)?;
+
+        let versions = candidates.iter()
+            .filter(|candidate| version_set.contains(candidate))
+            .filter_map(|candidate| candidate.aliased_as(&descriptor.ident));
+
+        Ok(Some(IslandVersionSet::exact(versions)))
+    }
+
     /// The workspace locator for `ident` when the island already uses that
     /// workspace through a local (`workspace:`) edge somewhere in its graph.
     fn local_workspace_locator(&self, ident: &Ident) -> Option<Locator> {
@@ -224,7 +257,13 @@ impl<'a> IslandDependencyProvider<'a> {
         }
     }
 
-    fn descriptors_to_deps(&self, descriptors: &BTreeMap<Ident, Descriptor>) -> Result<BTreeMap<IslandPackage, IslandVersionSet>, IslandResolutionError> {
+    /// Convert a map of dependency descriptors into IslandVersionSets for pubgrub.
+    ///
+    /// The ranges the solver can pick a candidate for are converted into the
+    /// versions they accept (cf `version_set`). The other ones are resolved
+    /// on the spot via `resolve_descriptor_or_alias` and injected as exact
+    /// singletons.
+    fn descriptors_to_deps(&self, descriptors: &BTreeMap<Ident, Descriptor>) -> Result<IslandDependencies, IslandResolutionError> {
         let mut deps = BTreeMap::new();
         let mut non_semver: Vec<(Ident, Descriptor, Vec<String>)> = Vec::new();
 
@@ -244,7 +283,13 @@ impl<'a> IslandDependencyProvider<'a> {
                     }
                 }
 
-                if let Some(vs) = range.version_set() {
+                if let Some(vs) = self.version_set(descriptor)? {
+                    // The solver would otherwise report the empty set, which
+                    // doesn't tell what the alias asked for
+                    if vs == IslandVersionSet::empty() && descriptor.range.is_alias() {
+                        return Ok(Dependencies::Unavailable(format!("(no version matches {})", descriptor.to_file_string())));
+                    }
+
                     // The packages of the default ecosystem don't need to
                     // be remembered: that's where the other ones go
                     if range.ecosystem() != EcosystemId::DEFAULT {
@@ -267,7 +312,7 @@ impl<'a> IslandDependencyProvider<'a> {
         if !non_semver.is_empty() {
             // Resolve all non-semver deps in parallel.
             let futures = non_semver.iter().map(|(_, descriptor, _)| {
-                crate::resolvers::resolve_descriptor(self.ctx.clone(), descriptor.clone(), vec![])
+                crate::resolvers::resolve_descriptor_or_alias(self.ctx.clone(), descriptor.clone())
             });
 
             let results = self.handle.block_on(
@@ -289,17 +334,17 @@ impl<'a> IslandDependencyProvider<'a> {
             }
         }
 
-        Ok(deps)
+        Ok(Dependencies::Available(deps.into_iter().collect()))
     }
 
     /// Convert a Resolution's dependencies into IslandVersionSets for pubgrub.
-    fn resolution_to_deps(&self, resolution: &Resolution) -> Result<BTreeMap<IslandPackage, IslandVersionSet>, IslandResolutionError> {
+    fn resolution_to_deps(&self, resolution: &Resolution) -> Result<IslandDependencies, IslandResolutionError> {
         self.descriptors_to_deps(&resolution.dependencies)
     }
 
     /// Fetch the dependencies of a specific package version from the registry.
     /// Also caches the full Resolution for later use in convert_solution.
-    fn fetch_dependencies(&self, version: &IslandVersion) -> Result<BTreeMap<IslandPackage, IslandVersionSet>, IslandResolutionError> {
+    fn fetch_dependencies(&self, version: &IslandVersion) -> Result<IslandDependencies, IslandResolutionError> {
         let locator = &version.0;
 
         // Check resolution cache first — covers non-semver packages resolved
@@ -314,7 +359,7 @@ impl<'a> IslandDependencyProvider<'a> {
         }
 
         let Some(reference) = EcosystemReference::of(locator) else {
-            return Ok(BTreeMap::new());
+            return Ok(Dependencies::Available(Default::default()));
         };
 
         let resolution = self.handle.block_on(
@@ -328,7 +373,7 @@ impl<'a> IslandDependencyProvider<'a> {
         self.resolution_to_deps(&resolution)
     }
 
-    fn fetch_extra_dependencies(&self, version: &IslandVersion, extra: &str) -> Result<BTreeMap<IslandPackage, IslandVersionSet>, IslandResolutionError> {
+    fn fetch_extra_dependencies(&self, version: &IslandVersion, extra: &str) -> Result<IslandDependencies, IslandResolutionError> {
         let locator = &version.0;
         let cache_key = (locator.clone(), extra.to_string());
 
@@ -342,7 +387,7 @@ impl<'a> IslandDependencyProvider<'a> {
         }
 
         let Some(reference) = EcosystemReference::of(locator) else {
-            return Ok(BTreeMap::new());
+            return Ok(Dependencies::Available(Default::default()));
         };
 
         let result = self.handle.block_on(
@@ -350,7 +395,7 @@ impl<'a> IslandDependencyProvider<'a> {
         ).map_err(IslandResolutionError::from)?;
 
         let Some(resolution) = result.map(|result| result.resolution) else {
-            return Ok(BTreeMap::new());
+            return Ok(Dependencies::Available(Default::default()));
         };
 
         self.extra_resolution_cache.borrow_mut()
@@ -479,16 +524,22 @@ impl DependencyProvider for IslandDependencyProvider<'_> {
         // (uv's constraint-dependencies) may exclude it
         if let Some(locked_locator) = self.locked_versions.get(key) {
             let iv = IslandVersion(locked_locator.clone());
-            if range.contains(&iv) && self.satisfies_constraints(ident, &iv) {
+            if range.contains(&iv) && self.satisfies_constraints(&iv) {
                 return Ok(Some(iv));
             }
         }
 
-        // Fetch the candidates of the registry and pick the preferred one
-        // amongst those satisfying the range.
         let ecosystem
             = self.package_ecosystem(key, range);
 
+        // The aliases already come with their candidates, which the registry
+        // doesn't have under their name (cf `version_set`)
+        if let IslandVersionSet::Exact(ExactSet::OneOf(candidates)) = range {
+            return Ok(ecosystem.pick(candidates, range).cloned());
+        }
+
+        // Fetch the candidates of the registry and pick the preferred one
+        // amongst those satisfying the range.
         let candidates
             = self.fetch_candidates(ecosystem, ident)?;
 
@@ -499,7 +550,7 @@ impl DependencyProvider for IslandDependencyProvider<'_> {
         &self,
         package: &IslandPackage,
         version: &IslandVersion,
-    ) -> Result<Dependencies<IslandPackage, IslandVersionSet, String>, IslandResolutionError> {
+    ) -> Result<IslandDependencies, IslandResolutionError> {
         let ident = match package {
             IslandPackage::Root => {
                 let deps: pubgrub::DependencyConstraints<IslandPackage, IslandVersionSet> = self.root_deps.clone()
@@ -528,15 +579,13 @@ impl DependencyProvider for IslandDependencyProvider<'_> {
             }
 
             IslandPackage::ExtraFeature { extra, .. } => {
-                let deps = self.fetch_extra_dependencies(version, extra)?;
-                return Ok(Dependencies::Available(deps.into_iter().collect()));
+                return self.fetch_extra_dependencies(version, extra);
             }
         };
 
         // Workspace packages: return their manifest dependencies
         if let Some(ws_deps) = self.workspace_deps.get(ident) {
-            let deps = self.descriptors_to_deps(&self.apply_overrides(&version.0, ws_deps))?;
-            return Ok(Dependencies::Available(deps.into_iter().collect()));
+            return self.descriptors_to_deps(&self.apply_overrides(&version.0, ws_deps));
         }
 
         // Workspaces from other trees (path dependencies between Python
@@ -551,15 +600,12 @@ impl DependencyProvider for IslandDependencyProvider<'_> {
 
             if let Some(project) = self.ctx.project {
                 if let Ok(workspace) = project.workspace_by_ident(ident) {
-                    let deps = self.descriptors_to_deps(&self.apply_overrides(&version.0, &workspace.manifest.remote.dependencies))?;
-                    return Ok(Dependencies::Available(deps.into_iter().collect()));
+                    return self.descriptors_to_deps(&self.apply_overrides(&version.0, &workspace.manifest.remote.dependencies));
                 }
             }
         }
 
         // Fetch the package manifest and extract its dependencies
-        let deps = self.fetch_dependencies(version)?;
-
-        Ok(Dependencies::Available(deps.into_iter().collect()))
+        self.fetch_dependencies(version)
     }
 }

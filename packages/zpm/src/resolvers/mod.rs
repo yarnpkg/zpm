@@ -201,6 +201,19 @@ pub fn try_resolve_descriptor_sync(context: InstallContext<'_>, descriptor: Desc
     }
 }
 
+/// Same as `resolve_descriptor`, for the callers that don't resolve the
+/// package an alias stands for beforehand.
+pub async fn resolve_descriptor_or_alias(context: InstallContext<'_>, descriptor: Descriptor) -> Result<ResolutionResult, Error> {
+    let mut dependencies
+        = vec![];
+
+    if let Some(target) = descriptor.range.alias_target() {
+        dependencies.push(InstallOpResult::Resolved(resolve_descriptor(context.clone(), target, vec![]).await?));
+    }
+
+    resolve_descriptor(context, descriptor, dependencies).await
+}
+
 pub async fn resolve_descriptor(context: InstallContext<'_>, descriptor: Descriptor, dependencies: Vec<InstallOpResult>) -> Result<ResolutionResult, Error> {
     let project
         = context.project

@@ -9,7 +9,7 @@ use crate::{
     fetchers,
     install::{FetchResult, InstallContext, ResolutionResult},
     island::ResolvedIsland,
-    island_types::{IslandVersion, IslandVersionSet},
+    island_types::{ExactSet, IslandVersion, IslandVersionSet},
     project::Project,
     python_env::PythonTargets,
     resolvers,
@@ -155,9 +155,10 @@ impl Ecosystem for PypiEcosystem {
     /// A PyPI requirement on a package that's a Python workspace of the
     /// project resolves to the workspace, whatever its range: uv does the
     /// same once a project gets the package from a local source (a project
-    /// requiring `lib>=3.10` while a plugin brings the local `lib`).
+    /// requiring `lib>=3.10` while a plugin brings the local `lib`). An
+    /// alias asks for another package than the workspace it's named after.
     fn prefers_workspaces(range: &PypiRange<'_>) -> bool {
-        matches!(range, PypiRange::Specifier(_))
+        matches!(range, PypiRange::Specifier(params) if params.ident.is_none())
     }
 
     /// PyPI specifier ranges (without alias nor platform selector) are
@@ -175,7 +176,14 @@ impl Ecosystem for PypiEcosystem {
     }
 
     fn owns_version_set(set: &IslandVersionSet) -> bool {
-        matches!(set, IslandVersionSet::Pypi(_))
+        match set {
+            IslandVersionSet::Pypi(_) => true,
+
+            IslandVersionSet::Exact(ExactSet::OneOf(versions))
+                => !versions.is_empty() && versions.iter().all(|version| Self::reference(&version.0).is_some()),
+
+            _ => false,
+        }
     }
 
     async fn candidates(ctx: &InstallContext<'_>, ident: &Ident) -> Result<Vec<IslandVersion>, Error> {
@@ -196,20 +204,25 @@ impl Ecosystem for PypiEcosystem {
     fn pick<'a>(candidates: &'a [IslandVersion], set: &IslandVersionSet) -> Option<&'a IslandVersion> {
         use pubgrub::VersionSet;
 
+        let is_stable = |candidate: &IslandVersion| {
+            Self::reference(&candidate.0)
+                .is_some_and(|reference| reference.version.is_stable().unwrap_or(false))
+        };
+
         let stable = candidates.iter()
-            .find(|candidate| candidate.pypi_version().map_or(false, |version| !version.any_prerelease()) && set.contains(candidate));
+            .find(|candidate| is_stable(candidate) && set.contains(candidate));
 
         stable.or_else(|| candidates.iter().find(|candidate| set.contains(candidate)))
     }
 
     /// The island's `pypiConstraints` (uv's constraint-dependencies);
     /// they don't apply to the packages pinned to an artifact.
-    fn accepts(ctx: &InstallContext<'_>, ident: &Ident, reference: &PypiRegistryReference) -> bool {
+    fn accepts(ctx: &InstallContext<'_>, reference: &PypiRegistryReference) -> bool {
         if reference.url.is_some() {
             return true;
         }
 
-        resolvers::pypi::satisfies_constraints(ctx, ident, &reference.version)
+        resolvers::pypi::satisfies_constraints(ctx, &reference.ident, &reference.version)
     }
 
     async fn resolve_descriptor<'a>(ctx: &InstallContext<'_>, descriptor: &'a Descriptor, range: &PypiRange<'a>) -> Result<ResolutionResult, Error> {

@@ -101,10 +101,33 @@ impl IslandVersion {
         self.0
     }
 
+    /// The same version of the package, installed under another name.
+    pub fn aliased_as(&self, ident: &Ident) -> Option<IslandVersion> {
+        let reference
+            = self.0.reference.aliasing(&self.0.ident)?;
+
+        Some(IslandVersion(Locator::new(ident.clone(), reference)))
+    }
+
+    /// Whether the package is installed under another name than its own.
+    pub fn is_alias(&self) -> bool {
+        match &self.0.reference {
+            Reference::Registry(params) => params.ident != self.0.ident,
+            Reference::PypiRegistry(params) => params.ident != self.0.ident,
+            _ => false,
+        }
+    }
+
     /// Extract a semver version from the inner locator's reference, if it has
     /// one (Shorthand or Registry references). Returns `None` for non-semver
-    /// references.
+    /// references, and for the aliases: their version is the one of another
+    /// package, so the ranges on the name they're installed under must not
+    /// accept them.
     pub fn version(&self) -> Option<zpm_semver::Version> {
+        if self.is_alias() {
+            return None;
+        }
+
         match &self.0.reference {
             Reference::Shorthand(params) => Some(params.version.clone()),
             Reference::Registry(params) => Some(params.version.clone()),
@@ -112,8 +135,13 @@ impl IslandVersion {
         }
     }
 
-    /// The PEP 440 version of PyPI references without a pinned artifact.
+    /// The PEP 440 version of PyPI references without a pinned artifact;
+    /// `None` for the aliases (cf `version`).
     pub fn pypi_version(&self) -> Option<pep440_rs::Version> {
+        if self.is_alias() {
+            return None;
+        }
+
         match &self.0.reference {
             Reference::PypiShorthand(params) if params.url.is_none()
                 => pep440_rs::Version::from_str(params.version.as_str()).ok(),
@@ -247,6 +275,11 @@ impl IslandVersionSet {
 
     pub fn exact_singleton(v: IslandVersion) -> IslandVersionSet {
         IslandVersionSet::Exact(ExactSet::OneOf(SmallVec::from_elem(v, 1)))
+    }
+
+    /// The set of the given versions, the preferred ones first.
+    pub fn exact(versions: impl IntoIterator<Item = IslandVersion>) -> IslandVersionSet {
+        IslandVersionSet::Exact(ExactSet::OneOf(versions.into_iter().collect()))
     }
 
     pub fn from_pypi_specifier(specifier: &zpm_primitives::PypiSpecifierSet) -> Option<IslandVersionSet> {

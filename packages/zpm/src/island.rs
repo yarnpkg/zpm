@@ -1,7 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use pubgrub::Reporter;
-use zpm_primitives::{Descriptor, Ident, Locator, Reference, ShorthandReference, WorkspaceIdentReference};
+use zpm_primitives::{Descriptor, Ident, Locator, ShorthandReference, WorkspaceIdentReference};
 use zpm_utils::FromFileString;
 
 use crate::error::Error;
@@ -209,6 +209,11 @@ pub async fn resolve_island(
                     let descriptor = Descriptor::new(ident.clone(), zpm_primitives::WorkspaceMagicRange {magic: zpm_semver::RangeKind::Caret}.into());
 
                     for dependency in deps.values() {
+                        // The solver only gets them from the registry
+                        if dependency.range.is_alias() {
+                            continue;
+                        }
+
                         if dependency.range.is_workspace() || project.try_workspace_by_descriptor(dependency).ok().flatten().is_some() {
                             result.descriptor_to_locator.insert(dependency.clone(), Locator::new(dependency.ident.clone(), WorkspaceIdentReference {ident: dependency.ident.clone()}.into()));
                             workspace_queue.push(dependency.ident.clone());
@@ -518,7 +523,7 @@ async fn resolve_variants(ctx: &InstallContext<'_>, result: &mut IslandResolutio
             .collect::<BTreeMap<_, _>>();
 
     let futures = variants.keys().map(|descriptor| {
-        crate::resolvers::resolve_descriptor(ctx.clone(), descriptor.clone(), vec![])
+        crate::resolvers::resolve_descriptor_or_alias(ctx.clone(), descriptor.clone())
     });
 
     let resolved
@@ -706,12 +711,11 @@ fn convert_solution(
 
         let raw_locator = island_version.0.clone();
 
-        // Extract semver version from npm references, if applicable.
-        let npm_version = match &raw_locator.reference {
-            Reference::Shorthand(params) => Some(params.version.clone()),
-            Reference::Registry(params) => Some(params.version.clone()),
-            _ => None,
-        };
+        // Extract semver version from npm references, if applicable. The
+        // aliases have none: their reference must keep telling which package
+        // they stand for.
+        let npm_version
+            = island_version.version();
 
         let (locator, descriptor, version) = if let Some(version) = npm_version {
             // npm packages: normalize RegistryReference → ShorthandReference
@@ -729,7 +733,8 @@ fn convert_solution(
 
             (locator, descriptor, version)
         } else {
-            // Non-npm packages (link, portal, folder, tarball, url, etc.):
+            // Aliases and non-npm packages (link, portal, folder, tarball,
+            // url, etc.):
             // use the locator as-is and create a descriptor from the
             // reference's file string representation.
             let locator = raw_locator.clone();
