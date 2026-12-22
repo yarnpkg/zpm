@@ -341,6 +341,42 @@ describe(`Commands`, () => {
     );
 
     test(
+      `should preserve topological order through workspaces without the requested script`,
+      makeTemporaryEnv(
+        {private: true, workspaces: [`packages/*`]},
+        async ({path, run}) => {
+          await writeJson(`${path}/packages/a/package.json`, {
+            name: `a`,
+            version: `1.0.0`,
+            dependencies: {b: `workspace:*`},
+            scripts: {build: `echo a`},
+          });
+          await writeJson(`${path}/packages/b/package.json`, {
+            name: `b`,
+            version: `1.0.0`,
+            devDependencies: {c: `workspace:*`},
+          });
+          await writeJson(`${path}/packages/c/package.json`, {
+            name: `c`,
+            version: `1.0.0`,
+            scripts: {build: `echo c`},
+          });
+
+          await run(`install`);
+
+          const build = async (flag, ...args) => {
+            const {stdout} = await run(`workspaces`, `foreach`, `--all`, flag, `--followed-dependencies`, `prod`, ...args, `run`, `build`);
+            return stdout.split(`\n`).filter(line => line === `a` || line === `c`);
+          };
+
+          expect(await build(`--topological-dev`)).toEqual([`c`, `a`]);
+          expect(await build(`--topological`)).toEqual([`a`, `c`]);
+          expect(await build(`--topological-dev`, `--exclude`, `b`)).toEqual([`a`, `c`]);
+        },
+      ),
+    );
+
+    test(
       `should order workspaces by dev dependencies too when run with --topological-dev`,
       makeTemporaryEnv(
         {
