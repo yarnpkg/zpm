@@ -1,8 +1,67 @@
-/ q=:q /search?q=:q 301!
 /package/*  /package.html  200
 
+# Pages of the Yarn 4 website that have an equivalent on this one
+/getting-started/install    /getting-started                              301
+/configuration              /configuration/manifest                       301
+/protocols                  /concepts/protocols                           301
+/search                     /                                             301
+/docs/search                /                                             301
+/advanced/contributing      /contributing/welcome                         301
+/advanced/lexicon           /appendix/lexicon                             301
+/advanced/lifecycle-scripts /appendix/lifecycle-scripts                   301
+/advanced/pnp-spec          /appendix/pnp-spec                            301
+/advanced/pnpapi            /appendix/pnpapi                              301
+/advanced/rulebook          /appendix/rulebook                            301
+/features/catalogs          /protocol/catalog                             301
+/features/constraints       /concepts/constraints                         301
+/features/linkers           /concepts/node-linkers                        301
+/features/patching          /concepts/patches                             301
+/features/performances      /concepts/performances                        301
+/features/pnp               /concepts/pnp                                 301
+/features/scripting         /appendix/lifecycle-scripts                   301
+/features/workspaces        /concepts/workspaces                          301
+/migration/guide            /getting-started/migrating-from-yarn-classic  301
+/migration/overview         /getting-started/migrating-from-yarn-classic  301
+
+# Pages of the Yarn 4 website that only make sense for Yarn 4
+/corepack                   https://v4.yarnpkg.com/corepack                    301
+/advanced/architecture      https://v4.yarnpkg.com/advanced/architecture       301
+/advanced/changelog         https://v4.yarnpkg.com/advanced/changelog          301
+/advanced/error-codes       https://v4.yarnpkg.com/advanced/error-codes        301
+/advanced/plugin-tutorial   https://v4.yarnpkg.com/advanced/plugin-tutorial    301
+/advanced/pnpify            https://v4.yarnpkg.com/advanced/pnpify             301
+/advanced/telemetry         https://v4.yarnpkg.com/advanced/telemetry          301
+/features/caching           https://v4.yarnpkg.com/features/caching            301
+/features/extensibility     https://v4.yarnpkg.com/features/extensibility      301
+/features/release-workflow  https://v4.yarnpkg.com/features/release-workflow   301
+/features/security          https://v4.yarnpkg.com/features/security           301
+/migration/pnp              https://v4.yarnpkg.com/migration/pnp               301
+/api                        https://v4.yarnpkg.com/api                         301
+/api/*                      https://v4.yarnpkg.com/api/:splat                  301
+/blog/archive               https://v4.yarnpkg.com/blog/archive                301
+/blog/authors               https://v4.yarnpkg.com/blog/authors                301
+/blog/bun                   https://v4.yarnpkg.com/blog/bun                    301
+/blog/release/*             https://v4.yarnpkg.com/blog/release/:splat         301
+
+# Yarn 4 commands that Yarn 6 doesn't have
+/cli/builder                https://v4.yarnpkg.com/cli/builder                 301
+/cli/builder/*              https://v4.yarnpkg.com/cli/builder/:splat          301
+/cli/config                 https://v4.yarnpkg.com/cli/config                  301
+/cli/constraints/query      https://v4.yarnpkg.com/cli/constraints/query       301
+/cli/constraints/source     https://v4.yarnpkg.com/cli/constraints/source      301
+/cli/explain                https://v4.yarnpkg.com/cli/explain                 301
+/cli/plugin/*               https://v4.yarnpkg.com/cli/plugin/:splat           301
+/cli/pnpify                 https://v4.yarnpkg.com/cli/pnpify                  301
+/cli/pnpify/*               https://v4.yarnpkg.com/cli/pnpify/:splat           301
+/cli/sdks                   https://v4.yarnpkg.com/cli/sdks                    301
+/cli/sdks/*                 https://v4.yarnpkg.com/cli/sdks/:splat             301
+/cli/search                 https://v4.yarnpkg.com/cli/search                  301
+/cli/stage                  https://v4.yarnpkg.com/cli/stage                   301
+
+# Redirects inherited from the Yarn 4 website
+
 /getting-started/migration /migration/overview 301
-/features/zero-installs /features/caching#zero-installs 301
+/features/zero-installs /concepts/zero-installs 301
 
 /install.sh https://classic.yarnpkg.com/install.sh 301
 

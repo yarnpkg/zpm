@@ -11,9 +11,11 @@ interface Props {
   canonicalPath?: string;
   ogType?: string;
   ogImage?: string;
+  // Pages sized after the window (minus the navigation bar) don't have room for it
+  hideVersionBanner?: boolean;
 }
 
-const { title, activePage, description, canonicalPath, ogType = `website`, ogImage } = Astro.props;
+const { title, activePage, description, canonicalPath, ogType = `website`, ogImage, hideVersionBanner = false } = Astro.props;
 const canonicalUrl = new URL(canonicalPath ?? Astro.url.pathname, Astro.site).href;
 const pathname = Astro.url.pathname.replace(/\.html$/, ``).replace(/\/$/, ``) || `/index`;
 const ogImageUrl = ogImage ?? new URL(`/og${pathname}.png`, Astro.site).href;
@@ -51,6 +53,11 @@ const ogImageUrl = ogImage ?? new URL(`/og${pathname}.png`, Astro.site).href;
 <div class="sky fixed inset-0 z-0 pointer-events-none" aria-hidden="true"></div>
 
 <div class="relative z-[1]">
+  {!hideVersionBanner && (
+    <div class="px-5 py-2 text-center text-[13px] text-[var(--fg-dim)] bg-[var(--accent-soft)] border-b border-[var(--accent-line)] text-pretty">
+      This is the documentation of <a class="text-[var(--fg)] font-medium" href="/concepts/yarn-6/">Yarn 6</a>, which is still in preview. Looking for the current stable release? See the <a class="text-[var(--fg)] font-medium" href="https://v4.yarnpkg.com/">Yarn 4 documentation</a>.
+    </div>
+  )}
   <Nav activePage={activePage} />
   <slot />
 </div>

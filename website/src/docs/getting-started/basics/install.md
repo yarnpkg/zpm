@@ -5,6 +5,10 @@ title: Installation
 description: Yarn's in-depth installation guide.
 ---
 
+:::note
+This website documents Yarn 6. The Yarn 4 documentation lives on [v4.yarnpkg.com](https://v4.yarnpkg.com/), and the [breaking changes](/getting-started/breaking-changes) page lists what changes when migrating from Yarn 4.
+:::
+
 Yarn is intended to be used with [Yarn Switch](/concepts/switch), a tool that lets you use different Yarn versions depending on the project you're in.
 
 ```bash
