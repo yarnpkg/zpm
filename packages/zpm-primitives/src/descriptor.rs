@@ -111,6 +111,10 @@ impl Descriptor {
                 url: None,
             }.into(),
 
+            Reference::CargoRegistry(params) if params.ident == self.ident => reference::CargoShorthandReference {
+                version: params.version,
+            }.into(),
+
             _ => reference,
         };
 
