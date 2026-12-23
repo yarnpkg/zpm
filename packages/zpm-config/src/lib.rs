@@ -1034,6 +1034,12 @@ macro_rules! merge_optional_settings {
 
 include!(concat!(env!("OUT_DIR"), "/schema.rs"));
 
+impl IslandDefinition {
+    pub fn matches_workspace(&self, workspace_name: &zpm_primitives::Ident) -> bool {
+        self.workspaces.iter().any(|glob| glob.value.check(workspace_name))
+    }
+}
+
 impl PackageRule {
     fn has_filter(&self) -> bool {
         self.ecosystem_filter.value.is_some()

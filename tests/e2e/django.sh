@@ -24,6 +24,7 @@ cat > packages/django-workspace/package.json <<'JSON'
 {
   "name": "django-workspace",
   "private": true,
+  "ecosystem": "pypi",
   "version": "0.0.0",
   "dependencies": {
     "django": "pypi:>=5.0,<6.0"

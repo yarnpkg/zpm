@@ -875,6 +875,12 @@ pub enum Error {
     #[error("Island '{}' has no matching workspaces", .0)]
     EmptyIsland(String),
 
+    #[error("The pattern {} of island '{}' only matches workspaces of other ecosystems than {}, which its linker installs{}", DataType::Code.colorize(pattern), island_id, DataType::Code.colorize(ecosystem.as_str()), hint)]
+    IslandPatternWithoutWorkspaces {island_id: String, pattern: String, ecosystem: zpm_primitives::EcosystemName, hint: &'static str},
+
+    #[error("Workspace '{}' is of the {} ecosystem; only an island can install it, the project installing the npm ones", .0.to_print_string(), DataType::Code.colorize(.1.as_str()))]
+    WorkspaceOutsideIslands(Ident, zpm_primitives::EcosystemName),
+
     #[error("This command can only be called within a Yarn Switch context. Please run this command through `yarn` instead of calling the binary directly.")]
     MissingYarnSwitchContext,
 

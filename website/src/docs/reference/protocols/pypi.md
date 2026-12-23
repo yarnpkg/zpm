@@ -79,6 +79,18 @@ Yanked files and files whose `requires-python` excludes the target Python versio
 
 Python dependencies are resolved by islands using the `venv` linker. An island resolves its workspaces together with a backtracking solver (PubGrub, using PEP 440 semantics), so each package has a single version per island - the same guarantee a uv project gives you.
 
+The workspaces of a `venv` island are the Python workspaces its patterns match, which set `"ecosystem": "pypi"` in their `package.json` (`yarn import uv` writes it).
+
+```json
+{
+  "name": "my-service",
+  "ecosystem": "pypi",
+  "dependencies": {
+    "httpx": "pypi:>=0.27.0"
+  }
+}
+```
+
 ```yaml
 pythonVersion: "3.12"
 

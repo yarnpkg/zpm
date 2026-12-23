@@ -2,15 +2,17 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use pubgrub::Reporter;
 use zpm_primitives::{Descriptor, Ident, Locator, Reference, ShorthandReference, WorkspaceIdentReference};
-use zpm_utils::FromFileString;
+use zpm_utils::{FromFileString, ToFileString};
 
+use zpm_primitives::EcosystemName;
 use crate::error::Error;
 use crate::install::InstallContext;
 use crate::island_provider::IslandDependencyProvider;
 use crate::island_types::{IslandPackage, IslandPackageKey, IslandVersion, IslandVersionSet};
 use crate::lockfile::{Lockfile, LockfileIsland};
+use crate::linker;
 use crate::overrides::{OverrideAction, OverrideSet};
-use crate::project::{Project, Workspace};
+use crate::project::{Project, Workspace, is_island_workspace};
 use crate::resolvers::Resolution;
 
 /// A resolved island: config globs have been evaluated against the
@@ -22,6 +24,10 @@ pub struct ResolvedIsland {
     pub workspace_idents: BTreeSet<Ident>,
     pub root_descriptors: BTreeSet<Descriptor>,
     pub linker: zpm_config::IslandLinker,
+
+    /// The ecosystem whose packages the linker of the island installs, which
+    /// is the one of its workspaces
+    pub ecosystem: EcosystemName,
 
     /// The Python version of the island's own `.python-version`, once
     /// resolved (cf `Project::island_engines`)
@@ -37,47 +43,80 @@ pub struct IslandResolutionResult {
     pub normalized_resolutions: BTreeMap<Locator, Resolution>,
 }
 
-/// Build resolved islands from config settings + project workspaces.
-/// Validates that no workspace belongs to more than one island and
-/// that no island is empty.
-pub fn resolve_islands(
-    config_islands: &BTreeMap<String, zpm_config::IslandDefinition>,
-    workspaces: &[Workspace],
-) -> Result<Vec<ResolvedIsland>, Error> {
-    let mut resolved = Vec::new();
-    let mut workspace_to_island: BTreeMap<Ident, String> = BTreeMap::new();
+/// Makes sure that each workspace is installed by a single island or by
+/// the project, which only installs those of npm.
+pub fn check_island_workspaces(project: &Project) -> Result<(), Error> {
+    for workspace in &project.workspaces {
+        let islands = project.config.settings.unstable_islands.iter()
+            .filter(|(_, island)| is_island_workspace(island, workspace))
+            .map(|(island_id, _)| island_id.clone())
+            .collect::<Vec<_>>();
+
+        if islands.len() > 1 {
+            return Err(Error::WorkspaceInMultipleIslands {
+                ident: workspace.name.clone(),
+                islands,
+            });
+        }
+
+        if islands.is_empty() && workspace.ecosystem != EcosystemName::DEFAULT {
+            return Err(Error::WorkspaceOutsideIslands(workspace.name.clone(), workspace.ecosystem));
+        }
+    }
+
+    Ok(())
+}
+
+/// Builds the islands of the project from its settings, making sure they can
+/// install their workspaces. The ecosystem of an island is the one its linker
+/// installs, and its workspaces are those of this ecosystem that its patterns
+/// match: a pattern can match workspaces of other ecosystems as well (`*`),
+/// but not only them.
+pub fn resolve_islands(project: &Project, config_islands: &BTreeMap<String, zpm_config::IslandDefinition>) -> Result<Vec<ResolvedIsland>, Error> {
+    let workspaces
+        = &project.workspaces;
+
+    check_island_workspaces(project)?;
+
+    let mut resolved
+        = Vec::new();
 
     for (island_id, island_def) in config_islands {
-        let mut workspace_idents = BTreeSet::new();
-        let mut root_descriptors = BTreeSet::new();
+        let ecosystem
+            = linker::island_linker_ecosystem(island_def.linker.value);
 
-        for workspace in workspaces {
-            let matches = island_def.workspaces.iter().any(|glob| glob.value.check(&workspace.name));
+        for glob in &island_def.workspaces {
+            let mut matches = workspaces.iter()
+                .filter(|workspace| glob.value.check(&workspace.name))
+                .peekable();
 
-            if matches {
-                // Check for duplicate membership
-                if let Some(existing_island) = workspace_to_island.get(&workspace.name) {
-                    return Err(Error::WorkspaceInMultipleIslands {
-                        ident: workspace.name.clone(),
-                        islands: vec![existing_island.clone(), island_id.clone()],
-                    });
-                }
-
-                workspace_to_island.insert(workspace.name.clone(), island_id.clone());
-                workspace_idents.insert(workspace.name.clone());
-                root_descriptors.insert(workspace.descriptor());
+            if matches.peek().is_some() && matches.all(|workspace| workspace.ecosystem != ecosystem) {
+                return Err(Error::IslandPatternWithoutWorkspaces {
+                    island_id: island_id.clone(),
+                    pattern: glob.value.to_file_string(),
+                    ecosystem,
+                    hint: match ecosystem {
+                        EcosystemName::Pypi => " (the Python workspaces set `\"ecosystem\": \"pypi\"` in their package.json)",
+                        _ => "",
+                    },
+                });
             }
         }
 
-        if workspace_idents.is_empty() {
+        let island_workspaces = workspaces.iter()
+            .filter(|workspace| workspace.island.as_ref() == Some(island_id))
+            .collect::<Vec<_>>();
+
+        if island_workspaces.is_empty() {
             return Err(Error::EmptyIsland(island_id.clone()));
         }
 
         resolved.push(ResolvedIsland {
             id: island_id.clone(),
-            workspace_idents,
-            root_descriptors,
+            workspace_idents: island_workspaces.iter().map(|workspace| workspace.name.clone()).collect(),
+            root_descriptors: island_workspaces.iter().map(|workspace| workspace.descriptor()).collect(),
             linker: island_def.linker.value,
+            ecosystem,
             engine_python_version: None,
         });
     }

@@ -176,7 +176,7 @@ impl UpgradeInteractive {
             .map(|(_, suggestion)| suggestion.resolution.clone())
             .collect::<Vec<_>>();
 
-        super::up::install_upgrades(&changes, resolutions, self.mode, self.no_time_gate, self.no_trust_gate).await?;
+        super::up::install_upgrades(&project, &changes, resolutions, self.mode, self.no_time_gate, self.no_trust_gate).await?;
 
         Ok(exit_status_from_code(0))
     }

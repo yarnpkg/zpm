@@ -21,12 +21,9 @@ fn active_workspace_venv(project: &project::Project) -> Option<zpm_utils::Path> 
     let workspace
         = project.active_workspace().ok()?;
 
-    let in_venv_island = project.config.settings.unstable_islands
-        .values()
-        .any(|island| {
-            island.linker.value == IslandLinker::Venv
-                && island.workspaces.iter().any(|glob| glob.value.check(&workspace.name))
-        });
+    let in_venv_island = workspace.island.as_ref()
+        .and_then(|island_id| project.config.settings.unstable_islands.get(island_id))
+        .is_some_and(|island| island.linker.value == IslandLinker::Venv);
 
     if !in_venv_island {
         return None;

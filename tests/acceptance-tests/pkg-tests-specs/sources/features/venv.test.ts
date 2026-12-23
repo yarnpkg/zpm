@@ -14,6 +14,8 @@ async function configureVenvIsland(path: PortablePath, workspaces: Array<string>
       },
     },
   });
+
+  await yarn.setWorkspaceEcosystem(path, workspaces, `pypi`);
 }
 
 // Real virtualenvs use lib/python3.X/site-packages

@@ -284,7 +284,7 @@ impl Up {
             }
         }
 
-        install_upgrades(&changes, resolutions_by_upgrade.into_values(), self.mode, self.no_time_gate, self.no_trust_gate).await
+        install_upgrades(&project, &changes, resolutions_by_upgrade.into_values(), self.mode, self.no_time_gate, self.no_trust_gate).await
     }
 
     /**
@@ -471,11 +471,11 @@ impl Up {
  * The files are restored if the install shows that the new ranges can't be
  * used.
  */
-pub(super) async fn install_upgrades(changes: &[(&Declaration, Range)], resolutions: impl IntoIterator<Item = LooseResolution>, mode: Option<InstallMode>, no_time_gate: bool, no_trust_gate: bool) -> Result<(), Error> {
+pub(super) async fn install_upgrades(project: &Project, changes: &[(&Declaration, Range)], resolutions: impl IntoIterator<Item = LooseResolution>, mode: Option<InstallMode>, no_time_gate: bool, no_trust_gate: bool) -> Result<(), Error> {
     let mut manifest_update
         = ManifestUpdate::new();
 
-    Declaration::write_ranges(&mut manifest_update, changes)?;
+    Declaration::write_ranges(project, &mut manifest_update, changes)?;
 
     let mut project
         = Project::new(None).await?;
