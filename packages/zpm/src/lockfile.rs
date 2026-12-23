@@ -334,6 +334,13 @@ pub struct Lockfile {
 }
 
 impl Lockfile {
+    /// The dependencies the lockfile has a resolution for, including those
+    /// of the islands.
+    pub fn all_descriptors(&self) -> impl Iterator<Item = &Descriptor> {
+        self.resolutions.keys()
+            .chain(self.islands.values().flat_map(|island| island.resolutions.keys()))
+    }
+
     pub fn new() -> Self {
         Self {
             metadata: LockfileMetadata::new(),

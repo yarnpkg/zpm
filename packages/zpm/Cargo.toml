@@ -98,6 +98,7 @@ flate2 = { workspace = true }
 
 [dev-dependencies]
 divan = { workspace = true, package = "codspeed-divan-compat" }
+rstest = { workspace = true }
 
 [[bench]]
 name = "cli"

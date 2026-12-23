@@ -40,6 +40,10 @@ use crate::{
 ///
 /// - If the added package specifies a range (such as `^1.0.0`, `latest`, or `rc`), Yarn will add this range as-is in the resulting package.json entry (in particular, tags such as `rc` will be encoded as-is rather than being converted into a semver range).
 ///
+/// The packages asked for without a protocol are those of the ecosystem of the workspace. In the islands using the `venv` linker, they come from PyPI,
+/// and have the ranges of Python (`yarn add 'httpx@>=0.27'`); the `^` modifier stands for a lower bound (`>=1.2.3`), `~` for a compatible release
+/// (`~=1.2.3`), and exact ranges for a pin (`==1.2.3`). Use the `npm:` protocol to add a package of the npm registry there.
+///
 /// The versions that `npmMinimalAgeGate` holds back (published too recently) and those that `npmTrustPolicy` rejects (published with weaker
 /// trust evidence than earlier versions) are skipped when resolving ranges, and the command fails if nothing else matches. `--no-time-gate` and
 /// `--no-trust-gate` respectively disable those checks, including the overrides set in `npmScopes`, `sourceRules`, and `packageRules`, for all
@@ -161,6 +165,7 @@ impl Add {
 
         let resolve_options = descriptor_loose::ResolveOptions {
             active_workspace_ident: project.active_workspace()?.name.clone(),
+            scope: project.dependency_scope(project.active_workspace()?),
             range_kind,
             resolve_tags: !self.fixed,
             allow_reuse: true,

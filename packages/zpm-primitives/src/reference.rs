@@ -4,7 +4,7 @@ use rkyv::Archive;
 use zpm_macro_enum::zpm_enum;
 use zpm_utils::{DataType, Hash64, Path, ToFileString, UrlEncoded};
 
-use super::{Ident, Locator};
+use super::{EcosystemName, Ident, Locator};
 
 fn format_patch(inner: &UrlEncoded<Locator>, path: &str, checksum: &Option<Hash64>) -> String {
     match checksum {
@@ -144,6 +144,20 @@ pub enum Reference {
         hash: Option<Hash64>,
     },
 
+    /// A package of an ecosystem, resolved from an `ecosystem:` range (cf
+    /// `Range::Qualified`); its dependencies are about the same ecosystem.
+    #[pattern(r"ecosystem:(?<ecosystem>[a-z]+)/(?<inner>.*)$")]
+    #[to_file_string(|params| format!("ecosystem:{}/{}", params.ecosystem.to_file_string(), params.inner.to_file_string()))]
+    #[to_print_string(|params| DataType::Reference.colorize(&format!("ecosystem:{}/{}", params.ecosystem.to_file_string(), params.inner.to_file_string())))]
+    #[struct_attr(rkyv(serialize_bounds(__S: rkyv::ser::Writer + rkyv::ser::Allocator + rkyv::ser::Sharing, <__S as rkyv::rancor::Fallible>::Error: rkyv::rancor::Source)))]
+    #[struct_attr(rkyv(deserialize_bounds(__D: rkyv::de::Pooling, <__D as rkyv::rancor::Fallible>::Error: rkyv::rancor::Source)))]
+    #[struct_attr(rkyv(bytecheck(bounds(__C: rkyv::validation::ArchiveContext + rkyv::validation::SharedContext, <__C as rkyv::rancor::Fallible>::Error: rkyv::rancor::Source))))]
+    Qualified {
+        ecosystem: EcosystemName,
+        #[rkyv(omit_bounds)]
+        inner: Box<Reference>,
+    },
+
     #[pattern(r"patch:(?<inner>.*)#(?<path>.*?)(?:&checksum=(?<checksum>[a-f0-9]*))?$")]
     #[to_file_string(|params| format_patch(&params.inner, &params.path, &params.checksum))]
     #[to_print_string(|params| DataType::Reference.colorize(&format_patch(&params.inner, &params.path, &params.checksum)))]
@@ -241,7 +255,16 @@ impl Reference {
             return params.inner.0.reference.must_bind() || (params.path.as_str() != "<builtin>" && !params.path.as_str().starts_with("~/"));
         }
 
-        matches!(&self, Reference::Link(_) | Reference::Portal(_) | Reference::Tarball(_) | Reference::Folder(_) | Reference::Exec(_))
+        matches!(self.unqualified_reference(), Reference::Link(_) | Reference::Portal(_) | Reference::Tarball(_) | Reference::Folder(_) | Reference::Exec(_))
+    }
+
+    /// The reference without the ecosystem it may be qualified with (cf
+    /// `Reference::Qualified`), which tells where the package is.
+    pub fn unqualified_reference(&self) -> &Reference {
+        match self {
+            Reference::Qualified(params) => &params.inner,
+            _ => self,
+        }
     }
 
     pub fn is_workspace_reference(&self) -> bool {
@@ -249,7 +272,7 @@ impl Reference {
     }
 
     pub fn is_disk_reference(&self) -> bool {
-        matches!(&self, Reference::WorkspaceIdent(_) | Reference::WorkspacePath(_) | Reference::Portal(_) | Reference::Link(_))
+        matches!(self.unqualified_reference(), Reference::WorkspaceIdent(_) | Reference::WorkspacePath(_) | Reference::Portal(_) | Reference::Link(_))
     }
 
     pub fn is_virtual_reference(&self) -> bool {
@@ -257,11 +280,11 @@ impl Reference {
     }
 
     pub fn is_portal(&self) -> bool {
-        matches!(&self, Reference::Portal(_))
+        matches!(self.unqualified_reference(), Reference::Portal(_))
     }
 
     pub fn is_link(&self) -> bool {
-        matches!(&self, Reference::Link(_))
+        matches!(self.unqualified_reference(), Reference::Link(_))
     }
 
     pub fn inner_locator(&self) -> Option<&Locator> {
@@ -326,6 +349,10 @@ impl Reference {
 
             Reference::Patch(_) => {
                 "patch".to_string()
+            },
+
+            Reference::Qualified(params) => {
+                format!("{}-{}", params.ecosystem.to_file_string(), params.inner.slug())
             },
 
             Reference::Portal(_) => {

@@ -720,7 +720,7 @@ fn generate_workspace_node_modules(
                     // Nothing to do here
                 },
 
-                None => match &child_node.locator.reference {
+                None => match child_node.locator.reference.unqualified_reference() {
                     Reference::Link(params) if Path::from_file_string(&params.path).is_ok_and(|path| path.is_absolute()) => {
                         let target_path
                             = Path::from_file_string(&params.path)?;

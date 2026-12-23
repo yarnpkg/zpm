@@ -9,6 +9,7 @@ use zpm_primitives::{Descriptor, EcosystemName, Ident, Locator};
 
 use crate::error::Error;
 use crate::install::InstallContext;
+use crate::island::foreign_dependencies;
 use crate::ecosystems::{EcosystemExt, EcosystemRange, EcosystemReference};
 use crate::island_types::{ExactSet, IslandPackage, IslandPackageKey, IslandVersion, IslandVersionSet};
 use crate::resolvers::Resolution;
@@ -66,7 +67,8 @@ pub struct IslandDependencyProvider<'a> {
     pub root_deps: BTreeMap<IslandPackage, IslandVersionSet>,
     /// Install context for resolving versions and dependencies from the registry.
     pub ctx: &'a InstallContext<'a>,
-    /// Each workspace's manifest dependencies (regular + optionally dev).
+    /// Each workspace's manifest dependencies (regular + optionally dev),
+    /// with the rules of the project applied to them.
     pub workspace_deps: BTreeMap<Ident, BTreeMap<Ident, Descriptor>>,
     /// Cache of full resolutions fetched during dependency resolution.
     /// Keyed by locator so convert_solution can retrieve them.
@@ -187,10 +189,11 @@ impl<'a> IslandDependencyProvider<'a> {
                 // their own tree (cf `InstallContext::leaf_workspaces`)
                 let dependencies = match self.workspace_deps.get(&ident) {
                     Some(dependencies) => dependencies.clone(),
-                    None if self.ctx.leaf_workspaces.contains(&ident) => BTreeMap::new(),
+                    // What's wrong with them is reported once the solver
+                    // gets their dependencies
                     None => self.ctx.project
                         .and_then(|project| project.workspace_by_ident(&ident).ok())
-                        .map(|workspace| workspace.manifest.remote.dependencies.clone())
+                        .and_then(|workspace| foreign_dependencies(self.ctx, workspace).ok())
                         .unwrap_or_default(),
                 };
 
@@ -205,23 +208,6 @@ impl<'a> IslandDependencyProvider<'a> {
         }
 
         std::cell::Ref::map(self.local_workspaces.borrow(), |set| set.as_ref().unwrap())
-    }
-
-    /// Registry packages get the island's overrides applied when they're
-    /// resolved; workspaces are read straight from their manifests, so the
-    /// overrides are applied here. Like uv's override-dependencies, they
-    /// replace the requirements of local projects too (for example the range
-    /// a path dependency declares).
-    fn apply_overrides(&self, locator: &Locator, descriptors: &BTreeMap<Ident, Descriptor>) -> BTreeMap<Ident, Descriptor> {
-        let mut resolution
-            = crate::resolvers::Resolution::new_empty(locator.clone(), zpm_semver::Version::new());
-
-        resolution.dependencies = descriptors.clone();
-
-        match crate::install::normalize_resolutions(&self.ctx, &resolution) {
-            Ok((dependencies, _, _)) => dependencies,
-            Err(_) => descriptors.clone(),
-        }
     }
 
     fn descriptors_to_deps(&self, descriptors: &BTreeMap<Ident, Descriptor>) -> Result<BTreeMap<IslandPackage, IslandVersionSet>, IslandResolutionError> {
@@ -267,7 +253,7 @@ impl<'a> IslandDependencyProvider<'a> {
         if !non_semver.is_empty() {
             // Resolve all non-semver deps in parallel.
             let futures = non_semver.iter().map(|(_, descriptor, _)| {
-                crate::resolvers::resolve_descriptor(self.ctx.clone(), descriptor.clone(), vec![])
+                crate::resolvers::resolve_descriptor_or_alias(self.ctx.clone(), descriptor.clone())
             });
 
             let results = self.handle.block_on(
@@ -535,7 +521,7 @@ impl DependencyProvider for IslandDependencyProvider<'_> {
 
         // Workspace packages: return their manifest dependencies
         if let Some(ws_deps) = self.workspace_deps.get(ident) {
-            let deps = self.descriptors_to_deps(&self.apply_overrides(&version.0, ws_deps))?;
+            let deps = self.descriptors_to_deps(ws_deps)?;
             return Ok(Dependencies::Available(deps.into_iter().collect()));
         }
 
@@ -545,13 +531,9 @@ impl DependencyProvider for IslandDependencyProvider<'_> {
         // islands linked with Node.js leave them to their own tree (cf
         // `InstallContext::leaf_workspaces`).
         if version.0.reference.is_workspace_reference() {
-            if self.ctx.leaf_workspaces.contains(ident) {
-                return Ok(Dependencies::Available(Default::default()));
-            }
-
             if let Some(project) = self.ctx.project {
                 if let Ok(workspace) = project.workspace_by_ident(ident) {
-                    let deps = self.descriptors_to_deps(&self.apply_overrides(&version.0, &workspace.manifest.remote.dependencies))?;
+                    let deps = self.descriptors_to_deps(&foreign_dependencies(self.ctx, workspace)?)?;
                     return Ok(Dependencies::Available(deps.into_iter().collect()));
                 }
             }

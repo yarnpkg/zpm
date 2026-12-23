@@ -25,7 +25,31 @@ The range uses [PEP 440](https://peps.python.org/pep-0440/) version specifiers (
 | `extras` | Comma-separated list of extras to enable (`pkg[a,b]` in PEP 508). |
 | `marker` | URL-encoded PEP 508 environment marker; the dependency is only installed where it evaluates to true. |
 
+The protocol can be left out in the Python workspaces (those whose `package.json` sets `"ecosystem": "pypi"`), where the ranges without one are those of PyPI packages (`"httpx": ">=0.27.0"`). It's still needed for the parameters and the aliases, and everywhere else: the other workspaces get their packages from npm by default. The same goes for the catalogs and the `resolutions` field, whose ranges follow the workspaces and the packages they apply to. The lockfile always stores the full range.
+
+To depend on a package of the npm registry from a Python workspace, use the [`npm:` protocol](/protocol/npm).
+
 Package names are normalized following PEP 503 (`Foo_Bar` becomes `foo-bar`). To install a package under another name, put the PyPI name after the protocol: `"local-name": "pypi:remote-name@>=1.0"`.
+
+## Adding and upgrading packages
+
+`yarn add` and `yarn up` look for the packages on PyPI when they're run from a Python workspace, and go to the newest version that all the islands installing the package can use:
+
+```sh
+yarn add httpx              # "httpx": "pypi:>=0.28.1"
+yarn add 'httpx@>=0.27,<1'  # "httpx": "pypi:>=0.27, <1"
+yarn up httpx
+```
+
+The options choosing the range modifier have the closest meaning they can in PEP 440:
+
+| Option | Range |
+| --- | --- |
+| `-C,--caret` (default) | `>=1.2.3` |
+| `-T,--tilde` | `~=1.2.3` |
+| `-E,--exact` | `==1.2.3` |
+
+`yarn up` keeps the extras, the markers, the aliases, and the way the range was written: with the protocol or without it.
 
 ## Indexes
 
@@ -79,14 +103,14 @@ Yanked files and files whose `requires-python` excludes the target Python versio
 
 Python dependencies are resolved by islands using the `venv` linker. An island resolves its workspaces together with a backtracking solver (PubGrub, using PEP 440 semantics), so each package has a single version per island - the same guarantee a uv project gives you.
 
-The workspaces of a `venv` island are the Python workspaces its patterns match, which set `"ecosystem": "pypi"` in their `package.json` (`yarn import uv` writes it).
+The workspaces of a `venv` island are the Python workspaces its patterns match, which set `"ecosystem": "pypi"` in their `package.json` (`yarn import uv` writes it). The packages they get from a folder, an archive, or a git repository are Python packages as well, whose own dependencies are those of PyPI.
 
 ```json
 {
   "name": "my-service",
   "ecosystem": "pypi",
   "dependencies": {
-    "httpx": "pypi:>=0.27.0"
+    "httpx": ">=0.27.0"
   }
 }
 ```

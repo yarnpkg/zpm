@@ -1,12 +1,12 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use pubgrub::Reporter;
-use zpm_primitives::{Descriptor, Ident, Locator, Reference, ShorthandReference, WorkspaceIdentReference};
+use zpm_primitives::{Descriptor, EcosystemName, Ident, Locator, Reference, ShorthandReference, WorkspaceIdentReference};
 use zpm_utils::{FromFileString, ToFileString};
 
-use zpm_primitives::EcosystemName;
+use crate::ecosystems::EcosystemRange;
 use crate::error::Error;
-use crate::install::InstallContext;
+use crate::install::{InstallContext, normalize_resolutions};
 use crate::island_provider::IslandDependencyProvider;
 use crate::island_types::{IslandPackage, IslandPackageKey, IslandVersion, IslandVersionSet};
 use crate::lockfile::{Lockfile, LockfileIsland};
@@ -41,6 +41,10 @@ pub struct IslandResolutionResult {
     pub input_hash: Option<zpm_utils::Hash64>,
     pub descriptor_to_locator: BTreeMap<Descriptor, Locator>,
     pub normalized_resolutions: BTreeMap<Locator, Resolution>,
+
+    /// The dependencies of the workspaces of the island as they're
+    /// declared, before any rule of the project got applied to them
+    pub declared_dependencies: BTreeMap<Locator, BTreeMap<Ident, Descriptor>>,
 }
 
 /// Makes sure that each workspace is installed by a single island or by
@@ -124,6 +128,25 @@ pub fn resolve_islands(project: &Project, config_islands: &BTreeMap<String, zpm_
     Ok(resolved)
 }
 
+/// The islands with a `.python-version` of their own resolve their PyPI
+/// packages for it, so its version must be known before anything else.
+pub async fn resolve_island_engines(ctx: &InstallContext<'_>, lockfile: &Lockfile, islands: &mut [ResolvedIsland]) -> Result<(), Error> {
+    let Some(project) = ctx.project else {
+        return Ok(());
+    };
+
+    for island in islands {
+        let Some(range) = project.island_engines.get(&island.id).and_then(|engines| engines.python.as_ref()) else {
+            continue;
+        };
+
+        island.engine_python_version
+            = crate::builtins::python::resolve_island_python_version(ctx, lockfile, &island.id, range).await?;
+    }
+
+    Ok(())
+}
+
 /// Resolve a single island's dependency graph.
 ///
 /// Two-phase strategy:
@@ -150,6 +173,12 @@ pub async fn resolve_island(
     let project = ctx.project
         .expect("Project is required for island resolution");
 
+    let island_ctx
+        = island_context(ctx, island);
+
+    let mut declared_dependencies
+        = BTreeMap::new();
+
     let mut root_deps: BTreeMap<IslandPackage, IslandVersionSet> = BTreeMap::new();
     let mut workspace_deps: BTreeMap<Ident, BTreeMap<Ident, Descriptor>> = BTreeMap::new();
 
@@ -165,7 +194,7 @@ pub async fn resolve_island(
                 ident: workspace.name.clone(),
             }.into(),
         );
-        let ws_version = IslandVersion(ws_locator);
+        let ws_version = IslandVersion(ws_locator.clone());
 
         // Root depends on each workspace as an exact singleton
         root_deps.insert(
@@ -200,21 +229,29 @@ pub async fn resolve_island(
             }
         }
 
-        workspace_deps.insert(workspace.name.clone(), deps);
+        workspace_deps.insert(workspace.name.clone(), normalize_workspace_dependencies(&island_ctx, workspace, &deps)?);
+        declared_dependencies.insert(ws_locator, deps);
     }
 
     // Phase 1: lockfile fast path. The island is reused as-is when none of
     // its inputs changed since it was locked.
-    let island_ctx
-        = island_context(ctx, island);
-
     let foreign_deps
-        = foreign_workspace_deps(project, &island_ctx, &workspace_deps);
+        = foreign_workspace_deps(project, &island_ctx, &workspace_deps)?;
 
     let input_hash
         = island_input_hash(&island_ctx, island, &workspace_deps, &foreign_deps);
 
-    let is_locked = lockfile.island_hashes.get(&island.id)
+    // The commands refreshing some packages (`yarn up -R`) want them to be
+    // resolved again even though nothing else changed
+    let refreshed_idents = lockfile.islands.get(&island.id).into_iter()
+        .flat_map(|locked_island| locked_island.resolutions.keys())
+        .filter(|descriptor| matches!(ctx.enforced_resolutions.get(descriptor), Some(None)))
+        .map(|descriptor| descriptor.ident.clone())
+        .collect::<BTreeSet<_>>();
+
+    locked_versions.retain(|key, _| !refreshed_idents.contains(&key.ident));
+
+    let is_locked = refreshed_idents.is_empty() && lockfile.island_hashes.get(&island.id)
         .is_some_and(|locked_hash| is_locked_island_hash(locked_hash, &input_hash));
 
     if !ctx.refresh_lockfile && is_locked {
@@ -247,7 +284,7 @@ pub async fn resolve_island(
                     let descriptor = Descriptor::new(ident.clone(), zpm_primitives::WorkspaceMagicRange {magic: zpm_semver::RangeKind::Caret}.into());
 
                     for dependency in deps.values() {
-                        if dependency.range.is_workspace() || project.try_workspace_by_descriptor(dependency).ok().flatten().is_some() {
+                        if dependency.range.is_workspace() || workspace_dependency(project, dependency).is_some() {
                             result.descriptor_to_locator.insert(dependency.clone(), Locator::new(dependency.ident.clone(), WorkspaceIdentReference {ident: dependency.ident.clone()}.into()));
                             workspace_queue.push(dependency.ident.clone());
                         }
@@ -266,6 +303,7 @@ pub async fn resolve_island(
                 // solved again, from the versions it locked.
                 if has_all_dependencies(&result) {
                     result.input_hash = Some(input_hash);
+                    result.declared_dependencies = declared_dependencies;
                     return Ok(result);
                 }
             }
@@ -343,8 +381,15 @@ pub async fn resolve_island(
         = workspace_deps.clone();
 
     for workspace in &project.workspaces {
-        all_workspace_deps.entry(workspace.name.clone())
-            .or_insert_with(|| foreign_dependencies(ctx, workspace));
+        if all_workspace_deps.contains_key(&workspace.name) {
+            continue;
+        }
+
+        // Those that fail aren't part of the solution, or the solver would
+        // have failed on them
+        if let Ok(deps) = foreign_dependencies(ctx, workspace) {
+            all_workspace_deps.insert(workspace.name.clone(), deps);
+        }
     }
 
     let mut result
@@ -353,6 +398,7 @@ pub async fn resolve_island(
     resolve_variants(ctx, &mut result).await?;
 
     result.input_hash = Some(input_hash);
+    result.declared_dependencies = declared_dependencies;
 
     Ok(result)
 }
@@ -393,18 +439,52 @@ fn is_locked_island_hash(locked_hash: &zpm_utils::Hash64, input_hash: &zpm_utils
 /// none when the island leaves it to its own tree (cf
 /// `InstallContext::leaf_workspaces`), its regular dependencies otherwise
 /// (never its development ones, as for uv's editable path dependencies).
-fn foreign_dependencies(ctx: &InstallContext<'_>, workspace: &Workspace) -> BTreeMap<Ident, Descriptor> {
+pub fn foreign_dependencies(ctx: &InstallContext<'_>, workspace: &Workspace) -> Result<BTreeMap<Ident, Descriptor>, Error> {
     match ctx.leaf_workspaces.contains(&workspace.name) {
-        true => BTreeMap::new(),
-        false => workspace.manifest.remote.dependencies.clone(),
+        true => Ok(BTreeMap::new()),
+        false => normalize_workspace_dependencies(ctx, workspace, &workspace.manifest.remote.dependencies),
     }
+}
+
+/// Registry packages have the rules of the project applied to their
+/// dependencies when they're resolved; workspaces are read straight from
+/// their manifests, so it's done here. Like uv's override-dependencies, the
+/// overrides of the island replace the requirements of local projects too
+/// (for example the range a path dependency declares).
+fn normalize_workspace_dependencies(ctx: &InstallContext<'_>, workspace: &Workspace, dependencies: &BTreeMap<Ident, Descriptor>) -> Result<BTreeMap<Ident, Descriptor>, Error> {
+    let locator
+        = Locator::new(workspace.name.clone(), WorkspaceIdentReference {ident: workspace.name.clone()}.into());
+
+    let mut resolution
+        = Resolution::new_empty(locator, zpm_semver::Version::new());
+
+    resolution.dependencies = dependencies.clone();
+
+    let (dependencies, _, _)
+        = normalize_resolutions(ctx, &resolution)?;
+
+    Ok(dependencies)
+}
+
+/// The workspace a dependency leads to. The solver takes the packages of
+/// the ranges it picks a version for from their registry, even when the
+/// project has a workspace that could do.
+fn workspace_dependency<'a>(project: &'a Project, dependency: &Descriptor) -> Option<&'a Workspace> {
+    let is_solved = EcosystemRange::of(&dependency.range)
+        .is_some_and(|range| range.version_set().is_some());
+
+    if is_solved {
+        return None;
+    }
+
+    project.try_workspace_by_descriptor(dependency).ok().flatten()
 }
 
 /// The workspaces of other trees an island reaches through the dependencies
 /// on workspaces, starting from its own workspaces (whose dependencies are
 /// the given ones), with what the island resolves for each of them (cf
 /// `foreign_dependencies`).
-fn foreign_workspace_deps(project: &Project, ctx: &InstallContext<'_>, workspace_deps: &BTreeMap<Ident, BTreeMap<Ident, Descriptor>>) -> BTreeMap<Ident, BTreeMap<Ident, Descriptor>> {
+fn foreign_workspace_deps(project: &Project, ctx: &InstallContext<'_>, workspace_deps: &BTreeMap<Ident, BTreeMap<Ident, Descriptor>>) -> Result<BTreeMap<Ident, BTreeMap<Ident, Descriptor>>, Error> {
     let mut foreign_deps
         = BTreeMap::new();
 
@@ -413,7 +493,7 @@ fn foreign_workspace_deps(project: &Project, ctx: &InstallContext<'_>, workspace
         .collect::<Vec<_>>();
 
     while let Some(dependency) = queue.pop() {
-        let Some(workspace) = project.try_workspace_by_descriptor(&dependency).ok().flatten() else {
+        let Some(workspace) = workspace_dependency(project, &dependency) else {
             continue;
         };
 
@@ -422,13 +502,13 @@ fn foreign_workspace_deps(project: &Project, ctx: &InstallContext<'_>, workspace
         }
 
         let deps
-            = foreign_dependencies(ctx, workspace);
+            = foreign_dependencies(ctx, workspace)?;
 
         queue.extend(deps.values().cloned());
         foreign_deps.insert(workspace.name.clone(), deps);
     }
 
-    foreign_deps
+    Ok(foreign_deps)
 }
 
 /// Hash of everything an island's resolution depends on, besides the
@@ -617,6 +697,7 @@ fn island_result_from_lockfile(
         input_hash: None,
         descriptor_to_locator: locked_island.resolutions.clone(),
         normalized_resolutions,
+        declared_dependencies: BTreeMap::new(),
     })
 }
 
@@ -780,6 +861,7 @@ fn convert_solution(
         input_hash: None,
         descriptor_to_locator,
         normalized_resolutions,
+        declared_dependencies: BTreeMap::new(),
     })
 }
 
