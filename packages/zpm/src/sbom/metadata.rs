@@ -177,6 +177,31 @@ impl PackageMetadata {
     }
 }
 
+impl PackageMetadata {
+    /// Extracts the metadata of a crate from its Cargo.toml. The published
+    /// ones have everything, whereas those of the project may inherit some
+    /// of it from their workspace; it's then left out.
+    pub fn from_cargo_manifest(text: &str) -> PackageMetadata {
+        let Ok(document) = text.parse::<toml_edit::DocumentMut>() else {
+            return PackageMetadata::default();
+        };
+
+        let field = |name: &str| document.get("package")
+            .and_then(|package| package.get(name))
+            .and_then(|value| value.as_str())
+            .and_then(non_empty);
+
+        PackageMetadata {
+            description: field("description"),
+            // Cargo used to separate the alternatives with slashes
+            license: field("license").map(|license| License::parse(&license.replace('/', " OR "))),
+            homepage: field("homepage").as_deref().and_then(normalize_web_url),
+            repository: field("repository").as_deref().and_then(normalize_repository_url),
+            bugs: None,
+        }
+    }
+}
+
 /// Extracts the metadata of a PyPI package from its archive. Only wheels
 /// are supported: source distributions only get their metadata once built.
 pub fn from_pypi_archive(archive_path: &zpm_utils::Path, bytes: &[u8]) -> PackageMetadata {
@@ -421,5 +446,21 @@ mod tests {
         )));
 
         assert_eq!(metadata.license, None);
+    }
+
+    #[test]
+    fn test_cargo_manifest() {
+        let metadata
+            = PackageMetadata::from_cargo_manifest("[package]\nname = \"foo\"\ndescription = \" A crate \"\nlicense = \"MIT/Apache-2.0\"\nhomepage.workspace = true\nrepository = \"https://github.com/user/repo\"\n");
+
+        assert_eq!(metadata, PackageMetadata {
+            description: Some("A crate".to_string()),
+            license: Some(License::parse("MIT OR Apache-2.0")),
+            homepage: None,
+            repository: Some("git+https://github.com/user/repo.git".to_string()),
+            bugs: None,
+        });
+
+        assert_eq!(PackageMetadata::from_cargo_manifest("???"), PackageMetadata::default());
     }
 }

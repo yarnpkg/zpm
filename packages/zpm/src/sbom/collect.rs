@@ -11,9 +11,11 @@ use zpm_utils::ToFileString;
 
 use crate::{
     error::Error,
+    cargo::manifest::{CARGO_MANIFEST_NAME, CargoPackage},
     fetchers::{self, PackageData, SyncFetchAttempt},
     http_npm,
     install::{InstallContext, InstallState},
+    island::{ResolvedIsland, resolve_cargo_islands},
     lazy,
     manifest::Manifest,
     project::{Project, Workspace},
@@ -49,6 +51,7 @@ struct Graph<'a> {
     project: &'a Project,
     install_state: &'a InstallState,
     trees: Vec<&'a ResolutionTree>,
+    cargo_islands: Vec<ResolvedIsland>,
 }
 
 impl<'a> Graph<'a> {
@@ -67,6 +70,20 @@ impl<'a> Graph<'a> {
         (self.install_state.workspace_resolution_tree_index(&workspace.name), workspace.locator())
     }
 
+    fn cargo_island(&self, tree_idx: usize) -> Option<&ResolvedIsland> {
+        let island_id
+            = self.install_state.resolution_tree_island_id(tree_idx)?;
+
+        self.cargo_islands.iter()
+            .find(|island| island.id == island_id)
+    }
+
+    /// What the Cargo.toml of a workspace says about it, if it's a crate.
+    fn crate_package(&self, workspace: &Workspace) -> Option<&CargoPackage> {
+        self.cargo_islands.iter()
+            .find_map(|island| island.crates.as_ref()?.packages.get(&workspace.name))
+    }
+
     /// The dependencies of a package instance (which may be a virtual one),
     /// along with whether they're development dependencies.
     fn dependencies(&self, (tree_idx, locator): &Instance) -> Result<Vec<(Instance, DependencyKind)>, Error> {
@@ -79,6 +96,14 @@ impl<'a> Graph<'a> {
 
         let workspace
             = self.workspace(locator)?;
+
+        let crates
+            = self.cargo_island(*tree_idx).and_then(|island| island.crates.as_ref());
+
+        let is_production_dependency = |workspace: &Workspace, ident: &Ident| match crates {
+            Some(crates) => !crates.dev_dependencies.get(&workspace.name).is_some_and(|dependencies| dependencies.contains(ident)),
+            None => workspace.package_json().is_some_and(|manifest| is_production_dependency(manifest, ident)),
+        };
 
         let mut dependencies
             = vec![];
@@ -94,7 +119,7 @@ impl<'a> Graph<'a> {
             }
 
             let kind = match workspace {
-                Some(workspace) if workspace.package_json().is_none_or(|manifest| !is_production_dependency(manifest, ident)) => DependencyKind::Development,
+                Some(workspace) if !is_production_dependency(workspace, ident) => DependencyKind::Development,
                 _ => DependencyKind::Production,
             };
 
@@ -148,6 +173,7 @@ pub async fn collect(project: &Project, options: CollectOptions) -> Result<Sbom,
         project,
         install_state,
         trees: install_state.resolution_trees().collect(),
+        cargo_islands: resolve_cargo_islands(project)?,
     };
 
     let (subject_workspace, root_workspaces) = if options.all {
@@ -251,7 +277,7 @@ pub async fn collect(project: &Project, options: CollectOptions) -> Result<Sbom,
                 .ok_or_else(|| Error::InvalidResolution(format!("Expected {} to be in the resolution tree", locator.to_file_string())))?;
 
         let mut component = match graph.workspace(locator)? {
-            Some(workspace) => describe_workspace(workspace),
+            Some(workspace) => describe_workspace(workspace, graph.crate_package(workspace)),
             None => describe_package(project, &context, install_state, locator, resolution).await?,
         };
 
@@ -275,9 +301,19 @@ pub async fn collect(project: &Project, options: CollectOptions) -> Result<Sbom,
     })
 }
 
-fn describe_workspace(workspace: &Workspace) -> Component {
+fn describe_workspace(workspace: &Workspace, crate_package: Option<&CargoPackage>) -> Component {
     let mut component
         = Component::new(ComponentKind::Workspace, workspace.name.clone());
+
+    if let Some(package) = crate_package {
+        component.version = Some(package.version.to_file_string());
+
+        if let Ok(text) = workspace.path.with_join_str(CARGO_MANIFEST_NAME).fs_read_text() {
+            component.metadata = PackageMetadata::from_cargo_manifest(&text);
+        }
+
+        return component;
+    }
 
     component.version
         = workspace.version()
@@ -303,6 +339,7 @@ fn package_ident(locator: &Locator) -> Ident {
     match &locator.reference {
         Reference::Registry(params) => params.ident.clone(),
         Reference::PypiRegistry(params) => params.ident.clone(),
+        Reference::CargoRegistry(params) => params.ident.clone(),
         Reference::Patch(params) => package_ident(&params.inner.0),
         _ => locator.ident.clone(),
     }
@@ -316,6 +353,8 @@ fn package_version(locator: &Locator, resolution: &Resolution) -> String {
         // The resolution only stores a semver approximation of the version
         Reference::PypiShorthand(params) => params.version.to_file_string(),
         Reference::PypiRegistry(params) => params.version.to_file_string(),
+        Reference::CargoShorthand(params) => params.version.to_file_string(),
+        Reference::CargoRegistry(params) => params.version.to_file_string(),
 
         Reference::Patch(params) => package_version(&params.inner.0, resolution),
         _ => resolution.version.to_file_string(),
@@ -389,6 +428,17 @@ fn identify_package(project: &Project, locator: &Locator) -> (Option<String>, Op
             params.url.as_ref().and_then(|url| sanitize_url(url.0.split('#').next()?)).map(Source::Registry),
         ),
 
+        // Finding out where the registry has its archives takes a request
+        Reference::CargoShorthand(params) => (
+            purl("cargo", None, locator.ident.as_str(), &params.version.to_file_string()),
+            None,
+        ),
+
+        Reference::CargoRegistry(params) => (
+            purl("cargo", None, params.ident.as_str(), &params.version.to_file_string()),
+            None,
+        ),
+
         Reference::Git(params) => match &params.git.repo {
             GitSource::GitHub {owner, repository} => (
                 purl("github", Some(owner), repository.strip_suffix(".git").unwrap_or(repository), &params.git.commit),
@@ -458,7 +508,20 @@ async fn describe_package(project: &Project, context: &InstallContext<'_>, insta
         return Ok(component);
     }
 
-    if let Some(bytes) = read_manifest(&package_data) {
+    if matches!(locator.reference, Reference::CargoShorthand(_) | Reference::CargoRegistry(_)) {
+        // The archives of the crates come with the checksum of the original
+        component.sha256
+            = read_package_file(&package_data, fetchers::cargo::CHECKSUM_FILE_NAME)
+                .and_then(|content| fetchers::cargo::parse_checksum_file(&content).ok());
+
+        if let Some(bytes) = read_package_file(&package_data, CARGO_MANIFEST_NAME) {
+            component.metadata = PackageMetadata::from_cargo_manifest(&String::from_utf8_lossy(&bytes));
+        }
+
+        return Ok(component);
+    }
+
+    if let Some(bytes) = read_package_file(&package_data, "package.json") {
         component.metadata = PackageMetadata::from_manifest_bytes(&bytes);
     }
 
@@ -471,7 +534,7 @@ async fn describe_package(project: &Project, context: &InstallContext<'_>, insta
 async fn fetch_package_data(context: &InstallContext<'_>, locator: &Locator, is_lazy: bool) -> Result<Option<PackageData>, Error> {
     // The fetchers of registry packages may query the registry before
     // looking into the cache; this lookup never does
-    if matches!(locator.reference, Reference::Shorthand(_) | Reference::Registry(_) | Reference::PypiShorthand(_) | Reference::PypiRegistry(_)) {
+    if matches!(locator.reference, Reference::Shorthand(_) | Reference::Registry(_) | Reference::PypiShorthand(_) | Reference::PypiRegistry(_) | Reference::CargoShorthand(_) | Reference::CargoRegistry(_)) {
         if let SyncFetchAttempt::Success(result) = fetchers::try_fetch_locator_sync(context.clone(), locator, false, vec![])? {
             return Ok(Some(result.package_data));
         }
@@ -487,14 +550,15 @@ async fn fetch_package_data(context: &InstallContext<'_>, locator: &Locator, is_
     Ok(Some(result.package_data))
 }
 
-/// Reads the manifest of a fetched package. Our archives store it first, so
-/// that it can be read without going through the rest of the archive.
-fn read_manifest(package_data: &PackageData) -> Option<Vec<u8>> {
+/// Reads a file of a fetched package. The archives of npm packages store
+/// the manifest first, so that it can be read without going through the
+/// rest of the archive.
+fn read_package_file(package_data: &PackageData, name: &str) -> Option<Vec<u8>> {
     match package_data {
         PackageData::Zip {archive_path, ..} => {
             let expected_name
                 = package_data.package_subpath()
-                    .with_join_str("package.json");
+                    .with_join_str(name);
 
             let index
                 = zpm_formats::zip::read_zip_index(archive_path).ok()?;
@@ -517,7 +581,7 @@ fn read_manifest(package_data: &PackageData) -> Option<Vec<u8>> {
 
         PackageData::Local {package_directory, ..} => {
             package_directory
-                .with_join_str("package.json")
+                .with_join_str(name)
                 .fs_read()
                 .ok()
         },
@@ -544,6 +608,8 @@ mod tests {
         assert_eq!(purl("pypi", None, "requests", "2.31.0").as_deref(), Some("pkg:pypi/requests@2.31.0"));
         assert_eq!(purl("pypi", None, "Typing_Extensions", "4.0.0").as_deref(), Some("pkg:pypi/typing-extensions@4.0.0"));
         assert_eq!(purl("pypi", None, "torch", "2.1.0+cpu").as_deref(), Some("pkg:pypi/torch@2.1.0%2Bcpu"));
+
+        assert_eq!(purl("cargo", None, "Inflector", "0.11.4+build").as_deref(), Some("pkg:cargo/Inflector@0.11.4%2Bbuild"));
 
         assert_eq!(purl("github", Some("Owner"), "Repo", "0123abcd").as_deref(), Some("pkg:github/owner/repo@0123abcd"));
     }

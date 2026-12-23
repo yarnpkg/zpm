@@ -3,6 +3,7 @@
 //! the cache as zip archives holding the files of the crate at their root.
 
 use itertools::Itertools;
+use serde::Deserialize;
 use serde_json::json;
 use sha2::Digest;
 use zpm_formats::{Entry, iter_ext::IterExt};
@@ -23,6 +24,20 @@ use super::PackageData;
 /// check them against `Cargo.lock`. It's part of the archives, so that they
 /// have all it takes to install them.
 pub const CHECKSUM_FILE_NAME: &str = ".cargo-checksum.json";
+
+/// The sha256 of the archive a crate got published as, from the content of
+/// that file.
+pub fn parse_checksum_file(content: &[u8]) -> Result<String, Error> {
+    #[derive(Deserialize)]
+    struct ChecksumFile {
+        package: String,
+    }
+
+    let checksum_file: ChecksumFile
+        = JsonDocument::hydrate_from_slice(content)?;
+
+    Ok(checksum_file.package)
+}
 
 fn package_data(archive_path: zpm_utils::Path, checksum: Option<zpm_utils::Hash64>) -> PackageData {
     PackageData::Zip {
