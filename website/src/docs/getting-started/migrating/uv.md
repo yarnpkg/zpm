@@ -5,7 +5,7 @@ title: Migrating from uv
 description: Install your uv projects with Yarn, in the same monorepo as your JavaScript projects.
 ---
 
-Yarn can install Python projects: each project becomes a workspace whose dependencies use the [`pypi:` protocol](/protocol/pypi), resolved by an island using the `venv` linker. Running `yarn install` creates a regular `.venv` in each project, usable by any Python tool.
+Yarn can install Python projects: each project becomes a Python workspace (`"ecosystem": "pypi"`) whose dependencies use the [`pypi:` protocol](/protocol/pypi), resolved by an island using the `venv` linker. Running `yarn install` creates a regular `.venv` in each project, usable by any Python tool.
 
 ## Importing projects
 

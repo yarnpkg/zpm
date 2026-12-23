@@ -809,19 +809,11 @@ fn describes_tree(lockfile: &Lockfile) -> bool {
     lockfile.metadata.version == LockfileMetadata::new().version
 }
 
+/// The islands installing the workspaces.
 fn workspace_islands(project: &Project) -> BTreeMap<Ident, String> {
-    let mut islands
-        = BTreeMap::new();
-
-    for (island_id, island) in &project.config.settings.unstable_islands {
-        for workspace in &project.workspaces {
-            if island.workspaces.iter().any(|glob| glob.value.check(&workspace.name)) {
-                islands.insert(workspace.name.clone(), island_id.clone());
-            }
-        }
-    }
-
-    islands
+    project.workspaces.iter()
+        .filter_map(|workspace| Some((workspace.name.clone(), workspace.island.clone()?)))
+        .collect()
 }
 
 /**

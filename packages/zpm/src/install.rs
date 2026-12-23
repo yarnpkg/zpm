@@ -1764,10 +1764,14 @@ impl<'a> InstallManager<'a> {
         // island resolution (pubgrub) and greedy resolution.
         let project = self.context.project;
 
+        if let Some(project) = project {
+            crate::island::check_island_workspaces(project)?;
+        }
+
         let mut resolved_islands = if let Some(project) = project {
             let island_config = &project.config.settings.unstable_islands;
             if !island_config.is_empty() {
-                Some(crate::island::resolve_islands(island_config, &project.workspaces)?)
+                Some(crate::island::resolve_islands(project, island_config)?)
             } else {
                 None
             }

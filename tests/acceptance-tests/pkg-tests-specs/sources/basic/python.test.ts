@@ -335,6 +335,7 @@ describe(`Protocols`, () => {
               },
             },
           });
+          await yarn.setWorkspaceEcosystem(path, [`island-ws`], `pypi`);
 
           await run(`install`);
 
@@ -370,6 +371,7 @@ describe(`Protocols`, () => {
               },
             },
           });
+          await yarn.setWorkspaceEcosystem(path, [`island-ws`], `pypi`);
 
           await expect(run(`install`)).rejects.toThrow();
         },
@@ -405,6 +407,7 @@ describe(`Protocols`, () => {
               },
             },
           });
+          await yarn.setWorkspaceEcosystem(path, [`island-ws`], `pypi`);
 
           await run(`install`);
 

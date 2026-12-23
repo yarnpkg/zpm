@@ -1212,8 +1212,8 @@ describe(`Features`, () => {
         makeMonorepoEnv(async ({path, run}) => {
           const registryUrl = await tests.startPackageServer();
 
-          await writeWorkspace(path, `workspace-a`, {dependencies: {[`pypi-platform-specific`]: `pypi:1.0.0`}});
-          await writeWorkspace(path, `workspace-b`);
+          await writeWorkspace(path, `workspace-a`, {ecosystem: `pypi`, dependencies: {[`pypi-platform-specific`]: `pypi:1.0.0`}});
+          await writeWorkspace(path, `workspace-b`, {ecosystem: `pypi`});
 
           await yarn.writeConfiguration(path, {
             pypiRegistryServer: `${registryUrl}/simple/`,
@@ -1230,7 +1230,7 @@ describe(`Features`, () => {
           const {islands: {a: islandBefore}} = await readLockfile(path);
           expect(JSON.stringify(islandBefore)).not.toContain(`cp313`);
 
-          await writeWorkspace(path, `workspace-b`, {dependencies: {[`pypi-platform-specific`]: `pypi:1.0.0`}});
+          await writeWorkspace(path, `workspace-b`, {ecosystem: `pypi`, dependencies: {[`pypi-platform-specific`]: `pypi:1.0.0`}});
           await run(`install`, `--mode=update-lockfile`);
 
           // Each island only lists the variants it resolves, so the wheels
