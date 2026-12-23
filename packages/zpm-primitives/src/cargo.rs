@@ -175,6 +175,19 @@ impl CargoRequirement {
         self.parse().comparators.is_empty()
     }
 
+    pub fn intersect(&self, other: &CargoRequirement) -> Self {
+        let mut comparators
+            = self.parse().comparators;
+
+        for comparator in other.parse().comparators {
+            if !comparators.contains(&comparator) {
+                comparators.push(comparator);
+            }
+        }
+
+        semver::VersionReq {comparators}.into()
+    }
+
     /// Whether the requirement accepts the version. As for Cargo, a
     /// prerelease is only accepted by a requirement naming a prerelease of
     /// the same version (`^1.2.0-beta.1` accepts `1.2.0-beta.2`, but not
@@ -290,21 +303,6 @@ impl CargoRangeParameters {
     /// its default features, which its range then doesn't need to say.
     pub fn is_default(&self) -> bool {
         self.features.is_empty() && self.default_features
-    }
-
-    /// What two dependencies on the same crate ask for together, as Cargo
-    /// unifies the features of a crate across all its dependents.
-    pub fn merge(&self, other: &Self) -> Self {
-        let features
-            = self.features.iter()
-                .chain(other.features.iter())
-                .cloned()
-                .collect::<BTreeSet<_>>();
-
-        Self {
-            features: features.into_iter().collect(),
-            default_features: self.default_features || other.default_features,
-        }
     }
 }
 
@@ -533,22 +531,5 @@ mod tests {
     #[case("optional")]
     fn test_invalid_range_parameters(#[case] src: &str) {
         assert!(CargoRangeParameters::from_file_string(src).is_err());
-    }
-
-    #[test]
-    fn test_range_parameters_merge() {
-        let left
-            = CargoRangeParameters::new(["std"], false).unwrap().unwrap();
-        let right
-            = CargoRangeParameters::new(["derive"], false).unwrap().unwrap();
-
-        let merged
-            = left.merge(&right);
-
-        assert_eq!(merged.features().collect::<Vec<_>>(), vec!["derive", "std"]);
-        assert!(!merged.default_features());
-
-        // A single dependent asking for the default features is enough
-        assert!(left.merge(&CargoRangeParameters::default()).default_features());
     }
 }

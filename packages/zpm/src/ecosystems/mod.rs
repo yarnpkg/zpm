@@ -15,14 +15,15 @@ use std::{borrow::Cow, collections::BTreeSet};
 
 use pubgrub::VersionSet;
 use zpm_primitives::{Descriptor, EcosystemName, Ident, Locator, QualifiedRange, Range, Reference};
-use zpm_utils::{FromFileString, impl_file_string_from_str};
+use zpm_utils::{FromFileString, ToFileString, impl_file_string_from_str};
 
 use crate::{
     error::Error,
     install::{FetchResult, InstallContext, ResolutionResult},
     island::ResolvedIsland,
-    island_types::{IslandVersion, IslandVersionSet},
+    island_types::{IslandPackageKey, IslandSlot, IslandVersion, IslandVersionSet, SlotChoice},
     project::Project,
+    resolvers::Resolution,
 };
 
 pub mod cargo;
@@ -32,6 +33,116 @@ pub mod pypi;
 use cargo::CargoEcosystem;
 use npm::NpmEcosystem;
 use pypi::PypiEcosystem;
+
+/// Something a package can't be installed without.
+#[derive(Clone, Debug)]
+pub enum Requirement {
+    /// Another package, in one of the given versions and with the given
+    /// features.
+    Package {
+        ident: Ident,
+
+        /// The range as the package writes it, in the syntax of the
+        /// ecosystem.
+        range: String,
+
+        versions: IslandVersionSet,
+
+        /// The slot the versions are all in; none if there are several.
+        slot: Option<IslandSlot>,
+
+        features: BTreeSet<String>,
+    },
+
+    Workspace(Ident),
+
+    /// Another feature of the package itself.
+    OwnFeature(String),
+
+    /// Being the only package of the island to have something.
+    Exclusive(String),
+}
+
+/// The package of the solution a dependency asks for.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum DependencySlot {
+    Package(IslandPackageKey),
+
+    /// The one of the slot the solver picked for the range, which spans
+    /// several of them.
+    Choice(SlotChoice),
+}
+
+/// What the solver found out about a package of its solution.
+#[derive(Clone, Debug, Default)]
+pub struct SolvedPackage {
+    /// The features its dependents enable.
+    pub features: BTreeSet<String>,
+
+    /// What it resolved to, and what its features add to it, when that's
+    /// what the solver got its dependencies from (cf
+    /// `Requirements::AsResolved`).
+    pub resolution: Option<Resolution>,
+    pub feature_resolutions: Vec<Resolution>,
+}
+
+impl SolvedPackage {
+    /// The resolution of the package along with the dependencies of its
+    /// features.
+    pub fn into_resolution(self, solved_locator: &SolvedLocator) -> Result<Resolution, Error> {
+        let mut resolution = self.resolution
+            .unwrap_or_else(|| Resolution::new_empty(solved_locator.locator.clone(), solved_locator.version.clone()));
+
+        resolution.locator = solved_locator.locator.clone();
+
+        for feature_resolution in self.feature_resolutions {
+            for (ident, descriptor) in feature_resolution.dependencies {
+                match resolution.dependencies.get_mut(&ident) {
+                    Some(existing) => crate::resolvers::pypi::merge_dependency_descriptor(existing, descriptor)?,
+                    None => {resolution.dependencies.insert(ident, descriptor);},
+                }
+            }
+        }
+
+        Ok(resolution)
+    }
+}
+
+/// How a package of the solution is recorded.
+#[derive(Clone, Debug)]
+pub struct SolvedLocator {
+    pub locator: Locator,
+
+    pub descriptor: Option<Descriptor>,
+
+    /// Its version, if nothing resolved it.
+    pub version: zpm_semver::Version,
+}
+
+impl SolvedLocator {
+    /// The package as it is, standing for the range of its reference.
+    pub fn as_is(locator: &Locator) -> Self {
+        let range = Range::from_file_string(&locator.reference.to_file_string())
+            .unwrap_or_else(|_| zpm_primitives::AnonymousSemverRange {range: zpm_semver::Range::any()}.into());
+
+        SolvedLocator {
+            locator: locator.clone(),
+            descriptor: Some(Descriptor::new(locator.ident.clone(), range)),
+            version: zpm_semver::Version::default(),
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+pub enum Requirements {
+    /// The dependencies the package resolves to, one version of each.
+    AsResolved,
+
+    Known(Vec<Requirement>),
+
+    /// The package can't be used, for the given reason.
+    Unavailable(String),
+}
 
 // The trait is only called on the types of this module, never on a type
 // parameter, which is what lets the compiler tell whether the futures can
@@ -115,6 +226,58 @@ pub trait Ecosystem {
     /// Whether only packages of the ecosystem can be in the set.
     fn owns_version_set(_set: &IslandVersionSet) -> bool {
         false
+    }
+
+    /// The slot a version is in, for the ecosystems whose packages can be
+    /// installed in several versions at once.
+    fn slot(_version: &IslandVersion) -> IslandSlot {
+        IslandSlot::default()
+    }
+
+    /// The version standing for all those of a slot.
+    fn slot_version(_ident: &Ident, _slot: &IslandSlot) -> Option<IslandVersion> {
+        None
+    }
+
+    /// What the slots of a package sort by, the oldest first.
+    fn slot_key(_slot: &IslandSlot) -> Vec<u64> {
+        Vec::new()
+    }
+
+    /// The version telling a package apart from the others, as the one
+    /// having what only one of them can have (cf `Requirement::Exclusive`).
+    fn exclusive_version(version: &IslandVersion) -> IslandVersion {
+        version.clone()
+    }
+
+    /// Whether an error getting the candidates of a package means that it
+    /// doesn't exist, which only makes the versions needing it unusable.
+    fn is_missing_package(_error: &Error) -> bool {
+        false
+    }
+
+    /// The package of the solution that a dependency asks for: the one of
+    /// its name, unless the ecosystem has slots.
+    fn dependency_slot(ident: &Ident, _range: &Self::Range<'_>) -> DependencySlot {
+        DependencySlot::Package(IslandPackageKey::new(ident.clone()))
+    }
+
+    /// How a package of the solution is recorded.
+    fn solved_locator(locator: &Locator, _reference: &Self::Reference) -> SolvedLocator {
+        SolvedLocator::as_is(locator)
+    }
+
+    /// What a package of the solution depends on, given what the solver
+    /// found out about it.
+    async fn solved_resolution(_ctx: &InstallContext<'_>, solved_locator: &SolvedLocator, _reference: &Self::Reference, solved: SolvedPackage) -> Result<Resolution, Error> {
+        solved.into_resolution(solved_locator)
+    }
+
+    /// What a package requires or, given a feature, what this one requires
+    /// on top of it. Only the ecosystems whose features do more than adding
+    /// dependencies have to tell.
+    async fn requirements(_ctx: &InstallContext<'_>, _reference: &Self::Reference, _feature: Option<&str>) -> Result<Requirements, Error> {
+        Ok(Requirements::AsResolved)
     }
 
     /// The versions of a package the solver may pick, the preferred ones
@@ -251,6 +414,16 @@ pub trait EcosystemExt: Sized {
     /// The ecosystem a set of versions can only belong to, if any.
     fn of_version_set(set: &IslandVersionSet) -> Option<Self>;
 
+    fn slot(self, version: &IslandVersion) -> IslandSlot;
+
+    fn slot_version(self, ident: &Ident, slot: &IslandSlot) -> Option<IslandVersion>;
+
+    fn slot_key(self, slot: &IslandSlot) -> Vec<u64>;
+
+    fn exclusive_version(self, version: &IslandVersion) -> IslandVersion;
+
+    fn is_missing_package(self, error: &Error) -> bool;
+
     async fn candidates(self, ctx: &InstallContext<'_>, ident: &Ident) -> Result<Vec<IslandVersion>, Error>;
 
     fn pick<'a>(self, candidates: &'a [IslandVersion], set: &IslandVersionSet) -> Option<&'a IslandVersion>;
@@ -317,6 +490,26 @@ impl EcosystemExt for EcosystemName {
     fn of_version_set(set: &IslandVersionSet) -> Option<EcosystemName> {
         EcosystemName::ALL.iter().copied()
             .find(|ecosystem| dispatch!(match ecosystem; EcosystemName, E => E::owns_version_set(set)))
+    }
+
+    fn slot(self, version: &IslandVersion) -> IslandSlot {
+        dispatch!(match self; EcosystemName, E => E::slot(version))
+    }
+
+    fn slot_version(self, ident: &Ident, slot: &IslandSlot) -> Option<IslandVersion> {
+        dispatch!(match self; EcosystemName, E => E::slot_version(ident, slot))
+    }
+
+    fn slot_key(self, slot: &IslandSlot) -> Vec<u64> {
+        dispatch!(match self; EcosystemName, E => E::slot_key(slot))
+    }
+
+    fn exclusive_version(self, version: &IslandVersion) -> IslandVersion {
+        dispatch!(match self; EcosystemName, E => E::exclusive_version(version))
+    }
+
+    fn is_missing_package(self, error: &Error) -> bool {
+        dispatch!(match self; EcosystemName, E => E::is_missing_package(error))
     }
 
     async fn candidates(self, ctx: &InstallContext<'_>, ident: &Ident) -> Result<Vec<IslandVersion>, Error> {
@@ -463,6 +656,10 @@ impl<'a> EcosystemRange<'a> {
         dispatch!(match self; EcosystemRange(range), E => E::version_set(range))
     }
 
+    pub fn dependency_slot(&self, ident: &Ident) -> DependencySlot {
+        dispatch!(match self; EcosystemRange(range), E => E::dependency_slot(ident, range))
+    }
+
     pub async fn resolve_descriptor(&self, ctx: &InstallContext<'_>, descriptor: &'a Descriptor) -> Result<ResolutionResult, Error> {
         dispatch!(match self; EcosystemRange(range), E => E::resolve_descriptor(ctx, descriptor, range).await)
     }
@@ -491,6 +688,18 @@ impl<'a> EcosystemReference<'a> {
 
     pub fn accepts(&self, ctx: &InstallContext<'_>, ident: &Ident) -> bool {
         dispatch!(match self; EcosystemReference(reference), E => E::accepts(ctx, ident, reference))
+    }
+
+    pub fn solved_locator(&self, locator: &Locator) -> SolvedLocator {
+        dispatch!(match self; EcosystemReference(reference), E => E::solved_locator(locator, reference))
+    }
+
+    pub async fn solved_resolution(&self, ctx: &InstallContext<'_>, solved_locator: &SolvedLocator, solved: SolvedPackage) -> Result<Resolution, Error> {
+        dispatch!(match self; EcosystemReference(reference), E => E::solved_resolution(ctx, solved_locator, reference, solved).await)
+    }
+
+    pub async fn requirements(&self, ctx: &InstallContext<'_>, feature: Option<&str>) -> Result<Requirements, Error> {
+        dispatch!(match self; EcosystemReference(reference), E => E::requirements(ctx, reference, feature).await)
     }
 
     pub async fn resolve_locator(&self, ctx: &InstallContext<'_>, locator: &Locator) -> Result<ResolutionResult, Error> {

@@ -1,9 +1,10 @@
 use std::borrow::Cow;
 
-use zpm_primitives::{AnonymousSemverRange, AnonymousTagRange, Descriptor, EcosystemName, Ident, JsrSemverRange, JsrTagRange, Locator, Range, Reference, Registry, RegistryReference, RegistrySemverRange, RegistryTagRange};
+use zpm_primitives::{AnonymousSemverRange, AnonymousTagRange, Descriptor, EcosystemName, Ident, JsrSemverRange, JsrTagRange, Locator, Range, Reference, Registry, RegistryReference, RegistrySemverRange, RegistryTagRange, ShorthandReference};
+use zpm_utils::ToFileString;
 
 use crate::{
-    ecosystems::{BareRange, Ecosystem},
+    ecosystems::{BareRange, Ecosystem, SolvedLocator},
     error::Error,
     fetchers,
     install::{FetchResult, InstallContext, ResolutionResult},
@@ -78,6 +79,22 @@ impl Ecosystem for NpmEcosystem {
                 => Some(IslandVersionSet::from_semver_range(&params.range)),
 
             _ => None,
+        }
+    }
+
+    /// The packages are recorded by their version alone, as the ranges
+    /// asking for exactly this one.
+    fn solved_locator(locator: &Locator, reference: &RegistryReference) -> SolvedLocator {
+        let version
+            = reference.version.clone();
+
+        let descriptor = Descriptor::new_semver(locator.ident.clone(), &format!("npm:{}", version.to_file_string()))
+            .unwrap_or_else(|_| Descriptor::new(locator.ident.clone(), AnonymousSemverRange {range: zpm_semver::Range::exact(version.clone())}.into()));
+
+        SolvedLocator {
+            locator: Locator::new(locator.ident.clone(), ShorthandReference {version: version.clone()}.into()),
+            descriptor: Some(descriptor),
+            version,
         }
     }
 

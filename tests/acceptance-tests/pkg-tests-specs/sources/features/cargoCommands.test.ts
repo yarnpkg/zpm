@@ -65,6 +65,46 @@ describe(`Features`, () => {
     );
 
     test(
+      `it should refuse to add what a Cargo.toml can't have`,
+      makeTemporaryEnv({
+        workspaces: [`crates/*`],
+      }, async ({path, run}) => {
+        await setupCargoIsland(path);
+
+        await writeFiles(path, {
+          [`crates/app/Cargo.toml`]: makeCrate(`app`),
+        });
+
+        await run(`install`);
+
+        const cwd = ppath.join(path, `crates/app`);
+
+        const cases: Array<[Array<string>, string]> = [
+          [[`-P`, `cargo-no-deps`], `crates don't have peer dependencies`],
+          [[`-D`, `-O`, `cargo-no-deps`], `the development dependencies of a crate can't be optional`],
+          [[`no-deps@npm:^1.0.0`], `only the crates of the registry and those of the project`],
+          [[`no-deps@file:./foo`], `only the crates of the registry and those of the project`],
+          [[`cargo-no-deps@beta`], `the crates don't have tags`],
+          [[`cargo-no-deps@https://github.com/yarnpkg/example.git`], `git repositories aren't supported yet`],
+          [[`@types/no-deps`], `the names of the crates don't have scopes`],
+          [[`other@workspace:^`], `it isn't another crate of the same island`],
+          // Restored once the install fails
+          [[`cargo-no-deps@42`], `No version of cargo-no-deps (42) >=42.0.0, <43.0.0 can be used`],
+          [[`cargo-missing`], `cargo-missing`],
+        ];
+
+        for (const [args, message] of cases) {
+          await expect(run(`add`, ...args, {cwd})).rejects.toMatchObject({
+            code: 1,
+            stdout: expect.stringContaining(message),
+          });
+
+          await expect(readManifest(cwd)).resolves.toEqual(makeCrate(`app`));
+        }
+      }),
+    );
+
+    test(
       `it should only work on the workspaces of the current ecosystem, unless told otherwise`,
       makeTemporaryEnv({
         name: `root`,
@@ -287,6 +327,34 @@ describe(`Features`, () => {
           code: 1,
           stdout: expect.stringContaining(`app is a crate`),
         });
+      }),
+    );
+
+    test(
+      `it should add the versions supporting the Rust version of the project`,
+      makeTemporaryEnv({
+        workspaces: [`crates/*`],
+      }, async ({path, run}) => {
+        await setupCargoIsland(path);
+
+        await writeFiles(path, {
+          [`crates/app/Cargo.toml`]: `[package]\nname = "app"\nversion = "0.1.0"\nedition = "2024"\nrust-version = "1.85"\n`,
+        });
+
+        const cwd = ppath.join(path, `crates/app`);
+
+        await run(`add`, `cargo-rust-version`, {cwd});
+        await expect(readManifest(cwd)).resolves.toContain(`cargo-rust-version = "1.0.0"`);
+
+        await run(`up`, `cargo-rust-version`, {cwd});
+        await expect(readManifest(cwd)).resolves.toContain(`cargo-rust-version = "1.0.0"`);
+
+        await writeFiles(path, {
+          [`crates/app/Cargo.toml`]: (await readManifest(cwd)).replace(`1.85`, `1.90`),
+        });
+
+        await run(`up`, `cargo-rust-version`, {cwd});
+        await expect(readManifest(cwd)).resolves.toContain(`cargo-rust-version = "1.1.0"`);
       }),
     );
 

@@ -436,6 +436,12 @@
       "description": "The URL of the sparse index crates.io is read from (Cargo's `sparse+` prefix is optional)",
       "default": "https://index.crates.io/"
     },
+    "cargoMinimalAgeGate": {
+      "type": "std::time::Duration",
+      "unit": "m",
+      "description": "Minimum age of a crate version (based on its publication time) to be considered for installation. The versions whose publication time isn't in the index are never filtered. Values without unit are in minutes, like for `npmMinimalAgeGate`.",
+      "default": "0s"
+    },
     "pypiRegistryServer": {
       "type": "string",
       "description": "The URL of the default PyPI index. Must point to a PEP 503 / PEP 691 Simple API root (for example https://pypi.org/simple/); https://pypi.org is accepted as an alias for https://pypi.org/simple/.",
@@ -547,6 +553,11 @@
             "type": ["string", "null"],
             "description": "The URL of the PyPI index to use for matching packages"
           },
+          "cargoMinimalAgeGate": {
+            "type": ["std::time::Duration", "null"],
+            "unit": "m",
+            "description": "Minimum age of a crate version to be considered for matching packages (values without unit are in minutes)"
+          },
           "pypiMinimalAgeGate": {
             "type": ["std::time::Duration", "null"],
             "unit": "m",
@@ -607,6 +618,11 @@
           "npmTrustPolicy": {
             "type": ["crate::NpmTrustPolicy", "null"],
             "description": "Whether to reject the package versions from matching sources published with weaker trust evidence than the versions published before them (`no-downgrade`) or not (`off`)"
+          },
+          "cargoMinimalAgeGate": {
+            "type": ["std::time::Duration", "null"],
+            "unit": "m",
+            "description": "Minimum age of a crate version to be considered from matching indexes (values without unit are in minutes)"
           },
           "pypiMinimalAgeGate": {
             "type": ["std::time::Duration", "null"],
@@ -819,7 +835,7 @@
     },
     "unstableIslands": {
       "type": "object",
-      "description": "Configuration of resolution islands. Each island resolves its transitive dependencies in isolation using a constraint solver (pubgrub), producing at most one version of each package per island.",
+      "description": "Configuration of resolution islands. Each island resolves its transitive dependencies in isolation using a constraint solver (pubgrub), producing a single version of each package per island (one per compatibility line for the crates).",
       "additionalProperties": {
         "type": "object",
         "title": "IslandDefinition",
