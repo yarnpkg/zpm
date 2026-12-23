@@ -1,17 +1,17 @@
 use std::cell::{Cell, RefCell};
 use std::cmp::Reverse;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::rc::Rc;
 
 use pubgrub::{DependencyProvider, Dependencies, PackageResolutionStatistics, VersionSet};
-use zpm_primitives::{Descriptor, EcosystemName, Ident, Locator};
+use zpm_primitives::{Descriptor, EcosystemName, Ident, Locator, WorkspaceIdentReference};
 
 use crate::error::Error;
 use crate::install::InstallContext;
 use crate::island::foreign_dependencies;
-use crate::ecosystems::{EcosystemExt, EcosystemRange, EcosystemReference};
-use crate::island_types::{ExactSet, IslandPackage, IslandPackageKey, IslandVersion, IslandVersionSet};
+use crate::ecosystems::{EcosystemExt, EcosystemRange, EcosystemReference, Requirement, Requirements};
+use crate::island_types::{ExactSet, IslandPackage, IslandPackageKey, IslandSlot, IslandVersion, IslandVersionSet, SlotChoice};
 use crate::resolvers::Resolution;
 
 /// Error type for island resolution, compatible with pubgrub's error trait.
@@ -57,10 +57,36 @@ pub enum IslandPriority {
     Locked(Reverse<usize>),
 }
 
+/// What the previous lockfile resolved the packages of an island to. The
+/// solver sticks to it as long as it can.
+#[derive(Clone, Debug, Default)]
+pub struct LockedVersions {
+    pub packages: BTreeMap<IslandPackageKey, Locator>,
+
+    /// The slot each range used.
+    pub slots: BTreeMap<SlotChoice, IslandSlot>,
+}
+
+impl LockedVersions {
+    /// Locks a package, in the slot of its version. Returns the key it's
+    /// locked under.
+    pub fn lock(&mut self, locator: &Locator) -> IslandPackageKey {
+        let key = IslandPackageKey {
+            ident: locator.ident.clone(),
+            slot: EcosystemName::of_dependent(locator).slot(&IslandVersion(locator.clone())),
+        };
+
+        self.packages.entry(key.clone())
+            .or_insert_with(|| locator.clone());
+
+        key
+    }
+}
+
 /// The pubgrub DependencyProvider for island resolution.
 pub struct IslandDependencyProvider<'a> {
     pub island_id: String,
-    pub locked_versions: BTreeMap<IslandPackageKey, Locator>,
+    pub locked_versions: LockedVersions,
     pub enforced_resolutions: BTreeMap<Descriptor, Option<Locator>>,
     pub handle: tokio::runtime::Handle,
     /// The root dependencies: one entry per workspace as an exact singleton.
@@ -70,6 +96,9 @@ pub struct IslandDependencyProvider<'a> {
     /// Each workspace's manifest dependencies (regular + optionally dev),
     /// with the rules of the project applied to them.
     pub workspace_deps: BTreeMap<Ident, BTreeMap<Ident, Descriptor>>,
+    /// What the workspaces whose dependencies have more to them than a
+    /// package and its versions require instead.
+    pub workspace_requirements: BTreeMap<Ident, (EcosystemName, Vec<Requirement>)>,
     /// Cache of full resolutions fetched during dependency resolution.
     /// Keyed by locator so convert_solution can retrieve them.
     pub resolution_cache: RefCell<BTreeMap<Locator, Resolution>>,
@@ -80,26 +109,34 @@ pub struct IslandDependencyProvider<'a> {
     /// Monotonic counter for discovery order (breadth-first priority).
     discovery_counter: Cell<usize>,
     /// Maps package → discovery index (first time seen in prioritize).
-    discovery_order: RefCell<BTreeMap<IslandPackageKey, usize>>,
+    discovery_order: RefCell<BTreeMap<IslandPackage, usize>>,
     /// Packages required through the ranges of a dedicated ecosystem
     /// (`pypi:`); their candidates come from its registry rather than from
     /// the one of the default ecosystem.
     package_ecosystems: RefCell<BTreeMap<IslandPackageKey, EcosystemName>>,
+    /// The versions accepted by the ranges spanning several slots, and the
+    /// ecosystem they're from.
+    slot_ranges: RefCell<BTreeMap<SlotChoice, (EcosystemName, IslandVersionSet)>>,
     /// Memoized candidates, by ecosystem and package (preferred first).
     candidates: RefCell<BTreeMap<(EcosystemName, Ident), Rc<Vec<IslandVersion>>>>,
+
+    /// Why the packages that don't exist have no candidates
+    pub missing_packages: RefCell<BTreeMap<Ident, String>>,
+
     /// Memoized `local_workspaces()`
-    local_workspaces: RefCell<Option<std::collections::BTreeSet<Ident>>>,
+    local_workspaces: RefCell<Option<BTreeSet<Ident>>>,
 }
 
 impl<'a> IslandDependencyProvider<'a> {
     pub fn new(
         island_id: String,
-        locked_versions: BTreeMap<IslandPackageKey, Locator>,
+        locked_versions: LockedVersions,
         enforced_resolutions: BTreeMap<Descriptor, Option<Locator>>,
         handle: tokio::runtime::Handle,
         root_deps: BTreeMap<IslandPackage, IslandVersionSet>,
         ctx: &'a InstallContext<'a>,
         workspace_deps: BTreeMap<Ident, BTreeMap<Ident, Descriptor>>,
+        workspace_requirements: BTreeMap<Ident, (EcosystemName, Vec<Requirement>)>,
     ) -> Self {
         Self {
             island_id,
@@ -109,12 +146,15 @@ impl<'a> IslandDependencyProvider<'a> {
             root_deps,
             ctx,
             workspace_deps,
+            workspace_requirements,
+            slot_ranges: RefCell::new(BTreeMap::new()),
             resolution_cache: RefCell::new(BTreeMap::new()),
             extra_resolution_cache: RefCell::new(BTreeMap::new()),
             discovery_counter: Cell::new(0),
             discovery_order: RefCell::new(BTreeMap::new()),
             package_ecosystems: RefCell::new(BTreeMap::new()),
             candidates: RefCell::new(BTreeMap::new()),
+            missing_packages: RefCell::new(BTreeMap::new()),
             local_workspaces: RefCell::new(None),
         }
     }
@@ -143,9 +183,20 @@ impl<'a> IslandDependencyProvider<'a> {
             return Ok(candidates.clone());
         }
 
-        let candidates = self.handle.block_on(
-            ecosystem.candidates(self.ctx, package)
-        ).map_err(IslandResolutionError::from)?;
+        let candidates = match self.handle.block_on(ecosystem.candidates(self.ctx, package)) {
+            Ok(candidates) => candidates,
+
+            // Only the versions that need it can't be used, and there may be
+            // others; the reason is for when there aren't
+            Err(err) if ecosystem.is_missing_package(&err) => {
+                self.missing_packages.borrow_mut()
+                    .insert(package.clone(), err.to_string());
+
+                Vec::new()
+            },
+
+            Err(err) => return Err(err.into()),
+        };
 
         let candidates
             = Rc::new(candidates);
@@ -154,6 +205,210 @@ impl<'a> IslandDependencyProvider<'a> {
             .insert(cache_key, candidates.clone());
 
         Ok(candidates)
+    }
+
+    /// Get the candidates of several packages at once, for the solver not to
+    /// wait on them one after the other. The errors are left for `choose_version`.
+    fn prefetch_candidates(&self, packages: impl Iterator<Item = (EcosystemName, Ident)>) {
+        let missing = packages
+            .filter(|cache_key| !self.candidates.borrow().contains_key(cache_key))
+            .collect::<BTreeSet<_>>();
+
+        if missing.len() < 2 {
+            return;
+        }
+
+        let fetched = self.handle.block_on(futures::future::join_all(missing.into_iter().map(|(ecosystem, ident)| async move {
+            let candidates
+                = ecosystem.candidates(self.ctx, &ident).await;
+
+            ((ecosystem, ident), candidates)
+        })));
+
+        for (cache_key, candidates) in fetched {
+            if let Ok(candidates) = candidates {
+                self.candidates.borrow_mut()
+                    .insert(cache_key, Rc::new(candidates));
+            }
+        }
+    }
+
+    /// Convert what a package requires into the packages of the solver. The
+    /// features are packages of their own, whose version is the one of the
+    /// package they're a feature of.
+    fn requirements_to_deps(&self, ecosystem: EcosystemName, key: &IslandPackageKey, version: &IslandVersion, requirements: Vec<Requirement>) -> BTreeMap<IslandPackage, IslandVersionSet> {
+        let mut deps
+            = BTreeMap::new();
+
+        // The candidates of the locked packages most likely aren't needed
+        let mut unlocked
+            = Vec::new();
+
+        for requirement in requirements {
+            match requirement {
+                Requirement::Package {ident, versions, slot: Some(slot), features, ..} => {
+                    let key
+                        = IslandPackageKey {ident, slot};
+
+                    self.package_ecosystems.borrow_mut()
+                        .insert(key.clone(), ecosystem);
+
+                    for extra in features {
+                        restrict_dependency(&mut deps, IslandPackage::ExtraFeature {key: key.clone(), extra}, versions.clone());
+                    }
+
+                    if !self.locked_versions.packages.contains_key(&key) {
+                        unlocked.push((ecosystem, key.ident.clone()));
+                    }
+
+                    restrict_dependency(&mut deps, IslandPackage::Named(key), versions);
+                },
+
+                Requirement::Package {ident, range, versions, slot: None, features} => {
+                    let choice
+                        = SlotChoice {ident: ident.clone(), range};
+
+                    self.slot_ranges.borrow_mut()
+                        .insert(choice.clone(), (ecosystem, versions));
+
+                    for feature in features {
+                        restrict_dependency(&mut deps, IslandPackage::SlotChoiceFeature {choice: choice.clone(), feature}, IslandVersionSet::full());
+                    }
+
+                    if !self.locked_versions.slots.contains_key(&choice) {
+                        unlocked.push((ecosystem, ident));
+                    }
+
+                    restrict_dependency(&mut deps, IslandPackage::SlotChoice(choice), IslandVersionSet::full());
+                },
+
+                Requirement::Workspace(ident) => {
+                    let locator
+                        = Locator::new(ident.clone(), WorkspaceIdentReference {ident: ident.clone()}.into());
+
+                    restrict_dependency(&mut deps, IslandPackage::Named(IslandPackageKey::new(ident)), IslandVersionSet::exact_singleton(IslandVersion(locator)));
+                },
+
+                Requirement::OwnFeature(extra) => {
+                    restrict_dependency(&mut deps, IslandPackage::ExtraFeature {key: key.clone(), extra}, <IslandVersionSet as VersionSet>::singleton(version.clone()));
+                },
+
+                Requirement::Exclusive(name) => {
+                    restrict_dependency(&mut deps, IslandPackage::Exclusive(name), IslandVersionSet::exact_singleton(ecosystem.exclusive_version(version)));
+                },
+            }
+        }
+
+        self.prefetch_candidates(unlocked.into_iter());
+
+        deps
+    }
+
+    /// The versions standing for the slots a range can use, the preferred
+    /// ones first: the one it was locked to, then those of the other
+    /// locked packages, then in the order of the candidates.
+    fn choose_slot(&self, choice: &SlotChoice, range: &IslandVersionSet) -> Result<Option<IslandVersion>, IslandResolutionError> {
+        let (ecosystem, versions)
+            = self.slot_ranges.borrow()[choice].clone();
+
+        let is_accepted = |slot: &IslandSlot| ecosystem.slot_version(&choice.ident, slot)
+            .filter(|slot_version| range.contains(slot_version));
+
+        let locked_slot = self.locked_versions.slots.get(choice)
+            .and_then(|slot| {
+                let key = IslandPackageKey {
+                    ident: choice.ident.clone(),
+                    slot: slot.clone(),
+                };
+
+                Some((slot, self.locked_versions.packages.get(&key)?))
+            });
+
+        let mut locked_packages = self.locked_versions.packages.iter()
+            .filter(|(key, _)| key.ident == choice.ident && !key.slot.0.is_empty())
+            .map(|(key, locator)| (&key.slot, locator))
+            .collect::<Vec<_>>();
+
+        locked_packages.sort_by_cached_key(|(slot, _)| Reverse(ecosystem.slot_key(slot)));
+
+        // As for the other packages, the constraints added since may have
+        // excluded what was locked
+        for (slot, locator) in locked_slot.into_iter().chain(locked_packages) {
+            let locked_version
+                = IslandVersion(locator.clone());
+
+            if versions.contains(&locked_version) && self.satisfies_constraints(&choice.ident, &locked_version) {
+                if let Some(slot_version) = is_accepted(slot) {
+                    return Ok(Some(slot_version));
+                }
+            }
+        }
+
+        let candidates
+            = self.fetch_candidates(ecosystem, &choice.ident)?;
+
+        Ok(candidates.iter()
+            .filter(|candidate| versions.contains(candidate))
+            .find_map(|candidate| is_accepted(&ecosystem.slot(candidate))))
+    }
+
+    /// What a range spanning several slots requires once it's settled on
+    /// one of them.
+    fn slot_choice_deps(&self, choice: &SlotChoice, version: &IslandVersion, feature: Option<&str>) -> BTreeMap<IslandPackage, IslandVersionSet> {
+        let (ecosystem, versions)
+            = self.slot_ranges.borrow()[choice].clone();
+
+        let key = IslandPackageKey {
+            ident: choice.ident.clone(),
+            slot: ecosystem.slot(version),
+        };
+
+        self.package_ecosystems.borrow_mut()
+            .insert(key.clone(), ecosystem);
+
+        match feature {
+            None => BTreeMap::from([
+                (IslandPackage::Named(key), versions),
+            ]),
+
+            Some(feature) => BTreeMap::from([
+                (IslandPackage::SlotChoice(choice.clone()), <IslandVersionSet as VersionSet>::singleton(version.clone())),
+                (IslandPackage::ExtraFeature {key, extra: feature.to_string()}, versions),
+            ]),
+        }
+    }
+
+    /// What a package or one of its features requires, for the ecosystems
+    /// where it's more than the dependencies its resolution lists (cf
+    /// `Ecosystem::requirements`). None if it isn't, which is always the
+    /// case of the packages without a slot: they're those of the other
+    /// ecosystems, and the workspaces.
+    fn fetch_requirements(&self, key: &IslandPackageKey, version: &IslandVersion, feature: Option<&str>) -> Result<Option<Dependencies<IslandPackage, IslandVersionSet, String>>, IslandResolutionError> {
+        if key.slot.0.is_empty() {
+            return Ok(None);
+        }
+
+        let Some(reference) = EcosystemReference::of(&version.0) else {
+            return Ok(None);
+        };
+
+        let requirements = self.handle.block_on(reference.requirements(self.ctx, feature))
+            .map_err(IslandResolutionError::from)?;
+
+        let requirements = match requirements {
+            Requirements::AsResolved => return Ok(None),
+            Requirements::Unavailable(reason) => return Ok(Some(Dependencies::Unavailable(format!("({})", reason)))),
+            Requirements::Known(requirements) => requirements,
+        };
+
+        let mut deps
+            = self.requirements_to_deps(reference.ecosystem(), key, version, requirements);
+
+        if feature.is_some() {
+            restrict_dependency(&mut deps, IslandPackage::Named(key.clone()), <IslandVersionSet as VersionSet>::singleton(version.clone()));
+        }
+
+        Ok(Some(available_dependencies(deps)))
     }
 
     /// Convert a map of dependency descriptors into IslandVersionSets for pubgrub.
@@ -172,10 +427,10 @@ impl<'a> IslandDependencyProvider<'a> {
 
     /// The workspaces reachable from the island's own workspaces through
     /// `workspace:` dependencies (path sources in uv terms)
-    fn local_workspaces(&self) -> std::cell::Ref<'_, std::collections::BTreeSet<Ident>> {
+    fn local_workspaces(&self) -> std::cell::Ref<'_, BTreeSet<Ident>> {
         if self.local_workspaces.borrow().is_none() {
             let mut seen
-                = std::collections::BTreeSet::new();
+                = BTreeSet::new();
 
             let mut queue
                 = self.workspace_deps.keys().cloned().collect::<Vec<_>>();
@@ -221,6 +476,12 @@ impl<'a> IslandDependencyProvider<'a> {
             let extras = range.as_ref()
                 .map(|range| range.features())
                 .unwrap_or_default();
+
+            // What the crates require goes through `Ecosystem::requirements`
+            // instead, with their features and their slots
+            if range.as_ref().is_some_and(|range| range.ecosystem() == EcosystemName::Cargo) {
+                return Err(Error::CrateDependencyOfPackage(descriptor.clone()).into());
+            }
 
             if let Some(range) = &range {
                 if range.prefers_workspaces() {
@@ -346,6 +607,17 @@ impl<'a> IslandDependencyProvider<'a> {
     }
 }
 
+/// Adds a dependency to those of a package, which may already have one on
+/// the same package.
+fn restrict_dependency(deps: &mut BTreeMap<IslandPackage, IslandVersionSet>, package: IslandPackage, versions: IslandVersionSet) {
+    let versions = match deps.get(&package) {
+        Some(existing) => existing.intersection(&versions),
+        None => versions,
+    };
+
+    deps.insert(package, versions);
+}
+
 fn insert_dependency_packages(
     deps: &mut BTreeMap<IslandPackage, IslandVersionSet>,
     ident: &Ident,
@@ -370,6 +642,10 @@ fn insert_dependency_packages(
     }
 }
 
+fn available_dependencies(deps: BTreeMap<IslandPackage, IslandVersionSet>) -> Dependencies<IslandPackage, IslandVersionSet, String> {
+    Dependencies::Available(deps.into_iter().collect())
+}
+
 impl DependencyProvider for IslandDependencyProvider<'_> {
     type P = IslandPackage;
     type V = IslandVersion;
@@ -384,23 +660,34 @@ impl DependencyProvider for IslandDependencyProvider<'_> {
         range: &IslandVersionSet,
         stats: &PackageResolutionStatistics,
     ) -> IslandPriority {
-        let Some(key) = package.key() else {
+        if matches!(package, IslandPackage::Root | IslandPackage::Exclusive(_)) {
             return IslandPriority::Locked(Reverse(0));
-        };
+        }
+
+        let package_without_feature
+            = package.without_feature();
 
         // Assign a stable discovery index (first time we see this package).
         let discovery_idx = {
             let mut order = self.discovery_order.borrow_mut();
-            let len = order.len();
-            *order.entry(key.clone()).or_insert_with(|| {
+            *order.entry(package_without_feature.clone()).or_insert_with(|| {
                 let idx = self.discovery_counter.get();
                 self.discovery_counter.set(idx + 1);
-                let _ = len; // suppress unused
                 idx
             })
         };
 
-        if self.locked_versions.contains_key(key) {
+        // The version of a package is chosen before looking at what its
+        // features need, for them not to choose one on their own
+        let discovery_idx
+            = 2 * discovery_idx + usize::from(*package != package_without_feature);
+
+        let is_locked = match &package_without_feature {
+            IslandPackage::SlotChoice(choice) => self.locked_versions.slots.contains_key(choice),
+            package => package.key().is_some_and(|key| self.locked_versions.packages.contains_key(key)),
+        };
+
+        if is_locked {
             return IslandPriority::Locked(Reverse(discovery_idx));
         }
 
@@ -410,6 +697,7 @@ impl DependencyProvider for IslandDependencyProvider<'_> {
             IslandVersionSet::Exact(ExactSet::OneOf(vs)) => vs.len() == 1,
             IslandVersionSet::Semver(r) => r.as_singleton().is_some(),
             IslandVersionSet::Pypi(r) => r.as_singleton().is_some(),
+            IslandVersionSet::Cargo(r) => r.as_singleton().is_some(),
             _ => false,
         };
 
@@ -448,6 +736,20 @@ impl DependencyProvider for IslandDependencyProvider<'_> {
             IslandPackage::Named(key)
             | IslandPackage::ExtraProxy { key, .. }
             | IslandPackage::ExtraFeature { key, .. } => key,
+
+            IslandPackage::SlotChoice(choice)
+            | IslandPackage::SlotChoiceFeature { choice, .. } => {
+                return self.choose_slot(choice, range);
+            }
+
+            // Only the packages having it ask for it, and each of them
+            // wants to be the one
+            IslandPackage::Exclusive(_) => {
+                return Ok(match range {
+                    IslandVersionSet::Exact(ExactSet::OneOf(vs)) => vs.first().cloned(),
+                    _ => None,
+                });
+            }
         };
 
         let ident
@@ -455,7 +757,7 @@ impl DependencyProvider for IslandDependencyProvider<'_> {
 
         // Exact singletons (workspace packages, non-semver deps from
         // descriptors_to_deps) have exactly one possible version — return it directly.
-        if let IslandVersionSet::Exact(crate::island_types::ExactSet::OneOf(vs)) = range {
+        if let IslandVersionSet::Exact(ExactSet::OneOf(vs)) = range {
             if vs.len() == 1 {
                 return Ok(Some(vs[0].clone()));
             }
@@ -463,7 +765,7 @@ impl DependencyProvider for IslandDependencyProvider<'_> {
 
         // Check locked version first; constraints added since it got locked
         // (uv's constraint-dependencies) may exclude it
-        if let Some(locked_locator) = self.locked_versions.get(key) {
+        if let Some(locked_locator) = self.locked_versions.packages.get(key) {
             let iv = IslandVersion(locked_locator.clone());
             if range.contains(&iv) && self.satisfies_constraints(ident, &iv) {
                 return Ok(Some(iv));
@@ -478,6 +780,16 @@ impl DependencyProvider for IslandDependencyProvider<'_> {
         let candidates
             = self.fetch_candidates(ecosystem, ident)?;
 
+        // The packages of the other slots aren't this one
+        if !key.slot.0.is_empty() {
+            let slot_candidates = candidates.iter()
+                .filter(|candidate| ecosystem.slot(candidate) == key.slot)
+                .cloned()
+                .collect::<Vec<_>>();
+
+            return Ok(ecosystem.pick(&slot_candidates, range).cloned());
+        }
+
         Ok(ecosystem.pick(&candidates, range).cloned())
     }
 
@@ -486,14 +798,14 @@ impl DependencyProvider for IslandDependencyProvider<'_> {
         package: &IslandPackage,
         version: &IslandVersion,
     ) -> Result<Dependencies<IslandPackage, IslandVersionSet, String>, IslandResolutionError> {
-        let ident = match package {
+        let key = match package {
             IslandPackage::Root => {
                 let deps: pubgrub::DependencyConstraints<IslandPackage, IslandVersionSet> = self.root_deps.clone()
                     .into_iter()
                     .collect();
                 return Ok(Dependencies::Available(deps));
             }
-            IslandPackage::Named(key) => &key.ident,
+            IslandPackage::Named(key) => key,
 
             IslandPackage::ExtraProxy { key, extra } => {
                 let deps = BTreeMap::from([
@@ -513,11 +825,41 @@ impl DependencyProvider for IslandDependencyProvider<'_> {
                 return Ok(Dependencies::Available(deps.into_iter().collect()));
             }
 
-            IslandPackage::ExtraFeature { extra, .. } => {
+            IslandPackage::ExtraFeature { key, extra } => {
+                if let Some(dependencies) = self.fetch_requirements(key, version, Some(extra))? {
+                    return Ok(dependencies);
+                }
+
                 let deps = self.fetch_extra_dependencies(version, extra)?;
                 return Ok(Dependencies::Available(deps.into_iter().collect()));
             }
+
+            IslandPackage::SlotChoice(choice) => {
+                return Ok(available_dependencies(self.slot_choice_deps(choice, version, None)));
+            }
+
+            IslandPackage::SlotChoiceFeature { choice, feature } => {
+                return Ok(available_dependencies(self.slot_choice_deps(choice, version, Some(feature))));
+            }
+
+            IslandPackage::Exclusive(_) => {
+                return Ok(available_dependencies(BTreeMap::new()));
+            }
         };
+
+        let ident
+            = &key.ident;
+
+        if version.0.reference.is_workspace_reference() {
+            if let Some((ecosystem, requirements)) = self.workspace_requirements.get(ident) {
+                let deps = self.requirements_to_deps(*ecosystem, key, version, requirements.clone());
+                return Ok(available_dependencies(deps));
+            }
+        }
+
+        if let Some(dependencies) = self.fetch_requirements(key, version, None)? {
+            return Ok(dependencies);
+        }
 
         // Workspace packages: return their manifest dependencies
         if let Some(ws_deps) = self.workspace_deps.get(ident) {

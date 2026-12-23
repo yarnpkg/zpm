@@ -17,13 +17,16 @@ use reqwest::Url;
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
 use tokio::sync::{Mutex, OnceCell};
-use zpm_primitives::CargoVersion;
+use zpm_config::Configuration;
+use zpm_primitives::{CargoVersion, EcosystemName, Ident};
 use zpm_utils::{FromFileString, Hash64, Path, ToFileString};
 
 use crate::{
+    cargo::rust_version::{RustVersion, parse_rust_version},
     error::Error,
     http::HttpClient,
     metadata_cache::{BackgroundWrites, ResponseValidators, StoredMetadata, read_stored_metadata, write_cache},
+    registry_policy::RegistryPolicy,
 };
 
 /// The index of crates.io itself, ie. the default `cargoRegistryServer`.
@@ -56,6 +59,43 @@ pub fn normalize_registry_url(url: &str) -> String {
         true => url.to_string(),
         false => format!("{}/", url),
     }
+}
+
+/// Whether a `registryFilter` designates the given index. Like for the
+/// other ecosystems, the filter is either its URL or the same one without
+/// its protocol.
+fn registry_filter_matches(filter: &str, registry: &str) -> bool {
+    let filter
+        = normalize_registry_url(filter.trim());
+
+    let without_protocol
+        = |url: &str| url.split_once("//").map(|(_, rest)| rest.to_string());
+
+    match filter.starts_with("//") {
+        true => without_protocol(&filter) == without_protocol(registry),
+        false => filter == registry,
+    }
+}
+
+/// The time from which on the versions of a crate are too recent to be
+/// installed (cf `cargoMinimalAgeGate`), if any.
+pub fn get_publication_cutoff(config: &Configuration, crate_name: &Ident) -> Option<DateTime<Utc>> {
+    let registry
+        = normalize_registry_url(&config.settings.cargo_registry_server.value);
+
+    let gate = RegistryPolicy::new(config, EcosystemName::Cargo, registry_filter_matches).for_request(
+        &registry,
+        Some(crate_name),
+        config.settings.cargo_minimal_age_gate.value,
+        |rule| rule.cargo_minimal_age_gate.value,
+        |rule| rule.cargo_minimal_age_gate.value,
+    );
+
+    if gate.is_zero() {
+        return None;
+    }
+
+    Some(Utc::now() - chrono::Duration::from_std(gate).ok()?)
 }
 
 pub struct IndexClient<'a> {
@@ -237,6 +277,20 @@ pub struct IndexEntry {
 
     /// When the version was published; only the recent entries have it.
     pub published_at: Option<DateTime<Utc>>,
+}
+
+impl IndexEntry {
+    /// How many of the given versions of Rust can compile this one. All of
+    /// them, for the crates that don't tell.
+    pub fn supported_rust_versions(&self, rust_versions: &[RustVersion]) -> usize {
+        let Some(required) = self.rust_version.as_deref().and_then(parse_rust_version) else {
+            return rust_versions.len();
+        };
+
+        rust_versions.iter()
+            .filter(|rust_version| rust_version.0 == required.0 && **rust_version >= required)
+            .count()
+    }
 }
 
 #[derive(Deserialize)]
@@ -543,6 +597,16 @@ mod tests {
             = IndexConfig {dl: dl.to_string(), auth_required: false};
 
         assert_eq!(config.download_url("Serde", &CargoVersion::from_file_string("1.0.0").unwrap(), "abc123"), expected);
+    }
+
+    #[rstest]
+    #[case("https://index.crates.io", true)]
+    #[case("sparse+https://index.crates.io/", true)]
+    #[case("//index.crates.io", true)]
+    #[case("https://index.example.org/", false)]
+    #[case("//index.example.org/", false)]
+    fn test_registry_filter(#[case] filter: &str, #[case] expected: bool) {
+        assert_eq!(registry_filter_matches(filter, "https://index.crates.io/"), expected);
     }
 
     #[test]

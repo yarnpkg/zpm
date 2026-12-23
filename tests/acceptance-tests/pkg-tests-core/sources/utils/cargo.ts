@@ -42,6 +42,18 @@ export async function readIsland(path: PortablePath) {
 }
 
 /**
+ * The packages an island resolved to, except for the crates of the project.
+ */
+export async function readCrates(path: PortablePath) {
+  const island: Record<string, {resolution: {resolution: string}}> = await readIsland(path);
+
+  return Object.values(island)
+    .map(entry => entry.resolution.resolution)
+    .filter(locator => locator.includes(`@cargo:`))
+    .sort();
+}
+
+/**
  * Sets up a project made of a single crate with the given dependencies.
  */
 export async function writeApp(path: PortablePath, dependencies: string, rest: string = ``) {

@@ -1,5 +1,6 @@
 //! What Yarn knows of the formats and the rules of Cargo: its manifests,
-//! and the index of its registry.
+//! the index of its registry, and how the features of the crates change what
+//! they depend on.
 //!
 //! What the commands and the installs do with the crates goes through the
 //! same abstractions as for the other packages, and is thus with them:
@@ -9,5 +10,7 @@
 
 pub mod index;
 pub mod manifest;
+pub mod requirement;
 pub mod rust_version;
+pub mod summary;
 pub mod workspace;

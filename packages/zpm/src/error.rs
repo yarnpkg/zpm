@@ -903,6 +903,9 @@ pub enum Error {
     #[error("The {} workspace is a crate, which this command doesn't support", .0.to_print_string())]
     UnsupportedCrateWorkspace(Ident),
 
+    #[error("{} is a crate, which only the crates can depend on", .0.to_print_string())]
+    CrateDependencyOfPackage(Descriptor),
+
     #[error("Can't add {} to {}: {}", .0, .1.to_print_string(), .2)]
     UnsupportedManifestDependency(String, Path, String),
 

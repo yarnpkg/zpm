@@ -5,20 +5,25 @@
 //! build dependencies. Its development dependencies are left out; Cargo
 //! only uses those of the crates of the workspace.
 //!
-//! The features aren't solved yet: the optional dependencies, which only
-//! the features enable, are left out as well, and each dependency keeps
-//! the features it asks for in its range for when they are.
+//! On its own, a crate has none of its features. The Cargo islands are who
+//! knows which ones are enabled, and what they add (cf
+//! `CargoEcosystem::solved_resolution`).
 
-use std::collections::BTreeMap;
+use std::{cmp::Reverse, collections::{BTreeMap, BTreeSet}};
 
-use zpm_primitives::{CargoRange, CargoRangeParameters, CargoRegistryReference, CargoRequirement, CargoShorthandReference, CargoVersion, Descriptor, Ident, Locator, Range, Reference};
+use zpm_primitives::{CargoRange, CargoRegistryReference, CargoRequirement, CargoShorthandReference, CargoVersion, Descriptor, Ident, Locator, Range, Reference};
 use zpm_semver::RangeKind;
 use zpm_utils::{FromFileString, ToFileString};
 
 use crate::{
-    cargo::index::{self, DependencyKind, IndexClient, IndexEntry},
+    cargo::{
+        index::{self, IndexClient, IndexEntry, IndexFile},
+        summary::{CrateSummary, declare_dependencies},
+    },
+    ecosystems::{DependencyScope, Ecosystem, cargo::CargoEcosystem},
     error::Error,
     install::{InstallContext, IntoResolutionResult, ResolutionResult},
+    island::resolve_cargo_islands,
     resolvers::Resolution,
 };
 
@@ -52,17 +57,22 @@ pub async fn resolve_descriptor(context: &InstallContext<'_>, descriptor: &Descr
     let index_file
         = index::fetch_index_file(&index_client(context), crate_name.as_str(), None).await?;
 
-    // Like Cargo, picks the highest version that isn't yanked
+    let matching_entries = candidate_entries(context, crate_name, &index_file).into_iter()
+        .filter(|entry| params.requirement.matches(&entry.version))
+        .collect::<Vec<_>>();
+
+    // When Cargo can't use any of them, the error tells what's wrong with
+    // the first one
     let entry
-        = index_file.entries.iter()
-            .filter(|entry| !entry.yanked && params.requirement.matches(&entry.version))
-            .max_by_key(|entry| entry.version.parse())
+        = matching_entries.iter()
+            .find(|entry| is_usable(entry))
+            .or(matching_entries.first())
             .ok_or_else(|| Error::NoCandidatesFound(descriptor.range.clone()))?;
 
     let locator
         = descriptor.resolve_with(crate_reference(&descriptor.ident, crate_name, entry.version.clone()));
 
-    build_resolution(locator, entry)?
+    build_resolution(locator, entry, &BTreeSet::new())?
         .into_resolution_result(context)
 }
 
@@ -70,7 +80,7 @@ pub async fn resolve_locator(context: &InstallContext<'_>, locator: &Locator, pa
     let entry
         = find_entry(context, &params.ident, &params.version).await?;
 
-    build_resolution(locator.clone(), &entry)?
+    build_resolution(locator.clone(), &entry, &BTreeSet::new())?
         .into_resolution_result(context)
 }
 
@@ -87,20 +97,55 @@ pub async fn find_entry(context: &InstallContext<'_>, crate_name: &Ident, versio
 
 /// The requirement to declare for the latest version of a crate: the highest
 /// one, leaving the prereleases out unless it doesn't have anything else.
-pub async fn resolve_latest(context: &InstallContext<'_>, crate_name: &Ident, range_kind: RangeKind) -> Result<CargoRequirement, Error> {
-    let versions
-        = candidate_versions(context, crate_name).await?;
+///
+/// The commands need it before running an install, so before the islands
+/// know what they're resolved with.
+pub async fn resolve_latest(context: &InstallContext<'_>, scope: &DependencyScope, crate_name: &Ident, range_kind: RangeKind) -> Result<CargoRequirement, Error> {
+    let mut scope_context
+        = context.clone();
 
-    let version = versions.iter()
-        .find(|version| version.parse().pre.is_empty())
-        .or(versions.first())
+    scope_context.ecosystems.cargo.rust_versions
+        = scope_rust_versions(context, scope).await?;
+
+    let index_file
+        = index::fetch_index_file(&index_client(&scope_context), crate_name.as_str(), None).await?;
+
+    let entries
+        = candidate_entries(&scope_context, crate_name, &index_file);
+
+    let entry = entries.iter()
+        .find(|entry| !entry.version.is_prerelease() && is_usable(entry))
+        .or_else(|| entries.iter().find(|entry| is_usable(entry)))
         .ok_or_else(|| Error::NoCandidatesFound(Range::Cargo(CargoRange {
             ident: Some(crate_name.clone()),
             requirement: CargoRequirement::any(),
             parameters: None,
         })))?;
 
-    Ok(version_requirement(version, range_kind))
+    Ok(version_requirement(&entry.version, range_kind))
+}
+
+/// The versions of Rust of the crates of a scope: those of all its islands,
+/// since the dependency has to suit each of them.
+async fn scope_rust_versions(context: &InstallContext<'_>, scope: &DependencyScope) -> Result<Vec<(u64, u64, u64)>, Error> {
+    let project
+        = context.project
+            .expect("The project is required for resolving crates");
+
+    let island_inputs = context.cargo_island_inputs.get_or_try_init(|| async {
+        let inputs = resolve_cargo_islands(project)?.iter()
+            .map(|island| (island.id.clone(), CargoEcosystem::island_inputs(project, &context.ecosystems.cargo, island)))
+            .collect::<BTreeMap<_, _>>();
+
+        Ok::<_, Error>(inputs)
+    }).await?;
+
+    let rust_versions = scope.islands.iter()
+        .filter_map(|island_id| island_inputs.get(island_id))
+        .flat_map(|inputs| inputs.rust_versions.iter().copied())
+        .collect::<BTreeSet<_>>();
+
+    Ok(rust_versions.into_iter().collect())
 }
 
 fn version_requirement(version: &CargoVersion, range_kind: RangeKind) -> CargoRequirement {
@@ -120,132 +165,75 @@ fn version_requirement(version: &CargoVersion, range_kind: RangeKind) -> CargoRe
         .expect("Assertion failed: A version should make a valid requirement")
 }
 
-/// The versions of a crate the solver may pick, the highest first.
+/// The versions of a crate that can be picked, the preferred ones first:
+/// those supporting the versions of Rust of the project, then the highest.
+/// The yanked versions and those published too recently aren't part of them;
+/// a lockfile that already has one can still keep it.
+fn candidate_entries<'a>(context: &InstallContext<'_>, crate_name: &Ident, index_file: &'a IndexFile) -> Vec<&'a IndexEntry> {
+    let cutoff = context.project
+        .and_then(|project| index::get_publication_cutoff(&project.config, crate_name));
+
+    let rust_versions
+        = &context.ecosystems.cargo.rust_versions;
+
+    let mut entries
+        = index_file.entries.iter()
+            .filter(|entry| !entry.yanked)
+            .filter(|entry| match (cutoff, entry.published_at) {
+                (Some(cutoff), Some(published_at)) => published_at <= cutoff,
+                _ => true,
+            })
+            .map(|entry| (Reverse(entry.supported_rust_versions(rust_versions)), Reverse(entry.version.parse()), entry))
+            .collect::<Vec<_>>();
+
+    entries.sort_by(|a, b| (&a.0, &a.1).cmp(&(&b.0, &b.1)));
+
+    entries.into_iter()
+        .map(|(_, _, entry)| entry)
+        .collect()
+}
+
+/// Whether Cargo accepts what the index tells of a version. The solver finds
+/// it out by itself, as it only reads the versions it considers.
+fn is_usable(entry: &IndexEntry) -> bool {
+    CrateSummary::from_index_entry(entry).is_ok()
+}
+
 pub async fn candidate_versions(context: &InstallContext<'_>, crate_name: &Ident) -> Result<Vec<CargoVersion>, Error> {
     let index_file
         = index::fetch_index_file(&index_client(context), crate_name.as_str(), None).await?;
 
-    let mut versions
-        = index_file.entries.iter()
-            .filter(|entry| !entry.yanked)
+    let versions
+        = candidate_entries(context, crate_name, &index_file).into_iter()
             .map(|entry| entry.version.clone())
-            .collect::<Vec<_>>();
-
-    versions.sort_by_cached_key(|version| std::cmp::Reverse(version.parse()));
+            .collect();
 
     Ok(versions)
 }
 
-pub fn build_resolution(locator: Locator, entry: &IndexEntry) -> Result<Resolution, Error> {
+/// The package a version of a crate is with the given features.
+pub fn build_resolution(locator: Locator, entry: &IndexEntry, features: &BTreeSet<String>) -> Result<Resolution, Error> {
     let version
         = entry.version.to_lossy_semver();
+
+    let summary
+        = CrateSummary::from_index_entry(entry)
+            .map_err(|reason| Error::InvalidResolution(format!("{}@{} can't be used: {}", entry.name, entry.version.to_file_string(), reason)))?;
 
     let mut resolution
         = Resolution::new_empty(locator, version);
 
     resolution.dependencies
-        = build_dependencies(entry)?;
+        = declare_dependencies(&summary.active_dependencies(features))?.into_iter()
+            .map(|(descriptor, _)| (descriptor.ident.clone(), descriptor))
+            .collect();
 
     Ok(resolution)
-}
-
-/// The dependencies of a crate, keyed by the name the crate uses for them.
-///
-/// The index lists a dependency once per kind and platform it applies to.
-/// Those asking for the same crate and versions are merged, along with
-/// the features they enable. When they ask for different versions, the
-/// first one wins (the normal dependencies first, then those applying to
-/// all platforms): one dependency per name is all a resolution holds, and
-/// Cargo may lock a version for each of them, which only the solver of
-/// the Cargo islands will be able to tell.
-pub fn build_dependencies(entry: &IndexEntry) -> Result<BTreeMap<Ident, Descriptor>, Error> {
-    let mut dependencies
-        = entry.dependencies.iter()
-            .filter(|dependency| dependency.kind != DependencyKind::Dev && !dependency.optional)
-            .collect::<Vec<_>>();
-
-    dependencies.sort_by_key(|dependency| (dependency.kind, dependency.target.is_some()));
-
-    let declared = dependencies.into_iter()
-        .map(|dependency| {
-            // crates.io refuses the crates depending on other registries
-            if dependency.registry.as_deref().is_some_and(|registry| registry != index::CRATES_IO_GIT_INDEX) {
-                return Err(Error::InvalidResolution(format!("{}@{} depends on a crate from another registry ({})", entry.name, entry.version.to_file_string(), dependency.registry.as_deref().unwrap())));
-            }
-
-            let requirement
-                = CargoRequirement::from_file_string(&dependency.req)
-                    .map_err(|err| Error::InvalidResolution(format!("{}@{}: {}", entry.name, entry.version.to_file_string(), err)))?;
-
-            Ok(DeclaredDependency {
-                name: &dependency.name,
-                crate_name: dependency.crate_name(),
-                requirement,
-                features: &dependency.features,
-                default_features: dependency.default_features,
-            })
-        });
-
-    merge_dependencies(&format!("{}@{}", entry.name, entry.version.to_file_string()), declared)
-}
-
-/// A dependency on a crate of the registry, as declared by the crate
-/// `merge_dependencies` is called for.
-pub struct DeclaredDependency<'a> {
-    pub name: &'a str,
-    pub crate_name: &'a str,
-    pub requirement: CargoRequirement,
-    pub features: &'a [String],
-    pub default_features: bool,
-}
-
-/// Makes a single dependency of those declared under the same name (cf
-/// `build_dependencies`). They must come in order of precedence.
-pub fn merge_dependencies<'a>(owner: &str, dependencies: impl Iterator<Item = Result<DeclaredDependency<'a>, Error>>) -> Result<BTreeMap<Ident, Descriptor>, Error> {
-    let mut merged: BTreeMap<Ident, (&str, CargoRequirement, CargoRangeParameters)>
-        = BTreeMap::new();
-
-    for dependency in dependencies {
-        let dependency
-            = dependency?;
-
-        let parameters
-            = CargoRangeParameters::new(dependency.features, dependency.default_features)
-                .map_err(|err| Error::InvalidResolution(format!("{}: {}", owner, err)))?
-                .unwrap_or_default();
-
-        match merged.get_mut(&Ident::new(dependency.name)) {
-            Some((existing_crate_name, existing_requirement, existing_parameters)) => {
-                if *existing_crate_name == dependency.crate_name && *existing_requirement == dependency.requirement {
-                    *existing_parameters = existing_parameters.merge(&parameters);
-                }
-            },
-
-            None => {
-                merged.insert(Ident::new(dependency.name), (dependency.crate_name, dependency.requirement, parameters));
-            },
-        }
-    }
-
-    let dependencies = merged.into_iter()
-        .map(|(ident, (crate_name, requirement, parameters))| {
-            let range = Range::Cargo(CargoRange {
-                ident: (crate_name != ident.as_str()).then(|| Ident::new(crate_name)),
-                requirement,
-                parameters: (!parameters.is_default()).then_some(parameters),
-            });
-
-            (ident.clone(), Descriptor::new(ident, range))
-        })
-        .collect();
-
-    Ok(dependencies)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::cargo::index::IndexFile;
 
     #[test]
     fn test_version_requirement() {
@@ -255,36 +243,5 @@ mod tests {
         assert_eq!(requirement("300.5.0+3.5.0", RangeKind::Caret), "^300.5.0");
         assert_eq!(requirement("1.2.3", RangeKind::Tilde), "~1.2.3");
         assert_eq!(requirement("2.0.0-beta.1", RangeKind::Exact), "=2.0.0-beta.1");
-    }
-
-    #[test]
-    fn test_build_dependencies() {
-        let document = br#"{"name":"foo","vers":"1.0.0","cksum":"ab","features":{},"yanked":false,"deps":[
-            {"name":"libc","req":"^0.2","features":["std"],"optional":false,"default_features":true,"target":"cfg(unix)","kind":"normal"},
-            {"name":"libc","req":"^0.2","features":["extra_traits"],"optional":false,"default_features":false,"target":"cfg(windows)","kind":"normal"},
-            {"name":"cc","req":"1.0","features":[],"optional":false,"default_features":true,"target":null,"kind":"build"},
-            {"name":"serde","req":"^1","features":[],"optional":true,"default_features":true,"target":null,"kind":"normal"},
-            {"name":"tokio-test","req":"^0.4","features":[],"optional":false,"default_features":true,"target":null,"kind":"dev"},
-            {"name":"ssl","req":"^0.10","features":["vendored"],"optional":false,"default_features":true,"target":null,"kind":"normal","package":"openssl"},
-            {"name":"rand","req":"^0.8","features":[],"optional":false,"default_features":true,"target":null,"kind":"build"},
-            {"name":"rand","req":"^0.9","features":[],"optional":false,"default_features":true,"target":null,"kind":"normal"}
-        ]}"#;
-
-        // Index entries take a line each
-        let index_file
-            = IndexFile::parse(String::from_utf8_lossy(document).replace('\n', "").as_bytes());
-
-        let dependencies
-            = build_dependencies(&index_file.entries[0]).unwrap()
-                .into_values()
-                .map(|descriptor| descriptor.to_file_string())
-                .collect::<Vec<_>>();
-
-        assert_eq!(dependencies, vec![
-            "cc@cargo:^1.0",
-            "libc@cargo:^0.2#features=extra_traits,std",
-            "rand@cargo:^0.9",
-            "ssl@cargo:openssl@^0.10#features=vendored",
-        ]);
     }
 }

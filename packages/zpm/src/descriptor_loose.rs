@@ -601,7 +601,7 @@ impl LooseDescriptor {
                         }
 
                         let requirement
-                            = resolvers::cargo::resolve_latest(context, target.as_ref().unwrap_or(ident), options.range_kind).await?;
+                            = resolvers::cargo::resolve_latest(context, &options.scope, target.as_ref().unwrap_or(ident), options.range_kind).await?;
 
                         let parameters = match request {
                             UpgradeRequest::LatestCrate(parameters) => Some(parameters.clone()),
