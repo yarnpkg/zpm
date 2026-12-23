@@ -434,7 +434,7 @@ async fn describe_package(project: &Project, context: &InstallContext<'_>, insta
         = identify_package(project, locator);
 
     // Link dependencies point to arbitrary folders, which have no manifest
-    if matches!(locator.reference, Reference::Link(_)) {
+    if locator.reference.is_link() {
         return Ok(component);
     }
 

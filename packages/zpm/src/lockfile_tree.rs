@@ -186,9 +186,14 @@ pub struct LockfileTree<'a> {
 }
 
 impl<'a> LockfileTree<'a> {
+    /// The ecosystems of the workspaces are always those of the working tree,
+    /// like the islands the workspaces are part of. The comparison between
+    /// revisions doesn't need more: the islands store what they resolved, so a
+    /// workspace whose ecosystem changed is caught by the content of its
+    /// island.
     pub fn new(workspaces: WorkspaceSet<'a>, revision: TreeRevision<'a>) -> Self {
         let normalizer
-            = DependencyNormalizer::from_lockfile(revision.lockfile, workspaces.root().locator());
+            = DependencyNormalizer::from_lockfile(revision.lockfile, workspaces);
 
         Self {
             workspaces,

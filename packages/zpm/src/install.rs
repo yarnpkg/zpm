@@ -6,14 +6,14 @@ use futures::future::{BoxFuture, FutureExt};
 use futures::stream::{FuturesUnordered, StreamExt};
 use rayon::iter::{IntoParallelIterator, IntoParallelRefIterator, ParallelIterator};
 use zpm_config::PackageExtension;
-use zpm_primitives::{CatalogRange, Descriptor, GitRange, Ident, Locator, PatchRange, PeerRange, Range, Reference, RegistrySemverRange, RegistryTagRange, SemverDescriptor, SemverPeerRange, ShorthandReference, WorkspaceIdentRange, WorkspaceIdentReference};
+use zpm_primitives::{CatalogRange, Descriptor, EcosystemName, GitRange, Ident, Locator, PatchRange, PeerRange, Range, Reference, SemverDescriptor, SemverPeerRange, ShorthandReference, WorkspaceIdentRange, WorkspaceIdentReference};
 use zpm_utils::{DataType, Hash64, IoResultExt, Path, ToHumanString, UrlEncoded};
 use rkyv::Archive;
 use serde::{Deserialize, Serialize};
 use zpm_utils::{FromFileString, ToFileString};
 
 use crate::{
-    build, cache::CompositeCache, constraints::check_constraints, content_flags::ContentFlags, ecosystems::EcosystemInputs, error::Error, fetchers::{PackageData, SyncFetchAttempt, fetch_locator, patch::has_builtin_patch, try_fetch_locator_sync}, graph::WaitMap, http_npm, linker, lockfile::{Lockfile, LockfileCatalogs, LockfileEntry, LockfileIsland, LockfileMetadata, LockfilePackageExtension, LockfileProject, LockfileWorkspaceProfiles, catalogs_from_config, workspace_profiles_from_config}, overrides::{OverrideAction, OverrideMatcher, OverrideRule, OverrideSet}, primitives_exts::{InnerDependencyKind, RangeExt}, project::{InstallMode, Project}, report::{self, ReportContext, async_section, current_report, with_context_result}, resolvers::{Resolution, SyncResolutionAttempt, catalog::{catalog_name, lookup_catalog_entry_in, lookup_catalog_peer_range_in}, resolve_descriptor, resolve_locator, try_resolve_descriptor_sync}, tree_resolver::{ResolutionTree, TreeResolver}
+    build, cache::CompositeCache, constraints::check_constraints, content_flags::ContentFlags, ecosystems::{BareRange, EcosystemExt, EcosystemInputs, EcosystemRange}, error::Error, fetchers::{PackageData, SyncFetchAttempt, fetch_locator, patch::has_builtin_patch, try_fetch_locator_sync}, graph::WaitMap, http_npm, linker, lockfile::{Lockfile, LockfileCatalogs, LockfileEntry, LockfileIsland, LockfileMetadata, LockfilePackageExtension, LockfileProject, LockfileWorkspaceProfiles, catalogs_from_config, workspace_profiles_from_config}, overrides::{OverrideAction, OverrideMatcher, OverrideRule, OverrideSet}, primitives_exts::{InnerDependencyKind, RangeExt}, project::{InstallMode, Project, WorkspaceSet}, report::{self, ReportContext, async_section, current_report, with_context_result}, resolvers::{Resolution, SyncResolutionAttempt, pypi, catalog::{catalog_name, lookup_catalog_entry_in, lookup_catalog_peer_range_in}, resolve_descriptor, resolve_locator, try_resolve_descriptor_sync}, tree_resolver::{ResolutionTree, TreeResolver}
 };
 
 #[derive(Clone)]
@@ -51,6 +51,10 @@ pub struct InstallContext<'a> {
     /// What each ecosystem resolves its packages with; islands have
     /// their own.
     pub ecosystems: EcosystemInputs,
+    /// What the Python islands resolve their packages with, for the
+    /// commands looking for versions ahead of the install; use
+    /// `resolvers::pypi::scope_inputs` to get them.
+    pub pypi_scope_inputs: Arc<tokio::sync::OnceCell<pypi::ScopeInputs>>,
     /// Which packages are lazy (cf the `lazy` module); none without it.
     pub lazy_policy: Option<Arc<crate::lazy::LazyPolicy>>,
     /// The lazy packages to download anyway.
@@ -147,6 +151,7 @@ impl<'a> Default for InstallContext<'a> {
             workspace_profiles: Arc::new(BTreeMap::new()),
             background_writes: None,
             ecosystems: EcosystemInputs::default(),
+            pypi_scope_inputs: Arc::default(),
             lazy_policy: None,
             fetch_lazy: crate::lazy::FetchLazy::None,
             leaf_workspaces: BTreeSet::new(),
@@ -870,6 +875,25 @@ fn render_peer_warning(
 /// case the flag is designed to catch.
 fn verify_resolution_consistency(descriptor: &Descriptor, locator: &Locator) -> Result<(), Error> {
     let mismatch = || Error::ResolutionMismatch(descriptor.clone(), locator.clone());
+
+    // A package qualified with an ecosystem is where its inner range says
+    if let Range::Qualified(range_params) = &descriptor.range {
+        let Reference::Qualified(reference_params) = locator.reference.physical_reference() else {
+            return Err(mismatch());
+        };
+
+        if reference_params.ecosystem != range_params.ecosystem {
+            return Err(mismatch());
+        }
+
+        let inner_descriptor
+            = Descriptor::new_bound(descriptor.ident.clone(), (*range_params.inner).clone(), descriptor.parent.clone());
+        let inner_locator
+            = Locator::new_bound(locator.ident.clone(), (*reference_params.inner).clone(), locator.parent.clone());
+
+        return verify_resolution_consistency(&inner_descriptor, &inner_locator)
+            .map_err(|_| mismatch());
+    }
 
     match &descriptor.range {
         Range::RegistrySemver(range_params) => {
@@ -1779,17 +1803,8 @@ impl<'a> InstallManager<'a> {
             None
         };
 
-        // The islands with a `.python-version` of their own resolve their
-        // PyPI packages for it, so its version must be known upfront
-        if let (Some(project), Some(islands)) = (project, resolved_islands.as_mut()) {
-            for island in islands.iter_mut() {
-                let Some(range) = project.island_engines.get(&island.id).and_then(|engines| engines.python.as_ref()) else {
-                    continue;
-                };
-
-                island.engine_python_version
-                    = crate::builtins::python::resolve_island_python_version(&self.context, &lockfile, &island.id, range).await?;
-            }
+        if let Some(islands) = resolved_islands.as_mut() {
+            crate::island::resolve_island_engines(&self.context, &lockfile, islands).await?;
         }
 
         // Island workspaces are fully handled by pubgrub — they don't go
@@ -1856,6 +1871,13 @@ impl<'a> InstallManager<'a> {
                                 checksum: None,
                                 resolution: resolution.clone(),
                             });
+
+                        // The entries hold what the packages declare: it's
+                        // from there that `LockfileProject` gets the rules
+                        // their dependencies go through
+                        if let Some(dependencies) = island_result.declared_dependencies.get(locator) {
+                            entry.resolution.dependencies = dependencies.clone();
+                        }
 
                         // Islands targeting different Python versions list
                         // different variants for the same release; the
@@ -2351,10 +2373,46 @@ pub struct DependencyNormalizer<'a> {
     pub dependency_overrides: Cow<'a, OverrideSet>,
     pub package_extensions: &'a BTreeMap<SemverDescriptor, LockfilePackageExtension>,
     pub root_workspace: Locator,
+
+    /// The workspaces of the project, whose dependencies are about their
+    /// ecosystem
+    pub workspaces: WorkspaceSet<'a>,
+
     pub rule_usage: Option<&'a Mutex<RuleUsage>>,
 }
 
 impl<'a> DependencyNormalizer<'a> {
+    /// The ecosystem of the dependencies that a package or a workspace has
+    /// without naming a protocol.
+    ///
+    /// It goes by who has the dependency rather than by which file its range
+    /// comes from: a catalog entry or an override without a protocol is thus
+    /// about the packages of whoever it applies to.
+    fn ecosystem_of(&self, dependent: &Locator) -> EcosystemName {
+        if !dependent.reference.is_workspace_reference() {
+            return EcosystemName::of_dependent(dependent);
+        }
+
+        let ident = match &dependent.reference {
+            Reference::WorkspaceIdent(params) => &params.ident,
+            _ => &dependent.ident,
+        };
+
+        self.workspaces.try_by_ident(ident)
+            .map_or(EcosystemName::DEFAULT, |workspace| workspace.ecosystem)
+    }
+
+    /// The ecosystem of a dependency: the one its range names, or else the
+    /// one of its dependent.
+    fn dependency_ecosystem(&self, dependent: &Locator, range: &Range) -> EcosystemName {
+        let named_ecosystem = match BareRange::of(range) {
+            Some(_) => None,
+            None => EcosystemRange::of(range).map(|range| range.ecosystem()),
+        };
+
+        named_ecosystem.unwrap_or_else(|| self.ecosystem_of(dependent))
+    }
+
     pub fn from_context(context: &'a InstallContext<'_>) -> Self {
         let project
             = context.project.expect("The project is required to normalize resolutions");
@@ -2364,16 +2422,18 @@ impl<'a> DependencyNormalizer<'a> {
             dependency_overrides: Cow::Borrowed(&context.dependency_overrides),
             package_extensions: &context.package_extensions,
             root_workspace: project.root_workspace().locator(),
+            workspaces: project.workspace_set(),
             rule_usage: Some(&context.rule_usage),
         }
     }
 
-    pub fn from_lockfile(lockfile: &'a Lockfile, root_workspace: Locator) -> Self {
+    pub fn from_lockfile(lockfile: &'a Lockfile, workspaces: WorkspaceSet<'a>) -> Self {
         Self {
             catalogs: &lockfile.project.catalogs,
             dependency_overrides: Cow::Owned(lockfile.project.dependency_overrides.to_rules().collect()),
             package_extensions: &lockfile.project.package_extensions,
-            root_workspace,
+            root_workspace: workspaces.root().locator(),
+            workspaces,
             rule_usage: None,
         }
     }
@@ -2503,7 +2563,9 @@ fn normalize_resolution_rec(normalizer: &DependencyNormalizer<'_>, descriptor: &
             descriptor.parent = Some(resolution.locator.clone());
         }
 
-        if has_builtin_patch(&descriptor.ident) {
+        // The packages we patch are those of npm; other registries have
+        // unrelated ones under the same names
+        if has_builtin_patch(&descriptor.ident) && normalizer.dependency_ecosystem(&resolution.locator, &descriptor.range) == EcosystemName::Npm {
             descriptor.range = PatchRange {
                 inner: Box::new(UrlEncoded::new(descriptor.clone())),
                 path: "<builtin>".to_string(),
@@ -2529,18 +2591,14 @@ fn normalize_resolution_rec(normalizer: &DependencyNormalizer<'_>, descriptor: &
             normalize_resolution_rec(normalizer, &mut params.inner.as_mut().0, resolution, false, expanded_catalog_entries)?;
         },
 
-        Range::AnonymousSemver(params) => {
-            descriptor.range = RegistrySemverRange {
-                ident: None,
-                range: params.range.clone(),
-            }.into();
+        Range::AnonymousSemver(_) | Range::AnonymousTag(_) => {
+            descriptor.range
+                = normalizer.ecosystem_of(&resolution.locator).qualify_range(&descriptor.ident, &descriptor.range)?;
         },
 
-        Range::AnonymousTag(params) => {
-            descriptor.range = RegistryTagRange {
-                ident: None,
-                tag: params.tag.clone(),
-            }.into();
+        range if range.is_location() => {
+            descriptor.range
+                = normalizer.ecosystem_of(&resolution.locator).qualify_location(&descriptor.ident, &descriptor.range)?;
         },
 
         _ => {},
@@ -2618,7 +2676,7 @@ pub fn normalize_resolutions_with(normalizer: &DependencyNormalizer<'_>, resolut
     let mut optional_peer_dependencies
         = resolution.optional_peer_dependencies.clone();
 
-    if let Reference::Git(params) = &resolution.locator.reference {
+    if let Reference::Git(params) = resolution.locator.reference.unqualified_reference() {
         for descriptor in resolution.dependencies.values() {
             let updated_range = match &descriptor.range {
                 Range::WorkspaceIdent(WorkspaceIdentRange {ident, ..}) => {

@@ -19,6 +19,7 @@ use std::{collections::{BTreeMap, BTreeSet}, str::FromStr, sync::Arc};
 
 use zpm_primitives::{
     Descriptor,
+    EcosystemName,
     Ident,
     Locator,
     PypiExtras,
@@ -31,11 +32,15 @@ use zpm_primitives::{
     Range,
     canonicalize_pypi_name,
 };
+use zpm_semver::RangeKind;
 use zpm_utils::{FromFileString, ToFileString, UrlEncoded};
 
 use crate::{
+    builtins::python::resolve_engine_python_version,
+    ecosystems::{DependencyScope, Ecosystem, pypi::{PypiEcosystem, PypiInputs}},
     error::Error,
     install::{InstallContext, IntoResolutionResult, ResolutionResult},
+    island::{resolve_island_engines, resolve_islands},
     pypi::{self, PypiFile, PypiProject},
     python_env::{MarkerOutcome, Platform, PythonEnv, PythonTargets, evaluate_across, known_platforms, marker_mentions_extra},
     resolvers::Resolution,
@@ -488,6 +493,135 @@ pub async fn candidate_versions(context: &InstallContext<'_>, ident: &Ident) -> 
         .collect())
 }
 
+/// What the PyPI packages get resolved with, by the commands choosing the
+/// version of a dependency before running an install.
+pub struct ScopeInputs {
+    project: PypiInputs,
+    islands: BTreeMap<String, PypiInputs>,
+}
+
+/// What the PyPI packages of a scope get resolved with: the inputs of each
+/// of its islands, or those of the project if it doesn't have any.
+///
+/// The installs know them by the time they resolve the packages; the
+/// commands choosing the version of a dependency before running one don't.
+async fn scope_inputs(context: &InstallContext<'_>, scope: &DependencyScope) -> Result<Vec<PypiInputs>, Error> {
+    let project
+        = context.project
+            .expect("The project is required for resolving PyPI packages");
+
+    let scope_inputs = context.pypi_scope_inputs.get_or_try_init(|| async {
+        let lockfile
+            = project.lockfile()?;
+
+        let project_inputs = PypiInputs {
+            python_version: resolve_engine_python_version(context, &lockfile).await?,
+            constraints: vec![],
+        };
+
+        let definitions = project.config.settings.unstable_islands.iter()
+            .filter(|(island_id, _)| project.island_ecosystem(island_id) == Some(EcosystemName::Pypi))
+            .map(|(island_id, definition)| (island_id.clone(), definition.clone()))
+            .collect();
+
+        let mut islands
+            = resolve_islands(project, &definitions)?;
+
+        resolve_island_engines(context, &lockfile, &mut islands).await?;
+
+        let islands = islands.iter()
+            .map(|island| (island.id.clone(), PypiEcosystem::island_inputs(project, &project_inputs, island)))
+            .collect();
+
+        Ok::<_, Error>(ScopeInputs {project: project_inputs, islands})
+    }).await?;
+
+    let mut inputs = scope.islands.iter()
+        .filter_map(|island_id| scope_inputs.islands.get(island_id).cloned())
+        .collect::<Vec<_>>();
+
+    if inputs.is_empty() {
+        inputs.push(scope_inputs.project.clone());
+    }
+
+    Ok(inputs)
+}
+
+/// The specifier to declare for the latest version of a package: the
+/// highest one that everything the dependency is installed by can use,
+/// leaving the pre-releases out unless there's nothing else.
+pub async fn resolve_latest(context: &InstallContext<'_>, scope: &DependencyScope, ident: &Ident, range_kind: RangeKind) -> Result<PypiSpecifierSet, Error> {
+    let mut candidates: Option<Vec<PypiVersion>>
+        = None;
+
+    for inputs in scope_inputs(context, scope).await? {
+        let mut scope_context
+            = context.clone();
+
+        scope_context.ecosystems.pypi = inputs;
+
+        let versions
+            = candidate_versions(&scope_context, ident).await?;
+
+        candidates = Some(match candidates {
+            Some(candidates) => candidates.into_iter().filter(|version| versions.contains(version)).collect(),
+            None => versions,
+        });
+    }
+
+    let version = select_version(&candidates.unwrap_or_default(), &PypiSpecifierSet::any())
+        .ok_or_else(|| Error::NoCandidatesFound(PypiSpecifierRange {
+            ident: Some(ident.clone()),
+            specifier: PypiSpecifierSet::any(),
+            parameters: None,
+        }.into()))?;
+
+    version_specifier(&version, range_kind)
+}
+
+/// What the range modifiers are for the packages of PyPI, whose versions
+/// don't follow semver as a rule:
+///
+/// - `^` is a lower bound alone, which is what the Python tools write;
+/// - `~` accepts the versions with the same first two numbers;
+/// - an exact range pins the version.
+fn version_specifier(version: &PypiVersion, range_kind: RangeKind) -> Result<PypiSpecifierSet, Error> {
+    let parsed = parse_pep440(version)
+        .ok_or_else(|| Error::InvalidRange(version.to_file_string()))?;
+
+    // Only `==` accepts the local part of a version
+    let public_version
+        = parsed.clone().without_local();
+
+    let specifier = match range_kind {
+        RangeKind::Exact => {
+            format!("=={parsed}")
+        },
+
+        RangeKind::Caret => {
+            format!(">={public_version}")
+        },
+
+        RangeKind::Tilde if public_version.release().len() == 3 => {
+            format!("~={public_version}")
+        },
+
+        // How far `~=` goes depends on how many numbers it's given
+        RangeKind::Tilde => {
+            let release_number
+                = |index: usize| public_version.release().get(index).copied().unwrap_or(0);
+
+            let series = pep440_rs::Version::new([release_number(0), release_number(1)])
+                .with_epoch(public_version.epoch());
+
+            format!(">={public_version},=={series}.*")
+        },
+    };
+
+    PypiSpecifierSet::from_file_string(&specifier)
+        .map_err(|err| Error::InvalidRange(err.to_string()))
+}
+
 pub fn specifier_matches(specifier: &PypiSpecifierSet, version: &PypiVersion) -> bool {
     if specifier.is_any() {
         return true;
@@ -610,6 +744,25 @@ mod tests {
     use super::*;
     use crate::python_env::PythonVersion;
     use zpm_utils::{Cpu, Libc, Os};
+
+    #[test]
+    fn it_should_declare_versions_with_the_operators_of_python() {
+        let specifier = |version: &str, range_kind: RangeKind| {
+            version_specifier(&PypiVersion::from_file_string(version).unwrap(), range_kind).unwrap().to_file_string()
+        };
+
+        assert_eq!(specifier("1.2.3", RangeKind::Caret), ">=1.2.3");
+        assert_eq!(specifier("1.2.3", RangeKind::Exact), "==1.2.3");
+        assert_eq!(specifier("1.2.3", RangeKind::Tilde), "~=1.2.3");
+
+        // Calendar versions, among others, don't have three numbers
+        assert_eq!(specifier("2026.1", RangeKind::Tilde), ">=2026.1, ==2026.1.*");
+        assert_eq!(specifier("1!2.3.4.5", RangeKind::Tilde), "==1!2.3.*, >=1!2.3.4.5");
+
+        // Only a pin can name a local version
+        assert_eq!(specifier("1.2.3+cpu", RangeKind::Caret), ">=1.2.3");
+        assert_eq!(specifier("1.2.3+cpu", RangeKind::Exact), "==1.2.3+cpu");
+    }
 
     fn targets() -> PythonTargets {
         let python

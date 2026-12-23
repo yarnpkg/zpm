@@ -9,6 +9,7 @@ use zpm_utils::{FromFileString, Path, ToFileString};
 
 use crate::declarations::{Declaration, DeclarationSource};
 use crate::descriptor_loose::LooseResolution;
+use crate::error::Error;
 
 /// The three versions offered for each dependency.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -240,7 +241,10 @@ pub fn build_rows(declarations: Vec<Declaration>, is_workspace: impl Fn(&Ident) 
         = BTreeMap::new();
 
     for declaration in declarations {
-        if !is_upgradable(&declaration.ident, &declaration.range) || is_workspace(&declaration.ident) {
+        let is_upgradable = declaration.qualified_range()
+            .is_ok_and(|range| is_upgradable(&declaration.ident, &range));
+
+        if !is_upgradable || is_workspace(&declaration.ident) {
             continue;
         }
 
@@ -426,11 +430,21 @@ impl Model {
             .collect()
     }
 
-    /// The new range of each declaration whose row got upgraded.
-    pub fn changes(&self) -> Vec<(&Declaration, Range)> {
-        self.selected_suggestions().into_iter()
-            .flat_map(|(row, suggestion)| row.declarations.iter().map(|declaration| (declaration, suggestion.range.clone())))
-            .collect()
+    /// The new range of each declaration whose row got upgraded, unless it
+    /// already has it.
+    pub fn changes(&self) -> Result<Vec<(&Declaration, Range)>, Error> {
+        let mut changes
+            = Vec::new();
+
+        for (row, suggestion) in self.selected_suggestions() {
+            for declaration in &row.declarations {
+                if let Some(range) = declaration.range_change(&suggestion.resolution.descriptor.range)? {
+                    changes.push((declaration, range));
+                }
+            }
+        }
+
+        Ok(changes)
     }
 
     /// Where the dependency of a row is declared, for the user to know what
@@ -479,6 +493,7 @@ mod tests {
             field_path: zpm_parsers::Path::from_segments(vec![name.to_string()]),
             ident: Ident::new(name),
             range: Range::from_file_string(range).unwrap(),
+            scope: Default::default(),
         }
     }
 
@@ -733,7 +748,7 @@ mod tests {
         model.move_cursor(1, true);
         model.cycle_selection(-1);
 
-        let changes: Vec<(String, String)> = model.changes().into_iter()
+        let changes: Vec<(String, String)> = model.changes().unwrap().into_iter()
             .map(|(declaration, range)| (declaration.file_path.to_file_string(), range.to_file_string()))
             .collect();
 

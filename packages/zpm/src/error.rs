@@ -1,6 +1,7 @@
 use std::{future::Future, sync::Arc};
 
 use zpm_primitives::{Descriptor, Ident, Locator, Range};
+use crate::ecosystems::EcosystemExt;
 use zpm_utils::{DataType, Path, ToHumanString};
 use tokio::task::JoinError;
 
@@ -859,6 +860,15 @@ pub enum Error {
 
     #[error("Missing resolution for descriptor: {0:?}")]
     MissingResolution(Descriptor),
+
+    #[error("{} isn't a range of the {} packages: {}; name its protocol if it's a package of another registry", .0.to_print_string(), .1.registry_name(), .2)]
+    InvalidBareRange(Descriptor, zpm_primitives::EcosystemName, String),
+
+    #[error("{} is a dependency of a package of {}, which can't install it: {}", .0.to_print_string(), DataType::Code.colorize(.1.as_str()), .2)]
+    UnsupportedLocation(Descriptor, zpm_primitives::EcosystemName, String),
+
+    #[error("{} is used by workspaces of several ecosystems ({}), which would each read its range differently; name the protocol of the registry it's for", .0.to_print_string(), .1.iter().map(|ecosystem| ecosystem.registry_name()).collect::<Vec<_>>().join(", "))]
+    AmbiguousBareRange(Descriptor, Vec<zpm_primitives::EcosystemName>),
 
     #[error("Island resolution failed for island '{}': {}", .island_id, .message)]
     IslandResolutionFailed {

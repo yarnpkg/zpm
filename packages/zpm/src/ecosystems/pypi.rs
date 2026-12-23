@@ -1,10 +1,10 @@
 use std::borrow::Cow;
 
-use zpm_primitives::{Descriptor, EcosystemName, Ident, Locator, PypiRegistryReference, PypiShorthandReference, PypiSpecifierRange, PypiTagRange, Range, Reference};
-use zpm_utils::ToFileString;
+use zpm_primitives::{Descriptor, EcosystemName, Ident, Locator, PypiRegistryReference, PypiShorthandReference, PypiSpecifierRange, PypiSpecifierSet, PypiTagRange, Range, Reference, canonicalize_pypi_name};
+use zpm_utils::{FromFileString, ToFileString};
 
 use crate::{
-    ecosystems::Ecosystem,
+    ecosystems::{BareRange, Ecosystem},
     error::Error,
     fetchers,
     install::{FetchResult, InstallContext, ResolutionResult},
@@ -94,6 +94,34 @@ impl Ecosystem for PypiEcosystem {
         }
 
         parts
+    }
+
+    /// PyPI doesn't tell `Foo_Bar` from `foo-bar`, but the lockfile does.
+    fn canonicalize_ident(ident: &Ident) -> Ident {
+        Ident::new(canonicalize_pypi_name(ident.as_str()))
+    }
+
+    fn qualify_range(range: &BareRange<'_>) -> Result<Range, String> {
+        if range.source() == "latest" {
+            return Ok(PypiTagRange {ident: None, tag: "latest".into(), parameters: None}.into());
+        }
+
+        let specifier = PypiSpecifierSet::from_file_string(range.source())
+            .map_err(|err| err.to_string())?;
+
+        Ok(PypiSpecifierRange {ident: None, specifier, parameters: None}.into())
+    }
+
+    fn unqualify_range(range: &Range) -> Option<Range> {
+        // Everything else a `pypi:` range can have only exists with it
+        let bare_range = match range {
+            Range::PypiSpecifier(PypiSpecifierRange {ident: None, specifier, parameters: None}) => specifier.as_str(),
+            Range::PypiTag(PypiTagRange {ident: None, tag, parameters: None}) => tag.as_str(),
+            _ => return None,
+        };
+
+        Range::from_file_string(bare_range).ok()
+            .filter(|range| BareRange::of(range).is_some())
     }
 
     fn range(range: &Range) -> Option<PypiRange<'_>> {

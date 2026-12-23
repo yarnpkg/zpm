@@ -8,6 +8,7 @@ use zpm_semver::RangeKind;
 
 use crate::{
     descriptor_loose::{self, LooseDescriptor, LooseResolution},
+    ecosystems::DependencyScope,
     error::Error,
     install::InstallContext,
     project::{Project, RunInstallOptions},
@@ -68,6 +69,7 @@ impl DlxWithPackages {
 
         let resolve_options = descriptor_loose::ResolveOptions {
             active_workspace_ident: dlx_project.active_workspace()?.name.clone(),
+            scope: DependencyScope::default(),
             range_kind: RangeKind::Exact,
             resolve_tags: true,
             allow_reuse: true,
@@ -258,6 +260,7 @@ pub async fn install_and_run_single(
 
     let resolve_options = descriptor_loose::ResolveOptions {
         active_workspace_ident: dlx_project.active_workspace()?.name.clone(),
+        scope: DependencyScope::default(),
         range_kind: RangeKind::Exact,
         resolve_tags: true,
         allow_reuse: true,

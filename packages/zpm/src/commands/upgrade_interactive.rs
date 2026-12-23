@@ -5,9 +5,11 @@ use clipanion::cli;
 use futures::FutureExt;
 use zpm_utils::{exit_status_from_code, ToFileString};
 
+use zpm_primitives::EcosystemName;
 use crate::{
     declarations::Declaration,
     descriptor_loose::ResolveOptions,
+    ecosystems::DependencyScope,
     error::Error,
     install::InstallContext,
     project::{InstallMode, Project},
@@ -102,7 +104,7 @@ impl UpgradeInteractive {
         }
 
         let rows
-            = upgrade_interactive::build_rows(Declaration::list(&project)?, |ident| project.workspace_by_ident(ident).is_ok());
+            = upgrade_interactive::build_rows(Declaration::list(&project, &EcosystemName::ALL.iter().copied().collect())?, |ident| project.workspace_by_ident(ident).is_ok());
 
         let workspace_names: BTreeMap<_, _> = project.workspaces.iter()
             .map(|workspace| (workspace.manifest_path(), workspace.name.to_file_string()))
@@ -141,6 +143,7 @@ impl UpgradeInteractive {
                 // The suggestions keep the modifier of the current range
                 let options = ResolveOptions {
                     active_workspace_ident: active_workspace_ident.clone(),
+                    scope: DependencyScope::default(),
                     range_kind: upgrade_interactive::range_modifier(&ident, &range).unwrap_or(default_range_kind),
                     resolve_tags: true,
                     allow_reuse: false,
@@ -166,7 +169,7 @@ impl UpgradeInteractive {
         }
 
         let changes
-            = model.changes();
+            = model.changes()?;
 
         if changes.is_empty() {
             return Ok(exit_status_from_code(0));

@@ -265,7 +265,7 @@ fn compute_tree(project: &Project, install_state: &InstallState, tree_idx: usize
             .map(|r| r.version.clone());
 
         let is_root = matches!(
-            subject.reference.physical_reference(),
+            subject.reference.physical_reference().unqualified_reference(),
             Reference::WorkspaceIdent(_) | Reference::WorkspacePath(_) | Reference::Link(_)
         ) || workspace_locators.contains(&subject);
 
