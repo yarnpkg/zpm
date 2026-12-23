@@ -16,7 +16,7 @@ use crate::{
         summary::{CrateDependency, CrateSource, CrateSummary, declare_dependencies},
     },
     error::Error,
-    manifests::WorkspaceManifest,
+    manifests::{WorkspaceManifest, cargo_toml::declare_dependency},
     project::Workspace,
 };
 
@@ -147,10 +147,7 @@ pub fn load_crates(project_cwd: &Path, islands: &BTreeMap<String, IslandDefiniti
 
         for member in cargo_workspace.iter().flat_map(|workspace| &workspace.members) {
             let crate_dependencies = member.dependencies.iter()
-                .filter_map(|dependency| match &dependency.source {
-                    CargoDependencySource::Path {path, ..} if member_paths.contains(path) => Some(path.clone()),
-                    _ => None,
-                })
+                .filter_map(|dependency| declare_dependency(dependency, &member_paths))
                 .collect();
 
             let workspace = workspaces.iter_mut()

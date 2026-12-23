@@ -8,6 +8,7 @@ use crate::{
     ecosystems::EcosystemOption,
     error::Error,
     git_utils,
+    manifests::DependencyKind,
     project::{Project, Workspace},
     workspace_glob::WorkspaceGlob,
 };
@@ -29,28 +30,18 @@ impl FollowedDependencies {
     /// The workspaces a workspace depends on (through `workspace:` ranges)
     /// for this kind of dependencies.
     pub fn of(&self, project: &Project, workspace: &Workspace) -> BTreeSet<Ident> {
-        let mut dependencies
-            = BTreeSet::new();
+        project.dependencies_on_workspaces(workspace).into_iter()
+            .filter(|dependency| dependency.declared.as_ref().is_some_and(|declared| {
+                let is_followed = match declared.kind {
+                    DependencyKind::Regular => matches!(self, FollowedDependencies::All | FollowedDependencies::Prod),
+                    DependencyKind::Dev => matches!(self, FollowedDependencies::All | FollowedDependencies::Dev),
+                    DependencyKind::Optional => false,
+                };
 
-        if matches!(self, FollowedDependencies::All | FollowedDependencies::Prod) {
-            dependencies.extend(project.crate_dependencies(workspace).map(|dependency| dependency.name.clone()));
-
-            for (ident, descriptor) in workspace.package_json().into_iter().flat_map(|manifest| manifest.remote.dependencies.iter()) {
-                if descriptor.range.is_workspace() {
-                    dependencies.insert(ident.clone());
-                }
-            }
-        }
-
-        if matches!(self, FollowedDependencies::All | FollowedDependencies::Dev) {
-            for (ident, descriptor) in workspace.package_json().into_iter().flat_map(|manifest| manifest.dev_dependencies.iter()) {
-                if descriptor.range.is_workspace() {
-                    dependencies.insert(ident.clone());
-                }
-            }
-        }
-
-        dependencies
+                is_followed && declared.descriptor.range.is_workspace()
+            }))
+            .map(|dependency| dependency.workspace.name.clone())
+            .collect()
     }
 }
 

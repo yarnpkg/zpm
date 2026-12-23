@@ -1,4 +1,4 @@
-import {PortablePath, npath, ppath, xfs}                                                                           from '@yarnpkg/fslib';
+import {npath, ppath, xfs}                                                                                         from '@yarnpkg/fslib';
 import {execFileSync}                                                                                              from 'child_process';
 import {tests, yarn}                                                                                               from 'pkg-tests-core';
 
@@ -476,6 +476,55 @@ describe(`Features`, () => {
         });
 
         await run(`install`);
+      }),
+    );
+
+    test(
+      `it should follow the path dependencies of the crates by their kind`,
+      makeTemporaryEnv({
+        workspaces: [`crates/*`],
+      }, async ({path, run}) => {
+        await setupCargoIsland(path);
+
+        await writeFiles(path, {
+          [`crates/app/Cargo.toml`]: makeCrate(`app`, `[dependencies]\ncore = { path = "../core" }\n\n[dev-dependencies]\ntestkit = { path = "../testkit" }\n`),
+          [`crates/core/Cargo.toml`]: makeCrate(`core`),
+          [`crates/testkit/Cargo.toml`]: makeCrate(`testkit`),
+        });
+
+        await run(`install`);
+
+        const followed = async (kind: string) => {
+          const {stdout} = await run(`workspaces`, `foreach`, `--from`, `app`, `--follow-dependencies`, `--followed-dependencies`, kind, `-e`, `rs`, `exec`, `pwd`);
+          return stdout.trim().split(`\n`).map((line: string) => ppath.basename(npath.toPortablePath(line.trim()))).sort();
+        };
+
+        await expect(followed(`prod`)).resolves.toEqual([`app`, `core`]);
+        await expect(followed(`dev`)).resolves.toEqual([`app`, `testkit`]);
+        await expect(followed(`all`)).resolves.toEqual([`app`, `core`, `testkit`]);
+      }),
+    );
+
+    test(
+      `it should refuse the packages depending on a crate`,
+      makeTemporaryMonorepoEnv({
+        workspaces: [`packages/*`, `crates/*`],
+      }, {
+        [`packages/web`]: {name: `web`, dependencies: {[`core`]: `workspace:^`}},
+      }, async ({path, run}) => {
+        await setupCargoIsland(path, [`core`]);
+
+        await writeFiles(path, {
+          [`crates/core/Cargo.toml`]: makeCrate(`core`),
+        });
+
+        await expect(run(`install`)).rejects.toMatchObject({
+          code: 1,
+          stdout: expect.stringContaining(`web depends on core@workspace:^, which is a workspace with a Cargo.toml`),
+        });
+
+        // The commands editing the manifests can still fix them
+        await run(`remove`, `core`, {cwd: ppath.join(path, `packages/web`)});
       }),
     );
 

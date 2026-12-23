@@ -49,5 +49,21 @@ describe(`Commands`, () => {
         expect(started.sort()).toEqual([`app:build`, `lib:build`, `ui:build`, `util:build`]);
       }),
     );
+
+    test(
+      `workspaces foreach --follow-dependencies should follow the dependencies aliasing a workspace`,
+      makeTemporaryMonorepoEnv({
+        name: `root`,
+        workspaces: [`packages/*`],
+      }, {
+        [`packages/ui`]: {name: `ui`},
+        [`packages/web`]: {name: `web`, dependencies: {[`ui-alias`]: `workspace:ui`}},
+      }, async ({run}) => {
+        await run(`install`);
+
+        const {stdout} = await run(`workspaces`, `foreach`, `--from`, `web`, `--follow-dependencies`, `exec`, `node`, `-p`, `require("./package.json").name`);
+        expect(stdout.trim().split(`\n`).sort()).toEqual([`ui`, `web`]);
+      }),
+    );
   });
 });

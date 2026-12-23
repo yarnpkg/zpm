@@ -9,6 +9,7 @@ use crate::{
     git_utils,
     lockfile_tree::compute_workspace_tree_hashes,
     project::{Project, Workspace},
+    workspace_graph::WorkspaceMatch,
 };
 
 /// List the workspaces in the project
@@ -191,48 +192,23 @@ impl WorkspacesList {
                     let mut matched_paths = Vec::new();
                     let mut mismatched_strs = Vec::new();
 
-                    for hard in workspace.package_json().into_iter().flat_map(|manifest| manifest.iter_hard_dependencies()) {
-                        let ident = hard.ident;
-                        let descriptor = hard.descriptor;
-                        let Some(target_workspace) = project.try_package_workspace_by_ident(ident) else {
+                    for dependency in project.dependencies_on_workspaces(workspace) {
+                        let Some(declared) = &dependency.declared else {
                             continue;
                         };
 
-                        let target_version = target_workspace.version();
+                        let descriptor
+                            = &declared.descriptor;
 
-                        let matches = match &descriptor.range {
-                            zpm_primitives::Range::WorkspaceMagic(_) => true,
-                            zpm_primitives::Range::WorkspacePath(_) => true,
-                            // `workspace:my-pkg` re-references the
-                            // workspace by ident; since we already
-                            // matched the target workspace by ident
-                            // above, this always pairs them up.
-                            zpm_primitives::Range::WorkspaceIdent(_) => true,
-                            zpm_primitives::Range::WorkspaceSemver(params) => {
-                                target_version.map_or(true, |v| params.range.check(v))
-                            },
-                            zpm_primitives::Range::AnonymousSemver(params) => {
-                                target_version.map_or(true, |v| params.range.check(v))
-                            },
-                            zpm_primitives::Range::RegistrySemver(params) => {
-                                target_version.map_or(true, |v| params.range.check(v))
-                            },
-                            _ => false,
-                        };
+                        // The aliases lead to the workspace their range names,
+                        // rather than to the one of their name
+                        let matches = descriptor.ident != dependency.workspace.name
+                            || project.workspace_satisfies(dependency.workspace, descriptor) == WorkspaceMatch::Matches;
 
-                        if matches {
-                            matched_paths.push(&target_workspace.rel_path);
-                        } else {
-                            mismatched_strs.push(format!("{}@{}", ident.to_file_string(), descriptor.range.to_file_string()));
-                        }
-                    }
-
-                    for dependency in project.crate_dependencies(workspace) {
-                        let rel_path
-                            = &dependency.rel_path;
-
-                        if !matched_paths.contains(&rel_path) {
-                            matched_paths.push(rel_path);
+                        if !matches {
+                            mismatched_strs.push(format!("{}@{}", descriptor.ident.to_file_string(), descriptor.range.to_file_string()));
+                        } else if !matched_paths.contains(&&dependency.workspace.rel_path) {
+                            matched_paths.push(&dependency.workspace.rel_path);
                         }
                     }
 
