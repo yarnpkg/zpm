@@ -1,9 +1,9 @@
 use std::borrow::Cow;
 
-use zpm_primitives::{AnonymousSemverRange, AnonymousTagRange, Descriptor, Ident, JsrSemverRange, JsrTagRange, Locator, Range, Reference, Registry, RegistryReference, RegistrySemverRange, RegistryTagRange};
+use zpm_primitives::{AnonymousSemverRange, AnonymousTagRange, Descriptor, EcosystemName, Ident, JsrSemverRange, JsrTagRange, Locator, Range, Reference, Registry, RegistryReference, RegistrySemverRange, RegistryTagRange};
 
 use crate::{
-    ecosystems::{Ecosystem, EcosystemId},
+    ecosystems::Ecosystem,
     error::Error,
     fetchers,
     install::{FetchResult, InstallContext, ResolutionResult},
@@ -26,7 +26,7 @@ pub enum NpmRange<'a> {
 }
 
 impl Ecosystem for NpmEcosystem {
-    const ID: EcosystemId = EcosystemId::Npm;
+    const ID: EcosystemName = EcosystemName::Npm;
 
     type Range<'a> = NpmRange<'a>;
     type Reference = RegistryReference;

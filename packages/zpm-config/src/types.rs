@@ -324,12 +324,3 @@ pub enum NpmTrustPolicy {
     NoDowngrade,
 }
 
-#[zpm_enum(error = ConfigurationError, or_else = |s| Err(ConfigurationError::EnumError(s.to_string())))]
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum EcosystemFilter {
-    #[literal("npm")]
-    Npm,
-
-    #[literal("pypi")]
-    Pypi,
-}

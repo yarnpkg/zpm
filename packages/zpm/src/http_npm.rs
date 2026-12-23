@@ -10,9 +10,9 @@ use serde::Deserialize;
 use sha2::{Sha256, Digest};
 use tokio::sync::OnceCell;
 use tokio::task::JoinHandle;
-use zpm_config::{Configuration, EcosystemFilter, NpmRegistry, NpmScope, NpmTrustPolicy};
+use zpm_config::{Configuration, NpmRegistry, NpmScope, NpmTrustPolicy};
 use zpm_parsers::JsonDocument;
-use zpm_primitives::Ident;
+use zpm_primitives::{EcosystemName, Ident};
 use zpm_utils::{DataType, Path, ToFileString};
 
 use crate::{
@@ -44,7 +44,7 @@ fn normalize_registry_url(registry: &str) -> &str {
 }
 
 fn registry_policy(config: &Configuration) -> RegistryPolicy<'_> {
-    RegistryPolicy::new(config, EcosystemFilter::Npm, registry_key_matches)
+    RegistryPolicy::new(config, EcosystemName::Npm, registry_key_matches)
 }
 
 fn legacy_scope_settings<'a>(config: &'a Configuration, ident: Option<&Ident>) -> Option<&'a NpmScope> {

@@ -1,10 +1,10 @@
 use std::borrow::Cow;
 
-use zpm_primitives::{Descriptor, Ident, Locator, PypiRegistryReference, PypiShorthandReference, PypiSpecifierRange, PypiTagRange, Range, Reference};
+use zpm_primitives::{Descriptor, EcosystemName, Ident, Locator, PypiRegistryReference, PypiShorthandReference, PypiSpecifierRange, PypiTagRange, Range, Reference};
 use zpm_utils::ToFileString;
 
 use crate::{
-    ecosystems::{Ecosystem, EcosystemId},
+    ecosystems::Ecosystem,
     error::Error,
     fetchers,
     install::{FetchResult, InstallContext, ResolutionResult},
@@ -48,7 +48,7 @@ impl PypiRange<'_> {
 }
 
 impl Ecosystem for PypiEcosystem {
-    const ID: EcosystemId = EcosystemId::Pypi;
+    const ID: EcosystemName = EcosystemName::Pypi;
 
     type Range<'a> = PypiRange<'a>;
     type Reference = PypiRegistryReference;
