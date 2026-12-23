@@ -650,6 +650,11 @@ impl Path {
         Ok(std::fs::metadata(self.sys_path()).ok_missing()?)
     }
 
+    /// Same as `fs_read`, but returns `None` if the path doesn't exist.
+    pub fn fs_read_if_exists(&self) -> Result<Option<Vec<u8>>, PathError> {
+        Ok(std::fs::read(self.sys_path()).ok_missing()?)
+    }
+
     /// Same as `fs_read_text`, but returns `None` if the path doesn't exist.
     pub fn fs_read_text_if_exists(&self) -> Result<Option<String>, PathError> {
         Ok(std::fs::read_to_string(self.sys_path()).ok_missing()?)

@@ -54,6 +54,31 @@ pub fn ensure_entry(store_root: &Path, name: &str, populate: impl FnOnce(&Path) 
     Ok(entry_path)
 }
 
+/// Extracts an archive that isn't one of npm: its files are at its root.
+pub fn unpack_zip(archive: &[u8], entry_path: &Path) -> Result<(), Error> {
+    for entry in zpm_formats::zip::entries_from_zip(archive)? {
+        let name
+            = entry.name.as_str();
+
+        if name.ends_with('/') || name.split('/').any(|segment| segment == "..") {
+            continue;
+        }
+
+        let target
+            = entry_path.with_join_str(name);
+
+        target.fs_create_parent()?;
+        target.fs_write(&entry.data)?;
+
+        let mode
+            = if entry.mode & 0o111 != 0 { 0o755 } else { 0o644 };
+
+        target.fs_set_mode(mode)?;
+    }
+
+    Ok(())
+}
+
 /// The name of the folder an entry is built in.
 ///
 /// The nonce keeps parallel extractions of the same package (the tree may

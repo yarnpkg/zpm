@@ -1,6 +1,6 @@
-import {Filename, ppath, xfs}                                                                    from '@yarnpkg/fslib';
+import {Filename, ppath, xfs}                                                                                        from '@yarnpkg/fslib';
 
-import {makeCrate, readCrates, readIsland, readManifest, setupCargoIsland, writeApp, writeFiles} from '../../../pkg-tests-core/sources/utils/cargo';
+import {makeCrate, readCrates, readIsland, readLockedVersions, readManifest, setupCargoIsland, writeApp, writeFiles} from '../../../pkg-tests-core/sources/utils/cargo';
 
 describe(`Features`, () => {
   describe(`Crate resolution`, () => {
@@ -419,6 +419,41 @@ describe(`Features`, () => {
 
         await run(`add`, `cargo-invalid-latest`, {cwd});
         await expect(readManifest(cwd)).resolves.toContain(`cargo-invalid-latest = "1.0.0"`);
+      }),
+    );
+
+    test(
+      `it should install the versions having larger numbers than npm supports`,
+      makeTemporaryEnv({
+        workspaces: [`crates/*`],
+      }, async ({path, run}) => {
+        await setupCargoIsland(path);
+        await writeApp(path, `cargo-large-version = "0.1"`);
+
+        await run(`install`);
+        await run(`install`, `--immutable`);
+
+        await expect(readLockedVersions(path)).resolves.toEqual([`app@0.1.0`, `cargo-large-version@0.1.20261222101530123`]);
+      }),
+    );
+
+    test(
+      `it should not use the versions depending on crates that don't exist`,
+      makeTemporaryEnv({
+        workspaces: [`crates/*`],
+      }, async ({path, run}) => {
+        await setupCargoIsland(path);
+        await writeApp(path, `cargo-missing-dep = "1"`);
+
+        await run(`install`);
+        await expect(readLockedVersions(path)).resolves.toEqual([`app@0.1.0`, `cargo-missing-dep@1.0.0`]);
+
+        await writeApp(path, `cargo-missing-dep = "1.1"`);
+
+        await expect(run(`install`)).rejects.toMatchObject({
+          code: 1,
+          stdout: expect.stringContaining(`Crate cargo-does-not-exist isn't in the index`),
+        });
       }),
     );
   });

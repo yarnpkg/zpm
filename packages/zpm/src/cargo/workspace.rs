@@ -250,6 +250,17 @@ pub struct IslandCrates {
 }
 
 pub fn describe_island_crates(project_cwd: &Path, workspace: CargoWorkspace, crates: &[&Workspace]) -> Result<IslandCrates, Error> {
+    let idents_by_path = crates.iter()
+        .map(|workspace| (&workspace.rel_path, &workspace.name))
+        .collect::<BTreeMap<_, _>>();
+
+    describe_crates(project_cwd, workspace, &idents_by_path)
+}
+
+/// Same as `describe_island_crates`, given the name of the crate of each
+/// folder; it's also what tells whether Yarn can install them at all (cf
+/// `yarn import cargo`).
+pub fn describe_crates(project_cwd: &Path, workspace: CargoWorkspace, idents_by_path: &BTreeMap<&Path, &Ident>) -> Result<IslandCrates, Error> {
     if workspace.has_replace {
         return Err(unsupported(&workspace.manifest_path, "Cargo deprecated `[replace]`; use `[patch]` instead"));
     }
@@ -257,10 +268,6 @@ pub fn describe_island_crates(project_cwd: &Path, workspace: CargoWorkspace, cra
     if !workspace.patches.is_empty() {
         return Err(unsupported(&workspace.manifest_path, "`[patch]` isn't supported yet"));
     }
-
-    let idents_by_path = crates.iter()
-        .map(|workspace| (&workspace.rel_path, &workspace.name))
-        .collect::<BTreeMap<_, _>>();
 
     let mut summaries
         = BTreeMap::new();
@@ -279,7 +286,7 @@ pub fn describe_island_crates(project_cwd: &Path, workspace: CargoWorkspace, cra
         let ident
             = idents_by_path[&member.rel_path];
         let summary
-            = summarize_member(&manifest_path, member, &idents_by_path)?;
+            = summarize_member(&manifest_path, member, idents_by_path)?;
 
         let declared
             = declare_dependencies(&summary.active_dependencies(&summary.all_features()))?;

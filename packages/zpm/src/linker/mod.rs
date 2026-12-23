@@ -11,6 +11,7 @@ use crate::{
     project::Project,
 };
 
+pub mod cargo;
 pub mod helpers;
 pub mod nm;
 pub mod package_map;
@@ -58,13 +59,10 @@ pub async fn link_project<'a>(project: &'a Project, install: &'a Install) -> Res
                 result.build_requests.extend(island_result.build_requests);
             },
 
-            // The crates are downloaded, but Cargo isn't told about them yet
             IslandLinker::Cargo => {
-                for workspace in &project.workspaces {
-                    if island.workspace_idents.contains(&workspace.name) {
-                        result.packages_by_location.insert(workspace.rel_path.clone(), workspace.locator());
-                    }
-                }
+                let island_result = cargo::link_island_cargo(project, install, island).await?;
+                result.packages_by_location.extend(island_result.packages_by_location);
+                result.build_requests.extend(island_result.build_requests);
             },
 
             IslandLinker::Venv => {
@@ -78,7 +76,24 @@ pub async fn link_project<'a>(project: &'a Project, install: &'a Install) -> Res
     Ok(result)
 }
 
+/// The files of the project that the linkers have to update for the tools
+/// reading them (the ones of Cargo). They're prepared before
+/// anything is linked, for the immutable installs to fail without having
+/// changed the project, and written once everything is (cf
+/// `finish_project_files`).
+pub fn prepare_project_files(project: &Project, install: &Install) -> Result<Vec<cargo::CargoFileUpdate>, Error> {
+    cargo::prepare_files(project, install)
+}
+
+/// Writes the files prepared by `prepare_project_files`, once the project
+/// got linked.
+pub async fn finish_project_files(project: &mut Project, install: &Install, updates: &[cargo::CargoFileUpdate]) -> Result<(), Error> {
+    cargo::finish_islands(project, install, updates).await
+}
+
 fn cleanup_inactive_linker_artifacts(project: &Project) -> Result<(), Error> {
+    cargo::cleanup_inactive_islands(project)?;
+
     let active = project.config.settings.node_linker.value;
 
     if active != NodeLinker::Pnp {

@@ -247,28 +247,7 @@ fn ensure_unpacked(project: &Project, interpreter: &Interpreter, locator: &Locat
         = format!("{}-{}", locator.ident.slug(), key.short());
 
     unpacked_store::ensure_entry(&store_root(project), &name, |entry_path| {
-        let bytes
-            = archive_path.fs_read()?;
-
-        for entry in zpm_formats::zip::entries_from_zip(&bytes)? {
-            let name
-                = entry.name.as_str();
-
-            if name.ends_with('/') || name.split('/').any(|segment| segment == "..") {
-                continue;
-            }
-
-            let target
-                = entry_path.with_join_str(name);
-
-            target.fs_create_parent()?;
-            target.fs_write(&entry.data)?;
-
-            let mode
-                = if entry.mode & 0o111 != 0 { 0o755 } else { 0o644 };
-
-            target.fs_set_mode(mode)?;
-        }
+        unpacked_store::unpack_zip(&archive_path.fs_read()?, entry_path)?;
 
         // Earlier releases, which may share the store with this one, look
         // for this marker to tell whether an entry is complete
