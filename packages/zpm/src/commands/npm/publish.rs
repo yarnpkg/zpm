@@ -114,7 +114,7 @@ impl Publish {
         let published_workspace
             = project.active_workspace()?;
 
-        if published_workspace.manifest.private == Some(true) {
+        if published_workspace.package_json().and_then(|manifest| manifest.private) == Some(true) {
             return Err(Error::CannotPublishPrivatePackage);
         }
 

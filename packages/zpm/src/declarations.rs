@@ -6,7 +6,7 @@ use zpm_primitives::{Descriptor, EcosystemName, Ident, Range};
 use zpm_utils::{FromFileString, IoResultExt, Path, ToFileString};
 
 use crate::{
-    ecosystems::{BareRange, DependencyScope, EcosystemExt},
+    ecosystems::{BareRange, DependencyScope, EcosystemExt, EcosystemRange},
     error::Error,
     lockfile::workspace_profiles_from_config,
     manifest::HardDependencyKind,
@@ -22,6 +22,10 @@ use crate::{
 pub enum DeclarationSource {
     /// A dependency field of a workspace package.json
     Manifest(HardDependencyKind),
+
+    /// A dependency table of a Cargo.toml: the one of a crate, or the
+    /// `[workspace.dependencies]` the crate inherits the dependency from
+    CargoManifest(String),
 
     /// An entry of a workspace profile, which the configuration file of the
     /// project provides to the workspaces extending the profile
@@ -63,6 +67,17 @@ pub struct Declaration {
 }
 
 impl Declaration {
+    /// The ecosystem of the dependency: the one its range names, or the one
+    /// of whatever declares it.
+    pub fn ecosystem(&self) -> EcosystemName {
+        let descriptor
+            = self.descriptor();
+
+        EcosystemRange::of(&descriptor.unpatched().range)
+            .filter(|range| range.ecosystem() != EcosystemName::DEFAULT)
+            .map_or(self.scope.ecosystem, |range| range.ecosystem())
+    }
+
     /**
      * List the dependencies declared by the workspaces (`dependencies`,
      * `optionalDependencies`, `devDependencies`; peer dependencies aren't
@@ -78,7 +93,7 @@ impl Declaration {
      */
     pub fn list(project: &Project, ecosystems: &BTreeSet<EcosystemName>) -> Result<Vec<Declaration>, Error> {
         let mut declarations
-            = project.list_declarations(ecosystems);
+            = project.list_declarations(ecosystems)?;
 
         // Settings can come from other places (the home folder, the
         // environment), but only those written in the configuration file of
@@ -106,7 +121,7 @@ impl Declaration {
                         => (profile_scopes.get(profile), ecosystems.get(&EcosystemName::DEFAULT)),
                     DeclarationSource::Catalog(catalog)
                         => (catalog_scopes.get(&(catalog.clone(), declaration.ident.clone())), ecosystems.first()),
-                    DeclarationSource::Manifest(_)
+                    DeclarationSource::Manifest(_) | DeclarationSource::CargoManifest(_)
                         => (None, None),
                 };
 
@@ -140,7 +155,7 @@ impl Declaration {
     /**
      * What the workspaces that each profile applies to are about. The
      * profiles add dependencies to what comes from a package.json, so the
-     * other manifests don't count.
+     * crates don't count.
      */
     fn list_profile_scopes(project: &Project) -> Result<BTreeMap<String, Vec<DependencyScope>>, Error> {
         let profiles
@@ -153,7 +168,11 @@ impl Declaration {
             let scope
                 = project.dependency_scope(workspace);
 
-            for profile in applicable_profiles(&profiles, &workspace.manifest)? {
+            let Some(manifest) = workspace.package_json() else {
+                continue;
+            };
+
+            for profile in applicable_profiles(&profiles, manifest)? {
                 profile_scopes.entry(profile.to_string())
                     .or_default()
                     .push(scope.clone());
@@ -183,7 +202,7 @@ impl Declaration {
             let scope
                 = project.dependency_scope(workspace);
 
-            for dependency in workspace.manifest.iter_hard_dependencies() {
+            for dependency in workspace.package_json().into_iter().flat_map(|manifest| manifest.iter_hard_dependencies()) {
                 push_scopes(dependency.descriptor, std::slice::from_ref(&scope));
             }
         }

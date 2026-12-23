@@ -1,4 +1,4 @@
-use zpm_primitives::{AnonymousSemverRange, Descriptor, RegistrySemverRange, WorkspaceIdentRange};
+use zpm_primitives::{AnonymousSemverRange, Descriptor, RegistrySemverRange};
 
 use crate::{
     error::Error,
@@ -11,7 +11,7 @@ pub async fn resolve_descriptor(context: &InstallContext<'_>, descriptor: &Descr
         .expect("The project is required for resolving an anonymous semver range");
 
     if project.config.settings.enable_transparent_workspaces.value {
-        if let Ok(workspace) = workspace::resolve_name_descriptor(context, descriptor, &WorkspaceIdentRange {ident: descriptor.ident.clone()}) {
+        if let Some(workspace) = workspace::resolve_transparent_descriptor(context, descriptor) {
             if params.range.check(&workspace.resolution.version) {
                 return Ok(workspace);
             }

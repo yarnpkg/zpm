@@ -480,7 +480,7 @@ pub fn pack_manifest(project: &Project, workspace: &Workspace, options: &PackOpt
                             = project.workspace_by_ident(&descriptor.ident)?;
 
                         Some(Range::AnonymousSemver(AnonymousSemverRange {
-                            range: workspace.manifest.remote.version.clone().unwrap_or_default().to_range(params.magic),
+                            range: workspace.version().cloned().unwrap_or_default().to_range(params.magic),
                         }))
                     },
 
@@ -489,7 +489,7 @@ pub fn pack_manifest(project: &Project, workspace: &Workspace, options: &PackOpt
                             = project.workspace_by_ident(&params.ident)?;
 
                         Some(Range::AnonymousSemver(AnonymousSemverRange {
-                            range: workspace.manifest.remote.version.clone().unwrap_or_default().to_range(zpm_semver::RangeKind::Exact),
+                            range: workspace.version().cloned().unwrap_or_default().to_range(zpm_semver::RangeKind::Exact),
                         }))
                     },
 
@@ -498,7 +498,7 @@ pub fn pack_manifest(project: &Project, workspace: &Workspace, options: &PackOpt
                             = project.workspace_by_rel_path(&params.path)?;
 
                         Some(Range::AnonymousSemver(AnonymousSemverRange {
-                            range: workspace.manifest.remote.version.clone().unwrap_or_default().to_range(zpm_semver::RangeKind::Exact),
+                            range: workspace.version().cloned().unwrap_or_default().to_range(zpm_semver::RangeKind::Exact),
                         }))
                     },
 
@@ -555,7 +555,7 @@ pub fn pack_manifest(project: &Project, workspace: &Workspace, options: &PackOpt
 
                 Some(workspace.and_then(move |workspace| {
                     Ok(Descriptor::new(ident.clone(), AnonymousSemverRange {
-                        range: workspace.manifest.remote.version.clone().unwrap_or_default().to_range(params.magic),
+                        range: workspace.version().cloned().unwrap_or_default().to_range(params.magic),
                     }.into()))
                 }))
             },
@@ -566,7 +566,7 @@ pub fn pack_manifest(project: &Project, workspace: &Workspace, options: &PackOpt
 
                 Some(workspace.and_then(move |workspace| {
                     Ok(Descriptor::new(ident.clone(), AnonymousSemverRange {
-                        range: workspace.manifest.remote.version.clone().unwrap_or_default().to_range(zpm_semver::RangeKind::Exact),
+                        range: workspace.version().cloned().unwrap_or_default().to_range(zpm_semver::RangeKind::Exact),
                     }.into()))
                 }))
             },
@@ -624,7 +624,7 @@ pub fn pack_list(project: &Project, workspace: &Workspace, manifest: &Manifest) 
 
     let mut glob_ignore = PackIgnore::new();
 
-    if let Some(files) = &workspace.manifest.files {
+    if let Some(files) = workspace.package_json().and_then(|manifest| manifest.files.as_ref()) {
         pack_list.ignore_files.remove(&Path::new());
 
         glob_ignore.add(&Path::new(), "*")?;

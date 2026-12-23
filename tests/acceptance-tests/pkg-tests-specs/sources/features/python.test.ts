@@ -865,7 +865,7 @@ describe(`Features`, () => {
           stdout: expect.stringMatching(/no-such-package[^\n]*doesn't match any dependency/),
         });
 
-        await expect(run(`workspaces`, `list`, `-e`, `rust`)).rejects.toThrow(/Invalid ecosystem \(rust\); expected js or py/);
+        await expect(run(`workspaces`, `list`, `-e`, `rust`)).rejects.toThrow(/Invalid ecosystem \(rust\); expected one of js, py, rs/);
 
         await run(`up`, `-e`, `py`, `pypi-no-deps`, UPDATE);
 

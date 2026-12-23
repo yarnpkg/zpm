@@ -13,7 +13,7 @@ use serde::{Deserialize, Serialize};
 use zpm_utils::{FromFileString, ToFileString};
 
 use crate::{
-    build, cache::CompositeCache, constraints::check_constraints, content_flags::ContentFlags, ecosystems::{BareRange, EcosystemExt, EcosystemInputs, EcosystemRange}, error::Error, fetchers::{PackageData, SyncFetchAttempt, fetch_locator, patch::has_builtin_patch, try_fetch_locator_sync}, graph::WaitMap, http_npm, linker, lockfile::{Lockfile, LockfileCatalogs, LockfileEntry, LockfileIsland, LockfileMetadata, LockfilePackageExtension, LockfileProject, LockfileWorkspaceProfiles, catalogs_from_config, workspace_profiles_from_config}, metadata_cache, overrides::{OverrideAction, OverrideMatcher, OverrideRule, OverrideSet}, primitives_exts::{InnerDependencyKind, RangeExt}, project::{InstallMode, Project, WorkspaceSet}, report::{self, ReportContext, async_section, current_report, with_context_result}, resolvers::{Resolution, SyncResolutionAttempt, pypi, catalog::{catalog_name, lookup_catalog_entry_in, lookup_catalog_peer_range_in}, resolve_descriptor, resolve_locator, try_resolve_descriptor_sync}, tree_resolver::{ResolutionTree, TreeResolver}
+    build, cache::CompositeCache, cargo::workspace::prepare_workspace_members, constraints::check_constraints, content_flags::ContentFlags, ecosystems::{BareRange, EcosystemExt, EcosystemInputs, EcosystemRange}, error::Error, fetchers::{PackageData, SyncFetchAttempt, fetch_locator, patch::has_builtin_patch, try_fetch_locator_sync}, graph::WaitMap, http_npm, linker, lockfile::{Lockfile, LockfileCatalogs, LockfileEntry, LockfileIsland, LockfileMetadata, LockfilePackageExtension, LockfileProject, LockfileWorkspaceProfiles, catalogs_from_config, workspace_profiles_from_config}, metadata_cache, overrides::{OverrideAction, OverrideMatcher, OverrideRule, OverrideSet}, primitives_exts::{InnerDependencyKind, RangeExt}, project::{InstallMode, Project, WorkspaceSet}, report::{self, ReportContext, async_section, current_report, with_context_result}, resolvers::{Resolution, SyncResolutionAttempt, pypi, catalog::{catalog_name, lookup_catalog_entry_in, lookup_catalog_peer_range_in}, resolve_descriptor, resolve_locator, try_resolve_descriptor_sync}, tree_resolver::{ResolutionTree, TreeResolver}
 };
 
 #[derive(Clone)]
@@ -176,7 +176,7 @@ impl<'a> InstallContext<'a> {
             .collect();
 
         let dependency_overrides = project
-            .map(|project| project.root_workspace().manifest.resolutions.to_rules().collect::<OverrideSet>())
+            .map(|project| project.root_manifest().resolutions.to_rules().collect::<OverrideSet>())
             .unwrap_or_default();
 
         let workspace_profiles = project
@@ -873,7 +873,7 @@ fn render_peer_warning(
 /// resolution. We allow a lower compatible pin (lockfile lag is fine)
 /// and only fail when the pin is *out of range* — the supply-chain
 /// case the flag is designed to catch.
-fn verify_resolution_consistency(descriptor: &Descriptor, locator: &Locator) -> Result<(), Error> {
+pub fn verify_resolution_consistency(descriptor: &Descriptor, locator: &Locator) -> Result<(), Error> {
     let mismatch = || Error::ResolutionMismatch(descriptor.clone(), locator.clone());
 
     // A package qualified with an ecosystem is where its inner range says
@@ -1037,7 +1037,7 @@ fn preferred_resolution(ctx: &InstallContext<'_>, lockfile: &Lockfile, descripto
         = lockfile.preferred_versions.get(&descriptor.ident)?;
 
     // Workspaces are resolved from the project, whatever the range
-    if ctx.project.is_some_and(|project| project.workspace_by_ident(&descriptor.ident).is_ok()) {
+    if ctx.project.is_some_and(|project| project.try_package_workspace_by_ident(&descriptor.ident).is_some()) {
         return None;
     }
 
@@ -1105,6 +1105,10 @@ pub struct InstallState {
     /// depend on (cf `is_foreign_workspace`).
     pub venv_islands: BTreeSet<String>,
 
+    /// The islands installing crates, which only depend on other crates.
+    pub cargo_islands: BTreeSet<String>,
+
+
     pub descriptor_to_locator: BTreeMap<Descriptor, Locator>,
     pub normalized_resolutions: BTreeMap<Locator, Resolution>,
     pub packages_by_location: BTreeMap<Path, Locator>,
@@ -1162,6 +1166,7 @@ impl Default for InstallState {
             resolution_tree: ResolutionTree::default(),
             island_resolution_trees: BTreeMap::new(),
             venv_islands: BTreeSet::new(),
+            cargo_islands: BTreeSet::new(),
             descriptor_to_locator: BTreeMap::new(),
             normalized_resolutions: BTreeMap::new(),
             packages_by_location: BTreeMap::new(),
@@ -1210,16 +1215,16 @@ impl InstallState {
     /// island can depend on it), but only this one has everything it
     /// depends on.
     pub fn workspace_resolution_tree(&self, workspace: &Ident) -> &ResolutionTree {
-        self.island_resolution_trees.values()
-            .find(|tree| tree.roots.iter().any(|root| &root.ident == workspace))
-            .unwrap_or(&self.resolution_tree)
+        self.resolution_trees()
+            .nth(self.workspace_resolution_tree_index(workspace))
+            .unwrap()
     }
 
     /// Same as `workspace_resolution_tree`, but returns the index the tree
     /// has in `resolution_trees`.
     pub fn workspace_resolution_tree_index(&self, workspace: &Ident) -> usize {
-        self.island_resolution_trees.values()
-            .position(|tree| tree.roots.iter().any(|root| &root.ident == workspace))
+        self.island_resolution_trees.iter()
+            .position(|(_, tree)| tree.roots.iter().any(|root| &root.ident == workspace))
             .map_or(0, |island_idx| island_idx + 1)
     }
 
@@ -1242,11 +1247,13 @@ impl InstallState {
             .map(|island_id| island_id.as_str())
     }
 
-    /// Whether a tree (an index in `resolution_trees`) is the one of an
-    /// island linked as Python environments (cf `venv_islands`).
-    fn is_venv_tree(&self, tree_idx: usize) -> bool {
+    /// Whether a tree (an index in `resolution_trees`) has everything its
+    /// workspaces reach, ie. is the one of an island linked as Python
+    /// environments (cf `venv_islands`) or made of crates, which only
+    /// depend on other crates.
+    fn is_self_contained_tree(&self, tree_idx: usize) -> bool {
         self.resolution_tree_island_id(tree_idx)
-            .is_some_and(|island_id| self.venv_islands.contains(island_id))
+            .is_some_and(|island_id| self.venv_islands.contains(island_id) || self.cargo_islands.contains(island_id))
     }
 
     /// Whether a package found in the given tree (an index in
@@ -1258,9 +1265,9 @@ impl InstallState {
     /// another tree resolved for the workspace and under it isn't what
     /// the workspace runs with. The Python environments are the exception:
     /// each of them holds everything its workspace reaches, whichever tree
-    /// the workspaces it depends on belong to.
+    /// the workspaces it depends on belong to. So do the trees of the crates.
     pub fn is_foreign_workspace(&self, tree_idx: usize, locator: &Locator) -> bool {
-        !self.is_venv_tree(tree_idx) && self.locator_resolution_tree_index(locator)
+        !self.is_self_contained_tree(tree_idx) && self.locator_resolution_tree_index(locator)
             .is_some_and(|workspace_tree_idx| workspace_tree_idx != tree_idx)
     }
 
@@ -1537,14 +1544,27 @@ impl Install {
             return Err(Error::ImmutablePackageManifest(refused_manifest_changes));
         }
 
+        let cargo_updates = self.resolved_islands.iter()
+            .filter_map(|island| island.crates.as_ref())
+            .filter_map(|crates| prepare_workspace_members(&crates.workspace).transpose())
+            .collect::<Result<Vec<_>, _>>()?;
+
+        if let Some((manifest_path, _)) = cargo_updates.first() {
+            if project.config.settings.enable_immutable_installs.value {
+                return Err(Error::ImmutableCargoWorkspace(manifest_path.clone()));
+            }
+        }
+
         if self.skip_link_step {
             if let Some(lockfile_update) = lockfile_update {
                 project.write_lockfile(lockfile_update)?;
             }
-        } else {
-            self.install_state.last_installed_at
-                = project.last_modified_at.as_nanos();
 
+            // The members of the Cargo workspace go with the lockfile
+            for (manifest_path, content) in &cargo_updates {
+                project.write_manifest(manifest_path, content)?;
+            }
+        } else {
             self.install_state.nm_mode
                 = Some(match project.config.settings.nm_mode.value {
                     zpm_config::NmMode::Classic => "classic".to_string(),
@@ -1557,6 +1577,13 @@ impl Install {
 
             let link_result
                 = async_section("Linking the project", link_future).await?;
+
+            for (manifest_path, content) in &cargo_updates {
+                project.write_manifest(manifest_path, content)?;
+            }
+
+            self.install_state.last_installed_at
+                = project.last_modified_at.as_nanos();
 
             for (location, locator) in &link_result.packages_by_location {
                 self.install_state.locations_by_package.insert(locator.clone(), location.clone());
@@ -1747,15 +1774,15 @@ impl<'a> InstallManager<'a> {
         if let Some(project) = self.context.project {
             http_npm::ensure_metadata_cache_dir(&project.config.settings.global_folder.value);
 
-            for workspace in &project.workspaces {
-                for legacy_key in &workspace.manifest.resolutions.legacy_glob_keys {
+            for (workspace, manifest) in project.workspaces.iter().filter_map(|workspace| Some((workspace, workspace.package_json()?))) {
+                for legacy_key in &manifest.resolutions.legacy_glob_keys {
                     crate::report::if_active_async(|report| {
                         report.warn(format!("Legacy glob syntax found in resolutions ({legacy_key}); the leading **/ prefix is no longer needed."));
                     }).await;
                 }
 
-                let has_string_bin = matches!(workspace.manifest.remote.bin, Some(crate::manifest::bin::BinField::String(_)));
-                if has_string_bin && workspace.manifest.name.is_none() {
+                let has_string_bin = matches!(manifest.remote.bin, Some(crate::manifest::bin::BinField::String(_)));
+                if has_string_bin && manifest.name.is_none() {
                     crate::report::if_active_async(|report| {
                         report.warn(format!(
                             "{}: String bin field, but no attached package name",
@@ -1764,7 +1791,7 @@ impl<'a> InstallManager<'a> {
                     }).await;
                 }
 
-                for nohoist_pattern in &workspace.manifest.workspaces.nohoist {
+                for nohoist_pattern in &manifest.workspaces.nohoist {
                     crate::report::if_active_async(|report| {
                         report.warn(format!(
                             "{}: 'nohoist' is deprecated, please use 'installConfig.hoistingLimits' instead (pattern: {})",
@@ -1822,10 +1849,13 @@ impl<'a> InstallManager<'a> {
             crate::island::resolve_island_engines(&self.context, &lockfile, islands).await?;
         }
 
-        // Island workspaces are fully handled by pubgrub — they don't go
-        // through greedy resolution or the PnP linker. Remove them from roots.
+        // The workspaces of the islands are fully handled by pubgrub — they
+        // don't go through greedy resolution or the PnP linker. Remove them
+        // from roots (the crates are always in an island).
         let island_workspace_idents: BTreeSet<Ident> = resolved_islands.as_ref()
-            .map(|islands| islands.iter().flat_map(|i| i.workspace_idents.iter().cloned()).collect())
+            .map(|islands| islands.iter()
+                .flat_map(|island| island.workspace_idents.iter().cloned())
+                .collect())
             .unwrap_or_default();
 
         self.result.roots.retain(|d| !island_workspace_idents.contains(&d.ident));
@@ -2224,6 +2254,11 @@ impl<'a> InstallManager<'a> {
 
             self.result.install_state.island_resolution_trees
                 .insert(island.id.clone(), island_tree);
+
+            if island.ecosystem == EcosystemName::Cargo {
+                self.result.install_state.cargo_islands
+                    .insert(island.id.clone());
+            }
 
             if island.linker == zpm_config::IslandLinker::Venv {
                 self.result.install_state.venv_islands

@@ -37,7 +37,7 @@ impl Ecosystem for CargoEcosystem {
     }
 
     /// The Cargo.toml files don't declare ranges, but requirements in their
-    /// own syntax.
+    /// own syntax (cf `CargoTomlHost`).
     fn unqualify_range(_range: &Range) -> Option<Range> {
         None
     }

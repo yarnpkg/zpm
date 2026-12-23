@@ -250,7 +250,7 @@ pub fn build_rows(declarations: Vec<Declaration>, is_workspace: impl Fn(&Ident) 
 
         let catalog = match &declaration.source {
             DeclarationSource::Catalog(name) => Some(name.clone()),
-            DeclarationSource::Manifest(_) | DeclarationSource::Profile(_) => None,
+            DeclarationSource::Manifest(_) | DeclarationSource::CargoManifest(_) | DeclarationSource::Profile(_) => None,
         };
 
         let key
@@ -458,6 +458,10 @@ impl Model {
                         .unwrap_or_else(|| declaration.file_path.to_file_string());
 
                     format!("{} ({})", workspace, kind.to_str())
+                },
+
+                DeclarationSource::CargoManifest(table) => {
+                    format!("{} ({})", declaration.file_path.to_file_string(), table)
                 },
 
                 DeclarationSource::Profile(profile) => {

@@ -152,7 +152,7 @@ pub async fn resolve_semver_or_workspace_descriptor(context: &InstallContext<'_>
         .expect("The project is required for resolving a workspace package");
 
     if project.config.settings.enable_transparent_workspaces.value {
-        if let Some(resolved) = workspace::resolve_ident(context, &descriptor.ident) {
+        if let Some(resolved) = workspace::resolve_package_ident(context, &descriptor.ident) {
             if params.range.check(&resolved.resolution.version) {
                 return Ok(resolved);
             }

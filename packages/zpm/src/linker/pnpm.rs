@@ -46,7 +46,7 @@ impl LinkTrees {
 
         trees.push((store_path.clone(), store_tree));
 
-        for workspace in &project.workspaces {
+        for workspace in project.package_json_workspaces() {
             let workspace_nm_path
                 = workspace.path.with_join_str("node_modules");
 

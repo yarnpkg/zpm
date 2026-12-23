@@ -14,9 +14,10 @@ pub fn fetch_locator_ident(context: &InstallContext, _locator: &Locator, params:
     let workspace
         = project.workspace_by_ident(&params.ident)?;
 
+    // The crates don't have a package.json
     Ok(FetchResult::new(PackageData::Local {
         package_directory: workspace.path.clone(),
-        is_synthetic_package: false,
+        is_synthetic_package: workspace.crate_manifest().is_some(),
     }))
 }
 
@@ -27,8 +28,9 @@ pub fn fetch_locator_path(context: &InstallContext, _locator: &Locator, params: 
     let workspace
         = project.workspace_by_rel_path(&params.path)?;
 
+    // The crates don't have a package.json
     Ok(FetchResult::new(PackageData::Local {
         package_directory: workspace.path.clone(),
-        is_synthetic_package: false,
+        is_synthetic_package: workspace.crate_manifest().is_some(),
     }))
 }

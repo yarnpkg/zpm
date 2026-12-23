@@ -1,14 +1,14 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use clipanion::cli;
-use zpm_primitives::{EcosystemName, Ident, IdentGlob, Range};
+use zpm_primitives::{CargoRangeParameters, Descriptor, EcosystemName, Ident, IdentGlob, Range};
 use zpm_semver::RangeKind;
-use zpm_utils::ToFileString;
+use zpm_utils::{FromFileString, ToFileString};
 
 use crate::{
     declarations::{Declaration, DeclarationSource},
     descriptor_loose::{self, LooseDescriptor, LooseResolution, UpgradeRequest},
-    ecosystems::{DependencyScope, EcosystemOption},
+    ecosystems::{DependencyScope, EcosystemOption, EcosystemRange},
     error::Error,
     install::InstallContext,
     manifest_update::ManifestUpdate,
@@ -22,8 +22,8 @@ use crate::{
 /// `devDependencies` and `optionalDependencies` of its workspaces, and in the workspace profiles (`workspaceProfiles`) of its `.yarnrc.yml`.
 /// `peerDependencies` are left unchanged. The command fails if one of the descriptors doesn't match any of those declarations.
 ///
-/// Only the workspaces of the same ecosystem as the current one are upgraded. The ecosystem of a workspace is the one of its linker: `py` for the
-/// islands using the `venv` linker, `js` otherwise. Use `-e,--ecosystem` to upgrade other ones instead; it can be repeated.
+/// Only the workspaces of the same ecosystem as the current one are upgraded. The ecosystem of a workspace is the one of its linker: `js`, `py` (the
+/// islands using the `venv` linker), or `rs` (those using `cargo`). Use `-e,--ecosystem` to upgrade other ones instead; it can be repeated.
 ///
 /// The entries of the catalogs (`catalog`, `catalogs`) are only upgraded on request, one catalog at a time: `--catalog` upgrades the matching entries
 /// of the default catalog, and `--catalog=<name>` those of the named one. Nothing but that catalog is modified then. The name has to be attached to
@@ -46,6 +46,9 @@ use crate::{
 /// - Ranges without a protocol, whether declared or requested, are about the packages of the ecosystem of the workspace: `>=1.16` is a range of PyPI
 ///   packages in a Python workspace. The Python packages keep their extras and markers, and only go to versions their island can use. There, `^` is a
 ///   lower bound (`>=1.2.3`), `~` a compatible release (`~=1.2.3`), and an exact range a pin (`==1.2.3`).
+///
+/// - The crates of the `Cargo.toml` files follow the same rules, except that the ranges have the meaning Cargo gives them. They keep their features,
+///   and those inherited from `[workspace.dependencies]` are upgraded there. The crates that don't come from the registry are left untouched.
 ///
 /// - `patch:` ranges keep their patch in all those cases: the rules above apply to the package the patch is applied to. Only a `patch:` range
 ///   replaces them. If the patch doesn't apply to the new version, the install fails just like it does for any patch that doesn't apply.
@@ -104,9 +107,9 @@ use crate::{
 ///
 /// `yarn up '@babel/*'`
 ///
-/// Upgrade a package of the Python workspaces from any workspace
+/// Upgrade a crate from any workspace
 ///
-/// `yarn up -e py httpx`
+/// `yarn up -e rs serde`
 ///
 /// Refresh the lockfile resolutions of lodash without changing the manifests
 ///
@@ -144,7 +147,7 @@ pub struct Up {
     #[cli::option("-R,--recursive", default = false)]
     recursive: bool,
 
-    /// Upgrade the workspaces of this ecosystem (`js` or `py`) rather than of the current one; can be repeated
+    /// Upgrade the workspaces of this ecosystem (`js`, `py`, or `rs`) rather than of the current one; can be repeated
     #[cli::option("-e,--ecosystem", default = vec![])]
     ecosystems: Vec<EcosystemOption>,
 
@@ -170,6 +173,34 @@ pub struct Up {
 
     /// Package descriptors or patterns to update
     descriptors: Vec<LooseDescriptor>,
+}
+
+/// What the command line requests for a package.
+struct PackageRequest {
+    ident: Ident,
+
+    /// The ecosystem of the package, when the command line names it. The
+    /// ecosystems have packages of the same name.
+    ecosystem: Option<EcosystemName>,
+
+    request: UpgradeRequest,
+}
+
+impl PackageRequest {
+    fn new(ident: Ident, request: UpgradeRequest) -> Self {
+        Self {ident, ecosystem: None, request}
+    }
+
+    fn is_about(&self, declaration: &Declaration) -> bool {
+        self.ident == declaration.ident
+            && self.ecosystem.is_none_or(|ecosystem| ecosystem == declaration.ecosystem())
+    }
+}
+
+/// How the messages name what a descriptor of the command line matches.
+fn pattern_name(descriptor: &LooseDescriptor) -> String {
+    descriptor.name_pattern()
+        .map_or_else(|| descriptor.to_file_string(), |(_, _, name)| name)
 }
 
 impl Up {
@@ -309,7 +340,7 @@ impl Up {
      * Turn each descriptor of the command line into what it requests, for
      * each of the package names it matches.
      */
-    async fn list_requests<'a>(&self, install_context: &'a InstallContext<'a>, resolve_options: &'a descriptor_loose::ResolveOptions, matched_idents: &BTreeSet<Ident>) -> Result<Vec<(String, Vec<(Ident, UpgradeRequest)>)>, Error> {
+    async fn list_requests<'a>(&self, install_context: &'a InstallContext<'a>, resolve_options: &'a descriptor_loose::ResolveOptions, matched_idents: &BTreeSet<Ident>) -> Result<Vec<(String, Vec<PackageRequest>)>, Error> {
         let mut pattern_requests
             = Vec::new();
 
@@ -318,19 +349,45 @@ impl Up {
                 LooseDescriptor::Ident(params) => {
                     let requests = LooseDescriptor::expand_ident(&params.ident, matched_idents)
                         .into_iter()
-                        .map(|ident| (ident, UpgradeRequest::Latest))
+                        .map(|ident| PackageRequest::new(ident, UpgradeRequest::Latest))
                         .collect();
 
-                    pattern_requests.push((params.ident.to_file_string(), requests));
+                    pattern_requests.push((pattern_name(descriptor), requests));
                 },
 
                 LooseDescriptor::Descriptor(params) => {
                     let requests = LooseDescriptor::expand_ident(&params.descriptor.ident, matched_idents)
                         .into_iter()
-                        .map(|ident| (ident, UpgradeRequest::Range(params.descriptor.range.clone())))
+                        .map(|ident| PackageRequest::new(ident, UpgradeRequest::Range(params.descriptor.range.clone())))
                         .collect();
 
-                    pattern_requests.push((params.descriptor.ident.to_file_string(), requests));
+                    pattern_requests.push((pattern_name(descriptor), requests));
+                },
+
+                LooseDescriptor::Cargo(params) => {
+                    let request = match (&params.selector, &params.parameters) {
+                        (None, None) => UpgradeRequest::Latest,
+
+                        (None, Some(parameters)) => {
+                            let parameters = CargoRangeParameters::from_file_string(parameters)
+                                .map_err(|_| Error::InvalidRange(format!("cargo:{}#{}", params.ident.to_file_string(), parameters)))?;
+
+                            UpgradeRequest::LatestCrate(parameters)
+                        },
+
+                        (Some(selector), parameters) => {
+                            let range = format!("cargo:{}{}", selector, parameters.as_ref().map(|parameters| format!("#{parameters}")).unwrap_or_default());
+
+                            UpgradeRequest::Range(Range::from_file_string(&range).map_err(|_| Error::InvalidRange(range.clone()))?)
+                        },
+                    };
+
+                    let requests = LooseDescriptor::expand_ident(&params.ident, matched_idents)
+                        .into_iter()
+                        .map(|ident| PackageRequest {ident, ecosystem: Some(EcosystemName::Cargo), request: request.clone()})
+                        .collect();
+
+                    pattern_requests.push((pattern_name(descriptor), requests));
                 },
 
                 // Those only tell which package they're about once resolved
@@ -342,7 +399,7 @@ impl Up {
                             .remove(0);
 
                     let requests
-                        = vec![(resolution.descriptor.ident, UpgradeRequest::Range(resolution.descriptor.range))];
+                        = vec![PackageRequest::new(resolution.descriptor.ident, UpgradeRequest::Range(resolution.descriptor.range))];
 
                     pattern_requests.push((descriptor.to_file_string(), requests));
                 },
@@ -357,7 +414,7 @@ impl Up {
      * it's most likely a typo or a misunderstanding, and succeeding would
      * let it go unnoticed.
      */
-    fn check_requests(catalog: Option<&str>, pattern_requests: &[(String, Vec<(Ident, UpgradeRequest)>)], declarations: &[Declaration], other_declarations: &[Declaration]) -> Result<(), Error> {
+    fn check_requests(catalog: Option<&str>, pattern_requests: &[(String, Vec<PackageRequest>)], declarations: &[Declaration], other_declarations: &[Declaration]) -> Result<(), Error> {
         let mut unmatched_patterns
             = Vec::new();
         let mut catalog_patterns
@@ -367,10 +424,10 @@ impl Up {
 
         for (pattern, requests) in pattern_requests {
             let find_request = |declaration: &Declaration| requests.iter()
-                .find(|(ident, _)| ident == &declaration.ident)
-                .map(|(_, request)| request);
+                .find(|request| request.is_about(declaration))
+                .map(|request| &request.request);
 
-            if catalog.is_some() && requests.iter().any(|(_, request)| matches!(request, UpgradeRequest::Range(Range::Catalog(_)))) {
+            if catalog.is_some() && requests.iter().any(|request| matches!(request.request, UpgradeRequest::Range(Range::Catalog(_)))) {
                 return Err(Error::ConflictingOptions("--catalog upgrades the entries of a catalog, which can't be references to a catalog themselves".to_string()));
             }
 
@@ -465,20 +522,16 @@ impl Up {
             = BTreeSet::new();
 
         for descriptor in &self.descriptors {
-            let ident = match descriptor {
-                LooseDescriptor::Ident(params) => &params.ident,
-                LooseDescriptor::Descriptor(params) => &params.descriptor.ident,
-                LooseDescriptor::Jsr(_) | LooseDescriptor::Range(_) => continue,
+            let Some((ident, pattern_ecosystem, pattern)) = descriptor.name_pattern() else {
+                continue;
             };
-
-            let pattern
-                = ident.to_file_string();
 
             if !patterns.contains(&pattern) {
                 continue;
             }
 
             let pattern_ecosystems = idents_by_ecosystem.iter()
+                .filter(|(ecosystem, _)| pattern_ecosystem.is_none_or(|pattern_ecosystem| pattern_ecosystem == **ecosystem))
                 .filter(|(_, idents)| !LooseDescriptor::expand_ident(ident, idents).is_empty())
                 .map(|(ecosystem, _)| *ecosystem)
                 .collect::<Vec<_>>();
@@ -509,19 +562,22 @@ impl Up {
      * Return what's requested for a declaration, if anything. The last
      * matching descriptor of the command line wins.
      */
-    fn find_request<'a>(requests: &'a [(Ident, UpgradeRequest)], declaration: &Declaration) -> Option<&'a UpgradeRequest> {
+    fn find_request<'a>(requests: &'a [PackageRequest], declaration: &Declaration) -> Option<&'a UpgradeRequest> {
         requests.iter()
             .rev()
-            .find(|(ident, _)| ident == &declaration.ident)
-            .map(|(_, request)| request)
+            .find(|request| request.is_about(declaration))
+            .map(|request| &request.request)
     }
 
     async fn execute_recursive(&self) -> Result<(), Error> {
         use zpm_utils::ToFileString;
 
         let patterns = self.descriptors.iter()
-            .map(|descriptor| IdentGlob::new(&descriptor.to_file_string()))
-            .collect::<Result<Vec<_>, _>>()?;
+            .map(|descriptor| match descriptor.name_pattern() {
+                Some((ident, ecosystem, _)) => Ok((IdentGlob::new(&ident.to_file_string())?, ecosystem)),
+                None => Ok((IdentGlob::new(&descriptor.to_file_string())?, None)),
+            })
+            .collect::<Result<Vec<_>, Error>>()?;
 
         let mut project = Project::new(None).await?;
 
@@ -546,7 +602,9 @@ impl Up {
         };
 
         let enforced_resolutions = lockfile.tree_descriptors(is_selected_tree)
-            .filter(|descriptor| patterns.iter().any(|pattern| pattern.check(&descriptor.ident)))
+            .filter(|descriptor| patterns.iter().any(|(pattern, ecosystem)| {
+                pattern.check(&descriptor.ident) && ecosystem.is_none_or(|ecosystem| EcosystemRange::of(&descriptor.range).is_some_and(|range| range.ecosystem() == ecosystem))
+            }))
             .map(|descriptor| (descriptor.clone(), None))
             .collect();
 
@@ -615,7 +673,7 @@ pub(super) async fn install_upgrades(project: &Project, changes: &[(&Declaration
             .collect::<Vec<_>>();
 
         let locked_descriptors = lockfile.all_descriptors()
-            .filter(|locked| recorded_descriptors.iter().any(|recorded| locked.ident == recorded.ident && locked.range == recorded.range));
+            .filter(|locked| recorded_descriptors.iter().any(|recorded| is_same_dependency(locked, recorded)));
 
         for locked_descriptor in locked_descriptors {
             enforced_resolutions.insert(locked_descriptor.clone(), None);
@@ -629,4 +687,17 @@ pub(super) async fn install_upgrades(project: &Project, changes: &[(&Declaration
     }).await?;
 
     Ok(())
+}
+
+/// The features asked for don't change what a crate resolves to, and the
+/// upgrades don't know about those of the manifests.
+fn is_same_dependency(locked: &Descriptor, recorded: &Descriptor) -> bool {
+    if locked.ident != recorded.ident {
+        return false;
+    }
+
+    match (&locked.range, &recorded.range) {
+        (Range::Cargo(locked), Range::Cargo(recorded)) => locked.ident == recorded.ident && locked.requirement == recorded.requirement,
+        (locked, recorded) => locked == recorded,
+    }
 }
