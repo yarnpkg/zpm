@@ -828,12 +828,49 @@ describe(`Features`, () => {
             },
           });
 
-          await run(`up`, `pypi-no-deps`, UPDATE);
+          await run(`up`, `-e`, `py`, `pypi-no-deps`, UPDATE);
 
           await expect(manifestOf(path, `a`)).resolves.toMatchObject({dependencies: {[`pypi-no-deps`]: `pypi:>=1.0.0`}});
           await expect(manifestOf(path, `b`)).resolves.toMatchObject({dependencies: {[`pypi-no-deps`]: `pypi:>=1.1.0`}});
         }));
       });
+
+      test(`it should apply the commands to one ecosystem at a time`, makeAppEnv({
+        dependencies: {[`pypi-no-deps`]: `>=1.0.0`},
+      }, async ({path, run}) => {
+        await setupVenvProject(path);
+        await run(`install`, UPDATE);
+
+        const list = async (...args: Array<any>) => (await run(`workspaces`, `list`, `--json`, ...args)).stdout.trim().split(`\n`).map((line: string) => JSON.parse(line).location);
+
+        await expect(list()).resolves.toEqual([`.`, `web`]);
+        await expect(list(inApp(path))).resolves.toEqual([`app`]);
+        await expect(list(`-e`, `py`)).resolves.toEqual([`app`]);
+        await expect(list(`-e`, `py`, `-e`, `js`)).resolves.toEqual([`.`, `app`, `web`]);
+
+        await expect(run(`workspaces`, `foreach`, `-A`, `-e`, `py`, `exec`, `pwd`)).resolves.toMatchObject({
+          stdout: expect.stringMatching(/^[^\n]*\/app\n/),
+        });
+
+        await expect(run(`up`, `pypi-no-deps`, UPDATE)).rejects.toMatchObject({
+          stdout: expect.stringContaining(`use the -e,--ecosystem option`),
+        });
+
+        await expect(run(`up`, `-e`, `js`, `pypi-no-deps`, UPDATE)).rejects.toMatchObject({
+          stdout: expect.stringContaining(`use the -e,--ecosystem option`),
+        });
+
+        // What doesn't match anything is reported first
+        await expect(run(`up`, `pypi-no-deps`, `no-such-package`, UPDATE)).rejects.toMatchObject({
+          stdout: expect.stringMatching(/no-such-package[^\n]*doesn't match any dependency/),
+        });
+
+        await expect(run(`workspaces`, `list`, `-e`, `rust`)).rejects.toThrow(/Invalid ecosystem \(rust\); expected js or py/);
+
+        await run(`up`, `-e`, `py`, `pypi-no-deps`, UPDATE);
+
+        await expect(manifestOf(path)).resolves.toMatchObject({dependencies: {[`pypi-no-deps`]: `>=1.1.0`}});
+      }));
     });
   });
 });

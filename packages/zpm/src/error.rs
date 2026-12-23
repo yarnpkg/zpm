@@ -267,6 +267,12 @@ pub enum Error {
     #[error("{} any dependency declared by the workspaces or the workspace profiles of this project", render_patterns(.0, "doesn't match", "don't match"))]
     UnmatchedDependencyPatterns(Vec<String>),
 
+    #[error("{} the dependencies of workspaces of other ecosystems than the selected ones; use the -e,--ecosystem option ({}) to upgrade them", render_patterns(patterns, "only matches", "only match"), ecosystems.iter().map(|ecosystem| DataType::Code.colorize(ecosystem.option_name())).collect::<Vec<_>>().join(", "))]
+    UnmatchedEcosystemPatterns {
+        patterns: Vec<String>,
+        ecosystems: Vec<zpm_primitives::EcosystemName>,
+    },
+
     #[error("{} any entry of the {catalog} catalog", render_patterns(patterns, "doesn't match", "don't match"))]
     UnmatchedCatalogPatterns {
         catalog: String,
@@ -860,6 +866,9 @@ pub enum Error {
 
     #[error("Missing resolution for descriptor: {0:?}")]
     MissingResolution(Descriptor),
+
+    #[error("Invalid ecosystem ({}); expected {}", .0, zpm_primitives::EcosystemName::ALL.iter().map(|ecosystem| ecosystem.option_name()).collect::<Vec<_>>().join(" or "))]
+    InvalidEcosystem(String),
 
     #[error("{} isn't a range of the {} packages: {}; name its protocol if it's a package of another registry", .0.to_print_string(), .1.registry_name(), .2)]
     InvalidBareRange(Descriptor, zpm_primitives::EcosystemName, String),

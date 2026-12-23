@@ -4,6 +4,7 @@ use zpm_primitives::Ident;
 use zpm_utils::{Path, ToFileString};
 
 use crate::{
+    ecosystems::EcosystemOption,
     error::Error,
     git_utils,
     lockfile_tree::compute_workspace_tree_hashes,
@@ -13,6 +14,9 @@ use crate::{
 /// List the workspaces in the project
 ///
 /// This command prints the list of workspaces in the project.
+///
+/// - Only the workspaces of the same ecosystem as the current one are listed. The ecosystem of a workspace is the one of its linker: `py` for the
+///   islands using the `venv` linker, `js` otherwise. Use `-e,--ecosystem` to list other ones instead; it can be repeated.
 ///
 /// - If `--since` is set, Yarn only lists workspaces modified since the specified ref. Without an explicit ref, Yarn uses the
 ///   `changesetBaseRefs` configuration (or the `YARN_CHANGESET_BASE` / `TURBO_SCM_BASE` environment variables). Changes to the
@@ -40,6 +44,10 @@ use crate::{
 /// List all workspaces and their cross-dependencies as NDJSON
 ///
 /// `yarn workspaces list --json -v`
+///
+/// List the Python workspaces
+///
+/// `yarn workspaces list -e py`
 ///
 /// List the workspaces changed since the configured base refs
 ///
@@ -72,6 +80,10 @@ pub struct WorkspacesList {
     /// Compare against this ref rather than the working tree when used with `--since`
     #[cli::option("--head")]
     head: Option<String>,
+
+    /// Only include the workspaces of this ecosystem (`js` or `py`) rather than of the current one; can be repeated
+    #[cli::option("-e,--ecosystem", default = vec![])]
+    ecosystems: Vec<EcosystemOption>,
 
     /// Format the output as an NDJSON stream
     #[cli::option("--json", default = false)]
@@ -135,7 +147,14 @@ impl WorkspacesList {
             false => None,
         };
 
+        let ecosystems
+            = project.select_ecosystems(&self.ecosystems);
+
         for workspace in workspaces {
+            if !ecosystems.contains(&workspace.ecosystem) {
+                continue;
+            }
+
             if workspace.manifest.private == Some(true) && !self.private {
                 continue;
             }
