@@ -201,6 +201,12 @@ pub enum Error {
     #[error("The members of the Cargo workspace in {} aren't the workspaces of the project. Installs update them, which is explicitly forbidden here; run {} without {} and commit the result.", .0.to_print_string(), DataType::Code.colorize("yarn install"), DataType::Code.colorize("--immutable"))]
     ImmutableCargoWorkspace(Path),
 
+    #[error("{} isn't what the Yarn lockfile and the Cargo.toml files make it. Installs update it, which is explicitly forbidden here; run {} without {} and commit the result.", .0.to_print_string(), DataType::Code.colorize("yarn install"), DataType::Code.colorize("--immutable"))]
+    ImmutableCargoLock(Path),
+
+    #[error("{} doesn't include the crates installed by Yarn. Installs update it, which is explicitly forbidden here; run {} without {} and commit the result.", .0.to_print_string(), DataType::Code.colorize("yarn install"), DataType::Code.colorize("--immutable"))]
+    ImmutableCargoConfig(Path),
+
     #[error("Git returned an error when attempting to autofix the lockfile: {0}")]
     LockfileAutofixGitError(String),
 
@@ -873,6 +879,18 @@ pub enum Error {
     #[error("Invalid Cargo manifest {}: {}", .0.to_print_string(), .1)]
     InvalidCargoManifest(Path, String),
 
+    #[error("There's no Cargo workspace to import: {} doesn't exist", .0.to_print_string())]
+    MissingCargoWorkspace(Path),
+
+    #[error("The root of the project has a crate, but it's a package (its package.json); move the crate to a folder of its own (listing it in the `members` of the root Cargo.toml), then import it again")]
+    RootCrate,
+
+    #[error("The {} island installs the crates, but isn't in the .yarnrc.yml of the project; add the imported crates to its workspaces", DataType::Code.colorize(.0))]
+    ImportedIslandNotFound(String),
+
+    #[error("The crates would be in the island {}, which the project already has for something else", DataType::Code.colorize(.0))]
+    ConflictingImportedIsland(String),
+
     #[error("Yarn can't install what {} depends on: {}", .0.to_print_string(), .1)]
     UnsupportedCargoManifest(Path, String),
 
@@ -881,6 +899,22 @@ pub enum Error {
 
     #[error("The islands {} all use the cargo linker; the crates of a project are a single Cargo workspace, and must thus be in a single island", .0.join(", "))]
     MultipleCargoIslands(Vec<String>),
+
+    #[error("Invalid Cargo configuration {}: {}", .0.to_print_string(), .1)]
+    InvalidCargoConfig(Path, String),
+
+    #[error("Yarn can't update the Cargo configuration {}: {}", .0.to_print_string(), .1)]
+    UnsupportedCargoConfig(Path, String),
+
+    #[error("Invalid Cargo lockfile {}: {}", .0.to_print_string(), .1)]
+    InvalidCargoLock(Path, String),
+
+    #[error("The archive of {name}@{version} isn't the one that {} locked. Releases never change, so one of them can't be trusted; if it's the lockfile, remove it.", .lock_path.to_print_string())]
+    CargoLockChecksumMismatch {
+        name: String,
+        version: String,
+        lock_path: Path,
+    },
 
     #[error("Invalid ecosystem ({}); expected one of {}", .0, zpm_primitives::EcosystemName::ALL.iter().map(|ecosystem| ecosystem.option_name()).collect::<Vec<_>>().join(", "))]
     InvalidEcosystem(String),
