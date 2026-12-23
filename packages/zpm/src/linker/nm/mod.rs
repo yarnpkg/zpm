@@ -189,7 +189,7 @@ fn register_workspace_symlinks_at(
             continue;
         };
 
-        if target_workspace.manifest.name.is_none() {
+        if target_workspace.package_json().is_none_or(|manifest| manifest.name.is_none()) {
             continue;
         }
 
@@ -203,8 +203,7 @@ fn register_workspace_symlinks_at(
             continue;
         }
 
-        let per_workspace = target_workspace.manifest.install_config
-            .as_ref()
+        let per_workspace = target_workspace.package_json().and_then(|manifest| manifest.install_config.as_ref())
             .and_then(|cfg| cfg.self_references);
 
         if !per_workspace.unwrap_or(global_default) {
@@ -213,8 +212,7 @@ fn register_workspace_symlinks_at(
 
         // Hoisting-limited workspaces shouldn't surface in the project
         // root either — their packages stay inside their own border.
-        let install_limit = target_workspace.manifest.install_config
-            .as_ref()
+        let install_limit = target_workspace.package_json().and_then(|manifest| manifest.install_config.as_ref())
             .and_then(|cfg| cfg.hoisting_limits)
             .map(zpm_config::NmHoistingLimits::from)
             .unwrap_or(project.config.settings.nm_hoisting_limits.value);
@@ -425,14 +423,14 @@ fn generate_workspace_node_modules(
         // through their parent's node_modules, so surfacing them at
         // the root would mislead consumers. Without peers, nothing
         // ties them to their parent and they self-reference as usual.
-        let non_root_workspace_paths: std::collections::BTreeSet<&Path> = project.workspaces.iter()
+        let non_root_workspace_paths: std::collections::BTreeSet<&Path> = project.package_json_workspaces()
             .map(|ws| &ws.rel_path)
             .filter(|rel_path| !rel_path.is_empty())
             .collect();
 
-        let candidate_workspaces: Vec<(Ident, Path)> = project.workspaces.iter()
+        let candidate_workspaces: Vec<(Ident, Path)> = project.package_json_workspaces()
             .filter(|ws| {
-                ws.manifest.remote.peer_dependencies.is_empty() || ws.rel_path.iter_path().rev()
+                ws.package_json().is_none_or(|manifest| manifest.remote.peer_dependencies.is_empty()) || ws.rel_path.iter_path().rev()
                     .skip(1)
                     .all(|ancestor| !non_root_workspace_paths.contains(&ancestor))
             })

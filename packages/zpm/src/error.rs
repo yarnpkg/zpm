@@ -198,6 +198,9 @@ pub enum Error {
     #[error("Some dependencies aren't sorted alphabetically in {}. Installs sort them, which is explicitly forbidden here; run {} without {} and commit the result.", .0, DataType::Code.colorize("yarn install"), DataType::Code.colorize("--immutable"))]
     ImmutablePackageManifest(String),
 
+    #[error("The members of the Cargo workspace in {} aren't the workspaces of the project. Installs update them, which is explicitly forbidden here; run {} without {} and commit the result.", .0.to_print_string(), DataType::Code.colorize("yarn install"), DataType::Code.colorize("--immutable"))]
+    ImmutableCargoWorkspace(Path),
+
     #[error("Git returned an error when attempting to autofix the lockfile: {0}")]
     LockfileAutofixGitError(String),
 
@@ -870,7 +873,16 @@ pub enum Error {
     #[error("Invalid Cargo manifest {}: {}", .0.to_print_string(), .1)]
     InvalidCargoManifest(Path, String),
 
-    #[error("Invalid ecosystem ({}); expected {}", .0, zpm_primitives::EcosystemName::ALL.iter().map(|ecosystem| ecosystem.option_name()).collect::<Vec<_>>().join(" or "))]
+    #[error("Yarn can't install what {} depends on: {}", .0.to_print_string(), .1)]
+    UnsupportedCargoManifest(Path, String),
+
+    #[error("The workspace in {} has both a package.json and a Cargo.toml; a workspace is either a package or a crate, so they must be in separate folders", .0.to_print_string())]
+    MixedWorkspaceManifests(Path),
+
+    #[error("The islands {} all use the cargo linker; the crates of a project are a single Cargo workspace, and must thus be in a single island", .0.join(", "))]
+    MultipleCargoIslands(Vec<String>),
+
+    #[error("Invalid ecosystem ({}); expected one of {}", .0, zpm_primitives::EcosystemName::ALL.iter().map(|ecosystem| ecosystem.option_name()).collect::<Vec<_>>().join(", "))]
     InvalidEcosystem(String),
 
     #[error("{} isn't a range of the {} packages: {}; name its protocol if it's a package of another registry", .0.to_print_string(), .1.registry_name(), .2)]
@@ -881,6 +893,24 @@ pub enum Error {
 
     #[error("{} is used by workspaces of several ecosystems ({}), which would each read its range differently; name the protocol of the registry it's for", .0.to_print_string(), .1.iter().map(|ecosystem| ecosystem.registry_name()).collect::<Vec<_>>().join(", "))]
     AmbiguousBareRange(Descriptor, Vec<zpm_primitives::EcosystemName>),
+
+    #[error("Can't upgrade the {} crate: {}", .0.to_print_string(), .1)]
+    UnsupportedCrateUpgrade(Ident, String),
+
+    #[error("{} is a crate, which this command doesn't support", .0.to_print_string())]
+    UnsupportedCrateDescriptor(crate::descriptor_loose::LooseDescriptor),
+
+    #[error("The {} workspace is a crate, which this command doesn't support", .0.to_print_string())]
+    UnsupportedCrateWorkspace(Ident),
+
+    #[error("Can't add {} to {}: {}", .0, .1.to_print_string(), .2)]
+    UnsupportedManifestDependency(String, Path, String),
+
+    #[error("The crate in {} has the same name as the workspace in {}: {}", .2.to_print_string(), .1.to_print_string(), DataType::Code.colorize(.0))]
+    DuplicateCrateName(String, Path, Path),
+
+    #[error("{} is a crate; Yarn doesn't change the versions of the crates, which are in their Cargo.toml", .0.to_print_string())]
+    UnsupportedCrateRelease(Ident),
 
     #[error("Crate {} isn't in the index", DataType::Code.colorize(.0))]
     CrateNotFound(String),

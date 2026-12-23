@@ -5,7 +5,7 @@ use zpm_parsers::JsonDocument;
 use zpm_utils::{Path, ToFileString};
 
 use crate::{
-    constraints::structs::{ConstraintsContext, ConstraintsOutput}, error::Error, install::InstallState, project::{Project, Workspace}, resolvers::Resolution, script::ScriptEnvironment, tree_resolver::ResolutionTree
+    constraints::structs::{ConstraintsContext, ConstraintsOutput}, error::Error, install::InstallState, manifest::Manifest, project::{Project, Workspace}, resolvers::Resolution, script::ScriptEnvironment, tree_resolver::ResolutionTree
 };
 
 pub mod apply;
@@ -18,7 +18,8 @@ pub async fn check_constraints(project: &Project, fix: bool) -> Result<Constrain
 
     let constraints_workspaces
         = project.workspaces.iter()
-            .map(|workspace| to_constraints_workspace(workspace, install_state))
+            .filter_map(|workspace| Some((workspace, workspace.package_json()?)))
+            .map(|(workspace, manifest)| to_constraints_workspace(workspace, manifest, install_state))
             .collect::<Result<Vec<_>, _>>()?;
 
     // A package is listed once: the workspaces as they are in the tree they
@@ -41,6 +42,12 @@ pub async fn check_constraints(project: &Project, fix: bool) -> Result<Constrain
     });
 
     for (tree_idx, tree, resolution) in owned_resolutions {
+        // Same as for the workspaces: the constraints are about the
+        // package.json files
+        if project.try_workspace_by_locator(&resolution.locator)?.is_some_and(|workspace| workspace.crate_manifest().is_some()) {
+            continue;
+        }
+
         if seen_packages.insert(&resolution.locator) {
             constraints_packages.push(to_constraints_package(&project, install_state, tree_idx, tree, resolution)?);
         }
@@ -111,7 +118,7 @@ fn generate_constraints_adapter(config_path: &Path, context: &ConstraintsContext
     ].join("")
 }
 
-fn to_constraints_workspace<'a>(workspace: &'a Workspace, install_state: &'a InstallState) -> Result<ConstraintsWorkspace, Error> {
+fn to_constraints_workspace<'a>(workspace: &'a Workspace, manifest: &'a Manifest, install_state: &'a InstallState) -> Result<ConstraintsWorkspace, Error> {
     let tree_idx
         = install_state.workspace_resolution_tree_index(&workspace.name);
 
@@ -122,9 +129,9 @@ fn to_constraints_workspace<'a>(workspace: &'a Workspace, install_state: &'a Ins
         .get(&workspace.locator())
         .expect("Workspace not found in resolution tree");
 
-    let dependencies = workspace.manifest.remote.dependencies.iter()
+    let dependencies = manifest.remote.dependencies.iter()
         .map(|(ident, raw_descriptor)| {
-            let resolution = if workspace.manifest.dev_dependencies.contains_key(ident) {
+            let resolution = if manifest.dev_dependencies.contains_key(ident) {
                 None
             } else {
                 let descriptor = workspace_resolution.dependencies.get(ident)
@@ -144,7 +151,7 @@ fn to_constraints_workspace<'a>(workspace: &'a Workspace, install_state: &'a Ins
             }
         }).collect::<Vec<_>>();
 
-    let peer_dependencies = workspace.manifest.remote.peer_dependencies.iter()
+    let peer_dependencies = manifest.remote.peer_dependencies.iter()
         .map(|(ident, range)| ConstraintsDependency {
             ident: ident.clone(),
             range: range.to_range(),
@@ -152,7 +159,7 @@ fn to_constraints_workspace<'a>(workspace: &'a Workspace, install_state: &'a Ins
             resolution: None,
         }).collect::<Vec<_>>();
 
-    let dev_dependencies = workspace.manifest.dev_dependencies.iter()
+    let dev_dependencies = manifest.dev_dependencies.iter()
         .map(|(ident, raw_descriptor)| {
             let descriptor = workspace_resolution.dependencies.get(ident)
                 .expect("Dependency not found in resolution tree");

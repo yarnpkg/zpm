@@ -62,7 +62,8 @@ pub enum Limit {
 /// - `--include` and `--exclude` keep or drop the workspaces matching the given glob patterns, and `--no-private` drops private workspaces.
 ///
 /// Only the workspaces of the same ecosystem as the current one are kept, whichever way they were selected. The ecosystem of a workspace is the one of
-/// its linker: `py` for the islands using the `venv` linker, `js` otherwise. Use `-e,--ecosystem` to select other ones instead; it can be repeated.
+/// its linker: `js`, `py` (the islands using the `venv` linker), or `rs` (those using `cargo`). Use `-e,--ecosystem` to select other ones instead; it can
+/// be repeated.
 ///
 /// By default commands run sequentially. Use `-p,--parallel` to run them concurrently (up to `-j,--jobs` at a time, or `-j unlimited`), and
 /// `-i,--interlaced` to print their output as it is produced rather than once each command exits. With `-t,--topological`, a command only starts
@@ -97,9 +98,9 @@ pub enum Limit {
 ///
 /// `yarn workspaces foreach -Rpt --from '{workspace-a,workspace-b}' run build`
 ///
-/// Run a command in every Python workspace
+/// Run a command in every crate
 ///
-/// `yarn workspaces foreach -A -e py exec pytest`
+/// `yarn workspaces foreach -A -e rs exec cargo test`
 ///
 /// Publish all public workspaces
 ///
@@ -153,7 +154,7 @@ pub struct WorkspacesForeach {
     #[cli::option("--exclude", default = vec![])]
     exclude: Vec<WorkspaceGlob>,
 
-    /// Only include the workspaces of this ecosystem (`js` or `py`) rather than of the current one; can be repeated
+    /// Only include the workspaces of this ecosystem (`js`, `py`, or `rs`) rather than of the current one; can be repeated
     #[cli::option("-e,--ecosystem", default = vec![])]
     ecosystems: Vec<EcosystemOption>,
 
@@ -546,7 +547,7 @@ impl WorkspacesForeach {
                 false => &self.followed_dependencies,
             };
 
-            let deps: BTreeSet<Ident> = followed_dependencies.of(workspace)
+            let deps: BTreeSet<Ident> = followed_dependencies.of(project, workspace)
                 .into_iter()
                 .filter(|dep| selection.contains(dep))
                 .collect();

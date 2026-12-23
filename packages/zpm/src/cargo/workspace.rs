@@ -1,0 +1,438 @@
+//! The crates of the project. They're found like any other workspace,
+//! through the `workspaces` patterns of the package.json files: Yarn
+//! decides of the crates that are part of the project, and Cargo is told
+//! about them (cf `prepare_workspace_members`).
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use zpm_config::{IslandDefinition, IslandLinker};
+use zpm_primitives::{CargoRequirement, Descriptor, Ident, WorkspaceIdentRange};
+use zpm_utils::{Path, ToFileString, ToHumanString};
+
+use crate::{
+    cargo::manifest::{CARGO_MANIFEST_NAME, CargoDependencySource, CargoManifests, CargoMember, CargoWorkspace, generated_resolver},
+    error::Error,
+    manifests::WorkspaceManifest,
+    project::Workspace,
+    resolvers::cargo::{DeclaredDependency, merge_dependencies},
+};
+
+#[derive(Default)]
+pub struct LoadedCrates {
+    /// The time of the last change made to their manifests.
+    pub last_changed_at: u128,
+
+    /// The Cargo workspace of each Cargo island having crates, or what's
+    /// wrong with it.
+    pub cargo_workspaces: BTreeMap<String, Result<CargoWorkspace, Error>>,
+}
+
+/// Adds the crates to the workspaces of a project: those of `crate_folders`
+/// (as found by `Workspace::workspaces_and_crates`) that a Cargo island
+/// installs, the others not being workspaces. The folders of the packages
+/// can't have a crate as well, and the crates can't share their name with
+/// another workspace.
+///
+/// The crates of the island are the members of the Cargo workspace of the
+/// project, whose root manifest is the one at its root. A project thus can't
+/// have more than one Cargo island.
+///
+/// Every command loads the project, including those that have nothing to do
+/// with the crates and those that would fix them. What's wrong with what the
+/// manifest of a crate says thus isn't reported here, but by whoever needs it
+/// (cf `Project::cargo_workspace`); only the projects that can't be told
+/// apart into workspaces are refused.
+pub fn load_crates(project_cwd: &Path, islands: &BTreeMap<String, IslandDefinition>, workspaces: &mut Vec<Workspace>, crate_folders: &BTreeMap<Path, u128>) -> Result<LoadedCrates, Error> {
+    let mut loaded
+        = LoadedCrates::default();
+
+    let manifests
+        = CargoManifests::new(project_cwd);
+
+    // The root manifest of the Cargo workspace only makes a crate when it
+    // has a `[package]` table; any other manifest is meant to be one
+    let root_has_crate = project_cwd.with_join_str(CARGO_MANIFEST_NAME).fs_exists()
+        && matches!(manifests.read_crate_name(&Path::new()), Ok(Some(_)));
+
+    let mixed_workspace = workspaces.iter()
+        .map(|workspace| &workspace.rel_path)
+        .find(|rel_path| match rel_path.is_empty() {
+            true => root_has_crate,
+            false => crate_folders.contains_key(*rel_path) && !matches!(manifests.read_crate_name(rel_path), Ok(None)),
+        });
+
+    if let Some(rel_path) = mixed_workspace {
+        return Err(Error::MixedWorkspaceManifests(rel_path.clone()));
+    }
+
+    let cargo_islands = islands.iter()
+        .filter(|(_, island)| island.linker.value == IslandLinker::Cargo)
+        .collect::<Vec<_>>();
+
+    if cargo_islands.is_empty() {
+        return Ok(loaded);
+    }
+
+    let package_folders = workspaces.iter()
+        .map(|workspace| workspace.rel_path.clone())
+        .collect::<BTreeSet<_>>();
+
+    let is_installed = |workspace: &Workspace| cargo_islands.iter()
+        .any(|(_, island)| island.matches_workspace(&workspace.name));
+
+    for (rel_path, changed_at) in crate_folders {
+        if package_folders.contains(rel_path) {
+            continue;
+        }
+
+        let crate_name = match manifests.read_crate_name(rel_path) {
+            Ok(Some(crate_name)) => crate_name,
+            Ok(None) => continue,
+            Err(_) => guess_crate_name(project_cwd, rel_path),
+        };
+
+        let workspace
+            = Workspace::from_crate(project_cwd, rel_path, crate_name, *changed_at);
+
+        // The crates nobody installs aren't workspaces
+        if !is_installed(&workspace) {
+            continue;
+        }
+
+        workspaces.push(workspace);
+        loaded.last_changed_at = loaded.last_changed_at.max(*changed_at);
+    }
+
+    // The root workspace comes first
+    workspaces[1..].sort_by(|w1, w2| {
+        w1.rel_path.cmp(&w2.rel_path)
+    });
+
+    let root_manifest_path
+        = project_cwd.with_join_str(CARGO_MANIFEST_NAME);
+
+    if root_manifest_path.fs_exists() {
+        loaded.last_changed_at = loaded.last_changed_at.max(modified_at(&root_manifest_path)?);
+    }
+
+    for (_, island) in &cargo_islands {
+        check_crate_names(workspaces, island)?;
+    }
+
+    for (island_id, island) in &cargo_islands {
+        let member_paths = workspaces.iter()
+            .filter(|workspace| workspace.crate_manifest().is_some() && island.matches_workspace(&workspace.name))
+            .map(|workspace| workspace.rel_path.clone())
+            .collect::<Vec<_>>();
+
+        // The install reports the islands that don't match anything
+        if member_paths.is_empty() {
+            continue;
+        }
+
+        if cargo_islands.len() > 1 {
+            let island_ids = cargo_islands.iter()
+                .map(|(island_id, _)| island_id.to_string())
+                .collect();
+
+            loaded.cargo_workspaces.insert(island_id.to_string(), Err(Error::MultipleCargoIslands(island_ids)));
+            continue;
+        }
+
+        let cargo_workspace
+            = manifests.read_workspace(&member_paths);
+
+        for member in cargo_workspace.iter().flat_map(|workspace| &workspace.members) {
+            let crate_dependencies = member.dependencies.iter()
+                .filter_map(|dependency| match &dependency.source {
+                    CargoDependencySource::Path {path, ..} if member_paths.contains(path) => Some(path.clone()),
+                    _ => None,
+                })
+                .collect();
+
+            let workspace = workspaces.iter_mut()
+                .find(|workspace| workspace.rel_path == member.rel_path)
+                .expect("Assertion failed: The members should be workspaces");
+
+            if let WorkspaceManifest::CargoToml(crate_manifest) = &mut workspace.manifest {
+                crate_manifest.dependencies = crate_dependencies;
+            }
+        }
+
+        loaded.cargo_workspaces.insert(island_id.to_string(), cargo_workspace);
+    }
+
+    Ok(loaded)
+}
+
+/// Makes sure that the crates of an island don't share their name with
+/// another workspace: the lockfile and the installs couldn't tell them apart,
+/// nor could Cargo for two crates.
+fn check_crate_names(workspaces: &[Workspace], island: &IslandDefinition) -> Result<(), Error> {
+    let crates = workspaces.iter()
+        .filter(|workspace| workspace.crate_manifest().is_some() && island.matches_workspace(&workspace.name))
+        .collect::<Vec<_>>();
+
+    // The workspace of a crate is named after it
+    for workspace in &crates {
+        let homonym = workspaces.iter()
+            .find(|other| other.name == workspace.name && other.rel_path != workspace.rel_path);
+
+        if let Some(homonym) = homonym {
+            return Err(Error::DuplicateCrateName(workspace.name.to_file_string(), homonym.rel_path.clone(), workspace.rel_path.clone()));
+        }
+    }
+
+    Ok(())
+}
+
+/// The likely name of a crate whose manifest can't be read: the one its
+/// `[package]` table seems to set, or else the one of its folder.
+fn guess_crate_name(project_cwd: &Path, rel_path: &Path) -> String {
+    let manifest_path = project_cwd
+        .with_join(rel_path)
+        .with_join_str(CARGO_MANIFEST_NAME);
+
+    let declared_name = manifest_path.fs_read_text().ok().and_then(|text| {
+        let mut is_package
+            = false;
+
+        text.lines().find_map(|line| {
+            let line
+                = line.trim();
+
+            if line.starts_with('[') {
+                is_package = line.trim_end_matches(|ch: char| ch != ']') == "[package]";
+                return None;
+            }
+
+            let value = line.strip_prefix("name")
+                .filter(|_| is_package)?
+                .trim_start()
+                .strip_prefix('=')?;
+
+            value.split(['"', '\'']).nth(1).map(|name| name.to_string())
+        })
+    });
+
+    declared_name
+        .or_else(|| rel_path.basename().map(|name| name.to_string()))
+        .unwrap_or_default()
+}
+
+fn modified_at(path: &Path) -> Result<u128, Error> {
+    let modified_at = path.fs_metadata()?.modified()?
+        .duration_since(std::time::UNIX_EPOCH).unwrap()
+        .as_nanos();
+
+    Ok(modified_at)
+}
+
+/// What an island has to install for its crates.
+#[derive(Clone, Debug)]
+pub struct IslandCrates {
+    pub workspace: CargoWorkspace,
+
+    /// What each crate depends on, by the name of its Yarn workspace.
+    pub dependencies: BTreeMap<Ident, BTreeMap<Ident, Descriptor>>,
+}
+
+pub fn describe_island_crates(project_cwd: &Path, workspace: CargoWorkspace, crates: &[&Workspace]) -> Result<IslandCrates, Error> {
+    if workspace.has_replace {
+        return Err(unsupported(&workspace.manifest_path, "Cargo deprecated `[replace]`; use `[patch]` instead"));
+    }
+
+    if !workspace.patches.is_empty() {
+        return Err(unsupported(&workspace.manifest_path, "`[patch]` isn't supported yet"));
+    }
+
+    let idents_by_path = crates.iter()
+        .map(|workspace| (&workspace.rel_path, &workspace.name))
+        .collect::<BTreeMap<_, _>>();
+
+    let dependencies = workspace.members.iter()
+        .map(|member| {
+            let manifest_path = project_cwd
+                .with_join(&member.rel_path)
+                .with_join_str(CARGO_MANIFEST_NAME);
+
+            Ok((idents_by_path[&member.rel_path].clone(), crate_dependencies(&manifest_path, member, &idents_by_path)?))
+        })
+        .collect::<Result<_, Error>>()?;
+
+    Ok(IslandCrates {workspace, dependencies})
+}
+
+/// The dependencies of a crate of the project. Unlike for the crates of
+/// the registry, `Cargo.lock` covers them all: the development ones, and
+/// those that are optional.
+fn crate_dependencies(manifest_path: &Path, member: &CargoMember, idents_by_path: &BTreeMap<&Path, &Ident>) -> Result<BTreeMap<Ident, Descriptor>, Error> {
+    let mut workspace_dependencies
+        = BTreeMap::new();
+    let mut registry_dependencies: Vec<(_, _, &CargoRequirement)>
+        = Vec::new();
+
+    for dependency in &member.dependencies {
+        match &dependency.source {
+            CargoDependencySource::Path {path, ..} => {
+                // Cargo would silently make it part of the workspace
+                let ident = idents_by_path.get(path)
+                    .copied()
+                    .ok_or_else(|| unsupported(manifest_path, format!("{} is in {}, which isn't a workspace of the same island", dependency.name, path.to_print_string())))?;
+
+                workspace_dependencies.insert(ident.clone(), Descriptor::new(ident.clone(), WorkspaceIdentRange {ident: ident.clone()}.into()));
+            },
+
+            CargoDependencySource::Git {..} => {
+                return Err(unsupported(manifest_path, format!("{} comes from a git repository, which isn't supported yet", dependency.name)));
+            },
+
+            CargoDependencySource::Registry {registry: Some(registry), ..} => {
+                return Err(unsupported(manifest_path, format!("{} comes from the {} registry; only crates.io is supported yet", dependency.name, registry)));
+            },
+
+            CargoDependencySource::Registry {requirement, ..} => {
+                registry_dependencies.push(((dependency.kind, dependency.target.is_some()), dependency, requirement));
+            },
+        }
+    }
+
+    registry_dependencies.sort_by_key(|(order, _, _)| *order);
+
+    let declared = registry_dependencies.into_iter()
+        .map(|(_, dependency, requirement)| Ok(DeclaredDependency {
+            name: &dependency.name,
+            crate_name: dependency.crate_name(),
+            requirement: requirement.clone(),
+            features: &dependency.features,
+            default_features: dependency.default_features,
+        }));
+
+    let mut dependencies
+        = merge_dependencies(&member.package.name, declared)?;
+
+    dependencies.extend(workspace_dependencies);
+
+    Ok(dependencies)
+}
+
+/// Makes the crates of the project the members of its Cargo workspace,
+/// whose `members` list Yarn owns. Returns the path of the root manifest
+/// and what it must be, unless the list is already the one Yarn writes. The
+/// rest of the file belongs to the user.
+pub fn prepare_workspace_members(workspace: &CargoWorkspace) -> Result<Option<(Path, String)>, Error> {
+    let expected = workspace.members.iter()
+        .map(|member| member.rel_path.to_file_string())
+        .collect::<Vec<_>>();
+
+    if workspace.is_declared && workspace.declared_members == expected {
+        return Ok(None);
+    }
+
+    let text
+        = workspace.manifest_path.fs_read_text_if_exists()?;
+
+    let mut document
+        = text.as_deref().unwrap_or_default()
+            .parse::<toml_edit::DocumentMut>()
+            .map_err(|err| Error::InvalidCargoManifest(workspace.manifest_path.clone(), err.to_string()))?;
+
+    let table = document.entry("workspace")
+        .or_insert_with(toml_edit::table)
+        .as_table_like_mut()
+        .ok_or_else(|| Error::InvalidCargoManifest(workspace.manifest_path.clone(), "`workspace` must be a table".to_string()))?;
+
+    if text.is_none() {
+        if let Some(resolver) = generated_resolver(&workspace.members) {
+            table.insert("resolver", toml_edit::value(resolver));
+        }
+    }
+
+    let mut members
+        = toml_edit::Array::new();
+
+    for member_path in expected {
+        members.push(member_path);
+    }
+
+    for member in members.iter_mut() {
+        member.decor_mut().set_prefix("\n    ");
+    }
+
+    members.set_trailing("\n");
+    members.set_trailing_comma(true);
+
+    table.insert("members", toml_edit::value(members));
+
+    Ok(Some((workspace.manifest_path.clone(), document.to_string())))
+}
+
+fn unsupported(manifest_path: &Path, message: impl std::fmt::Display) -> Error {
+    Error::UnsupportedCargoManifest(manifest_path.clone(), message.to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use zpm_utils::FromFileString;
+
+    fn write(root: &Path, rel_path: &str, text: &str) {
+        let path
+            = root.with_join_str(rel_path);
+
+        path.fs_create_parent().unwrap();
+        path.fs_write_text(text).unwrap();
+    }
+
+    /// The root manifest once the members are updated, if they had to be.
+    fn update(root: &Path, members: &[&str]) -> Option<String> {
+        let members = members.iter()
+            .map(|member| Path::from_file_string(member).unwrap())
+            .collect::<Vec<_>>();
+
+        let workspace
+            = CargoManifests::new(root).read_workspace(&members).unwrap();
+
+        prepare_workspace_members(&workspace).unwrap()
+            .map(|(_, content)| content)
+    }
+
+    #[test]
+    fn test_prepare_workspace_members() {
+        let root
+            = Path::temp_dir().unwrap();
+
+        write(&root, "crates/a/Cargo.toml", "[package]\nname = \"a\"\nedition = \"2021\"\n");
+        write(&root, "crates/b/Cargo.toml", "[package]\nname = \"b\"\nedition = \"2024\"\n");
+        write(&root, "crates/b/derive/Cargo.toml", "[package]\nname = \"b-derive\"\n");
+
+        assert_eq!(update(&root, &["crates/a"]).unwrap(), "[workspace]\nresolver = \"2\"\nmembers = [\n    \"crates/a\",\n]\n");
+        assert_eq!(update(&root, &["crates/a", "crates/b"]).unwrap(), "[workspace]\nresolver = \"3\"\nmembers = [\n    \"crates/a\",\n    \"crates/b\",\n]\n");
+
+        // Only the list of the members is Yarn's
+        write(&root, "Cargo.toml", "# Kept\n[workspace]\nmembers = [\"crates/*\"]\nexclude = [\"crates/c\"]\n\n[workspace.lints.rust]\nunused = \"warn\"\n");
+
+        assert_eq!(update(&root, &["crates/a", "crates/b", "crates/b/derive"]).unwrap(), "# Kept\n[workspace]\nmembers = [\n    \"crates/a\",\n    \"crates/b\",\n    \"crates/b/derive\",\n]\nexclude = [\"crates/c\"]\n\n[workspace.lints.rust]\nunused = \"warn\"\n");
+
+        // ... which is left alone when it's the one Yarn writes
+        write(&root, "Cargo.toml", "[workspace]\nmembers = [\"crates/a\", \"crates/b\"]\n");
+        assert_eq!(update(&root, &["crates/a", "crates/b"]), None);
+    }
+
+    #[test]
+    fn test_guess_crate_name() {
+        let root
+            = Path::temp_dir().unwrap();
+
+        let guess = |text: &str| {
+            write(&root, "crates/folder/Cargo.toml", text);
+            guess_crate_name(&root, &Path::from_file_string("crates/folder").unwrap())
+        };
+
+        assert_eq!(guess("[package]\nname = \"foo\"\n???\n"), "foo");
+        assert_eq!(guess("[package]\n  name='foo' # comment\n???\n"), "foo");
+        assert_eq!(guess("[package]\n???\n"), "folder");
+        assert_eq!(guess("[lib]\nname = \"lib\"\n[package]\nname = \"foo\"\n???\n"), "foo");
+        assert_eq!(guess("[package]\nversion = \"1\"\n[[bin]]\nname = \"bin\"\n???\n"), "folder");
+    }
+}

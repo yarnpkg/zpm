@@ -41,6 +41,11 @@ impl VersionCheck {
         // require a bump.
         let mut changed_workspaces = BTreeMap::new();
         for (ident, paths) in raw_changed_workspaces {
+            // `yarn version` can't release the crates
+            if project.workspace_by_ident(&ident)?.package_json().is_none() {
+                continue;
+            }
+
             let project_paths: BTreeSet<_> = paths.iter()
                 .filter(|file| !versioning_dir.contains(file))
                 .cloned()

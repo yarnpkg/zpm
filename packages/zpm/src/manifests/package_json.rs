@@ -1,4 +1,5 @@
-//! What the commands do to the `package.json` files.
+//! What the commands do to the `package.json` files, which every linker
+//! reads but Cargo's.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 
@@ -28,6 +29,10 @@ impl Manifest {
     pub async fn add_dependencies(&self, context: &InstallContext<'_>, workspace: &Workspace, descriptors: &[LooseDescriptor], options: &AddOptions, manifest_update: &mut ManifestUpdate) -> Result<Vec<LooseResolution>, Error> {
         let manifest_path = workspace.path
             .with_join_str(MANIFEST_NAME);
+
+        if let Some(descriptor) = descriptors.iter().find(|descriptor| descriptor.is_crate()) {
+            return Err(unsupported_crate(descriptor.to_print_string(), &manifest_path));
+        }
 
         let resolutions
             = LooseDescriptor::resolve_all(context, &options.resolve_options, descriptors).await?;
@@ -165,6 +170,12 @@ impl Manifest {
 
     /// Changes the ranges of some of the declarations of the manifest.
     pub fn write_ranges(&self, manifest_update: &mut ManifestUpdate, manifest_path: &Path, changes: &[&(&Declaration, Range)]) -> Result<(), Error> {
+        for (declaration, range) in changes {
+            if matches!(range, Range::Cargo(_)) && !matches!(declaration.range, Range::Cargo(_)) {
+                return Err(unsupported_crate(Descriptor::new(declaration.ident.clone(), range.clone()).to_print_string(), manifest_path));
+            }
+        }
+
         let manifest_content = manifest_path
             .fs_read_prealloc()?;
 
@@ -186,11 +197,8 @@ impl Manifest {
 
     /// Removes the dependencies matching the patterns from the manifest of the
     /// workspace.
-    pub fn remove_dependencies(&self, project: &Project, workspace: &Workspace, patterns: &[Glob<'_>], manifest_update: &mut ManifestUpdate) -> Result<(), Error> {
-        let all_dependencies = self.remote.dependencies.keys()
-            .chain(self.remote.optional_dependencies.keys())
-            .chain(self.remote.peer_dependencies.keys())
-            .chain(self.dev_dependencies.keys())
+    pub fn remove_dependencies(&self, project: &Project, workspace: &Workspace, patterns: &[&Glob<'_>], manifest_update: &mut ManifestUpdate) -> Result<(), Error> {
+        let all_dependencies = dependency_names(self)
             .collect::<HashSet<_>>();
 
         let mut removed_dependencies = all_dependencies.into_iter()
@@ -242,6 +250,22 @@ impl Manifest {
     }
 }
 
+/// The names of the dependencies of the package.json, whatever their kind.
+fn dependency_names(manifest: &Manifest) -> impl Iterator<Item = &Ident> {
+    manifest.remote.dependencies.keys()
+        .chain(manifest.remote.optional_dependencies.keys())
+        .chain(manifest.remote.peer_dependencies.keys())
+        .chain(manifest.dev_dependencies.keys())
+}
+
+fn unsupported_crate(descriptor: String, manifest_path: &Path) -> Error {
+    Error::UnsupportedManifestDependency(
+        descriptor,
+        manifest_path.clone(),
+        "crates can only be added to the Cargo.toml of a workspace that's in an island using the cargo linker".to_string(),
+    )
+}
+
 #[derive(Clone, Debug)]
 struct AddRequest {
     prod: bool,
@@ -287,9 +311,9 @@ async fn expand_with_types<'a>(install_context: &InstallContext<'a>, resolve_opt
             optional: false,
         };
 
-        for workspace in &project.workspaces {
+        for manifest in project.workspaces.iter().filter_map(|workspace| workspace.package_json()) {
             let existing_target_dep
-                = workspace.manifest.iter_hard_dependencies()
+                = manifest.iter_hard_dependencies()
                     .find(|dependency| dependency.descriptor.ident == descriptor.ident);
 
             let Some(existing_target_dep) = existing_target_dep else {
@@ -297,7 +321,7 @@ async fn expand_with_types<'a>(install_context: &InstallContext<'a>, resolve_opt
             };
 
             let matching_type_dependency
-                = workspace.manifest.iter_hard_dependencies()
+                = manifest.iter_hard_dependencies()
                     .find(|dependency| dependency.descriptor.ident == type_ident);
 
             let Some(matching_type_dependency) = matching_type_dependency else {

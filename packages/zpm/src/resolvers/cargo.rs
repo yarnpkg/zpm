@@ -12,6 +12,7 @@
 use std::collections::BTreeMap;
 
 use zpm_primitives::{CargoRange, CargoRangeParameters, CargoRegistryReference, CargoRequirement, CargoShorthandReference, CargoVersion, Descriptor, Ident, Locator, Range, Reference};
+use zpm_semver::RangeKind;
 use zpm_utils::{FromFileString, ToFileString};
 
 use crate::{
@@ -82,6 +83,41 @@ pub async fn find_entry(context: &InstallContext<'_>, crate_name: &Ident, versio
     index_file.version(version)
         .cloned()
         .ok_or_else(|| Error::CrateVersionNotFound(crate_name.to_file_string(), version.to_file_string()))
+}
+
+/// The requirement to declare for the latest version of a crate: the highest
+/// one, leaving the prereleases out unless it doesn't have anything else.
+pub async fn resolve_latest(context: &InstallContext<'_>, crate_name: &Ident, range_kind: RangeKind) -> Result<CargoRequirement, Error> {
+    let versions
+        = candidate_versions(context, crate_name).await?;
+
+    let version = versions.iter()
+        .find(|version| version.parse().pre.is_empty())
+        .or(versions.first())
+        .ok_or_else(|| Error::NoCandidatesFound(Range::Cargo(CargoRange {
+            ident: Some(crate_name.clone()),
+            requirement: CargoRequirement::any(),
+            parameters: None,
+        })))?;
+
+    Ok(version_requirement(version, range_kind))
+}
+
+fn version_requirement(version: &CargoVersion, range_kind: RangeKind) -> CargoRequirement {
+    let mut version
+        = version.parse();
+
+    // It can't be part of a requirement
+    version.build = Default::default();
+
+    let modifier = match range_kind {
+        RangeKind::Caret => "^",
+        RangeKind::Tilde => "~",
+        RangeKind::Exact => "=",
+    };
+
+    CargoRequirement::from_file_string(&format!("{modifier}{version}"))
+        .expect("Assertion failed: A version should make a valid requirement")
 }
 
 /// The versions of a crate the solver may pick, the highest first.
@@ -210,6 +246,16 @@ pub fn merge_dependencies<'a>(owner: &str, dependencies: impl Iterator<Item = Re
 mod tests {
     use super::*;
     use crate::cargo::index::IndexFile;
+
+    #[test]
+    fn test_version_requirement() {
+        let requirement = |version: &str, range_kind: RangeKind|
+            version_requirement(&CargoVersion::from_file_string(version).unwrap(), range_kind).to_file_string();
+
+        assert_eq!(requirement("300.5.0+3.5.0", RangeKind::Caret), "^300.5.0");
+        assert_eq!(requirement("1.2.3", RangeKind::Tilde), "~1.2.3");
+        assert_eq!(requirement("2.0.0-beta.1", RangeKind::Exact), "=2.0.0-beta.1");
+    }
 
     #[test]
     fn test_build_dependencies() {

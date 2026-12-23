@@ -57,7 +57,7 @@ impl List {
                 let workspace
                     = project.active_workspace()?;
 
-                workspace.manifest.name.clone()
+                workspace.required_package_json()?.name.clone()
                     .ok_or_else(|| Error::MissingWorkspaceName(workspace.path.with_join_str(MANIFEST_NAME)))?
             },
         };

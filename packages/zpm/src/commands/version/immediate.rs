@@ -197,9 +197,14 @@ pub struct BumpOptions {
 
 pub async fn bump_versions(project: &project::Project, options: BumpOptions) -> Result<(), Error> {
     let workspaces: Vec<&Workspace> = match options.all {
-        true => project.workspaces.iter().collect(),
+        true => project.package_json_workspaces().collect(),
         false => vec![project.active_workspace()?],
     };
+
+    // The version of a crate is in its Cargo.toml
+    if let Some(workspace) = workspaces.iter().find(|workspace| workspace.crate_manifest().is_some()) {
+        return Err(Error::UnsupportedCrateRelease(workspace.name.clone()));
+    }
 
     let versioning
         = Versioning::new(project);
@@ -210,7 +215,7 @@ pub async fn bump_versions(project: &project::Project, options: BumpOptions) -> 
     match &options.strategy {
         Some(ReleaseStrategy::Exact(params)) => {
             for workspace in &workspaces {
-                let Some(current_version) = &workspace.manifest.remote.version else {
+                let Some(current_version) = workspace.version() else {
                     continue;
                 };
 
@@ -225,7 +230,7 @@ pub async fn bump_versions(project: &project::Project, options: BumpOptions) -> 
         },
 
         Some(_) => {
-            if workspaces.iter().any(|workspace| workspace.manifest.remote.version.is_none()) {
+            if workspaces.iter().any(|workspace| workspace.version().is_none()) {
                 return Err(Error::NoVersionFoundForActiveWorkspace);
             }
         },
@@ -294,7 +299,7 @@ pub async fn bump_versions(project: &project::Project, options: BumpOptions) -> 
             continue;
         };
 
-        let new_version = match (strategy, &workspace.manifest.remote.version) {
+        let new_version = match (strategy, workspace.version()) {
             (ReleaseStrategy::Exact(params), _)
                 => params.version.clone(),
 
@@ -323,7 +328,7 @@ pub async fn bump_versions(project: &project::Project, options: BumpOptions) -> 
     }
 
     for (workspace, new_version) in &releases {
-        let Some(current_version) = &workspace.manifest.remote.version else {
+        let Some(current_version) = workspace.version() else {
             continue;
         };
 
@@ -347,7 +352,7 @@ pub async fn bump_versions(project: &project::Project, options: BumpOptions) -> 
         let mut children
             = IndexMap::new();
 
-        if let Some(current_version) = &workspace.manifest.remote.version {
+        if let Some(current_version) = workspace.version() {
             children.insert("current".to_string(), tree::Node {
                 label: Some("Current version".to_string()),
                 value: Some(AbstractValue::new(current_version.clone())),
@@ -421,15 +426,15 @@ fn print_warnings(warnings: &[String], json: bool) {
 }
 
 fn report_non_upgradeable_dependents(project: &project::Project, bumped_ident: &zpm_primitives::Ident) {
-    for workspace in project.workspaces.iter() {
+    for (workspace, manifest) in project.workspaces.iter().filter_map(|workspace| Some((workspace, workspace.package_json()?))) {
         // Collect both hard and peer ranges that target the bumped
         // workspace. Peers were missed before; they share the same
         // upgrade story as hard deps.
-        let hard_ranges = workspace.manifest.iter_hard_dependencies()
+        let hard_ranges = manifest.iter_hard_dependencies()
             .filter(|hard| hard.ident == bumped_ident)
             .map(|hard| hard.descriptor.range.clone());
 
-        let peer_ranges = workspace.manifest.iter_peer_dependencies()
+        let peer_ranges = manifest.iter_peer_dependencies()
             .filter(|peer| peer.ident == bumped_ident)
             .map(|peer| peer.range.to_range());
 

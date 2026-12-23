@@ -315,7 +315,7 @@ fn find_unsorted_manifests(project: &project::Project) -> Result<Vec<UnsortedMan
     let mut unsorted_manifests
         = Vec::new();
 
-    for workspace in &project.workspaces {
+    for workspace in project.package_json_workspaces() {
         let manifest_content = workspace.manifest_path()
             .fs_read_prealloc()?;
 

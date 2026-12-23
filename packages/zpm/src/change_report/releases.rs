@@ -122,11 +122,11 @@ fn read_versioning_files(project: &Project, versioning_files: &[Path]) -> (BTree
         };
 
         for (ident, strategy) in data.releases {
-            let Ok(workspace) = project.workspace_by_ident(&ident) else {
+            let Some(workspace) = project.try_package_workspace_by_ident(&ident) else {
                 continue;
             };
 
-            let Some(current_version) = workspace.manifest.remote.version.as_ref() else {
+            let Some(current_version) = workspace.version() else {
                 continue;
             };
 
@@ -177,7 +177,7 @@ pub async fn collect_releases(project: &Project, base: &str, changed_files: &BTr
 
     for workspace in &project.workspaces {
         let current_version
-            = workspace.manifest.remote.version.as_ref();
+            = workspace.version();
 
         if let Some((strategy, next_version)) = releases.get(&workspace.name) {
             reported.insert(workspace.name.clone());
@@ -263,7 +263,8 @@ pub async fn collect_releases(project: &Project, base: &str, changed_files: &BTr
                 continue;
             }
 
-            let Ok(workspace) = project.workspace_by_ident(&ident) else {
+            // `yarn version` can't release the crates
+            let Some(workspace) = project.try_package_workspace_by_ident(&ident) else {
                 continue;
             };
 
@@ -273,7 +274,7 @@ pub async fn collect_releases(project: &Project, base: &str, changed_files: &BTr
                 decision: ReleaseDecision::Undecided,
                 strategy: None,
                 previous_version: None,
-                current_version: workspace.manifest.remote.version.as_ref().map(|version| version.to_file_string()),
+                current_version: workspace.version().map(|version| version.to_file_string()),
                 next_version: None,
                 kind: None,
             });

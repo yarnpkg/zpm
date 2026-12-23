@@ -4,9 +4,9 @@ use futures::{future::BoxFuture, FutureExt};
 use wax::{Glob, Program};
 use zpm_formats::{iter_ext::IterExt, tar, tar_iter};
 use zpm_macro_enum::zpm_enum;
-use zpm_primitives::{AnonymousSemverRange, AnonymousTagRange, BuiltinRange, Descriptor, EcosystemName, FolderRange, Ident, JsrSemverRange, JsrTagRange, Locator, PypiRangeParameters, PypiSpecifierRange, PypiTagRange, Range, RegistrySemverRange, RegistryTagRange, TarballRange, WorkspaceMagicRange, WorkspaceSemverRange};
+use zpm_primitives::{AnonymousSemverRange, AnonymousTagRange, BuiltinRange, CargoRange, CargoRangeParameters, CargoRequirement, Descriptor, EcosystemName, FolderRange, Ident, JsrSemverRange, JsrTagRange, Locator, PypiRangeParameters, PypiSpecifierRange, PypiTagRange, Range, RegistrySemverRange, RegistryTagRange, TarballRange, WorkspaceMagicRange, WorkspaceSemverRange};
 use zpm_semver::RangeKind;
-use zpm_utils::{DataType, FromFileString, Path, ToFileString};
+use zpm_utils::{DataType, FromFileString, Path, ToFileString, ToHumanString};
 
 use crate::{ecosystems::{BareRange, DependencyScope, EcosystemExt}, error::Error, install::{InstallContext, ResolutionResult}, manifest::helpers::{parse_manifest_from_bytes, read_manifest}, project::Project, report::{with_report_result, StreamReport, StreamReportConfig}, resolvers};
 
@@ -37,8 +37,26 @@ pub enum UpgradeRequest {
     /// Only the name of the package was given: go to its latest release
     Latest,
 
+    /// Same for a crate, with other features than the ones it's declared with
+    LatestCrate(CargoRangeParameters),
+
     /// A range was given along with the name
     Range(Range),
+}
+
+fn format_loose_crate(ident: &Ident, selector: &Option<String>, parameters: &Option<String>) -> String {
+    let mut formatted
+        = format!("cargo:{}", ident.to_file_string());
+
+    if let Some(selector) = selector {
+        formatted.push_str(&format!("@{selector}"));
+    }
+
+    if let Some(parameters) = parameters {
+        formatted.push_str(&format!("#{parameters}"));
+    }
+
+    formatted
 }
 
 #[zpm_enum(or_else = |s| Err(Error::InvalidRange(s.to_string())))]
@@ -57,6 +75,15 @@ pub enum LooseDescriptor {
     Jsr {
         ident: Ident,
         selector: Option<String>,
+    },
+
+    #[pattern(r"cargo:(?<ident>[^@#]+)(?:@(?<selector>[^#]*))?(?:#(?<parameters>.*))?")]
+    #[to_file_string(|params| format_loose_crate(&params.ident, &params.selector, &params.parameters))]
+    #[to_print_string(|params| DataType::Ident.colorize(&format_loose_crate(&params.ident, &params.selector, &params.parameters)))]
+    Cargo {
+        ident: Ident,
+        selector: Option<String>,
+        parameters: Option<String>,
     },
 
     #[pattern(r"(?<descriptor>.*)")]
@@ -82,6 +109,44 @@ pub enum LooseDescriptor {
 }
 
 impl LooseDescriptor {
+    /// Whether the descriptor explicitly asks for a crate.
+    pub fn is_crate(&self) -> bool {
+        match self {
+            LooseDescriptor::Cargo(_) => true,
+            LooseDescriptor::Descriptor(params) => matches!(params.descriptor.range, Range::Cargo(_)) || self.renamed_crate().is_some(),
+            LooseDescriptor::Range(params) => matches!(params.range, Range::Cargo(_)),
+            _ => false,
+        }
+    }
+
+    /// The names of the packages a descriptor of the command line is about,
+    /// as a pattern, along with the ecosystem it restricts them to (as for
+    /// `cargo:serde`) and how the messages name it. None for those that only
+    /// tell which package they're about once resolved.
+    pub fn name_pattern(&self) -> Option<(&Ident, Option<EcosystemName>, String)> {
+        match self {
+            LooseDescriptor::Ident(params) => Some((&params.ident, None, params.ident.to_file_string())),
+            LooseDescriptor::Descriptor(params) => Some((&params.descriptor.ident, None, params.descriptor.ident.to_file_string())),
+            LooseDescriptor::Cargo(params) => Some((&params.ident, Some(EcosystemName::Cargo), format_loose_crate(&params.ident, &None, &None))),
+            LooseDescriptor::Jsr(_) | LooseDescriptor::Range(_) => None,
+        }
+    }
+
+    /// The crate a dependency renames without giving it a requirement
+    /// (`json@cargo:serde_json`), which isn't enough to make a range.
+    pub fn renamed_crate(&self) -> Option<Ident> {
+        let LooseDescriptor::Descriptor(params) = self else {
+            return None;
+        };
+
+        let Range::AnonymousTag(params) = &params.descriptor.range else {
+            return None;
+        };
+
+        params.tag.strip_prefix("cargo:")
+            .and_then(|name| Ident::from_file_string(name).ok())
+    }
+
     // Glob expansion doesn't work amazingly well with scoped packages since
     // they stop at slashes. To avoid that we just replace all slashes with
     // an arbitrary symbol that doesn't appear in valid identifiers.
@@ -228,6 +293,12 @@ impl LooseDescriptor {
                 Err(Error::UnsufficientLooseDescriptor(range.clone()))
             },
 
+            // What a crate is added with depends on the manifest it's added
+            // to; it isn't a package otherwise
+            LooseDescriptor::Cargo(_) => {
+                Err(Error::UnsupportedCrateDescriptor(self.clone()))
+            },
+
             LooseDescriptor::Jsr(JsrLooseDescriptor {ident, selector}) => {
                 match selector {
                     Some(selector) => {
@@ -302,7 +373,7 @@ impl LooseDescriptor {
                 let project = context.project.as_ref()
                     .expect("Project is required for resolving loose identifiers");
 
-                if ident != &options.active_workspace_ident && project.workspace_by_ident(ident).is_ok() {
+                if ident != &options.active_workspace_ident && project.try_package_workspace_by_ident(ident).is_some() {
                     let descriptor
                         = Descriptor::new(ident.clone(), WorkspaceMagicRange {magic: options.range_kind}.into());
 
@@ -358,6 +429,10 @@ impl LooseDescriptor {
      *
      * - `pypi:` ranges do the same as well, going by the syntax of the Python
      *   packages (`>=1.2`, not `^1.2`), and keep their extras and markers.
+     *
+     * - `cargo:` ranges do the same with the crate they're about, going by
+     *   the meaning Cargo gives to the requested range. The features aren't
+     *   part of the result: the manifest keeps those it has.
      *
      * - Everything else (`workspace:`, git repositories, urls, files,
      *   folders, `link:`, `portal:`, `exec:`) has no latest release to go to
@@ -498,6 +573,55 @@ impl LooseDescriptor {
                 }
             },
 
+            (Range::Cargo(CargoRange {ident: target, ..}), request) => {
+                let unsupported = |reason: String| Error::UnsupportedCrateUpgrade(ident.clone(), reason);
+
+                let range = match request {
+                    // Asked for with its protocol, which replaces everything
+                    UpgradeRequest::Range(range @ Range::Cargo(_)) => {
+                        range.clone()
+                    },
+
+                    // Read again from what was typed: `1.2` doesn't have the
+                    // same meaning for Cargo as it has for npm
+                    UpgradeRequest::Range(Range::AnonymousSemver(params)) => {
+                        let requirement = CargoRequirement::from_file_string(params.range.source.as_str())
+                            .map_err(|err| unsupported(err.to_string()))?;
+
+                        CargoRange {ident: target.clone(), requirement, parameters: None}.into()
+                    },
+
+                    UpgradeRequest::Range(Range::AnonymousTag(params)) if params.tag.as_str() != "latest" => {
+                        return Err(unsupported("the crates don't have tags".to_string()));
+                    },
+
+                    UpgradeRequest::Latest | UpgradeRequest::LatestCrate(_) | UpgradeRequest::Range(Range::AnonymousTag(_)) => {
+                        if !options.resolve_tags {
+                            return Err(unsupported("the crates don't have tags to keep".to_string()));
+                        }
+
+                        let requirement
+                            = resolvers::cargo::resolve_latest(context, target.as_ref().unwrap_or(ident), options.range_kind).await?;
+
+                        let parameters = match request {
+                            UpgradeRequest::LatestCrate(parameters) => Some(parameters.clone()),
+                            _ => None,
+                        };
+
+                        CargoRange {ident: target.clone(), requirement, parameters}.into()
+                    },
+
+                    UpgradeRequest::Range(range) => {
+                        return Err(unsupported(format!("{} isn't the range of a crate", range.to_print_string())));
+                    },
+                };
+
+                Ok(LooseResolution {
+                    descriptor: Descriptor::new(ident.clone(), range),
+                    locator: None,
+                })
+            },
+
             (Range::Builtin(_), UpgradeRequest::Latest) => {
                 LooseDescriptor::resolve_builtin_latest(context, options, ident).await
             },
@@ -520,7 +644,7 @@ impl LooseDescriptor {
                 })
             },
 
-            (_, UpgradeRequest::Latest) => {
+            (_, UpgradeRequest::Latest | UpgradeRequest::LatestCrate(_)) => {
                 keep()
             },
 
@@ -891,11 +1015,11 @@ fn find_project_descriptor(project: &Project, ecosystem: EcosystemName, ident: I
             continue;
         }
 
-        if let Some(regular_descriptor) = workspace.manifest.remote.dependencies.get(&ident) {
+        if let Some(regular_descriptor) = workspace.package_json().and_then(|manifest| manifest.remote.dependencies.get(&ident)) {
             try_match(regular_descriptor, &mut occurrences);
         }
 
-        if let Some(dev_descriptor) = workspace.manifest.dev_dependencies.get(&ident) {
+        if let Some(dev_descriptor) = workspace.package_json().and_then(|manifest| manifest.dev_dependencies.get(&ident)) {
             try_match(dev_descriptor, &mut occurrences);
         }
     }

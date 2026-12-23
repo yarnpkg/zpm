@@ -169,9 +169,6 @@ pub async fn resolve_engine_python_version(context: &InstallContext<'_>, lockfil
         return Ok(None);
     };
 
-    let root_workspace
-        = project.root_workspace();
-
     let Some(range) = &project.engines.python else {
         return Ok(None);
     };
@@ -179,7 +176,7 @@ pub async fn resolve_engine_python_version(context: &InstallContext<'_>, lockfil
     // When the root workspace declares @yarnpkg/python itself, that's the
     // build that gets installed (cf `resolve_workspace`)
     let descriptor
-        = root_workspace.manifest.iter_hard_dependencies()
+        = project.root_manifest().iter_hard_dependencies()
             .find(|dependency| dependency.ident.as_str() == "@yarnpkg/python")
             .map(|dependency| dependency.descriptor.clone())
             .unwrap_or_else(|| Descriptor::new(Ident::new("@yarnpkg/python"), BuiltinRange {range: range.clone()}.into()));

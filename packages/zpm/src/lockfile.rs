@@ -187,7 +187,7 @@ impl LockfileProject {
                 .with_project(Some(project));
 
         let all_overrides
-            = &project.root_workspace().manifest.resolutions;
+            = &project.root_manifest().resolutions;
 
         // Finding out which rules are used requires to normalize all the
         // packages once more; no need to pay for it if there's no rule.
@@ -240,7 +240,11 @@ impl LockfileProject {
             = LockfileWorkspaceProfiles::new();
 
         for workspace in &project.workspaces {
-            for name in applicable_profiles(&context.workspace_profiles, &workspace.manifest)? {
+            let Some(manifest) = workspace.package_json() else {
+                continue;
+            };
+
+            for name in applicable_profiles(&context.workspace_profiles, manifest)? {
                 if let Some(profile) = context.workspace_profiles.get(name) {
                     workspace_profiles.entry(name.to_string())
                         .or_insert_with(|| profile.clone());

@@ -114,14 +114,14 @@ impl<'a> WorkTree<'a> {
         let mut workspace_path_set
             = BTreeSet::new();
 
-        for workspace in &self.project.workspaces {
+        for workspace in self.project.package_json_workspaces() {
             workspace_path_set.insert(&workspace.rel_path);
         }
 
         let mut edges: BTreeMap<_, Vec<_>>
             = BTreeMap::new();
 
-        for workspace in &self.project.workspaces {
+        for workspace in self.project.package_json_workspaces() {
             let parent = workspace.rel_path.iter_path().rev()
                 .skip(1)
                 .find(|path| workspace_path_set.contains(path));
@@ -223,7 +223,7 @@ impl<'a> WorkTree<'a> {
 
         let per_workspace_limit = self.project
             .workspace_by_locator(&node.locator).ok()
-            .and_then(|workspace| workspace.manifest.install_config.as_ref())
+            .and_then(|workspace| workspace.package_json()?.install_config.as_ref())
             .and_then(|cfg| cfg.hoisting_limits)
             .map(NmHoistingLimits::from);
 
