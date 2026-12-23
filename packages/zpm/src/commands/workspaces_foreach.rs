@@ -7,7 +7,7 @@ use zpm_primitives::Ident;
 use zpm_utils::{DataType, Path, ToFileString, ToHumanString, Unit};
 
 use crate::{
-    algos::scc_tarjan_pearce, commands::{PartialYarnCli, YarnCli}, error::Error, project::Project, script::read_output_lines, workspace_glob::WorkspaceGlob, workspace_selection::{FollowedDependencies, WorkspaceSelection}
+    algos::scc_tarjan_pearce, commands::{PartialYarnCli, YarnCli}, ecosystems::EcosystemOption, error::Error, project::Project, script::read_output_lines, workspace_glob::WorkspaceGlob, workspace_selection::{FollowedDependencies, WorkspaceSelection}
 };
 
 /// An SCC island containing workspaces that can be run together,
@@ -61,6 +61,9 @@ pub enum Limit {
 ///
 /// - `--include` and `--exclude` keep or drop the workspaces matching the given glob patterns, and `--no-private` drops private workspaces.
 ///
+/// Only the workspaces of the same ecosystem as the current one are kept, whichever way they were selected. The ecosystem of a workspace is the one of
+/// its linker: `py` for the islands using the `venv` linker, `js` otherwise. Use `-e,--ecosystem` to select other ones instead; it can be repeated.
+///
 /// By default commands run sequentially. Use `-p,--parallel` to run them concurrently (up to `-j,--jobs` at a time, or `-j unlimited`), and
 /// `-i,--interlaced` to print their output as it is produced rather than once each command exits. With `-t,--topological`, a command only starts
 /// once it has finished in the workspaces the current one depends on (through the dependency kinds set by `--followed-dependencies`);
@@ -93,6 +96,10 @@ pub enum Limit {
 /// Run the `build` script in two workspaces and all their dependencies, building dependencies first
 ///
 /// `yarn workspaces foreach -Rpt --from '{workspace-a,workspace-b}' run build`
+///
+/// Run a command in every Python workspace
+///
+/// `yarn workspaces foreach -A -e py exec pytest`
 ///
 /// Publish all public workspaces
 ///
@@ -145,6 +152,10 @@ pub struct WorkspacesForeach {
     /// Exclude workspaces matching these patterns
     #[cli::option("--exclude", default = vec![])]
     exclude: Vec<WorkspaceGlob>,
+
+    /// Only include the workspaces of this ecosystem (`js` or `py`) rather than of the current one; can be repeated
+    #[cli::option("-e,--ecosystem", default = vec![])]
+    ecosystems: Vec<EcosystemOption>,
 
     /// Run commands in parallel
     #[cli::option("-p,--parallel", default = false)]
@@ -270,6 +281,7 @@ impl WorkspacesForeach {
             include: &self.include,
             exclude: &self.exclude,
             private: self.private,
+            ecosystems: Some(&self.ecosystems),
         }
     }
 
