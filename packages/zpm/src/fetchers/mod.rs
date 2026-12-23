@@ -9,6 +9,7 @@ use crate::{
 };
 
 pub mod builtin;
+pub mod cargo;
 pub mod exec;
 pub mod folder;
 pub mod git;

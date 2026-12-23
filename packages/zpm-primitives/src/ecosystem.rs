@@ -2,7 +2,7 @@ use rkyv::Archive;
 use zpm_macro_enum::zpm_enum;
 
 #[derive(Debug, Clone, thiserror::Error)]
-#[error("Unknown ecosystem '{0}'; the supported ones are npm and pypi")]
+#[error("Unknown ecosystem '{0}'; the supported ones are npm, pypi, and cargo")]
 pub struct UnknownEcosystemError(pub String);
 
 /// The name of an ecosystem, as the files write it.
@@ -15,6 +15,9 @@ pub enum EcosystemName {
 
     #[literal("pypi")]
     Pypi,
+
+    #[literal("cargo")]
+    Cargo,
 }
 
 impl EcosystemName {

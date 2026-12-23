@@ -431,6 +431,11 @@
       "description": "The URL of the default npm registry server",
       "default": "https://registry.npmjs.org"
     },
+    "cargoRegistryServer": {
+      "type": "string",
+      "description": "The URL of the sparse index crates.io is read from (Cargo's `sparse+` prefix is optional)",
+      "default": "https://index.crates.io/"
+    },
     "pypiRegistryServer": {
       "type": "string",
       "description": "The URL of the default PyPI index. Must point to a PEP 503 / PEP 691 Simple API root (for example https://pypi.org/simple/); https://pypi.org is accepted as an alias for https://pypi.org/simple/.",

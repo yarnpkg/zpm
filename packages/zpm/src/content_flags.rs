@@ -258,6 +258,7 @@ impl ContentFlags {
     fn extract_local(package_directory: &Path) -> Result<Self, Error> {
         let manifest_path
             = package_directory.with_join_str("package.json");
+
         let manifest_bytes
             = manifest_path.fs_read_prealloc()?;
         let manifest: Manifest
@@ -278,6 +279,17 @@ impl ContentFlags {
     }
 
     fn extract_zip(locator: &Locator, archive_path: &Path) -> Result<Self, Error> {
+        // Crates have neither a manifest Yarn reads nor scripts it runs:
+        // Cargo builds them
+        if matches!(locator.reference, Reference::CargoShorthand(_) | Reference::CargoRegistry(_)) {
+            return Ok(Self {
+                binaries: BTreeMap::new(),
+                build_commands: vec![],
+                prefer_extracted: None,
+                suggest_extracted: false,
+            });
+        }
+
         if matches!(locator.reference, Reference::PypiShorthand(_) | Reference::PypiRegistry(_)) {
             let package_bytes
                 = archive_path.fs_read()?;
