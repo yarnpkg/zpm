@@ -879,6 +879,18 @@ pub enum Error {
     #[error("{} is used by workspaces of several ecosystems ({}), which would each read its range differently; name the protocol of the registry it's for", .0.to_print_string(), .1.iter().map(|ecosystem| ecosystem.registry_name()).collect::<Vec<_>>().join(", "))]
     AmbiguousBareRange(Descriptor, Vec<zpm_primitives::EcosystemName>),
 
+    #[error("Crate {} isn't in the index", DataType::Code.colorize(.0))]
+    CrateNotFound(String),
+
+    #[error("Crate {} isn't in the index; its name is {}", DataType::Code.colorize(.0), DataType::Code.colorize(.1))]
+    MisspelledCrate(String, String),
+
+    #[error("Version {} of crate {} isn't in the index", DataType::Code.colorize(.1), DataType::Code.colorize(.0))]
+    CrateVersionNotFound(String, String),
+
+    #[error("The Cargo index at {0} can't be read: {1}")]
+    InvalidCargoIndex(String, String),
+
     // The install reports name the package already
     #[error("This version of Yarn doesn't support the protocol of this range")]
     UnsupportedDescriptor(Descriptor),
@@ -906,6 +918,9 @@ pub enum Error {
 
     #[error("Workspace '{}' is of the {} ecosystem; only an island can install it, the project installing the npm ones", .0.to_print_string(), DataType::Code.colorize(.1.as_str()))]
     WorkspaceOutsideIslands(Ident, zpm_primitives::EcosystemName),
+
+    #[error("{}: a package.json can't be of the {} ecosystem (its workspace would have to be described by a {})", .0.to_print_string(), DataType::Code.colorize(.1.as_str()), .2)]
+    UnsupportedManifestEcosystem(Path, zpm_primitives::EcosystemName, &'static str),
 
     #[error("This command can only be called within a Yarn Switch context. Please run this command through `yarn` instead of calling the binary directly.")]
     MissingYarnSwitchContext,

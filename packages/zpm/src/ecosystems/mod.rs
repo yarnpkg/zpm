@@ -25,9 +25,11 @@ use crate::{
     project::Project,
 };
 
+pub mod cargo;
 pub mod npm;
 pub mod pypi;
 
+use cargo::CargoEcosystem;
 use npm::NpmEcosystem;
 use pypi::PypiEcosystem;
 
@@ -166,6 +168,11 @@ macro_rules! dispatch {
                 type $ecosystem = PypiEcosystem;
                 $body
             },
+
+            $enum::Cargo $(($binding))? => {
+                type $ecosystem = CargoEcosystem;
+                $body
+            },
         }
     };
 }
@@ -175,28 +182,31 @@ macro_rules! dispatch {
 pub struct EcosystemInputs {
     pub npm: <NpmEcosystem as Ecosystem>::Inputs,
     pub pypi: <PypiEcosystem as Ecosystem>::Inputs,
+    pub cargo: <CargoEcosystem as Ecosystem>::Inputs,
 }
 
 impl EcosystemInputs {
     pub fn for_island(&self, project: &Project, island: &ResolvedIsland) -> EcosystemInputs {
         // Destructured so that the inputs of a new ecosystem can't be
         // left out
-        let EcosystemInputs {npm, pypi} = self;
+        let EcosystemInputs {npm, pypi, cargo} = self;
 
         EcosystemInputs {
             npm: NpmEcosystem::island_inputs(project, npm, island),
             pypi: PypiEcosystem::island_inputs(project, pypi, island),
+            cargo: CargoEcosystem::island_inputs(project, cargo, island),
         }
     }
 
     pub fn fingerprint(&self, project: Option<&Project>) -> Vec<String> {
-        let EcosystemInputs {npm, pypi} = self;
+        let EcosystemInputs {npm, pypi, cargo} = self;
 
         let mut parts
             = Vec::new();
 
         parts.extend(NpmEcosystem::fingerprint(project, npm));
         parts.extend(PypiEcosystem::fingerprint(project, pypi));
+        parts.extend(CargoEcosystem::fingerprint(project, cargo));
 
         parts
     }
@@ -254,6 +264,7 @@ impl EcosystemExt for EcosystemName {
         match self {
             EcosystemName::Npm => "js",
             EcosystemName::Pypi => "py",
+            EcosystemName::Cargo => "rs",
         }
     }
 
@@ -320,6 +331,7 @@ impl EcosystemExt for EcosystemName {
         match self {
             EcosystemName::Npm => "npm",
             EcosystemName::Pypi => "PyPI",
+            EcosystemName::Cargo => "crates.io",
         }
     }
 }
@@ -417,6 +429,7 @@ impl DependencyScope {
 pub enum EcosystemRange<'a> {
     Npm(<NpmEcosystem as Ecosystem>::Range<'a>),
     Pypi(<PypiEcosystem as Ecosystem>::Range<'a>),
+    Cargo(<CargoEcosystem as Ecosystem>::Range<'a>),
 }
 
 impl<'a> EcosystemRange<'a> {
@@ -426,6 +439,7 @@ impl<'a> EcosystemRange<'a> {
         EcosystemName::ALL.iter().find_map(|ecosystem| match ecosystem {
             EcosystemName::Npm => NpmEcosystem::range(range).map(EcosystemRange::Npm),
             EcosystemName::Pypi => PypiEcosystem::range(range).map(EcosystemRange::Pypi),
+            EcosystemName::Cargo => CargoEcosystem::range(range).map(EcosystemRange::Cargo),
         })
     }
 
@@ -458,6 +472,7 @@ impl<'a> EcosystemRange<'a> {
 pub enum EcosystemReference<'a> {
     Npm(Cow<'a, <NpmEcosystem as Ecosystem>::Reference>),
     Pypi(Cow<'a, <PypiEcosystem as Ecosystem>::Reference>),
+    Cargo(Cow<'a, <CargoEcosystem as Ecosystem>::Reference>),
 }
 
 impl<'a> EcosystemReference<'a> {
@@ -466,6 +481,7 @@ impl<'a> EcosystemReference<'a> {
         EcosystemName::ALL.iter().find_map(|ecosystem| match ecosystem {
             EcosystemName::Npm => NpmEcosystem::reference(locator).map(EcosystemReference::Npm),
             EcosystemName::Pypi => PypiEcosystem::reference(locator).map(EcosystemReference::Pypi),
+            EcosystemName::Cargo => CargoEcosystem::reference(locator).map(EcosystemReference::Cargo),
         })
     }
 
@@ -514,6 +530,8 @@ mod tests {
             ("jsr:latest", Some(EcosystemName::Npm)),
             ("pypi:>=1.0", Some(EcosystemName::Pypi)),
             ("pypi:other@>=1.0", Some(EcosystemName::Pypi)),
+            ("cargo:^1.0", Some(EcosystemName::Cargo)),
+            ("cargo:other@1.2", Some(EcosystemName::Cargo)),
             ("workspace:^", None),
             ("workspace:^1.0.0", None),
             ("workspace:packages/foo", None),
@@ -556,6 +574,8 @@ mod tests {
             ("foo@npm:other@1.0.0", Some(EcosystemName::Npm)),
             ("foo@pypi:1.0.0", Some(EcosystemName::Pypi)),
             ("foo@pypi:other@1.0.0", Some(EcosystemName::Pypi)),
+            ("foo@cargo:1.0.0", Some(EcosystemName::Cargo)),
+            ("foo@cargo:other@1.0.0+meta", Some(EcosystemName::Cargo)),
             ("foo@workspace:foo", None),
             ("foo@workspace:packages/foo", None),
             ("foo@ecosystem:pypi/link:./foo", None),
@@ -573,6 +593,7 @@ mod tests {
             let ecosystem = match EcosystemReference::of(&locator) {
                 Some(EcosystemReference::Npm(_)) => Some(EcosystemName::Npm),
                 Some(EcosystemReference::Pypi(_)) => Some(EcosystemName::Pypi),
+                Some(EcosystemReference::Cargo(_)) => Some(EcosystemName::Cargo),
                 None => None,
             };
 
@@ -620,6 +641,7 @@ mod range_tests {
     #[case(EcosystemName::Pypi, "~=1.2", "pypi:~=1.2")]
     #[case(EcosystemName::Pypi, "==1.*", "pypi:==1.*")]
     #[case(EcosystemName::Pypi, "1.0.post1", "pypi:1.0.post1")]
+    #[case(EcosystemName::Cargo, "1.2", "cargo:1.2")]
     fn it_should_give_the_bare_ranges_the_protocol_of_the_ecosystem(#[case] ecosystem: EcosystemName, #[case] bare: &str, #[case] qualified: &str) {
         assert_eq!(ecosystem.qualify_range(&Ident::new("foo"), &range(bare)).unwrap(), range(qualified));
     }
@@ -627,6 +649,7 @@ mod range_tests {
     #[rstest]
     #[case("npm:^1.0.0")]
     #[case("pypi:>=1.15")]
+    #[case("cargo:1.2")]
     #[case("workspace:*")]
     #[case("catalog:")]
     fn it_should_leave_the_other_ranges_alone(#[case] source: &str) {
@@ -644,14 +667,27 @@ mod range_tests {
     #[case(EcosystemName::Npm, "file:./foo", "file:./foo")]
     #[case(EcosystemName::Pypi, "pypi:>=1.15", "pypi:>=1.15")]
     #[case(EcosystemName::Pypi, "npm:^1.0.0", "npm:^1.0.0")]
-    #[case(EcosystemName::Pypi, "workspace:*", "workspace:*")]
+    #[case(EcosystemName::Cargo, "workspace:*", "workspace:*")]
     fn it_should_qualify_the_locations_with_the_ecosystem(#[case] ecosystem: EcosystemName, #[case] source: &str, #[case] qualified: &str) {
         assert_eq!(ecosystem.qualify_location(&Ident::new("foo"), &range(source)).unwrap(), range(qualified));
     }
 
     #[rstest]
+    #[case("git+https://example.org/foo.git", "crates can't come from git repositories yet")]
+    #[case("file:./foo", "crates can't come from folders yet")]
+    #[case("https://example.org/foo.tgz", "crates can't come from archives yet")]
+    fn it_should_refuse_the_locations_cargo_cant_install(#[case] source: &str, #[case] reason: &str) {
+        let message = EcosystemName::Cargo.qualify_location(&Ident::new("foo"), &range(source))
+            .unwrap_err()
+            .to_string();
+
+        assert!(message.contains(reason), "{message}");
+    }
+
+    #[rstest]
     #[case(EcosystemName::Pypi, "^1.0.0")]
     #[case(EcosystemName::Pypi, "next")]
+    #[case(EcosystemName::Cargo, "latest")]
     fn it_should_refuse_the_ranges_of_other_ecosystems(#[case] ecosystem: EcosystemName, #[case] source: &str) {
         assert!(ecosystem.qualify_range(&Ident::new("foo"), &range(source)).is_err());
     }
