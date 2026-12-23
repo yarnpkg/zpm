@@ -13,8 +13,8 @@ use dashmap::DashMap;
 use regex::Regex;
 use serde::Deserialize;
 use tokio::sync::OnceCell;
-use zpm_config::{Configuration, EcosystemFilter};
-use zpm_primitives::{Ident, PypiVersion, canonicalize_pypi_name};
+use zpm_config::Configuration;
+use zpm_primitives::{EcosystemName, Ident, PypiVersion, canonicalize_pypi_name};
 use zpm_utils::{FromFileString, Hash64, Path, ToFileString};
 
 use crate::{
@@ -88,7 +88,7 @@ impl PypiProject {
 // ---------------------------------------------------------------------------
 
 fn registry_policy(config: &Configuration) -> RegistryPolicy<'_> {
-    RegistryPolicy::new(config, EcosystemFilter::Pypi, registry_filter_matches)
+    RegistryPolicy::new(config, EcosystemName::Pypi, registry_filter_matches)
 }
 
 /// Whether a `registryFilter` designates the given index. Like for npm, the

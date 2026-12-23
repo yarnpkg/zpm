@@ -5,11 +5,11 @@ use std::fmt;
 use std::rc::Rc;
 
 use pubgrub::{DependencyProvider, Dependencies, PackageResolutionStatistics, VersionSet};
-use zpm_primitives::{Descriptor, Ident, Locator};
+use zpm_primitives::{Descriptor, EcosystemName, Ident, Locator};
 
 use crate::error::Error;
 use crate::install::InstallContext;
-use crate::ecosystems::{EcosystemId, EcosystemRange, EcosystemReference};
+use crate::ecosystems::{EcosystemExt, EcosystemRange, EcosystemReference};
 use crate::island_types::{ExactSet, IslandPackage, IslandPackageKey, IslandVersion, IslandVersionSet};
 use crate::resolvers::Resolution;
 
@@ -82,9 +82,9 @@ pub struct IslandDependencyProvider<'a> {
     /// Packages required through the ranges of a dedicated ecosystem
     /// (`pypi:`); their candidates come from its registry rather than from
     /// the one of the default ecosystem.
-    package_ecosystems: RefCell<BTreeMap<IslandPackageKey, EcosystemId>>,
+    package_ecosystems: RefCell<BTreeMap<IslandPackageKey, EcosystemName>>,
     /// Memoized candidates, by ecosystem and package (preferred first).
-    candidates: RefCell<BTreeMap<(EcosystemId, Ident), Rc<Vec<IslandVersion>>>>,
+    candidates: RefCell<BTreeMap<(EcosystemName, Ident), Rc<Vec<IslandVersion>>>>,
     /// Memoized `local_workspaces()`
     local_workspaces: RefCell<Option<std::collections::BTreeSet<Ident>>>,
 }
@@ -118,10 +118,10 @@ impl<'a> IslandDependencyProvider<'a> {
     }
 
     /// The ecosystem the candidates of a package come from.
-    fn package_ecosystem(&self, key: &IslandPackageKey, range: &IslandVersionSet) -> EcosystemId {
-        EcosystemId::of_version_set(range)
+    fn package_ecosystem(&self, key: &IslandPackageKey, range: &IslandVersionSet) -> EcosystemName {
+        EcosystemName::of_version_set(range)
             .or_else(|| self.package_ecosystems.borrow().get(key).copied())
-            .unwrap_or(EcosystemId::DEFAULT)
+            .unwrap_or(EcosystemName::DEFAULT)
     }
 
     /// Whether the version satisfies the constraints the island puts on
@@ -133,7 +133,7 @@ impl<'a> IslandDependencyProvider<'a> {
 
     /// The versions the registry of an ecosystem has for a package, the
     /// preferred ones first.
-    fn fetch_candidates(&self, ecosystem: EcosystemId, package: &Ident) -> Result<Rc<Vec<IslandVersion>>, IslandResolutionError> {
+    fn fetch_candidates(&self, ecosystem: EcosystemName, package: &Ident) -> Result<Rc<Vec<IslandVersion>>, IslandResolutionError> {
         let cache_key
             = (ecosystem, package.clone());
 
@@ -247,7 +247,7 @@ impl<'a> IslandDependencyProvider<'a> {
                 if let Some(vs) = range.version_set() {
                     // The packages of the default ecosystem don't need to
                     // be remembered: that's where the other ones go
-                    if range.ecosystem() != EcosystemId::DEFAULT {
+                    if range.ecosystem() != EcosystemName::DEFAULT {
                         self.package_ecosystems.borrow_mut().insert(IslandPackageKey::new(ident.clone()), range.ecosystem());
                     }
 

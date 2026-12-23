@@ -8,12 +8,13 @@
 //! default, the source rules apply first, then the package rules; within
 //! each, the last matching rule that sets the value wins.
 
-use zpm_config::{Configuration, EcosystemFilter, PackageRule, SourceRule};
+use zpm_config::{Configuration, PackageRule, SourceRule};
+use zpm_primitives::EcosystemName;
 use zpm_primitives::Ident;
 
 pub struct RegistryPolicy<'a> {
     config: &'a Configuration,
-    ecosystem: EcosystemFilter,
+    ecosystem: EcosystemName,
     registry_matches: fn(filter: &str, registry: &str) -> bool,
 }
 
@@ -21,7 +22,7 @@ impl<'a> RegistryPolicy<'a> {
     /// The policy of an ecosystem. Ecosystems don't write the address of
     /// their registries the same way, so each tells how a `registryFilter`
     /// compares to them.
-    pub fn new(config: &'a Configuration, ecosystem: EcosystemFilter, registry_matches: fn(filter: &str, registry: &str) -> bool) -> Self {
+    pub fn new(config: &'a Configuration, ecosystem: EcosystemName, registry_matches: fn(filter: &str, registry: &str) -> bool) -> Self {
         Self {
             config,
             ecosystem,
@@ -29,7 +30,7 @@ impl<'a> RegistryPolicy<'a> {
         }
     }
 
-    fn ecosystem_matches(&self, filter: Option<EcosystemFilter>) -> bool {
+    fn ecosystem_matches(&self, filter: Option<EcosystemName>) -> bool {
         filter.map_or(true, |filter| filter == self.ecosystem)
     }
 
