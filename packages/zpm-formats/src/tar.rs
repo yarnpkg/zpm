@@ -114,7 +114,7 @@ fn octal_field<const N: usize>(value: u64) -> [u8; N] {
     field
 }
 
-fn truncate_name(name: &[u8]) -> [u8; 100] {
+pub(crate) fn truncate_name(name: &[u8]) -> [u8; 100] {
     let mut file_name: [u8; 100] = [0; 100];
     let len = name.len().min(MAX_HEADER_NAME_LEN);
     file_name[..len].copy_from_slice(&name[..len]);
@@ -134,7 +134,7 @@ fn pax_record(key: &str, value: &str) -> Vec<u8> {
     format!("{} {}={}\n", len, key, value).into_bytes()
 }
 
-fn write_record(archive: &mut Vec<u8>, file_name: [u8; 100], file_mode: u32, file_type: u8, data: &[u8]) {
+pub(crate) fn write_record(archive: &mut Vec<u8>, file_name: [u8; 100], file_mode: u32, file_type: u8, linked_file_name: [u8; 100], data: &[u8]) {
     let mut header = FileHeader {
         file_name,
         file_mode: octal_field(file_mode as u64),
@@ -144,7 +144,7 @@ fn write_record(archive: &mut Vec<u8>, file_name: [u8; 100], file_mode: u32, fil
         last_modification_time: *b"03316406010 ",
         checksum: [b' '; 8],
         file_type,
-        linked_file_name: [0; 100],
+        linked_file_name,
         padding: [0; 255],
     };
 
@@ -191,10 +191,10 @@ impl<'a> ToTar for Vec<Entry<'a>> {
                 let pax_name
                     = format!("PaxHeader/{}", name);
 
-                write_record(&mut archive, truncate_name(pax_name.as_bytes()), 0o644, b'x', &pax_record("path", name));
+                write_record(&mut archive, truncate_name(pax_name.as_bytes()), 0o644, b'x', [0; 100], &pax_record("path", name));
             }
 
-            write_record(&mut archive, truncate_name(name.as_bytes()), entry.mode, b'0', entry.data.as_ref());
+            write_record(&mut archive, truncate_name(name.as_bytes()), entry.mode, b'0', [0; 100], entry.data.as_ref());
         }
 
         let end = vec![0; 1024];
@@ -268,39 +268,14 @@ mod tests {
         }
     }
 
-    fn link_record(archive: &mut Vec<u8>, name: &str, target: &str, file_type: u8) {
-        let mut linked_file_name = [0; 100];
-        linked_file_name[..target.len()].copy_from_slice(target.as_bytes());
-
-        let mut header = FileHeader {
-            file_name: truncate_name(name.as_bytes()),
-            file_mode: octal_field(0o777),
-            owner_id: [0; 8],
-            group_id: [0; 8],
-            file_size: octal_field(0),
-            last_modification_time: *b"03316406010 ",
-            checksum: [b' '; 8],
-            file_type,
-            linked_file_name,
-            padding: [0; 255],
-        };
-
-        let checksum_n = header.as_bytes().iter()
-            .fold(0, |acc, &x| acc + x as u32);
-
-        header.checksum[..7].copy_from_slice(format!("{:06o} ", checksum_n).as_bytes());
-
-        archive.extend_from_slice(header.as_bytes());
-    }
-
     fn archive_with_links(links: &[(&str, &str, u8)]) -> Vec<u8> {
         let mut archive
             = vec![];
 
-        write_record(&mut archive, truncate_name(b"python/bin/python3.12"), 0o755, b'0', b"#!binary");
+        write_record(&mut archive, truncate_name(b"python/bin/python3.12"), 0o755, b'0', [0; 100], b"#!binary");
 
         for (name, target, file_type) in links {
-            link_record(&mut archive, name, target, *file_type);
+            write_record(&mut archive, truncate_name(name.as_bytes()), 0o777, *file_type, truncate_name(target.as_bytes()), b"");
         }
 
         archive.extend_from_slice(&[0; 1024]);
