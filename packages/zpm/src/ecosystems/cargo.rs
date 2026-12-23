@@ -45,7 +45,7 @@ impl Ecosystem for CargoEcosystem {
     type Inputs = CargoInputs;
 
     fn island_inputs(project: &Project, inputs: &CargoInputs, island: &ResolvedIsland) -> CargoInputs {
-        match &island.crates {
+        match island.manifests.crates() {
             Some(crates) => CargoInputs {
                 registry: Some(normalize_registry_url(&project.config.settings.cargo_registry_server.value)),
                 rust_versions: crates.workspace.preferred_rust_versions(),

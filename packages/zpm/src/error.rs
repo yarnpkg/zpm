@@ -940,6 +940,9 @@ pub enum Error {
     #[error("{} is a crate, which only the crates can depend on", .0.to_print_string())]
     CrateDependencyOfPackage(Descriptor),
 
+    #[error("{} depends on {}, which is a workspace with a {}; a workspace can only depend on the workspaces whose manifest is of the same format", .workspace.to_print_string(), .descriptor.to_print_string(), .kind.file_name())]
+    CrossFormatDependency {workspace: Ident, descriptor: Descriptor, kind: crate::manifests::ManifestKind},
+
     #[error("Can't add {} to {}: {}", .0, .1.to_print_string(), .2)]
     UnsupportedManifestDependency(String, Path, String),
 
