@@ -12,7 +12,7 @@ use zpm_utils::{Path, ToFileString, ToHumanString};
 use crate::{
     cargo::{
         index::DependencyKind,
-        manifest::{CARGO_MANIFEST_NAME, CargoDependencyKind, CargoDependencySource, CargoManifests, CargoMember, CargoWorkspace, generated_resolver},
+        manifest::{CARGO_MANIFEST_NAME, CargoDependencyKind, CargoDependencySource, CargoManifests, CargoMember, CargoPackage, CargoWorkspace, generated_resolver},
         summary::{CrateDependency, CrateSource, CrateSummary, declare_dependencies},
     },
     error::Error,
@@ -239,9 +239,14 @@ pub struct IslandCrates {
     /// The crates, by the name of their Yarn workspace.
     pub summaries: BTreeMap<Ident, CrateSummary>,
 
+    pub packages: BTreeMap<Ident, CargoPackage>,
+
     /// What each of them depends on. `Cargo.lock` covers everything they
     /// may need, so that's with all their features.
     pub dependencies: BTreeMap<Ident, BTreeMap<Ident, Descriptor>>,
+
+    /// The ones that nothing but its tests, examples, ... needs.
+    pub dev_dependencies: BTreeMap<Ident, BTreeSet<Ident>>,
 }
 
 pub fn describe_island_crates(project_cwd: &Path, workspace: CargoWorkspace, crates: &[&Workspace]) -> Result<IslandCrates, Error> {
@@ -259,7 +264,11 @@ pub fn describe_island_crates(project_cwd: &Path, workspace: CargoWorkspace, cra
 
     let mut summaries
         = BTreeMap::new();
+    let mut packages
+        = BTreeMap::new();
     let mut dependencies
+        = BTreeMap::new();
+    let mut dev_dependencies
         = BTreeMap::new();
 
     for member in &workspace.members {
@@ -275,15 +284,22 @@ pub fn describe_island_crates(project_cwd: &Path, workspace: CargoWorkspace, cra
         let declared
             = declare_dependencies(&summary.active_dependencies(&summary.all_features()))?;
 
+        let dev_declared = declared.iter()
+            .filter(|(_, sources)| sources.iter().all(|source| summary.is_dev_source(source)))
+            .map(|(descriptor, _)| descriptor.ident.clone())
+            .collect();
+
         let declared = declared.into_iter()
             .map(|(descriptor, _)| (descriptor.ident.clone(), descriptor))
             .collect();
 
         summaries.insert(ident.clone(), summary);
+        packages.insert(ident.clone(), member.package.clone());
         dependencies.insert(ident.clone(), declared);
+        dev_dependencies.insert(ident.clone(), dev_declared);
     }
 
-    Ok(IslandCrates {workspace, summaries, dependencies})
+    Ok(IslandCrates {workspace, summaries, packages, dependencies, dev_dependencies})
 }
 
 /// What a crate of the project depends on. Unlike for the crates of the
