@@ -34,6 +34,13 @@ fn format_pypi_registry(ident: &Ident, version: &crate::PypiVersion, url: Option
     }
 }
 
+fn format_cargo(ident: Option<&Ident>, version: &crate::CargoVersion) -> String {
+    match ident {
+        Some(ident) => format!("cargo:{}@{}", ident.to_file_string(), version.to_file_string()),
+        None => format!("cargo:{}", version.to_file_string()),
+    }
+}
+
 fn format_local(protocol: &str, path: &str, hash: &Option<Hash64>) -> String {
     match hash {
         Some(hash) => format!("{}:{}#{}", protocol, path, hash.to_file_string()),
@@ -99,6 +106,23 @@ pub enum Reference {
         ident: Ident,
         version: crate::PypiVersion,
         url: Option<UrlEncoded<String>>,
+    },
+
+    /// A crate from crates.io.
+    #[pattern(r"cargo:(?<version>[^#@]*)")]
+    #[to_file_string(|params| format_cargo(None, &params.version))]
+    #[to_print_string(|params| DataType::Reference.colorize(&format_cargo(None, &params.version)))]
+    CargoShorthand {
+        version: crate::CargoVersion,
+    },
+
+    /// A crate from crates.io, installed under another name.
+    #[pattern(r"cargo:(?<ident>[^#@]+)@(?<version>[^#@]*)")]
+    #[to_file_string(|params| format_cargo(Some(&params.ident), &params.version))]
+    #[to_print_string(|params| DataType::Reference.colorize(&format_cargo(Some(&params.ident), &params.version)))]
+    CargoRegistry {
+        ident: Ident,
+        version: crate::CargoVersion,
     },
 
     #[pattern(r"file:(?<path>.*\.(?:tgz|tar\.gz))(?:#(?<hash>[a-f0-9]*))?")]
@@ -238,10 +262,15 @@ impl Reference {
                 url: params.url.clone(),
             }.into()),
 
+            Reference::CargoShorthand(params) => Some(CargoRegistryReference {
+                ident: ident.clone(),
+                version: params.version.clone(),
+            }.into()),
+
             // Those already name their package. Urls are the tarballs of
             // registries that don't follow the conventional layout, as
             // found in old lockfiles.
-            Reference::Registry(_) | Reference::PypiRegistry(_) | Reference::Url(_)
+            Reference::Registry(_) | Reference::PypiRegistry(_) | Reference::CargoRegistry(_) | Reference::Url(_)
                 => Some(self.clone()),
 
             _ => None,
@@ -333,6 +362,14 @@ impl Reference {
 
             Reference::PypiRegistry(params) => {
                 format!("pypi-{}", params.version.to_file_string())
+            },
+
+            Reference::CargoShorthand(params) => {
+                format!("cargo-{}", params.version.to_file_string())
+            },
+
+            Reference::CargoRegistry(params) => {
+                format!("cargo-{}", params.version.to_file_string())
             },
 
             Reference::Tarball(_) => {
@@ -443,6 +480,34 @@ mod tests {
 
         // What we write back must parse into the very same reference
         assert_eq!(Reference::from_file_string(&expected).unwrap(), reference);
+    }
+
+    #[rstest]
+    #[case("cargo:1.0.219", "cargo-1.0.219")]
+    #[case("cargo:300.5.0+3.5.0", "cargo-300.5.0+3.5.0")]
+    #[case("cargo:openssl-src@300.5.0+3.5.0", "cargo-300.5.0+3.5.0")]
+    fn test_cargo_references(#[case] str: &str, #[case] slug: &str) {
+        let reference
+            = Reference::from_file_string(str).unwrap();
+
+        assert!(matches!(reference, Reference::CargoShorthand(_) | Reference::CargoRegistry(_)));
+        assert_eq!(reference.to_file_string(), str);
+        assert_eq!(reference.slug(), slug);
+    }
+
+    #[test]
+    fn test_cargo_reference_aliasing() {
+        let reference
+            = Reference::from_file_string("cargo:0.10.73").unwrap();
+
+        assert_eq!(reference.aliasing(&crate::Ident::new("openssl")).unwrap().to_file_string(), "cargo:openssl@0.10.73");
+    }
+
+    #[rstest]
+    #[case("cargo:^1.0.0")]
+    #[case("cargo:1.0")]
+    fn test_cargo_references_are_pinned(#[case] str: &str) {
+        assert!(Reference::from_file_string(str).is_err());
     }
 
     #[test]

@@ -21,6 +21,17 @@ pub enum VersionRc {
     String(EcoString),
 }
 
+impl VersionRc {
+    /// A segment of a prerelease, as the parser reads it: a number if it is
+    /// one that npm supports, a string otherwise.
+    pub fn from_segment(segment: &str) -> VersionRc {
+        match segment.parse::<u64>() {
+            Ok(number) if number <= crate::MAX_SAFE_INTEGER => VersionRc::Number(number),
+            _ => VersionRc::String(segment.into()),
+        }
+    }
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Eq, Hash, Archive, rkyv::Serialize, rkyv::Deserialize)]
 #[rkyv(derive(PartialEq, Eq, Hash, PartialOrd, Ord))]
 pub struct Version {

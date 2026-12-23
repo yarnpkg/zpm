@@ -104,13 +104,9 @@ impl PypiVersion {
             = if prerelease_segments.is_empty() {
                 None
             } else {
-                let rc_segments
-                    = prerelease_segments.into_iter().map(|segment| {
-                        match segment.parse::<u64>() {
-                            Ok(number) if number <= zpm_semver::MAX_SAFE_INTEGER => VersionRc::Number(number),
-                            _ => VersionRc::String(segment.into()),
-                        }
-                    }).collect::<Vec<_>>();
+                let rc_segments = prerelease_segments.iter()
+                    .map(|segment| VersionRc::from_segment(segment))
+                    .collect::<Vec<_>>();
 
                 Some(EcoVec::from(rc_segments))
             };
