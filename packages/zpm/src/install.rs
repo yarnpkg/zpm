@@ -25,6 +25,11 @@ pub struct InstallContext<'a> {
     pub check_resolutions: bool,
     pub prune_dev_dependencies: bool,
     pub enforced_resolutions: BTreeMap<Descriptor, Option<Locator>>,
+    /// The versions each island should pick when the lockfile doesn't
+    /// have one already, as those of the lockfile a project is imported
+    /// from (cf `yarn import uv`). Only this install sees them; the
+    /// lockfile it writes is what keeps them afterwards.
+    pub island_enforced_versions: BTreeMap<String, Vec<Locator>>,
     pub refresh_lockfile: bool,
     pub install_time: DateTime<Utc>,
     pub mode: Option<InstallMode>,
@@ -130,6 +135,7 @@ impl<'a> Default for InstallContext<'a> {
             check_resolutions: false,
             prune_dev_dependencies: false,
             enforced_resolutions: BTreeMap::new(),
+            island_enforced_versions: BTreeMap::new(),
             refresh_lockfile: false,
             install_time: Utc::now(),
             mode: None,
@@ -192,6 +198,11 @@ impl<'a> InstallContext<'a> {
 
     pub fn set_enforced_resolutions(mut self, enforced_resolutions: BTreeMap<Descriptor, Option<Locator>>) -> Self {
         self.enforced_resolutions = enforced_resolutions;
+        self
+    }
+
+    pub fn set_island_enforced_versions(mut self, island_enforced_versions: BTreeMap<String, Vec<Locator>>) -> Self {
+        self.island_enforced_versions = island_enforced_versions;
         self
     }
 

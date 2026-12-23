@@ -88,7 +88,6 @@ unstableIslands:
     linker: venv
     pythonVersion: "3.13"           # optional, overrides the global setting
     pypiConstraints: ["protobuf<6"] # optional, like uv's constraint-dependencies
-    pypiSeedLockfile: my-service/uv.lock # optional, versions preferred on the first resolution
 ```
 
 The `resolutions` field of the island's workspaces applies to the island (in addition to the root workspace's), which is how uv's `override-dependencies` are expressed:
