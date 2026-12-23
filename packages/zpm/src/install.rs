@@ -1571,7 +1571,12 @@ impl Install {
             }
         }
 
-        if self.constraints_check {
+        // The constraints read the install state, which only the link step
+        // brings up to date: without it, they would run on the previous
+        // install's resolution tree against the current manifests, and miss
+        // the dependencies added since. `--mode=update-lockfile` vouches for
+        // the lockfile only, so the next full install checks them.
+        if self.constraints_check && !self.skip_link_step {
             async_section("Checking constraints", async {
                 let output
                     = check_constraints(project, false).await?;
