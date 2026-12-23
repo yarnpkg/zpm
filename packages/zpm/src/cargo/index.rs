@@ -27,7 +27,7 @@ use crate::{
 };
 
 /// The index of crates.io itself, ie. the default `cargoRegistryServer`.
-const CRATES_IO_INDEX: &str = "https://index.crates.io/";
+pub const CRATES_IO_INDEX: &str = "https://index.crates.io/";
 
 /// The source Cargo records the crates of crates.io with in `Cargo.lock`,
 /// whichever protocol and mirror they're downloaded through.
