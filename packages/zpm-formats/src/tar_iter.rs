@@ -99,7 +99,8 @@ impl<'a> TarIterator<'a> {
     }
 
     /// The name of the entry whose header starts at `offset`, with the PAX
-    /// and UStar extensions applied.
+    /// and UStar extensions applied (the GNU long names come as the `path`
+    /// of the PAX headers).
     fn parse_name_at(&self, offset: usize, pax_headers: &HashMap<String, String>) -> Result<Path, Error> {
         // First try to get the name from PAX headers
         let name = if let Some(pax_path) = pax_headers.get("path") {
@@ -140,7 +141,8 @@ impl<'a> TarIterator<'a> {
     }
 
     /// The target of the link whose header starts at `offset`, as stored in
-    /// the archive (PAX `linkpath`, or the `linkname` field).
+    /// the archive (PAX `linkpath`, which GNU long link names come as, or
+    /// the `linkname` field).
     fn parse_link_target_at(&self, offset: usize, pax_headers: &HashMap<String, String>) -> Result<String, Error> {
         if let Some(pax_target) = pax_headers.get("linkpath") {
             return Ok(pax_target.clone());
@@ -153,6 +155,12 @@ impl<'a> TarIterator<'a> {
         Ok(std::str::from_utf8(target_slice)?.to_string())
     }
 
+    /// The content of the entry whose header starts at `offset`
+    fn data_at(&self, offset: usize, size: usize) -> Result<&'a [u8], Error> {
+        self.buffer.get(offset + 512..offset + 512 + size)
+            .ok_or(Error::InvalidTarFile)
+    }
+
     fn parse_entry_at(&self, offset: usize, size: usize, pax_headers: &HashMap<String, String>) -> Result<Entry<'a>, Error> {
         let name
             = self.parse_name_at(offset, pax_headers)?;
@@ -161,9 +169,8 @@ impl<'a> TarIterator<'a> {
             .map(|raw| from_oct(&raw) as u32)
             .ok_or(Error::InvalidTarFile)?;
 
-        let data = self.buffer
-            .get(offset + 512..offset + 512 + size)
-            .ok_or(Error::InvalidTarFile)?;
+        let data
+            = self.data_at(offset, size)?;
 
         Ok(Entry {
             name,
@@ -234,9 +241,8 @@ impl<'a> TarIterator<'a> {
 
                 // PAX extended header for next file
                 b'x' => {
-                    let header_data = self.buffer
-                        .get(offset + 512..offset + 512 + size)
-                        .ok_or(Error::InvalidTarFile)?;
+                    let header_data
+                        = self.data_at(offset, size)?;
 
                     let headers
                         = self.parse_pax_headers(header_data)?;
@@ -248,12 +254,27 @@ impl<'a> TarIterator<'a> {
 
                 // PAX global extended header
                 b'g' => {
-                    let header_data = self.buffer
-                        .get(offset + 512..offset + 512 + size)
-                        .ok_or(Error::InvalidTarFile)?;
+                    let header_data
+                        = self.data_at(offset, size)?;
 
                     self.global_headers
                         = self.parse_pax_headers(header_data)?;
+
+                    continue;
+                },
+
+                // GNU extensions: the name (or the link target) of the next
+                // entry, when it doesn't fit in its header. The PAX headers
+                // take precedence, wherever they are, as with GNU tar.
+                b'L' | b'K' => {
+                    let keyword
+                        = if type_flag == b'L' { "path" } else { "linkpath" };
+
+                    let value
+                        = trim_zero(self.data_at(offset, size)?);
+
+                    pax_headers.entry(keyword.to_string())
+                        .or_insert(std::str::from_utf8(value)?.to_string());
 
                     continue;
                 },
@@ -334,6 +355,8 @@ fn clean_name(name: &str) -> Result<Option<Path>, Error> {
 
 #[cfg(test)]
 mod tests {
+    use crate::tar::{truncate_name, write_record};
+
     use super::*;
 
     #[test]
@@ -378,6 +401,73 @@ mod tests {
         let iterator = TarIterator::new(&[]);
 
         assert!(iterator.parse_pax_headers(pax_data).is_err());
+    }
+
+    fn tar_member(name: &str, type_flag: u8, link_name: &str, data: &[u8]) -> Vec<u8> {
+        let mut member
+            = vec![];
+
+        write_record(&mut member, truncate_name(name.as_bytes()), 0o644, type_flag, truncate_name(link_name.as_bytes()), data);
+
+        member
+    }
+
+    #[test]
+    fn test_gnu_long_names() {
+        let long_name
+            = format!("{}/lib.rs", "nested/".repeat(30));
+        let long_target
+            = format!("{}/target.rs", "nested/".repeat(30));
+
+        // The headers hold as much of the names as they can
+        let archive = [
+            tar_member("././@LongLink", b'L', "", format!("{long_name}\0").as_bytes()),
+            tar_member(&long_name[..100], b'0', "", b"long"),
+            tar_member("short.rs", b'0', "", b"short"),
+            tar_member("././@LongLink", b'K', "", format!("{long_target}\0").as_bytes()),
+            tar_member("link.rs", b'2', &long_target[..100], b""),
+            tar_member("././@LongLink", b'K', "", format!("{long_name}\0").as_bytes()),
+            tar_member("hardlink.rs", b'1', &long_name[..100], b""),
+            tar_member("././@LongLink", b'L', "", b"gnu.rs\0"),
+            tar_member("pax", b'x', "", b"15 path=pax.rs\n"),
+            tar_member("both.rs", b'0', "", b"both"),
+        ].concat();
+
+        let mut iterator
+            = TarIterator::new(&archive);
+
+        let Some(TarRecord::File(entry)) = iterator.next_record().unwrap() else {
+            panic!("Expected a file");
+        };
+
+        assert_eq!(entry.name, Path::try_from(long_name.as_str()).unwrap());
+        assert_eq!(entry.data.as_ref(), b"long");
+
+        let Some(TarRecord::File(entry)) = iterator.next_record().unwrap() else {
+            panic!("Expected a file");
+        };
+
+        assert_eq!(entry.name, Path::try_from("short.rs").unwrap());
+        assert_eq!(entry.data.as_ref(), b"short");
+
+        assert_eq!(iterator.next_record().unwrap(), Some(TarRecord::Symlink {
+            name: Path::try_from("link.rs").unwrap(),
+            target: long_target,
+        }));
+
+        assert_eq!(iterator.next_record().unwrap(), Some(TarRecord::Hardlink {
+            name: Path::try_from("hardlink.rs").unwrap(),
+            target: Path::try_from(long_name.as_str()).unwrap(),
+        }));
+
+        // The PAX headers win over the GNU ones
+        let Some(TarRecord::File(entry)) = iterator.next_record().unwrap() else {
+            panic!("Expected a file");
+        };
+
+        assert_eq!(entry.name, Path::try_from("pax.rs").unwrap());
+
+        assert_eq!(iterator.next_record().unwrap(), None);
     }
 
     #[test]
