@@ -1756,7 +1756,7 @@
     "unstableIslands": {
       "_package": "@yarnpkg/core",
       "title": "Configuration of resolution islands.",
-      "description": "Each island resolves its transitive dependencies in isolation using a constraint solver, producing at most one version of each package per island. Each entry accepts:\n\n- `workspaces`: the workspace name glob patterns belonging to the island.\n- `linker`: `node-modules`, or `venv` for Python workspaces using the [`pypi:` protocol](/protocol/pypi).\n- `pythonVersion`: the Python version of the island, overriding the `.python-version` files (the island's and the project's) and the global `pythonVersion` setting.\n- `pypiConstraints`: PEP 508 requirements restricting the versions the island may select, without adding the packages to the island (like uv's `constraint-dependencies`).\n- `pypiSeedLockfile`: the path (relative to the project root) of a `uv.lock` file whose versions are preferred while the island has no entry in the lockfile yet; `yarn import uv` sets it so that migrating doesn't upgrade anything.",
+      "description": "Each island resolves its transitive dependencies in isolation using a constraint solver, producing at most one version of each package per island. Each entry accepts:\n\n- `workspaces`: the workspace name glob patterns belonging to the island.\n- `linker`: `node-modules`, or `venv` for Python workspaces using the [`pypi:` protocol](/protocol/pypi).\n- `pythonVersion`: the Python version of the island, overriding the `.python-version` files (the island's and the project's) and the global `pythonVersion` setting.\n- `pypiConstraints`: PEP 508 requirements restricting the versions the island may select, without adding the packages to the island (like uv's `constraint-dependencies`).",
       "type": "object",
       "patternProperties": {
         "^(.+)$": {
@@ -1779,11 +1779,6 @@
             "pythonVersion": {
               "_hidden": true,
               "description": "The Python version used by this island, overriding the global `pythonVersion` setting.",
-              "type": ["string", "null"]
-            },
-            "pypiSeedLockfile": {
-              "_hidden": true,
-              "description": "Path (relative to the project root) of a `uv.lock` file whose versions are preferred while the island has no entry in the lockfile yet.",
               "type": ["string", "null"]
             },
             "pypiConstraints": {

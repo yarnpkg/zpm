@@ -202,6 +202,8 @@ pub struct RunInstallOptions {
     pub check_checksums: bool,
     pub check_resolutions: bool,
     pub enforced_resolutions: BTreeMap<Descriptor, Option<Locator>>,
+    /// Cf `InstallContext::island_enforced_versions`
+    pub island_enforced_versions: BTreeMap<String, Vec<Locator>>,
     pub prune_dev_dependencies: bool,
     pub mode: Option<InstallMode>,
     pub refresh_lockfile: bool,
@@ -2340,6 +2342,7 @@ impl Project {
                     .set_check_checksums(options.check_checksums)
                     .set_check_resolutions(options.check_resolutions)
                     .set_enforced_resolutions(options.enforced_resolutions)
+                    .set_island_enforced_versions(options.island_enforced_versions)
                     .set_prune_dev_dependencies(options.prune_dev_dependencies)
                     .set_refresh_lockfile(options.refresh_lockfile)
                     .set_mode(options.mode)

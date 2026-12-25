@@ -19,7 +19,7 @@ yarn install
 
 For each project, the command writes a `package.json` next to its `pyproject.toml`, adds it to the root `workspaces`, and registers an island in `.yarnrc.yml`. With `--recursive`, the local projects it depends on (path sources, uv workspace members) are imported as well.
 
-The `pyproject.toml` and `uv.lock` files are left untouched; you can keep using uv while migrating.
+The `pyproject.toml` and `uv.lock` files are left untouched; you can keep using uv while migrating. The command writes the versions of `uv.lock` to `yarn.lock`, which is all the installs read from then on: run `yarn import uv` again to bring the versions uv locked since.
 
 | uv | Yarn |
 | --- | --- |
@@ -32,7 +32,7 @@ The `pyproject.toml` and `uv.lock` files are left untouched; you can keep using 
 | `tool.uv.override-dependencies` | the workspace's `resolutions` (applied to its island) |
 | `tool.uv.constraint-dependencies` | the island's `pypiConstraints` |
 | `requires-python` | the island's `pythonVersion` |
-| `uv.lock` | the island's `pypiSeedLockfile`: the first install prefers the versions uv had locked |
+| `uv.lock` | the island's entry in `yarn.lock`, with the versions uv had locked |
 | `exclude-newer = "2 days"` (or `"P2D"`) | `pypiMinimalAgeGate: 2d` (global); absolute dates have no equivalent and are reported |
 | `[[tool.uv.index]]` with `default = true`, `index-url` | `pypiRegistryServer` (global) |
 | `exclude-newer-package = { pkg = false }` | a `packageRules` entry with `pypiMinimalAgeGate: 0s` |
@@ -72,7 +72,6 @@ unstableIslands:
   api:
     workspaces: [api]
     linker: venv
-    pypiSeedLockfile: services/api/uv.lock
 ```
 
 ## One island per project, or shared islands
