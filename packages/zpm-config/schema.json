@@ -523,7 +523,7 @@
         "title": "PackageRule",
         "properties": {
           "ecosystemFilter": {
-            "type": ["crate::EcosystemFilter", "null"],
+            "type": ["zpm_primitives::EcosystemName", "null"],
             "description": "The package ecosystem this rule applies to"
           },
           "packageFilter": {
@@ -587,7 +587,7 @@
         "title": "SourceRule",
         "properties": {
           "ecosystemFilter": {
-            "type": ["crate::EcosystemFilter", "null"],
+            "type": ["zpm_primitives::EcosystemName", "null"],
             "description": "The source ecosystem this rule applies to"
           },
           "registryFilter": {

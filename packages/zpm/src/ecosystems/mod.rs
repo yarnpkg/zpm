@@ -14,7 +14,7 @@
 use std::borrow::Cow;
 
 use pubgrub::VersionSet;
-use zpm_primitives::{Descriptor, Ident, Locator, Range};
+use zpm_primitives::{Descriptor, EcosystemName, Ident, Locator, Range};
 
 use crate::{
     error::Error,
@@ -35,7 +35,7 @@ use pypi::PypiEcosystem;
 // be sent across threads
 #[allow(async_fn_in_trait)]
 pub trait Ecosystem {
-    const ID: EcosystemId;
+    const ID: EcosystemName;
 
     /// The ranges asking for a package of the ecosystem.
     type Range<'a>;
@@ -182,45 +182,30 @@ impl EcosystemInputs {
     }
 }
 
-/// Declares the ecosystems along with the list of them all, so that one
-/// can't be added to the former without being in the latter. Everything
-/// else that names the ecosystems matches on them, and stops compiling
-/// until the new one is handled.
-macro_rules! ecosystem_ids {
-    ($($name:ident),* $(,)?) => {
-        /// Names an ecosystem, for what is known about a package before
-        /// any of its versions is.
-        #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
-        pub enum EcosystemId {
-            $($name,)*
-        }
+/// What the ecosystems do, which their names stand for: each method calls
+/// the implementation of `Ecosystem` of the ecosystem.
+#[allow(async_fn_in_trait)]
+pub trait EcosystemExt: Sized {
+    /// The ecosystem a set of versions can only belong to, if any.
+    fn of_version_set(set: &IslandVersionSet) -> Option<Self>;
 
-        impl EcosystemId {
-            /// Every ecosystem, in the order they get asked whether a
-            /// range or a package is theirs.
-            pub const ALL: &'static [EcosystemId] = &[$(EcosystemId::$name,)*];
-        }
-    };
+    async fn candidates(self, ctx: &InstallContext<'_>, ident: &Ident) -> Result<Vec<IslandVersion>, Error>;
+
+    fn pick<'a>(self, candidates: &'a [IslandVersion], set: &IslandVersionSet) -> Option<&'a IslandVersion>;
 }
 
-ecosystem_ids!(Npm, Pypi);
-
-impl EcosystemId {
-    /// The ecosystem of the dependencies that don't ask for another one.
-    pub const DEFAULT: EcosystemId = EcosystemId::Npm;
-
-    /// The ecosystem a set of versions can only belong to, if any.
-    pub fn of_version_set(set: &IslandVersionSet) -> Option<EcosystemId> {
-        EcosystemId::ALL.iter().copied()
-            .find(|ecosystem| dispatch!(match ecosystem; EcosystemId, E => E::owns_version_set(set)))
+impl EcosystemExt for EcosystemName {
+    fn of_version_set(set: &IslandVersionSet) -> Option<EcosystemName> {
+        EcosystemName::ALL.iter().copied()
+            .find(|ecosystem| dispatch!(match ecosystem; EcosystemName, E => E::owns_version_set(set)))
     }
 
-    pub async fn candidates(self, ctx: &InstallContext<'_>, ident: &Ident) -> Result<Vec<IslandVersion>, Error> {
-        dispatch!(match self; EcosystemId, E => E::candidates(ctx, ident).await)
+    async fn candidates(self, ctx: &InstallContext<'_>, ident: &Ident) -> Result<Vec<IslandVersion>, Error> {
+        dispatch!(match self; EcosystemName, E => E::candidates(ctx, ident).await)
     }
 
-    pub fn pick<'a>(self, candidates: &'a [IslandVersion], set: &IslandVersionSet) -> Option<&'a IslandVersion> {
-        dispatch!(match self; EcosystemId, E => E::pick(candidates, set))
+    fn pick<'a>(self, candidates: &'a [IslandVersion], set: &IslandVersionSet) -> Option<&'a IslandVersion> {
+        dispatch!(match self; EcosystemName, E => E::pick(candidates, set))
     }
 }
 
@@ -234,13 +219,13 @@ impl<'a> EcosystemRange<'a> {
     /// None for the ranges that say where a package is rather than which
     /// one to pick (`git:`, `file:`, `workspace:`, ...).
     pub fn of(range: &'a Range) -> Option<Self> {
-        EcosystemId::ALL.iter().find_map(|ecosystem| match ecosystem {
-            EcosystemId::Npm => NpmEcosystem::range(range).map(EcosystemRange::Npm),
-            EcosystemId::Pypi => PypiEcosystem::range(range).map(EcosystemRange::Pypi),
+        EcosystemName::ALL.iter().find_map(|ecosystem| match ecosystem {
+            EcosystemName::Npm => NpmEcosystem::range(range).map(EcosystemRange::Npm),
+            EcosystemName::Pypi => PypiEcosystem::range(range).map(EcosystemRange::Pypi),
         })
     }
 
-    pub fn ecosystem(&self) -> EcosystemId {
+    pub fn ecosystem(&self) -> EcosystemName {
         dispatch!(match self; EcosystemRange(_), E => E::ID)
     }
 
@@ -274,9 +259,9 @@ pub enum EcosystemReference<'a> {
 impl<'a> EcosystemReference<'a> {
     /// None for the packages that don't come from a registry.
     pub fn of(locator: &'a Locator) -> Option<Self> {
-        EcosystemId::ALL.iter().find_map(|ecosystem| match ecosystem {
-            EcosystemId::Npm => NpmEcosystem::reference(locator).map(EcosystemReference::Npm),
-            EcosystemId::Pypi => PypiEcosystem::reference(locator).map(EcosystemReference::Pypi),
+        EcosystemName::ALL.iter().find_map(|ecosystem| match ecosystem {
+            EcosystemName::Npm => NpmEcosystem::reference(locator).map(EcosystemReference::Npm),
+            EcosystemName::Pypi => PypiEcosystem::reference(locator).map(EcosystemReference::Pypi),
         })
     }
 
@@ -303,6 +288,7 @@ impl<'a> EcosystemReference<'a> {
 
 #[cfg(test)]
 mod tests {
+    use super::EcosystemExt;
     use zpm_primitives::Reference;
     use zpm_utils::FromFileString;
 
@@ -310,16 +296,16 @@ mod tests {
 
     #[test]
     fn it_should_tell_which_ecosystem_a_range_asks_for() {
-        let cases: &[(&str, Option<EcosystemId>)] = &[
-            ("^1.0.0", Some(EcosystemId::Npm)),
-            ("latest", Some(EcosystemId::Npm)),
-            ("npm:^1.0.0", Some(EcosystemId::Npm)),
-            ("npm:latest", Some(EcosystemId::Npm)),
-            ("npm:other@^1.0.0", Some(EcosystemId::Npm)),
-            ("jsr:^1.0.0", Some(EcosystemId::Npm)),
-            ("jsr:latest", Some(EcosystemId::Npm)),
-            ("pypi:>=1.0", Some(EcosystemId::Pypi)),
-            ("pypi:other@>=1.0", Some(EcosystemId::Pypi)),
+        let cases: &[(&str, Option<EcosystemName>)] = &[
+            ("^1.0.0", Some(EcosystemName::Npm)),
+            ("latest", Some(EcosystemName::Npm)),
+            ("npm:^1.0.0", Some(EcosystemName::Npm)),
+            ("npm:latest", Some(EcosystemName::Npm)),
+            ("npm:other@^1.0.0", Some(EcosystemName::Npm)),
+            ("jsr:^1.0.0", Some(EcosystemName::Npm)),
+            ("jsr:latest", Some(EcosystemName::Npm)),
+            ("pypi:>=1.0", Some(EcosystemName::Pypi)),
+            ("pypi:other@>=1.0", Some(EcosystemName::Pypi)),
             ("workspace:^", None),
             ("workspace:^1.0.0", None),
             ("workspace:packages/foo", None),
@@ -348,11 +334,11 @@ mod tests {
 
     #[test]
     fn it_should_tell_which_ecosystem_a_package_comes_from() {
-        let cases: &[(&str, Option<EcosystemId>)] = &[
-            ("foo@npm:1.0.0", Some(EcosystemId::Npm)),
-            ("foo@npm:other@1.0.0", Some(EcosystemId::Npm)),
-            ("foo@pypi:1.0.0", Some(EcosystemId::Pypi)),
-            ("foo@pypi:other@1.0.0", Some(EcosystemId::Pypi)),
+        let cases: &[(&str, Option<EcosystemName>)] = &[
+            ("foo@npm:1.0.0", Some(EcosystemName::Npm)),
+            ("foo@npm:other@1.0.0", Some(EcosystemName::Npm)),
+            ("foo@pypi:1.0.0", Some(EcosystemName::Pypi)),
+            ("foo@pypi:other@1.0.0", Some(EcosystemName::Pypi)),
             ("foo@workspace:foo", None),
             ("foo@workspace:packages/foo", None),
             ("foo@link:./foo", None),
@@ -367,8 +353,8 @@ mod tests {
                 = Locator::from_file_string(locator).unwrap();
 
             let ecosystem = match EcosystemReference::of(&locator) {
-                Some(EcosystemReference::Npm(_)) => Some(EcosystemId::Npm),
-                Some(EcosystemReference::Pypi(_)) => Some(EcosystemId::Pypi),
+                Some(EcosystemReference::Npm(_)) => Some(EcosystemName::Npm),
+                Some(EcosystemReference::Pypi(_)) => Some(EcosystemName::Pypi),
                 None => None,
             };
 
