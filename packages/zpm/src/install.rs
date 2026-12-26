@@ -1834,15 +1834,10 @@ impl<'a> InstallManager<'a> {
             crate::island::check_island_workspaces(project)?;
         }
 
-        let mut resolved_islands = if let Some(project) = project {
-            let island_config = &project.config.settings.unstable_islands;
-            if !island_config.is_empty() {
-                Some(crate::island::resolve_islands(project, island_config)?)
-            } else {
-                None
-            }
-        } else {
-            None
+        let mut resolved_islands = match project {
+            Some(project) if !project.config.settings.unstable_islands.is_empty()
+                => Some(crate::island::resolve_islands(project, &project.config.settings.unstable_islands)?),
+            _ => None,
         };
 
         if let Some(islands) = resolved_islands.as_mut() {

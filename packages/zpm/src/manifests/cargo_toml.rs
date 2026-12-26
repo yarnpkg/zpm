@@ -5,39 +5,68 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use toml_edit::{Array, DocumentMut, InlineTable, Item, TableLike, Value};
 use wax::{Glob, Program};
-use zpm_primitives::{CargoRange, CargoRangeParameters, CargoRequirement, Descriptor, Ident, Range};
+use zpm_primitives::{CargoRange, CargoRangeParameters, CargoRequirement, Descriptor, EcosystemName, Ident, LinkRange, Range, WorkspacePathRange};
 use zpm_utils::{FromFileString, Path, ToFileString, ToHumanString};
 
 use crate::{
-    cargo::manifest::{CARGO_MANIFEST_NAME, CargoDependencySource, CargoWorkspace},
+    cargo::{
+        manifest::{CARGO_MANIFEST_NAME, CargoDependency, CargoDependencyKind, CargoDependencySource, CargoWorkspace},
+        workspace::{IslandCrates, describe_island_crates},
+    },
     declarations::{Declaration, DeclarationSource},
     descriptor_loose::{LooseDescriptor, LooseResolution, ResolveOptions},
     ecosystems::DependencyScope,
     error::Error,
     install::InstallContext,
-    manifests::AddOptions,
+    island::ResolvedIsland,
+    manifests::{AddOptions, DeclaredDependency, DependencyKind, ManifestFormat, ManifestKind, WorkspaceDependencies},
     manifest_update::ManifestUpdate,
     project::{Project, Workspace},
     report::{StreamReport, StreamReportConfig, with_report_result},
     resolvers,
 };
 
-/// What a workspace that's a crate is described by.
 #[derive(Debug, Clone)]
 pub struct CrateManifest {
-    /// The name of the crate, which is the one of the workspace
     pub name: String,
 
-    /// The folders of the crates of the project it depends on (cf
-    /// `Project::crate_dependencies`)
-    pub dependencies: BTreeSet<Path>,
+    pub dependencies: Vec<DeclaredDependency>,
 }
 
-/// What the commands do to a Cargo.toml.
-impl CrateManifest {
-    /// Adds the dependencies to the Cargo.toml of the crate, or upgrades those
-    /// it already lists.
-    pub async fn add_dependencies(&self, context: &InstallContext<'_>, workspace: &Workspace, descriptors: &[LooseDescriptor], options: &AddOptions, manifest_update: &mut ManifestUpdate) -> Result<Vec<LooseResolution>, Error> {
+impl ManifestFormat for CrateManifest {
+    const KIND: ManifestKind = ManifestKind::CargoToml;
+    const FILE_NAME: &'static str = CARGO_MANIFEST_NAME;
+
+    type Island = IslandCrates;
+
+    fn describe_island(project: &Project, island_id: &str, workspaces: &[&Workspace]) -> Result<IslandCrates, Error> {
+        describe_island_crates(&project.project_cwd, project.cargo_workspace(island_id)?.clone(), workspaces)
+    }
+
+    /// Cargo locks everything its crates may depend on, whatever is about to
+    /// be built: all their dependencies, with all their features. The rules
+    /// of the project are for the `package.json` files.
+    fn island_dependencies(&self, _ctx: &InstallContext<'_>, _island: &ResolvedIsland, crates: &IslandCrates, workspace: &Workspace) -> Result<WorkspaceDependencies, Error> {
+        let summary
+            = &crates.summaries[&workspace.name];
+
+        Ok(WorkspaceDependencies {
+            declared: None,
+            normalized: crates.dependencies[&workspace.name].clone(),
+            requirements: Some((EcosystemName::Cargo, summary.requirements(&summary.all_features()))),
+        })
+    }
+
+    fn dependencies(&self) -> Vec<DeclaredDependency> {
+        self.dependencies.clone()
+    }
+
+    /// What the crates depend on is up to their island.
+    fn foreign_dependencies(&self, _ctx: &InstallContext<'_>, _workspace: &Workspace) -> Result<BTreeMap<Ident, Descriptor>, Error> {
+        Ok(BTreeMap::new())
+    }
+
+    async fn add_dependencies(&self, context: &InstallContext<'_>, workspace: &Workspace, descriptors: &[LooseDescriptor], options: &AddOptions, manifest_update: &mut ManifestUpdate) -> Result<Vec<LooseResolution>, Error> {
         let project = context.project
             .expect("The project is required to add dependencies");
 
@@ -46,11 +75,6 @@ impl CrateManifest {
 
         let unsupported = |descriptor: &LooseDescriptor, reason: &str| {
             Error::UnsupportedManifestDependency(descriptor.to_print_string(), manifest_path.clone(), reason.to_string())
-        };
-
-        let resolve_options = ResolveOptions {
-            scope: project.dependency_scope(workspace),
-            ..options.resolve_options.clone()
         };
 
         let siblings
@@ -80,7 +104,7 @@ impl CrateManifest {
                     = target_tables(&document, &request.name, options);
 
                 let dependency
-                    = resolve_request(context, &siblings, &document, &tables, request, &resolve_options).await?
+                    = resolve_request(context, &siblings, &document, &tables, request, &options.resolve_options).await?
                         .map_err(|reason| unsupported(descriptor, &reason))?;
 
                 for table in &tables {
@@ -101,7 +125,7 @@ impl CrateManifest {
 
     /// The dependencies the crate inherits are declared by the root manifest
     /// of the project, once for all the crates inheriting them.
-    pub fn declarations(&self, project: &Project, workspace: &Workspace) -> Result<Vec<Declaration>, Error> {
+    fn declarations(&self, project: &Project, workspace: &Workspace) -> Result<Vec<Declaration>, Error> {
         let mut declarations
             = Vec::new();
         let mut inherited
@@ -146,8 +170,7 @@ impl CrateManifest {
         Ok(declarations)
     }
 
-    /// Changes the ranges of some of the declarations of the crate.
-    pub fn write_ranges(&self, manifest_update: &mut ManifestUpdate, manifest_path: &Path, changes: &[&(&Declaration, Range)]) -> Result<(), Error> {
+    fn write_ranges(&self, manifest_update: &mut ManifestUpdate, manifest_path: &Path, changes: &[&(&Declaration, Range)]) -> Result<(), Error> {
         let mut document
             = read_document(manifest_path)?;
 
@@ -178,9 +201,7 @@ impl CrateManifest {
             .write(manifest_path, document.to_string().as_bytes())
     }
 
-    /// Removes the dependencies matching the patterns from the Cargo.toml of
-    /// the crate.
-    pub fn remove_dependencies(&self, workspace: &Workspace, patterns: &[&Glob<'_>], manifest_update: &mut ManifestUpdate) -> Result<(), Error> {
+    fn remove_dependencies(&self, _project: &Project, workspace: &Workspace, patterns: &[&Glob<'_>], manifest_update: &mut ManifestUpdate) -> Result<(), Error> {
         let manifest_path = workspace.path
             .with_join_str(CARGO_MANIFEST_NAME);
 
@@ -195,6 +216,51 @@ impl CrateManifest {
         Ok(())
     }
 }
+
+/// A dependency of a crate of the project, as the other manifests declare
+/// theirs: the crates of the project by their path, the other ones by their
+/// requirement. It's what the crate is described by, which every command
+/// reads: what Yarn can't install is left for the installs to report, when
+/// they get what the island solves the crates with. The crates
+/// of git repositories and of other registries are thus left out, and the
+/// invalid features are ignored.
+pub fn declare_dependency(dependency: &CargoDependency, member_paths: &[Path]) -> Option<DeclaredDependency> {
+    let range = match &dependency.source {
+        CargoDependencySource::Path {path, ..} if member_paths.contains(path) => {
+            Range::WorkspacePath(WorkspacePathRange {path: path.clone()})
+        },
+
+        CargoDependencySource::Path {path, ..} => {
+            Range::Link(LinkRange {path: path.to_file_string()})
+        },
+
+        CargoDependencySource::Registry {registry: Some(_), ..} => {
+            return None;
+        },
+
+        CargoDependencySource::Registry {requirement, registry: None} => Range::Cargo(CargoRange {
+            ident: dependency.package.as_ref().map(Ident::new),
+            requirement: requirement.clone(),
+            parameters: CargoRangeParameters::new(&dependency.features, dependency.default_features).ok().flatten(),
+        }),
+
+        CargoDependencySource::Git {..} => {
+            return None;
+        },
+    };
+
+    let kind = match dependency.kind {
+        CargoDependencyKind::Dev => DependencyKind::Dev,
+        CargoDependencyKind::Normal | CargoDependencyKind::Build if dependency.optional => DependencyKind::Optional,
+        CargoDependencyKind::Normal | CargoDependencyKind::Build => DependencyKind::Regular,
+    };
+
+    Some(DeclaredDependency {
+        kind,
+        descriptor: Descriptor::new(Ident::new(&dependency.name), range),
+    })
+}
+
 
 fn read_document(manifest_path: &Path) -> Result<DocumentMut, Error> {
     manifest_path.fs_read_text()?

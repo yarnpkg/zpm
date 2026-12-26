@@ -4,7 +4,6 @@ use pubgrub::{Reporter, VersionSet};
 use zpm_primitives::{Descriptor, EcosystemName, Ident, Locator, WorkspaceIdentReference};
 use zpm_utils::ToFileString;
 
-use crate::cargo::workspace::{IslandCrates, describe_island_crates};
 use crate::ecosystems::{DependencySlot, EcosystemExt, EcosystemRange, EcosystemReference, SolvedLocator, SolvedPackage};
 use crate::error::Error;
 use crate::install::{InstallContext, normalize_resolutions, verify_resolution_consistency};
@@ -12,6 +11,7 @@ use crate::island_provider::{IslandDependencyProvider, LockedVersions};
 use crate::island_types::{IslandPackage, IslandPackageKey, IslandVersion, IslandVersionSet};
 use crate::lockfile::{Lockfile, LockfileIsland};
 use crate::linker;
+use crate::manifests::IslandManifests;
 use crate::overrides::{OverrideAction, OverrideSet};
 use crate::project::{Project, Workspace, is_island_workspace};
 use crate::report::{ReportContext, with_context_result};
@@ -30,8 +30,8 @@ pub struct ResolvedIsland {
     /// The ecosystem whose packages the linker of the island installs, which
     /// is the one of its workspaces
     pub ecosystem: EcosystemName,
-    /// The crates of the island, for the ones reading Cargo.toml files
-    pub crates: Option<IslandCrates>,
+
+    pub manifests: IslandManifests,
 
     /// The Python version of the island's own `.python-version`, once
     /// resolved (cf `Project::island_engines`)
@@ -115,14 +115,13 @@ pub fn resolve_islands(project: &Project, config_islands: &BTreeMap<String, zpm_
             .filter(|workspace| workspace.island.as_ref() == Some(island_id))
             .collect::<Vec<_>>();
 
-        if island_workspaces.is_empty() {
+        let Some(first_workspace) = island_workspaces.first() else {
             return Err(Error::EmptyIsland(island_id.clone()));
-        }
-
-        let crates = match ecosystem {
-            EcosystemName::Cargo => Some(describe_island_crates(&project.project_cwd, project.cargo_workspace(island_id)?.clone(), &island_workspaces)?),
-            _ => None,
         };
+
+        // The workspaces of an ecosystem all have the same kind of manifest
+        let manifests
+            = IslandManifests::describe(first_workspace.manifest_kind(), project, island_id, &island_workspaces)?;
 
         resolved.push(ResolvedIsland {
             id: island_id.clone(),
@@ -130,7 +129,7 @@ pub fn resolve_islands(project: &Project, config_islands: &BTreeMap<String, zpm_
             root_descriptors: island_workspaces.iter().map(|workspace| workspace.descriptor()).collect(),
             linker: island_def.linker.value,
             ecosystem,
-            crates,
+            manifests,
             engine_python_version: None,
         });
     }
@@ -202,6 +201,7 @@ pub async fn resolve_island(
 
     let mut root_deps: BTreeMap<IslandPackage, IslandVersionSet> = BTreeMap::new();
     let mut workspace_deps: BTreeMap<Ident, BTreeMap<Ident, Descriptor>> = BTreeMap::new();
+    let mut workspace_requirements = BTreeMap::new();
 
     for workspace in &project.workspaces {
         if !island.workspace_idents.contains(&workspace.name) {
@@ -223,45 +223,18 @@ pub async fn resolve_island(
             IslandVersionSet::exact_singleton(ws_version),
         );
 
-        // Cargo locks everything its crates may depend on, whatever is
-        // about to be built
-        let Some(manifest) = workspace.package_json() else {
-            let crates = island.crates.as_ref()
-                .expect("Assertion failed: The crates should be in a Cargo island");
+        let dependencies
+            = island.manifests.island_dependencies(&island_ctx, island, workspace)?;
 
-            workspace_deps.insert(workspace.name.clone(), crates.dependencies[&workspace.name].clone());
-            continue;
-        };
+        workspace_deps.insert(workspace.name.clone(), dependencies.normalized);
 
-        // Collect this workspace's dependencies for the provider
-        let mut deps: BTreeMap<Ident, Descriptor> = BTreeMap::new();
-
-        for (ident, descriptor) in &manifest.remote.dependencies {
-            deps.insert(ident.clone(), descriptor.clone());
+        if let Some(declared) = dependencies.declared {
+            declared_dependencies.insert(ws_locator, declared);
         }
 
-        if !ctx.prune_dev_dependencies {
-            for (ident, descriptor) in &manifest.dev_dependencies {
-                deps.insert(ident.clone(), descriptor.clone());
-            }
-
-            // The engines of the island's own version files are development
-            // dependencies of its workspaces, whose binaries then take
-            // precedence over those of the engines of the project
-            if let Some(engines) = project.island_engines.get(&island.id) {
-                for descriptor in engines.descriptors() {
-                    let is_declared
-                        = manifest.iter_hard_dependencies().any(|dependency| dependency.ident == &descriptor.ident);
-
-                    if !is_declared {
-                        deps.insert(descriptor.ident.clone(), descriptor);
-                    }
-                }
-            }
+        if let Some(requirements) = dependencies.requirements {
+            workspace_requirements.insert(workspace.name.clone(), requirements);
         }
-
-        workspace_deps.insert(workspace.name.clone(), normalize_workspace_dependencies(&island_ctx, workspace, &deps)?);
-        declared_dependencies.insert(ws_locator, deps);
     }
 
     // Phase 1: lockfile fast path. The island is reused as-is when none of
@@ -374,11 +347,6 @@ pub async fn resolve_island(
 
     let workspace_deps_for_provider = workspace_deps.clone();
 
-    let workspace_requirements = island.crates.iter()
-        .flat_map(|crates| crates.summaries.iter())
-        .map(|(ident, summary)| (ident.clone(), (EcosystemName::Cargo, summary.requirements(&summary.all_features()))))
-        .collect();
-
     let (solution, resolution_cache, extra_resolution_cache) = tokio::task::spawn_blocking(move || {
         let provider = IslandDependencyProvider::new(
             island_id.clone(),
@@ -433,7 +401,7 @@ pub async fn resolve_island(
 
         // Those that fail aren't part of the solution, or the solver would
         // have failed on them
-        if let Ok(deps) = foreign_dependencies(ctx, workspace) {
+        if let Ok(deps) = workspace.manifest.foreign_dependencies(ctx, workspace) {
             all_workspace_deps.insert(workspace.name.clone(), deps);
         }
     }
@@ -481,25 +449,12 @@ fn is_locked_island_hash(locked_hash: &zpm_utils::Hash64, input_hash: &zpm_utils
     locked_hash == input_hash || locked_hash == &locked_island_hash(input_hash, true)
 }
 
-/// The dependencies an island resolves for a workspace of another tree:
-/// none when the island leaves it to its own tree (cf
-/// `InstallContext::leaf_workspaces`), its regular dependencies otherwise
-/// (never its development ones, as for uv's editable path dependencies).
-pub fn foreign_dependencies(ctx: &InstallContext<'_>, workspace: &Workspace) -> Result<BTreeMap<Ident, Descriptor>, Error> {
-    // What the crates depend on is up to their island
-    let Some(manifest) = workspace.package_json().filter(|_| !ctx.leaf_workspaces.contains(&workspace.name)) else {
-        return Ok(BTreeMap::new());
-    };
-
-    normalize_workspace_dependencies(ctx, workspace, &manifest.remote.dependencies)
-}
-
 /// Registry packages have the rules of the project applied to their
 /// dependencies when they're resolved; workspaces are read straight from
 /// their manifests, so it's done here. Like uv's override-dependencies, the
 /// overrides of the island replace the requirements of local projects too
 /// (for example the range a path dependency declares).
-fn normalize_workspace_dependencies(ctx: &InstallContext<'_>, workspace: &Workspace, dependencies: &BTreeMap<Ident, Descriptor>) -> Result<BTreeMap<Ident, Descriptor>, Error> {
+pub fn normalize_workspace_dependencies(ctx: &InstallContext<'_>, workspace: &Workspace, dependencies: &BTreeMap<Ident, Descriptor>) -> Result<BTreeMap<Ident, Descriptor>, Error> {
     let locator
         = Locator::new(workspace.name.clone(), WorkspaceIdentReference {ident: workspace.name.clone()}.into());
 
@@ -550,7 +505,7 @@ fn foreign_workspace_deps(project: &Project, ctx: &InstallContext<'_>, workspace
         }
 
         let deps
-            = foreign_dependencies(ctx, workspace)?;
+            = workspace.manifest.foreign_dependencies(ctx, workspace)?;
 
         queue.extend(deps.values().cloned());
         foreign_deps.insert(workspace.name.clone(), deps);

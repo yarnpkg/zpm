@@ -31,6 +31,7 @@ use crate::{
     install::Install,
     island::ResolvedIsland,
     linker::{LinkResult, unpacked_store},
+    manifests::IslandManifests,
     project::Project,
 };
 
@@ -76,7 +77,7 @@ pub fn prepare_files(project: &Project, install: &Install) -> Result<Vec<CargoFi
         = Vec::new();
 
     for island in &install.resolved_islands {
-        let Some(crates) = &island.crates else {
+        let IslandManifests::CargoToml(crates) = &island.manifests else {
             continue;
         };
 
@@ -441,7 +442,7 @@ pub async fn finish_islands(project: &mut Project, install: &Install, updates: &
     }
 
     for island in &install.resolved_islands {
-        let Some(crates) = &island.crates else {
+        let IslandManifests::CargoToml(crates) = &island.manifests else {
             continue;
         };
 

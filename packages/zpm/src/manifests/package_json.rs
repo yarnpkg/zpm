@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 
 use wax::{Glob, Program};
 use zpm_parsers::{Document, JsonDocument, Value};
-use zpm_primitives::{AnonymousSemverRange, Descriptor, EcosystemName, Ident, Range};
+use zpm_primitives::{AnonymousSemverRange, Descriptor, EcosystemName, Ident, PeerRange, Range};
 use zpm_utils::{FromFileString, Path, ToFileString, ToHumanString};
 
 use crate::{
@@ -15,18 +15,87 @@ use crate::{
     ecosystems::EcosystemExt,
     error::Error,
     install::InstallContext,
-    manifests::AddOptions,
-    manifest::Manifest,
+    island::{ResolvedIsland, normalize_workspace_dependencies},
+    manifests::{AddOptions, DeclaredDependency, DependencyKind, ManifestFormat, ManifestKind, WorkspaceDependencies},
     manifest_update::ManifestUpdate,
+    manifest::{HardDependencyKind, Manifest},
     project::{MANIFEST_NAME, Project, Workspace},
 };
 
-/// What the commands do to a package.json.
-impl Manifest {
-    /// Adds the dependencies to the manifest of the workspace, or upgrades
-    /// those it already lists. Returns what the install must resolve the
-    /// dependencies to, when that was decided by the time they're written.
-    pub async fn add_dependencies(&self, context: &InstallContext<'_>, workspace: &Workspace, descriptors: &[LooseDescriptor], options: &AddOptions, manifest_update: &mut ManifestUpdate) -> Result<Vec<LooseResolution>, Error> {
+impl ManifestFormat for Manifest {
+    const KIND: ManifestKind = ManifestKind::PackageJson;
+    const FILE_NAME: &'static str = MANIFEST_NAME;
+
+    type Island = ();
+
+    fn describe_island(_project: &Project, _island_id: &str, _workspaces: &[&Workspace]) -> Result<(), Error> {
+        Ok(())
+    }
+
+    /// The dependencies and, unless they're pruned, the development ones,
+    /// with the engines of the island's own version files.
+    fn island_dependencies(&self, ctx: &InstallContext<'_>, island: &ResolvedIsland, _described: &(), workspace: &Workspace) -> Result<WorkspaceDependencies, Error> {
+        let mut deps
+            = self.remote.dependencies.clone();
+
+        if !ctx.prune_dev_dependencies {
+            for (ident, descriptor) in &self.dev_dependencies {
+                deps.insert(ident.clone(), descriptor.clone());
+            }
+
+            // The engines of the island's own version files are development
+            // dependencies of its workspaces, whose binaries then take
+            // precedence over those of the engines of the project
+            if let Some(engines) = ctx.project.and_then(|project| project.island_engines.get(&island.id)) {
+                for descriptor in engines.descriptors() {
+                    let is_declared
+                        = self.iter_hard_dependencies().any(|dependency| dependency.ident == &descriptor.ident);
+
+                    if !is_declared {
+                        deps.insert(descriptor.ident.clone(), descriptor);
+                    }
+                }
+            }
+        }
+
+        Ok(WorkspaceDependencies {
+            normalized: normalize_workspace_dependencies(ctx, workspace, &deps)?,
+            declared: Some(deps),
+            requirements: None,
+        })
+    }
+
+    fn dependencies(&self) -> Vec<DeclaredDependency> {
+        self.iter_hard_dependencies()
+            .map(|dependency| DeclaredDependency {
+                kind: match dependency.kind {
+                    HardDependencyKind::Dependency => DependencyKind::Regular,
+                    HardDependencyKind::OptionalDependency => DependencyKind::Optional,
+                    HardDependencyKind::DevDependency => DependencyKind::Dev,
+                },
+                descriptor: dependency.descriptor.clone(),
+            })
+            .collect()
+    }
+
+    fn peer_dependencies(&self) -> Vec<(Ident, PeerRange)> {
+        self.iter_peer_dependencies()
+            .map(|dependency| (dependency.ident.clone(), dependency.range.clone()))
+            .collect()
+    }
+
+    /// Their regular dependencies only, never their development ones (as for
+    /// uv's editable path dependencies); none when the island leaves them to
+    /// their own tree.
+    fn foreign_dependencies(&self, ctx: &InstallContext<'_>, workspace: &Workspace) -> Result<BTreeMap<Ident, Descriptor>, Error> {
+        if ctx.leaf_workspaces.contains(&workspace.name) {
+            return Ok(BTreeMap::new());
+        }
+
+        normalize_workspace_dependencies(ctx, workspace, &self.remote.dependencies)
+    }
+
+    async fn add_dependencies(&self, context: &InstallContext<'_>, workspace: &Workspace, descriptors: &[LooseDescriptor], options: &AddOptions, manifest_update: &mut ManifestUpdate) -> Result<Vec<LooseResolution>, Error> {
         let manifest_path = workspace.path
             .with_join_str(MANIFEST_NAME);
 
@@ -147,8 +216,7 @@ impl Manifest {
         Ok(resolutions)
     }
 
-    /// The dependencies the manifest declares (cf `Project::list_declarations`).
-    pub fn declarations(&self, project: &Project, workspace: &Workspace) -> Vec<Declaration> {
+    fn declarations(&self, project: &Project, workspace: &Workspace) -> Result<Vec<Declaration>, Error> {
         let manifest_path
             = workspace.manifest_path();
 
@@ -165,11 +233,10 @@ impl Manifest {
             scope: scope.clone(),
         });
 
-        declarations.collect()
+        Ok(declarations.collect())
     }
 
-    /// Changes the ranges of some of the declarations of the manifest.
-    pub fn write_ranges(&self, manifest_update: &mut ManifestUpdate, manifest_path: &Path, changes: &[&(&Declaration, Range)]) -> Result<(), Error> {
+    fn write_ranges(&self, manifest_update: &mut ManifestUpdate, manifest_path: &Path, changes: &[&(&Declaration, Range)]) -> Result<(), Error> {
         for (declaration, range) in changes {
             if matches!(range, Range::Cargo(_)) && !matches!(declaration.range, Range::Cargo(_)) {
                 return Err(unsupported_crate(Descriptor::new(declaration.ident.clone(), range.clone()).to_print_string(), manifest_path));
@@ -195,9 +262,7 @@ impl Manifest {
         Ok(())
     }
 
-    /// Removes the dependencies matching the patterns from the manifest of the
-    /// workspace.
-    pub fn remove_dependencies(&self, project: &Project, workspace: &Workspace, patterns: &[&Glob<'_>], manifest_update: &mut ManifestUpdate) -> Result<(), Error> {
+    fn remove_dependencies(&self, project: &Project, workspace: &Workspace, patterns: &[&Glob<'_>], manifest_update: &mut ManifestUpdate) -> Result<(), Error> {
         let all_dependencies = dependency_names(self)
             .collect::<HashSet<_>>();
 
@@ -249,6 +314,7 @@ impl Manifest {
         Ok(())
     }
 }
+
 
 /// The names of the dependencies of the package.json, whatever their kind.
 fn dependency_names(manifest: &Manifest) -> impl Iterator<Item = &Ident> {

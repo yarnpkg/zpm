@@ -9,7 +9,6 @@ use zpm_primitives::{Descriptor, EcosystemName, Ident, Locator, WorkspaceIdentRe
 
 use crate::error::Error;
 use crate::install::InstallContext;
-use crate::island::foreign_dependencies;
 use crate::ecosystems::{EcosystemExt, EcosystemRange, EcosystemReference, Requirement, Requirements};
 use crate::island_types::{ExactSet, IslandPackage, IslandPackageKey, IslandSlot, IslandVersion, IslandVersionSet, SlotChoice};
 use crate::resolvers::Resolution;
@@ -448,7 +447,7 @@ impl<'a> IslandDependencyProvider<'a> {
                     // gets their dependencies
                     None => self.ctx.project
                         .and_then(|project| project.workspace_by_ident(&ident).ok())
-                        .and_then(|workspace| foreign_dependencies(self.ctx, workspace).ok())
+                        .and_then(|workspace| workspace.manifest.foreign_dependencies(self.ctx, workspace).ok())
                         .unwrap_or_default(),
                 };
 
@@ -875,7 +874,7 @@ impl DependencyProvider for IslandDependencyProvider<'_> {
         if version.0.reference.is_workspace_reference() {
             if let Some(project) = self.ctx.project {
                 if let Ok(workspace) = project.workspace_by_ident(ident) {
-                    let deps = self.descriptors_to_deps(&foreign_dependencies(self.ctx, workspace)?)?;
+                    let deps = self.descriptors_to_deps(&workspace.manifest.foreign_dependencies(self.ctx, workspace)?)?;
                     return Ok(Dependencies::Available(deps.into_iter().collect()));
                 }
             }
