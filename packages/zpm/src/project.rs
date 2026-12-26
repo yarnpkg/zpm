@@ -28,7 +28,7 @@ use crate::{
     lockfile::{Lockfile, LockfileMetadata, LockfileProject, from_legacy_berry_lockfile, from_lockfile_import},
     lockfile_migration::{LockfileMigration, migrate_legacy_lockfile_settings},
     manifest::{Manifest, helpers::read_manifest_with_size},
-    ecosystems::{DependencyScope, EcosystemExt},
+    ecosystems::{DependencyScope, EcosystemExt, EcosystemOption},
     manifest_finder::CachedManifestFinder,
     npm::NpmEntryExt,
     primitives_exts::RangeExt,
@@ -1232,6 +1232,20 @@ impl Project {
             ecosystem: workspace.ecosystem,
             islands: workspace.island.iter().cloned().collect(),
         }
+    }
+
+    /// The ecosystems the commands working on several workspaces apply to:
+    /// those requested by the user, or else the one of the workspace the
+    /// command is run from.
+    pub fn select_ecosystems(&self, requested: &[EcosystemOption]) -> BTreeSet<EcosystemName> {
+        if !requested.is_empty() {
+            return requested.iter().map(|option| option.0).collect();
+        }
+
+        let current_workspace = self.try_closest_workspace_by_rel_path(&self.package_cwd)
+            .unwrap_or_else(|| self.root_workspace());
+
+        BTreeSet::from([current_workspace.ecosystem])
     }
 
     pub fn try_island_by_rel_path(&self, rel_path: &Path, linker: IslandLinker) -> Option<&Workspace> {

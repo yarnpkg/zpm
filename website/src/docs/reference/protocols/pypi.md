@@ -39,6 +39,7 @@ Package names are normalized following PEP 503 (`Foo_Bar` becomes `foo-bar`). To
 yarn add httpx              # "httpx": "pypi:>=0.28.1"
 yarn add 'httpx@>=0.27,<1'  # "httpx": "pypi:>=0.27, <1"
 yarn up httpx
+yarn up -e py httpx         # from any other workspace
 ```
 
 The options choosing the range modifier have the closest meaning they can in PEP 440:

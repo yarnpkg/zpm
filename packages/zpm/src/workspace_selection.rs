@@ -5,6 +5,7 @@ use zpm_primitives::Ident;
 use zpm_utils::Glob;
 
 use crate::{
+    ecosystems::EcosystemOption,
     error::Error,
     git_utils,
     project::{Project, Workspace},
@@ -78,6 +79,9 @@ pub struct WorkspaceSelection<'a> {
     pub exclude: &'a [WorkspaceGlob],
     /// Keep private workspaces (`--private`, on by default)
     pub private: bool,
+    /// Only keep the workspaces of the ecosystems named by these options, or
+    /// of the one of the current workspace if there are none (`-e,--ecosystem`)
+    pub ecosystems: Option<&'a [EcosystemOption]>,
 }
 
 impl<'a> WorkspaceSelection<'a> {
@@ -175,12 +179,16 @@ impl<'a> WorkspaceSelection<'a> {
             }
         }
 
+        let ecosystems = self.ecosystems
+            .map(|requested| project.select_ecosystems(requested));
+
         selection.retain(|ident| {
             let Ok(workspace) = project.workspace_by_ident(ident) else {
                 return false;
             };
 
             self.matches_filters(workspace)
+                && ecosystems.as_ref().is_none_or(|ecosystems| ecosystems.contains(&workspace.ecosystem))
         });
 
         Ok(selection)

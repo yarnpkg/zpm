@@ -337,8 +337,22 @@ impl Lockfile {
     /// The dependencies the lockfile has a resolution for, including those
     /// of the islands.
     pub fn all_descriptors(&self) -> impl Iterator<Item = &Descriptor> {
-        self.resolutions.keys()
-            .chain(self.islands.values().flat_map(|island| island.resolutions.keys()))
+        self.tree_descriptors(|_| true)
+    }
+
+    /// Same as `all_descriptors`, but only for the trees the filter accepts:
+    /// the main tree is None, and each island is its id.
+    pub fn tree_descriptors(&self, is_selected: impl Fn(Option<&str>) -> bool) -> impl Iterator<Item = &Descriptor> {
+        let project_descriptors = is_selected(None)
+            .then(|| self.resolutions.keys())
+            .into_iter()
+            .flatten();
+
+        let island_descriptors = self.islands.iter()
+            .filter(move |(island_id, _)| is_selected(Some(island_id.as_str())))
+            .flat_map(|(_, island)| island.resolutions.keys());
+
+        project_descriptors.chain(island_descriptors)
     }
 
     pub fn new() -> Self {

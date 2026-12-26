@@ -8,7 +8,7 @@ use zpm_utils::ToFileString;
 use crate::{
     declarations::{Declaration, DeclarationSource},
     descriptor_loose::{self, LooseDescriptor, LooseResolution, UpgradeRequest},
-    ecosystems::DependencyScope,
+    ecosystems::{DependencyScope, EcosystemOption},
     error::Error,
     install::InstallContext,
     manifest_update::ManifestUpdate,
@@ -21,6 +21,9 @@ use crate::{
 /// This command upgrades the dependencies matching the specified descriptors, wherever the project declares them: in the `dependencies`,
 /// `devDependencies` and `optionalDependencies` of its workspaces, and in the workspace profiles (`workspaceProfiles`) of its `.yarnrc.yml`.
 /// `peerDependencies` are left unchanged. The command fails if one of the descriptors doesn't match any of those declarations.
+///
+/// Only the workspaces of the same ecosystem as the current one are upgraded. The ecosystem of a workspace is the one of its linker: `py` for the
+/// islands using the `venv` linker, `js` otherwise. Use `-e,--ecosystem` to upgrade other ones instead; it can be repeated.
 ///
 /// The entries of the catalogs (`catalog`, `catalogs`) are only upgraded on request, one catalog at a time: `--catalog` upgrades the matching entries
 /// of the default catalog, and `--catalog=<name>` those of the named one. Nothing but that catalog is modified then. The name has to be attached to
@@ -101,6 +104,10 @@ use crate::{
 ///
 /// `yarn up '@babel/*'`
 ///
+/// Upgrade a package of the Python workspaces from any workspace
+///
+/// `yarn up -e py httpx`
+///
 /// Refresh the lockfile resolutions of lodash without changing the manifests
 ///
 /// `yarn up -R lodash`
@@ -136,6 +143,10 @@ pub struct Up {
     /// Refresh matching lockfile resolutions without editing manifests
     #[cli::option("-R,--recursive", default = false)]
     recursive: bool,
+
+    /// Upgrade the workspaces of this ecosystem (`js` or `py`) rather than of the current one; can be repeated
+    #[cli::option("-e,--ecosystem", default = vec![])]
+    ecosystems: Vec<EcosystemOption>,
 
     /// Upgrade the entries of a catalog (the default one unless a name is given as `--catalog=<name>`) rather than the other declarations
     #[cli::option("--catalog")]
@@ -227,9 +238,8 @@ impl Up {
         // of ranges curated on purpose, often several per package, so they
         // only change when the user names the catalog to upgrade. Nothing
         // else is upgraded then.
-        let ecosystems = EcosystemName::ALL.iter()
-            .copied()
-            .collect();
+        let ecosystems
+            = project.select_ecosystems(&self.ecosystems);
 
         let (declarations, other_declarations): (Vec<_>, Vec<_>)
             = Declaration::list(&project, &ecosystems)?
@@ -251,7 +261,9 @@ impl Up {
         let pattern_requests
             = self.list_requests(&install_context, &resolve_options, &matched_idents).await?;
 
-        Self::check_requests(catalog, &pattern_requests, &declarations, &other_declarations)?;
+        if let Err(error) = Self::check_requests(catalog, &pattern_requests, &declarations, &other_declarations) {
+            return Err(self.explain_unmatched_patterns(&project, &ecosystems, error)?);
+        }
 
         let requests = pattern_requests.into_iter()
             .flat_map(|(_, requests)| requests)
@@ -421,6 +433,79 @@ impl Up {
     }
 
     /**
+     * The patterns may only match what the workspaces of other ecosystems
+     * depend on, in which case that's what the user has to be told. The
+     * patterns that don't match anything at all are reported first.
+     */
+    fn explain_unmatched_patterns(&self, project: &Project, ecosystems: &BTreeSet<EcosystemName>, error: Error) -> Result<Error, Error> {
+        let Error::UnmatchedDependencyPatterns(patterns) = &error else {
+            return Ok(error);
+        };
+
+        let other_ecosystems = EcosystemName::ALL.iter().copied()
+            .filter(|ecosystem| !ecosystems.contains(ecosystem))
+            .collect::<BTreeSet<_>>();
+
+        let mut idents_by_ecosystem: BTreeMap<EcosystemName, BTreeSet<Ident>>
+            = BTreeMap::new();
+
+        for declaration in Declaration::list(project, &other_ecosystems)? {
+            if !matches!(declaration.source, DeclarationSource::Catalog(_)) {
+                idents_by_ecosystem.entry(declaration.scope.ecosystem)
+                    .or_default()
+                    .insert(declaration.ident);
+            }
+        }
+
+        let mut unmatched_patterns
+            = Vec::new();
+        let mut ecosystem_patterns
+            = Vec::new();
+        let mut matching_ecosystems
+            = BTreeSet::new();
+
+        for descriptor in &self.descriptors {
+            let ident = match descriptor {
+                LooseDescriptor::Ident(params) => &params.ident,
+                LooseDescriptor::Descriptor(params) => &params.descriptor.ident,
+                LooseDescriptor::Jsr(_) | LooseDescriptor::Range(_) => continue,
+            };
+
+            let pattern
+                = ident.to_file_string();
+
+            if !patterns.contains(&pattern) {
+                continue;
+            }
+
+            let pattern_ecosystems = idents_by_ecosystem.iter()
+                .filter(|(_, idents)| !LooseDescriptor::expand_ident(ident, idents).is_empty())
+                .map(|(ecosystem, _)| *ecosystem)
+                .collect::<Vec<_>>();
+
+            match pattern_ecosystems.is_empty() {
+                true => unmatched_patterns.push(pattern),
+                false => ecosystem_patterns.push(pattern),
+            }
+
+            matching_ecosystems.extend(pattern_ecosystems);
+        }
+
+        if !unmatched_patterns.is_empty() {
+            return Ok(Error::UnmatchedDependencyPatterns(unmatched_patterns));
+        }
+
+        if ecosystem_patterns.is_empty() {
+            return Ok(error);
+        }
+
+        Ok(Error::UnmatchedEcosystemPatterns {
+            patterns: ecosystem_patterns,
+            ecosystems: matching_ecosystems.into_iter().collect(),
+        })
+    }
+
+    /**
      * Return what's requested for a declaration, if anything. The last
      * matching descriptor of the command line wins.
      */
@@ -450,7 +535,17 @@ impl Up {
 
         let lockfile = project.lockfile()?;
 
-        let enforced_resolutions = lockfile.all_descriptors()
+        let ecosystems
+            = project.select_ecosystems(&self.ecosystems);
+
+        // What the islands resolve isn't shared with the rest of the project
+        let is_selected_tree = |island_id: Option<&str>| match island_id {
+            None => ecosystems.contains(&EcosystemName::DEFAULT),
+            Some(island_id) => project.island_ecosystem(island_id)
+                .is_some_and(|ecosystem| ecosystems.contains(&ecosystem)),
+        };
+
+        let enforced_resolutions = lockfile.tree_descriptors(is_selected_tree)
             .filter(|descriptor| patterns.iter().any(|pattern| pattern.check(&descriptor.ident)))
             .map(|descriptor| (descriptor.clone(), None))
             .collect();
