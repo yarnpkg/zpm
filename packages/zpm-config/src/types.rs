@@ -168,6 +168,9 @@ pub enum IslandLinker {
 
     #[literal("venv")]
     Venv,
+
+    #[literal("cargo")]
+    Cargo,
 }
 
 /// Which of the packages restricted to some systems get downloaded (cf the

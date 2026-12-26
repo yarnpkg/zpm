@@ -93,18 +93,18 @@ impl Link {
                 let child_workspaces
                     = target_workspace.workspaces().await?;
 
-                if let Some(name) = &target_workspace.manifest.name {
-                    if self.private || !target_workspace.manifest.private.unwrap_or(false) {
+                if let Some(name) = target_workspace.package_json().and_then(|manifest| manifest.name.as_ref()) {
+                    if self.private || !target_workspace.package_json().and_then(|manifest| manifest.private).unwrap_or(false) {
                         self.add_resolution(&mut document, name, &canonical_destination, root_path)?;
                     }
                 }
 
                 for workspace in child_workspaces {
-                    if !self.private && workspace.manifest.private.unwrap_or(false) {
+                    if !self.private && workspace.package_json().and_then(|manifest| manifest.private).unwrap_or(false) {
                         continue;
                     }
 
-                    let Some(_) = &workspace.manifest.name else {
+                    let Some(_) = workspace.package_json().and_then(|manifest| manifest.name.as_ref()) else {
                         continue;
                     };
 
@@ -112,7 +112,7 @@ impl Link {
                 }
             } else {
                 let name
-                    = target_workspace.manifest.name.as_ref()
+                    = target_workspace.package_json().and_then(|manifest| manifest.name.as_ref())
                         .ok_or_else(|| Error::LinkedPackageMissingName(canonical_destination.clone()))?;
 
                 self.add_resolution(&mut document, name, &canonical_destination, root_path)?;

@@ -23,9 +23,9 @@ impl Project {
         let mut seen = BTreeSet::new();
 
         for workspace in &self.workspaces {
-            let mut depends = false;
+            let mut depends = self.crate_dependencies(workspace).any(|dependency| &dependency.name == ident);
 
-            for hard in workspace.manifest.iter_hard_dependencies() {
+            for hard in workspace.package_json().into_iter().flat_map(|manifest| manifest.iter_hard_dependencies()) {
                 if hard.ident == ident {
                     depends = true;
                     break;
@@ -33,7 +33,7 @@ impl Project {
             }
 
             if !depends {
-                for peer in workspace.manifest.iter_peer_dependencies() {
+                for peer in workspace.package_json().into_iter().flat_map(|manifest| manifest.iter_peer_dependencies()) {
                     if peer.ident == ident {
                         depends = true;
                         break;
@@ -73,16 +73,23 @@ impl Project {
     }
 
     /// Reverse workspace edges: `ident → workspaces depending on it`
-    /// (hard + peer, workspace-targeting deps only).
+    /// (hard + peer, workspace-targeting deps only). What a package.json
+    /// depends on is never a crate, whatever their names.
     pub fn build_workspace_dependent_map(&self) -> BTreeMap<Ident, BTreeSet<Ident>> {
-        let workspace_idents: BTreeSet<&Ident> = self.workspaces.iter()
+        let workspace_idents: BTreeSet<&Ident> = self.package_json_workspaces()
             .map(|w| &w.name)
             .collect();
 
         let mut map: BTreeMap<Ident, BTreeSet<Ident>> = BTreeMap::new();
 
         for workspace in &self.workspaces {
-            for hard in workspace.manifest.iter_hard_dependencies() {
+            for dependency in self.crate_dependencies(workspace) {
+                map.entry(dependency.name.clone())
+                    .or_default()
+                    .insert(workspace.name.clone());
+            }
+
+            for hard in workspace.package_json().into_iter().flat_map(|manifest| manifest.iter_hard_dependencies()) {
                 if workspace_idents.contains(hard.ident) {
                     map.entry(hard.ident.clone())
                         .or_default()
@@ -90,7 +97,7 @@ impl Project {
                 }
             }
 
-            for peer in workspace.manifest.iter_peer_dependencies() {
+            for peer in workspace.package_json().into_iter().flat_map(|manifest| manifest.iter_peer_dependencies()) {
                 if workspace_idents.contains(peer.ident) {
                     map.entry(peer.ident.clone())
                         .or_default()
@@ -109,7 +116,7 @@ impl Project {
             return WorkspaceMatch::Unrelated;
         }
 
-        let target_version = target.manifest.remote.version.as_ref();
+        let target_version = target.version();
 
         let satisfies = match &descriptor.range {
             Range::WorkspaceMagic(_) => true,

@@ -250,11 +250,14 @@ impl Unpublish {
             let workspace
                 = project.active_workspace()?;
 
+            let manifest
+                = workspace.required_package_json()?;
+
             let ident
-                = workspace.manifest.name.clone()
+                = manifest.name.clone()
                     .ok_or_else(|| Error::MissingWorkspaceName(workspace.path.with_join_str(MANIFEST_NAME)))?;
 
-            return Ok((ident, workspace.manifest.remote.version.clone()));
+            return Ok((ident, manifest.remote.version.clone()));
         };
 
         let (ident_str, selector)

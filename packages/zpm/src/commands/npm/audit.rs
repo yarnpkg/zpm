@@ -403,7 +403,7 @@ impl Audit {
 
             for (ident, descriptor) in &resolution.dependencies {
                 let is_dev_dependency
-                    = workspace.manifest.dev_dependencies.contains_key(ident);
+                    = workspace.package_json().is_some_and(|manifest| manifest.dev_dependencies.contains_key(ident));
 
                 if is_dev_dependency && !include_dev_dependencies {
                     continue;
@@ -464,7 +464,7 @@ impl Audit {
                         // Workspaces store their development dependencies alongside their regular ones,
                         // even though those aren't part of the transitive production dependency graph.
                         let is_dev_dependency
-                            = workspace.is_some_and(|workspace| workspace.manifest.dev_dependencies.contains_key(ident));
+                            = workspace.and_then(|workspace| workspace.package_json()).is_some_and(|manifest| manifest.dev_dependencies.contains_key(ident));
 
                         if is_dev_dependency && !include_dev_dependencies {
                             continue;
