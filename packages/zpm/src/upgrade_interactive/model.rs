@@ -474,6 +474,7 @@ mod tests {
     fn declaration(source: DeclarationSource, file: &str, name: &str, range: &str) -> Declaration {
         Declaration {
             source,
+            workspace: None,
             file_path: Path::try_from(file).unwrap(),
             field_path: zpm_parsers::Path::from_segments(vec![name.to_string()]),
             ident: Ident::new(name),

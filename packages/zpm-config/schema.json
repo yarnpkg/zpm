@@ -828,7 +828,7 @@
           },
           "linker": {
             "type": "crate::IslandLinker",
-            "description": "The linker to use for workspaces in this island. Supported values are 'node-modules' and 'venv'."
+            "description": "The linker to use for workspaces in this island, which decides the ecosystem of the island: 'node-modules' installs the npm workspaces, and 'venv' the Python ones (whose package.json sets their ecosystem to pypi). The patterns of the island only select the workspaces of this ecosystem."
           },
           "pythonVersion": {
             "type": ["string", "null"],

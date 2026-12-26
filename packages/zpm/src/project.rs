@@ -2,10 +2,10 @@ use std::{collections::{BTreeMap, BTreeSet, HashSet}, io::ErrorKind, sync::{Arc,
 
 use colored::Colorize;
 use globset::{GlobBuilder, GlobSet, GlobSetBuilder};
-use zpm_config::{Configuration, ConfigurationContext, IslandLinker, Settings, Source};
+use zpm_config::{Configuration, ConfigurationContext, IslandDefinition, IslandLinker, Settings, Source};
 use zpm_macro_enum::zpm_enum;
 use zpm_parsers::JsonDocument;
-use zpm_primitives::{Descriptor, Ident, Locator, Range, Reference, WorkspaceIdentReference, WorkspaceMagicRange, WorkspacePathReference};
+use zpm_primitives::{Descriptor, EcosystemName, Ident, Locator, Range, Reference, WorkspaceIdentReference, WorkspaceMagicRange, WorkspacePathReference};
 use zpm_switch::get_bin_version;
 use zpm_tasks::{apply_workspace_defaults, extract_workspace_defaults, parse as parse_taskfile, strip_workspace_defaults, ResolvedTasks, Task, TaskFile, TaskId, TaskName};
 use zpm_utils::{DataType, Glob, Hash64, Hash64Writer, IoResultExt, LastModifiedAt, Path, System, ToFileString, ToHumanString, is_terminal};
@@ -16,6 +16,7 @@ use zpm_import::{find_foreign_lockfile, import_classic_lockfile, import_foreign_
 use crate::{
     cache::{CompositeCache, DiskCache},
     content_flags,
+    declarations::Declaration,
     diff_finder::CacheEntry,
     error::Error,
     git::{GitOperation, detect_git_operation},
@@ -23,6 +24,7 @@ use crate::{
     http_npm,
     install::{InstallContext, InstallManager, InstallResult, InstallState},
     install_lock::InstallLock,
+    linker,
     lockfile::{Lockfile, LockfileMetadata, LockfileProject, from_legacy_berry_lockfile, from_lockfile_import},
     lockfile_migration::{LockfileMigration, migrate_legacy_lockfile_settings},
     manifest::{Manifest, helpers::read_manifest_with_size},
@@ -415,6 +417,8 @@ impl Project {
         // Add root workspace to the beginning
         workspaces.insert(0, root_workspace);
 
+        assign_islands(&config.settings.unstable_islands, &mut workspaces);
+
         let mut workspaces_by_ident
             = BTreeMap::new();
         let mut workspaces_by_rel_path
@@ -436,11 +440,11 @@ impl Project {
         let mut island_engines
             = BTreeMap::new();
 
-        for (island_id, island) in &config.settings.unstable_islands {
+        for island_id in config.settings.unstable_islands.keys() {
             // The root folder holds the version files of the project
             let workspace_folders = workspaces.iter()
                 .filter(|workspace| !workspace.rel_path.is_empty())
-                .filter(|workspace| island.workspaces.iter().any(|glob| glob.value.check(&workspace.name)))
+                .filter(|workspace| workspace.island.as_ref() == Some(island_id))
                 .map(|workspace| workspace.rel_path.clone())
                 .collect::<Vec<_>>();
 
@@ -1199,23 +1203,27 @@ impl Project {
         None
     }
 
-    /// Whether the workspace belongs to an island, which then resolves
-    /// and links it instead of the project.
+    /// The dependencies the manifests of the workspaces declare (cf
+    /// `Manifest::declarations`).
+    pub fn list_declarations(&self) -> Vec<Declaration> {
+        self.workspaces.iter()
+            .flat_map(|workspace| workspace.manifest.declarations(workspace))
+            .collect()
+    }
+
+    /// Whether an island resolves and links the dependencies of the
+    /// workspace, instead of the project.
     pub fn is_island_workspace(&self, workspace: &Workspace) -> bool {
-        self.config.settings.unstable_islands.values()
-            .any(|island| island.workspaces.iter().any(|glob| glob.value.check(&workspace.name)))
+        workspace.island.is_some()
     }
 
     pub fn try_island_by_rel_path(&self, rel_path: &Path, linker: IslandLinker) -> Option<&Workspace> {
         let workspace
             = self.try_closest_workspace_by_rel_path(rel_path)?;
 
-        self.config.settings.unstable_islands
-            .values()
-            .any(|island| {
-                island.linker.value == linker
-                    && island.workspaces.iter().any(|glob| glob.value.check(&workspace.name))
-            })
+        workspace.island.as_ref()
+            .and_then(|island_id| self.config.settings.unstable_islands.get(island_id))
+            .is_some_and(|island| island.linker.value == linker)
             .then_some(workspace)
     }
 
@@ -2670,12 +2678,42 @@ pub struct ResolveTaskResult {
     pub source_files: Vec<Path>,
 }
 
+/// Whether a workspace is one of an island: its patterns match it, and its
+/// linker installs its ecosystem (the patterns can thus match workspaces of
+/// other ecosystems, which aren't the island's).
+pub fn is_island_workspace(island: &IslandDefinition, workspace: &Workspace) -> bool {
+    island.matches_workspace(&workspace.name)
+        && linker::island_linker_ecosystem(island.linker.value) == workspace.ecosystem
+}
+
+/// Gives each workspace the island it's one of. Every command loads the
+/// project, including those that would fix the islands, so what the islands
+/// can't install is reported by the installs (cf `island::resolve_islands`),
+/// which check that a workspace is in a single island; until then, the first
+/// of them is the one it's in.
+fn assign_islands(islands: &BTreeMap<String, IslandDefinition>, workspaces: &mut [Workspace]) {
+    for workspace in workspaces {
+        workspace.island = islands.iter()
+            .find(|(_, island)| is_island_workspace(island, workspace))
+            .map(|(island_id, _)| island_id.clone());
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct Workspace {
     pub name: Ident,
     pub path: Path,
     pub rel_path: Path,
     pub manifest: Manifest,
+
+    /// What the dependencies of the workspace are about: the `ecosystem`
+    /// field of its package.json, npm by default
+    pub ecosystem: EcosystemName,
+
+    /// The island whose patterns match the workspace and whose linker
+    /// installs its ecosystem, which installs it instead of the project
+    pub island: Option<String>,
+
     pub last_changed_at: u128,
 }
 
@@ -2858,11 +2896,16 @@ impl Workspace {
             })
         });
 
+        let ecosystem = info.manifest.ecosystem
+            .unwrap_or(EcosystemName::DEFAULT);
+
         Ok(Workspace {
             name,
             path,
             rel_path: info.rel_path,
             manifest: info.manifest,
+            ecosystem,
+            island: None,
             last_changed_at: info.last_changed_at,
         })
     }

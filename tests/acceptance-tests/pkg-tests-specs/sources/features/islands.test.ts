@@ -2167,6 +2167,7 @@ describe(`Features`, () => {
               },
             },
           });
+          await yarn.setWorkspaceEcosystem(path, [`island-ws`], `pypi`);
 
           await run(`install`);
 

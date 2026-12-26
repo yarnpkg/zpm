@@ -1,7 +1,7 @@
 use std::collections::BTreeMap;
 
 use zpm_config::{IslandLinker, NodeLinker};
-use zpm_primitives::Locator;
+use zpm_primitives::{EcosystemName, Locator};
 use zpm_utils::Path;
 
 use crate::{
@@ -18,6 +18,15 @@ pub mod pnpm;
 pub mod pnp;
 pub mod unpacked_store;
 pub mod venv;
+
+/// The ecosystem whose packages an island linker installs, which is the one
+/// of the workspaces of its islands (cf `Workspace::island`).
+pub fn island_linker_ecosystem(linker: IslandLinker) -> EcosystemName {
+    match linker {
+        IslandLinker::NodeModules => EcosystemName::Npm,
+        IslandLinker::Venv => EcosystemName::Pypi,
+    }
+}
 
 #[derive(Debug)]
 pub struct LinkResult {

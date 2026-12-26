@@ -1,7 +1,7 @@
 use std::{collections::BTreeMap, sync::Arc};
 
 use zpm_config::Configuration;
-use zpm_parsers::{DataDocument, Document, JsonDocument, Value, YamlDocument};
+use zpm_parsers::{DataDocument, Value, YamlDocument};
 use zpm_primitives::{Descriptor, Ident, Range};
 use zpm_utils::{FromFileString, IoResultExt, Path, ToFileString};
 
@@ -17,7 +17,7 @@ use crate::{
  */
 #[derive(Clone, Debug)]
 pub enum DeclarationSource {
-    /// A dependency field of a workspace manifest
+    /// A dependency field of a workspace package.json
     Manifest(HardDependencyKind),
 
     /// An entry of a workspace profile, which the configuration file of the
@@ -42,6 +42,10 @@ pub enum DeclarationSource {
 pub struct Declaration {
     pub source: DeclarationSource,
 
+    /// The workspace whose manifest declares the dependency, which writes
+    /// its new ranges; none for the configuration file of the project
+    pub workspace: Option<Ident>,
+
     /// The file that holds the declaration
     pub file_path: Path,
 
@@ -61,22 +65,7 @@ impl Declaration {
      */
     pub fn list(project: &Project) -> Result<Vec<Declaration>, Error> {
         let mut declarations
-            = Vec::new();
-
-        for workspace in &project.workspaces {
-            let manifest_path
-                = workspace.manifest_path();
-
-            for dependency in workspace.manifest.iter_hard_dependencies() {
-                declarations.push(Declaration {
-                    source: DeclarationSource::Manifest(dependency.kind),
-                    file_path: manifest_path.clone(),
-                    field_path: zpm_parsers::Path::from_segments(vec![dependency.kind.to_str().to_string(), dependency.ident.to_file_string()]),
-                    ident: dependency.ident.clone(),
-                    range: dependency.descriptor.range.clone(),
-                });
-            }
-        }
+            = project.list_declarations();
 
         // Settings can come from other places (the home folder, the
         // environment), but only those written in the configuration file of
@@ -134,6 +123,7 @@ impl Declaration {
 
                 declarations.push(Declaration {
                     source: source.clone(),
+                    workspace: None,
                     file_path: rc_path.clone(),
                     field_path: zpm_parsers::Path::from_segments(field_path),
                     ident: Ident::new(name),
@@ -174,7 +164,7 @@ impl Declaration {
      * the install that follows fails; that goes for the configuration file
      * as much as for the manifests.
      */
-    pub fn write_ranges(manifest_update: &mut ManifestUpdate, changes: &[(&Declaration, Range)]) -> Result<(), Error> {
+    pub fn write_ranges(project: &Project, manifest_update: &mut ManifestUpdate, changes: &[(&Declaration, Range)]) -> Result<(), Error> {
         let mut changes_by_file: BTreeMap<&Path, Vec<&(&Declaration, Range)>>
             = BTreeMap::new();
 
@@ -185,35 +175,15 @@ impl Declaration {
         }
 
         for (file_path, file_changes) in changes_by_file {
-            let is_manifest
-                = file_changes.iter().all(|(declaration, _)| matches!(declaration.source, DeclarationSource::Manifest(_)));
+            // All the declarations of a file come from the same kind of source
+            match &file_changes[0].0.workspace {
+                Some(workspace)
+                    => project.workspace_by_ident(workspace)?.manifest.write_ranges(manifest_update, file_path, &file_changes)?,
 
-            if is_manifest {
-                Declaration::write_manifest_ranges(manifest_update, file_path, &file_changes)?;
-            } else {
-                Declaration::write_configuration_ranges(manifest_update, file_path, &file_changes)?;
+                None
+                    => Declaration::write_configuration_ranges(manifest_update, file_path, &file_changes)?,
             }
         }
-
-        Ok(())
-    }
-
-    fn write_manifest_ranges(manifest_update: &mut ManifestUpdate, manifest_path: &Path, changes: &[&(&Declaration, Range)]) -> Result<(), Error> {
-        let manifest_content = manifest_path
-            .fs_read_prealloc()?;
-
-        let mut document
-            = JsonDocument::new(manifest_content)?;
-
-        for (declaration, range) in changes {
-            document.update_path(
-                &declaration.field_path,
-                Value::String(range.to_file_string()),
-            )?;
-        }
-
-        manifest_update
-            .write(manifest_path, &document.input)?;
 
         Ok(())
     }

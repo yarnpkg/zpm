@@ -146,6 +146,7 @@ describe(`Commands`, () => {
       expect(app).toEqual({
         name: `app-service`,
         private: true,
+        ecosystem: `pypi`,
         dependencies: {
           [`pypi-one-dep`]: `pypi:>=1.0`,
           [`shared-lib`]: `workspace:^`,
