@@ -867,6 +867,9 @@ pub enum Error {
     #[error("Missing resolution for descriptor: {0:?}")]
     MissingResolution(Descriptor),
 
+    #[error("Invalid Cargo manifest {}: {}", .0.to_print_string(), .1)]
+    InvalidCargoManifest(Path, String),
+
     #[error("Invalid ecosystem ({}); expected {}", .0, zpm_primitives::EcosystemName::ALL.iter().map(|ecosystem| ecosystem.option_name()).collect::<Vec<_>>().join(" or "))]
     InvalidEcosystem(String),
 
