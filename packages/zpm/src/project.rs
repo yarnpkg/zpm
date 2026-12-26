@@ -28,6 +28,7 @@ use crate::{
     lockfile::{Lockfile, LockfileMetadata, LockfileProject, from_legacy_berry_lockfile, from_lockfile_import},
     lockfile_migration::{LockfileMigration, migrate_legacy_lockfile_settings},
     manifest::{Manifest, helpers::read_manifest_with_size},
+    ecosystems::{DependencyScope, EcosystemExt},
     manifest_finder::CachedManifestFinder,
     npm::NpmEntryExt,
     primitives_exts::RangeExt,
@@ -1203,11 +1204,12 @@ impl Project {
         None
     }
 
-    /// The dependencies the manifests of the workspaces declare (cf
-    /// `Manifest::declarations`).
-    pub fn list_declarations(&self) -> Vec<Declaration> {
+    /// The dependencies the manifests of the workspaces of the given
+    /// ecosystems declare (cf `Manifest::declarations`).
+    pub fn list_declarations(&self, ecosystems: &BTreeSet<EcosystemName>) -> Vec<Declaration> {
         self.workspaces.iter()
-            .flat_map(|workspace| workspace.manifest.declarations(workspace))
+            .filter(|workspace| ecosystems.contains(&workspace.ecosystem))
+            .flat_map(|workspace| workspace.manifest.declarations(self, workspace))
             .collect()
     }
 
@@ -1215,6 +1217,21 @@ impl Project {
     /// workspace, instead of the project.
     pub fn is_island_workspace(&self, workspace: &Workspace) -> bool {
         workspace.island.is_some()
+    }
+
+    /// The ecosystem of an island: the one its linker installs.
+    pub fn island_ecosystem(&self, island_id: &str) -> Option<EcosystemName> {
+        self.config.settings.unstable_islands.get(island_id)
+            .map(|island| linker::island_linker_ecosystem(island.linker.value))
+    }
+
+    /// What the dependencies of a workspace are about: its ecosystem, and
+    /// the island installing it if any.
+    pub fn dependency_scope(&self, workspace: &Workspace) -> DependencyScope {
+        DependencyScope {
+            ecosystem: workspace.ecosystem,
+            islands: workspace.island.iter().cloned().collect(),
+        }
     }
 
     pub fn try_island_by_rel_path(&self, rel_path: &Path, linker: IslandLinker) -> Option<&Workspace> {
@@ -1273,7 +1290,7 @@ impl Project {
 
     fn package_binaries_at(&self, locator: &Locator, package_location: &Path) -> Result<BTreeMap<String, Binary>, Error> {
         // Link dependencies never have any package.json, so we mustn't even try to read them.
-        if matches!(locator.reference, Reference::Link(_)) {
+        if locator.reference.is_link() {
             return Ok(BTreeMap::new());
         }
 
@@ -1318,26 +1335,6 @@ impl Project {
     }
 
     pub fn is_lockfile_fresh(&self) -> Result<bool, Error> {
-        fn normalize_lockfile_descriptor(descriptor: &mut Descriptor) {
-            match &descriptor.range {
-                Range::AnonymousSemver(params) => {
-                    descriptor.range = zpm_primitives::RegistrySemverRange {
-                        ident: None,
-                        range: params.range.clone(),
-                    }.into();
-                },
-
-                Range::AnonymousTag(params) => {
-                    descriptor.range = zpm_primitives::RegistryTagRange {
-                        ident: None,
-                        tag: params.tag.clone(),
-                    }.into();
-                },
-
-                _ => {},
-            }
-        }
-
         if self.config.settings.enable_hardened_mode.value {
             return Ok(false);
         }
@@ -1424,7 +1421,10 @@ impl Project {
                 // lookup has to happen on the normalized form as well: plain
                 // semver ranges only match a workspace once they became
                 // registry ranges (and workspaces aren't in the lockfile).
-                normalize_lockfile_descriptor(&mut descriptor);
+                // The projects with islands don't get there, so the ranges
+                // of the workspaces are all for npm.
+                descriptor.range
+                    = EcosystemName::of_dependent(&locator).qualify_range(&descriptor.ident, &descriptor.range)?;
 
                 if let Some(workspace) = self.try_workspace_by_descriptor(&descriptor)? {
                     process_queue.push(workspace.locator());
@@ -1556,7 +1556,7 @@ impl Project {
             = None;
 
         for (descriptor, locator) in &install_state.descriptor_to_locator {
-            let range = descriptor.range.physical_range();
+            let range = descriptor.range.physical_range().unqualified_range();
 
             if !matches!(range, Range::Tarball(_) | Range::Folder(_) | Range::Exec(_) | Range::Patch(_) | Range::Portal(_)) {
                 continue;
@@ -1607,7 +1607,7 @@ impl Project {
                 None => self.project_cwd.clone(),
             };
 
-            let unchanged = match (range, locator.reference.physical_reference()) {
+            let unchanged = match (range, locator.reference.physical_reference().unqualified_reference()) {
                 (Range::Tarball(_), Reference::Tarball(reference_params)) => {
                     let tarball_path
                         = resolve_local_path(&context_directory, &reference_params.path)?;

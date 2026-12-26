@@ -74,6 +74,7 @@ pub fn physical_reference(reference: &Reference) -> &Reference {
     match reference {
         Reference::Patch(params) => physical_reference(&params.inner.0.reference),
         Reference::Virtual(params) => physical_reference(&params.inner),
+        Reference::Qualified(params) => physical_reference(&params.inner),
         _ => reference,
     }
 }

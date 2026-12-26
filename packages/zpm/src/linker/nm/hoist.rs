@@ -37,7 +37,7 @@ fn is_workspace_backed_locator(project: &Project, locator: &Locator) -> bool {
         return true;
     }
 
-    let Reference::Link(params) = &locator.reference else {
+    let Reference::Link(params) = locator.reference.unqualified_reference() else {
         return false;
     };
 

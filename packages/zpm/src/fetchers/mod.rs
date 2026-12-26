@@ -196,6 +196,9 @@ pub async fn fetch_locator<'a>(context: InstallContext<'a>, locator: &Locator, i
         Reference::Patch(params)
             => patch::fetch_locator(&context, locator, params, is_mock_request, dependencies).await,
 
+        Reference::Qualified(params)
+            => crate::resolvers::qualified::fetch_locator(&context, locator, params, is_mock_request, dependencies).await,
+
         Reference::WorkspaceIdent(params)
             => workspace::fetch_locator_ident(&context, locator, params),
 

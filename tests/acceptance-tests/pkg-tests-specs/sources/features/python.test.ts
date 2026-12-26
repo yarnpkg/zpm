@@ -608,5 +608,232 @@ describe(`Features`, () => {
       await run(`install`, `--mode=update-lockfile`, {env});
       await expect(xfs.readFilePromise(ppath.join(path, `yarn.lock`), `utf8`)).resolves.toEqual(lockfileContent);
     }));
+
+    describe(`Ranges without a protocol`, () => {
+      const lockfileOf = async (path: PortablePath) => JSON.parse(await xfs.readFilePromise(ppath.join(path, Filename.lockfile), `utf8`));
+      const manifestOf = async (path: PortablePath, workspace = `app`) => xfs.readJsonPromise(ppath.join(path, workspace as PortablePath, Filename.manifest));
+
+      const inApp = (path: PortablePath) => ({cwd: ppath.join(path, `app` as PortablePath)});
+      const UPDATE = `--mode=update-lockfile`;
+
+      const expectReusedLockfile = async (path: PortablePath, run: any) => {
+        const lockfile = await lockfileOf(path);
+
+        await run(`install`, UPDATE, {env: {YARN_ENABLE_NETWORK: `false`}});
+        await expect(lockfileOf(path)).resolves.toEqual(lockfile);
+      };
+
+      const makeAppEnv = (app: Record<string, any>, cb: Parameters<typeof makeTemporaryMonorepoEnv>[2]) => makeTemporaryMonorepoEnv({
+        workspaces: [`app`, `web`],
+      }, {
+        [`app`]: {name: `app`, version: `1.0.0`, ...app},
+        [`web`]: {name: `web`, version: `1.0.0`, dependencies: {[`no-deps`]: `^1.0.0`}},
+      }, cb);
+
+      test(`it should follow the ecosystem of the workspace`, makeAppEnv({
+        dependencies: {[`pypi-no-deps`]: `>=1.0.0,<1.1`},
+        devDependencies: {[`pypi-one-dep`]: `*`},
+      }, async ({path, run}) => {
+        await setupVenvProject(path);
+        await run(`install`, UPDATE);
+
+        const lockfile = await lockfileOf(path);
+
+        const islandKeys = Object.keys(lockfile.islands.main).flatMap(key => key.split(`, `));
+        expect(islandKeys).toContain(`pypi-no-deps@pypi:>=1.0.0`);
+        expect(islandKeys).toContain(`<1.1`);
+        expect(islandKeys).toContain(`pypi-one-dep@pypi:*`);
+
+        expect(Object.keys(lockfile.entries)).toContain(`no-deps@npm:^1.0.0`);
+
+        await expectReusedLockfile(path, run);
+      }));
+
+      testIf(`venvLinker`, `it should install them`, makeAppEnv({
+        dependencies: {[`pypi-no-deps`]: `==1.0.0`},
+      }, async ({path, run}) => {
+        await setupVenvProject(path);
+        await run(`install`);
+
+        await expect(pythonEval(run, path, `import pypi_no_deps; print(pypi_no_deps.VALUE)`)).resolves.toEqual(`1.0.0`);
+      }));
+
+      test(`it should keep the packages of npm those of npm`, makeAppEnv({
+        dependencies: {[`one-fixed-dep`]: `npm:1.0.0`},
+      }, async ({path, run}) => {
+        await setupVenvProject(path);
+        await run(`install`, UPDATE);
+
+        // The package is in a Python environment, but what it depends on
+        // is for its own registry to tell
+        const lockfile = await lockfileOf(path);
+        expect(Object.keys(lockfile.islands.main).some(key => key.includes(`no-deps@npm:1.0.0`))).toEqual(true);
+      }));
+
+      test(`it should apply to the catalogs and the overrides according to who uses them`, makeAppEnv({
+        dependencies: {[`pypi-one-dep`]: `catalog:`},
+        resolutions: {[`pypi-no-deps`]: `1.0.0`},
+      }, async ({path, run}) => {
+        await setupVenvProject(path, {catalog: {[`pypi-one-dep`]: `==1.0.0`}});
+        await run(`install`, UPDATE);
+
+        const islandKeys = Object.keys((await lockfileOf(path)).islands.main).flatMap(key => key.split(`, `));
+        expect(islandKeys).toContain(`pypi-one-dep@pypi:==1.0.0`);
+        expect(islandKeys).toContain(`pypi-no-deps@pypi:1.0.0`);
+
+        await expectReusedLockfile(path, run);
+      }));
+
+      test(`it should explain why a range isn't one`, makeAppEnv({
+        dependencies: {[`pypi-no-deps`]: `^1.0.0`},
+      }, async ({path, run}) => {
+        await setupVenvProject(path);
+
+        await expect(run(`install`, UPDATE)).rejects.toMatchObject({
+          stdout: expect.stringContaining(`isn't a range of the PyPI packages`),
+        });
+      }));
+
+      test(`it should only report the workspaces that changed`, makeAppEnv({
+        dependencies: {[`pypi-no-deps`]: `>=1.0.0`},
+      }, async ({path, run}) => {
+        await setupVenvProject(path);
+        await run(`install`, UPDATE);
+
+        await xfs.writeFilePromise(ppath.join(path, `.gitignore` as PortablePath), `.yarn\n.pnp.*\n`);
+        await exec.execGitInit({cwd: path});
+        await exec.execFile(`git`, [`add`, `.`], {cwd: path});
+        await exec.execFile(`git`, [`commit`, `-m`, `First commit`], {cwd: path});
+
+        await xfs.writeJsonPromise(ppath.join(path, `web/package.json` as PortablePath), {name: `web`, version: `1.0.0`});
+        await run(`install`, UPDATE);
+
+        const {stdout} = await run(`debug`, `print-changed-workspaces`, `--since`, `HEAD`);
+        expect(stdout.trim().split(`\n`)).toEqual([`web`]);
+      }));
+
+      describe(`yarn add`, () => {
+        test(`it should look for the packages on PyPI`, makeAppEnv({}, async ({path, run}) => {
+          await setupVenvProject(path);
+          await run(`add`, `Pypi_No_Deps`, `pypi-one-dep@>=1`, UPDATE, inApp(path));
+
+          await expect(manifestOf(path)).resolves.toMatchObject({
+            dependencies: {[`pypi-no-deps`]: `pypi:>=1.1.0`, [`pypi-one-dep`]: `pypi:>=1`},
+          });
+        }));
+
+        test(`it should write the way the dependency was declared`, makeAppEnv({
+          dependencies: {[`pypi-no-deps`]: `>=1.0.0`},
+        }, async ({path, run}) => {
+          await setupVenvProject(path);
+          await run(`add`, `-E`, `pypi-no-deps`, UPDATE, inApp(path));
+
+          await expect(manifestOf(path)).resolves.toMatchObject({dependencies: {[`pypi-no-deps`]: `==1.1.0`}});
+        }));
+
+        test(`it should keep the protocol of the npm packages`, makeAppEnv({}, async ({path, run}) => {
+          await setupVenvProject(path);
+          await run(`add`, `no-deps@npm:^1.0.0`, UPDATE, inApp(path));
+
+          await expect(manifestOf(path)).resolves.toMatchObject({dependencies: {[`no-deps`]: `npm:^1.0.0`}});
+        }));
+      });
+
+      describe(`yarn up`, () => {
+        for (const [declared, args, expected] of [
+          [`pypi:>=1.0.0`, [], `pypi:>=1.1.0`],
+          [`pypi:==1.0.0`, [], `pypi:>=1.1.0`],
+          [`pypi:>=1.0.0`, [`-E`], `pypi:==1.1.0`],
+          [`pypi:>=1.0.0`, [`-T`], `pypi:~=1.1.0`],
+          [`pypi:latest`, [], `pypi:>=1.1.0`],
+          [`>=1.0.0`, [], `>=1.1.0`],
+          [`==1.0.0`, [`-T`], `~=1.1.0`],
+        ] as Array<[string, Array<string>, string]>) {
+          test(`it should upgrade ${declared} to ${expected} (${args.join(` `) || `by default`})`, makeAppEnv({
+            dependencies: {[`pypi-no-deps`]: declared},
+          }, async ({path, run}) => {
+            await setupVenvProject(path);
+            await run(`install`, UPDATE);
+            await run(`up`, ...args, `pypi-no-deps`, UPDATE, inApp(path));
+
+            await expect(manifestOf(path)).resolves.toMatchObject({dependencies: {[`pypi-no-deps`]: expected}});
+
+            const islandKeys = Object.keys((await lockfileOf(path)).islands.main).flatMap(key => key.split(`, `));
+            expect(islandKeys).toContain(`pypi-no-deps@pypi:${expected.replace(/^pypi:/, ``)}`);
+          }));
+        }
+
+        test(`it should accept the ranges of Python`, makeAppEnv({
+          dependencies: {[`pypi-no-deps`]: `pypi:==1.1.0`},
+        }, async ({path, run}) => {
+          await setupVenvProject(path);
+          await run(`up`, `pypi-no-deps@~=1.0.0`, UPDATE, inApp(path));
+
+          await expect(manifestOf(path)).resolves.toMatchObject({dependencies: {[`pypi-no-deps`]: `pypi:~=1.0.0`}});
+
+          await expect(run(`up`, `pypi-no-deps@^1.0.0`, UPDATE, inApp(path))).rejects.toMatchObject({
+            stdout: expect.stringContaining(`isn't a range of the PyPI packages`),
+          });
+        }));
+
+        test(`it should keep the aliases, the extras, and the markers`, makeAppEnv({
+          dependencies: {
+            [`renamed`]: `pypi:pypi-no-deps@==1.0.0`,
+            [`pypi-extra-provider`]: `pypi:*#extras=feature`,
+          },
+        }, async ({path, run}) => {
+          await setupVenvProject(path);
+          await run(`up`, `*`, UPDATE, inApp(path));
+
+          await expect(manifestOf(path)).resolves.toMatchObject({
+            dependencies: {
+              [`renamed`]: `pypi:pypi-no-deps@>=1.1.0`,
+              [`pypi-extra-provider`]: `pypi:>=1.0.0#extras=feature`,
+            },
+          });
+        }));
+
+        test(`it should keep the npm packages of the Python workspaces on npm`, makeAppEnv({
+          dependencies: {[`no-deps`]: `npm:^1.0.0`},
+        }, async ({path, run}) => {
+          await setupVenvProject(path);
+          await run(`up`, `no-deps`, UPDATE, inApp(path));
+
+          await expect(manifestOf(path)).resolves.toMatchObject({dependencies: {[`no-deps`]: `npm:^2.0.0`}});
+
+          await run(`up`, `no-deps@^1.0.0`, UPDATE, inApp(path));
+
+          await expect(manifestOf(path)).resolves.toMatchObject({dependencies: {[`no-deps`]: `npm:^1.0.0`}});
+        }));
+
+        test(`it should upgrade the entries of the catalogs according to who uses them`, makeAppEnv({
+          dependencies: {[`pypi-no-deps`]: `catalog:`},
+        }, async ({path, run}) => {
+          await setupVenvProject(path, {catalog: {[`pypi-no-deps`]: `>=1.0.0`}});
+          await run(`up`, `--catalog`, `pypi-no-deps`, UPDATE, inApp(path));
+
+          await expect(yarn.readConfiguration(path)).resolves.toMatchObject({catalog: {[`pypi-no-deps`]: `>=1.1.0`}});
+        }));
+
+        test(`it should only go to the versions that the island can use`, makeTemporaryMonorepoEnv({
+          workspaces: [`a`, `b`],
+        }, {
+          [`a`]: {name: `a`, version: `1.0.0`, dependencies: {[`pypi-no-deps`]: `pypi:*`}},
+          [`b`]: {name: `b`, version: `1.0.0`, dependencies: {[`pypi-no-deps`]: `pypi:*`}},
+        }, async ({path, run}) => {
+          await setupVenvProject(path, {
+            unstableIslands: {
+              a: {workspaces: [`a`], linker: `venv`, pypiConstraints: [`pypi-no-deps<1.1`]},
+              b: {workspaces: [`b`], linker: `venv`},
+            },
+          });
+
+          await run(`up`, `pypi-no-deps`, UPDATE);
+
+          await expect(manifestOf(path, `a`)).resolves.toMatchObject({dependencies: {[`pypi-no-deps`]: `pypi:>=1.0.0`}});
+          await expect(manifestOf(path, `b`)).resolves.toMatchObject({dependencies: {[`pypi-no-deps`]: `pypi:>=1.1.0`}});
+        }));
+      });
+    });
   });
 });

@@ -1,13 +1,14 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use clipanion::cli;
-use zpm_primitives::{Ident, IdentGlob, Range};
+use zpm_primitives::{EcosystemName, Ident, IdentGlob, Range};
 use zpm_semver::RangeKind;
 use zpm_utils::ToFileString;
 
 use crate::{
     declarations::{Declaration, DeclarationSource},
     descriptor_loose::{self, LooseDescriptor, LooseResolution, UpgradeRequest},
+    ecosystems::DependencyScope,
     error::Error,
     install::InstallContext,
     manifest_update::ManifestUpdate,
@@ -28,8 +29,8 @@ use crate::{
 /// What a declaration becomes depends on the range it's currently declared with:
 ///
 /// - A descriptor that is only a package name (`yarn up lodash`) moves the declaration to the latest release of the package it points to: on the npm
-///   registry for semver ranges and tags (including `npm:` aliases, which keep pointing to the same package), on JSR for `jsr:` ranges, and among the
-///   Node.js distributions for `builtin:` ranges. Declarations that don't have a latest release to go to (`workspace:`, git repositories, URLs,
+///   registry for semver ranges and tags (including `npm:` aliases, which keep pointing to the same package), on JSR for `jsr:` ranges, on PyPI for
+///   `pypi:` ranges, and among the Node.js distributions for `builtin:` ranges. Declarations that don't have a latest release to go to (`workspace:`, git repositories, URLs,
 ///   `file:`, `link:`, `portal:`, `exec:`) keep their range and are resolved again.
 ///
 /// - A descriptor with a bare semver range or tag (`yarn up lodash@^4.17.0`) selects other versions of the package the declaration points to: an
@@ -38,6 +39,10 @@ use crate::{
 ///
 /// - A descriptor whose range names its protocol (`npm:`, `jsr:`, `workspace:`, a git repository, a path, ...) says where the package must come
 ///   from, and replaces the declared range whatever it was.
+///
+/// - Ranges without a protocol, whether declared or requested, are about the packages of the ecosystem of the workspace: `>=1.16` is a range of PyPI
+///   packages in a Python workspace. The Python packages keep their extras and markers, and only go to versions their island can use. There, `^` is a
+///   lower bound (`>=1.2.3`), `~` a compatible release (`~=1.2.3`), and an exact range a pin (`==1.2.3`).
 ///
 /// - `patch:` ranges keep their patch in all those cases: the rules above apply to the package the patch is applied to. Only a `patch:` range
 ///   replaces them. If the patch doesn't apply to the new version, the install fails just like it does for any patch that doesn't apply.
@@ -201,6 +206,8 @@ impl Up {
 
         let resolve_options = descriptor_loose::ResolveOptions {
             active_workspace_ident: project.active_workspace()?.name.clone(),
+            // Each declaration has its own
+            scope: DependencyScope::default(),
             range_kind,
             resolve_tags: !self.fixed,
             allow_reuse: false,
@@ -220,8 +227,12 @@ impl Up {
         // of ranges curated on purpose, often several per package, so they
         // only change when the user names the catalog to upgrade. Nothing
         // else is upgraded then.
+        let ecosystems = EcosystemName::ALL.iter()
+            .copied()
+            .collect();
+
         let (declarations, other_declarations): (Vec<_>, Vec<_>)
-            = Declaration::list(&project)?
+            = Declaration::list(&project, &ecosystems)?
                 .into_iter()
                 .partition(|declaration| match (&declaration.source, catalog) {
                     (DeclarationSource::Catalog(name), Some(catalog)) => name == catalog,
@@ -250,7 +261,7 @@ impl Up {
         // for, patches set aside, and from what's requested for it
         let upgraded_declarations = declarations.iter()
             .filter_map(|declaration| Some((declaration, Self::find_request(&requests, declaration)?)))
-            .map(|(declaration, request)| (declaration, (declaration.descriptor().unpatched().clone(), request.clone())))
+            .map(|(declaration, request)| (declaration, (declaration.scope.clone(), declaration.descriptor().unpatched().clone(), request.clone())))
             .collect::<Vec<_>>();
 
         let upgrades = upgraded_declarations.iter()
@@ -273,13 +284,8 @@ impl Up {
             let resolution
                 = &resolutions_by_upgrade[upgrade];
 
-            // The patches that wrap the declared range keep being applied
-            let range = resolution.descriptor.range
-                .to_anonymous_range()
-                .replacing(&declaration.range);
-
             // Ranges that don't change keep the way they're written
-            if range != declaration.range.to_anonymous_range() {
+            if let Some(range) = declaration.range_change(&resolution.descriptor.range)? {
                 changes.push((*declaration, range));
             }
         }
@@ -444,10 +450,8 @@ impl Up {
 
         let lockfile = project.lockfile()?;
 
-        let enforced_resolutions = lockfile.resolutions.keys()
-            .filter(|descriptor| {
-                patterns.iter().any(|pattern| pattern.check(&descriptor.ident))
-            })
+        let enforced_resolutions = lockfile.all_descriptors()
+            .filter(|descriptor| patterns.iter().any(|pattern| pattern.check(&descriptor.ident)))
             .map(|descriptor| (descriptor.clone(), None))
             .collect();
 
@@ -509,11 +513,14 @@ pub(super) async fn install_upgrades(project: &Project, changes: &[(&Declaration
         // which must resolve them again rather than reuse what the
         // lockfile recorded for them (once per dependent for the ranges
         // that are relative to the package declaring them).
-        let recorded_descriptor
-            = aliased_descriptor.unwrap_or(descriptor);
+        //
+        // The islands record the aliases, however.
+        let recorded_descriptors = [Some(descriptor), aliased_descriptor].into_iter()
+            .flatten()
+            .collect::<Vec<_>>();
 
-        let locked_descriptors = lockfile.resolutions.keys()
-            .filter(|locked| locked.ident == recorded_descriptor.ident && locked.range == recorded_descriptor.range);
+        let locked_descriptors = lockfile.all_descriptors()
+            .filter(|locked| recorded_descriptors.iter().any(|recorded| locked.ident == recorded.ident && locked.range == recorded.range));
 
         for locked_descriptor in locked_descriptors {
             enforced_resolutions.insert(locked_descriptor.clone(), None);

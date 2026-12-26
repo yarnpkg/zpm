@@ -1,15 +1,18 @@
-use std::{collections::BTreeMap, sync::Arc};
+use std::{collections::{BTreeMap, BTreeSet}, sync::Arc};
 
 use zpm_config::Configuration;
 use zpm_parsers::{DataDocument, Value, YamlDocument};
-use zpm_primitives::{Descriptor, Ident, Range};
+use zpm_primitives::{Descriptor, EcosystemName, Ident, Range};
 use zpm_utils::{FromFileString, IoResultExt, Path, ToFileString};
 
 use crate::{
+    ecosystems::{BareRange, DependencyScope, EcosystemExt},
     error::Error,
+    lockfile::workspace_profiles_from_config,
     manifest::HardDependencyKind,
     manifest_update::ManifestUpdate,
     project::Project,
+    resolvers::{catalog::catalog_name, workspace::applicable_profiles},
 };
 
 /**
@@ -54,6 +57,9 @@ pub struct Declaration {
 
     pub ident: Ident,
     pub range: Range,
+
+    /// What the dependency is about when its range doesn't say it
+    pub scope: DependencyScope,
 }
 
 impl Declaration {
@@ -62,10 +68,17 @@ impl Declaration {
      * `optionalDependencies`, `devDependencies`; peer dependencies aren't
      * dependencies the project installs by itself) and by the configuration
      * file of the project (workspace profiles and catalogs).
+     *
+     * Only the manifests of the given ecosystems are looked at. The entries
+     * of the profiles are part of the ecosystems of the workspaces extending
+     * them, and those of the catalogs of the ecosystems of the workspaces
+     * referencing them. The entries that nothing uses yet are assumed to be
+     * for the first of the given ecosystems; the profiles only if it's the
+     * default one.
      */
-    pub fn list(project: &Project) -> Result<Vec<Declaration>, Error> {
+    pub fn list(project: &Project, ecosystems: &BTreeSet<EcosystemName>) -> Result<Vec<Declaration>, Error> {
         let mut declarations
-            = project.list_declarations();
+            = project.list_declarations(ecosystems);
 
         // Settings can come from other places (the home folder, the
         // environment), but only those written in the configuration file of
@@ -79,10 +92,109 @@ impl Declaration {
             .flatten();
 
         if let (Some(rc_path), Some(rc_content)) = (rc_path, rc_content) {
-            declarations.extend(Declaration::list_configuration(rc_path, &rc_content)?);
+            let configuration
+                = Declaration::list_configuration(rc_path, &rc_content)?;
+
+            let profile_scopes
+                = Declaration::list_profile_scopes(project)?;
+            let catalog_scopes
+                = Declaration::list_catalog_scopes(project, &configuration, &profile_scopes);
+
+            for mut declaration in configuration {
+                let (scopes, unused_ecosystem) = match &declaration.source {
+                    DeclarationSource::Profile(profile)
+                        => (profile_scopes.get(profile), ecosystems.get(&EcosystemName::DEFAULT)),
+                    DeclarationSource::Catalog(catalog)
+                        => (catalog_scopes.get(&(catalog.clone(), declaration.ident.clone())), ecosystems.first()),
+                    DeclarationSource::Manifest(_)
+                        => (None, None),
+                };
+
+                let scope = match scopes {
+                    Some(scopes) => {
+                        let used_ecosystems = scopes.iter()
+                            .map(|scope| scope.ecosystem)
+                            .collect::<BTreeSet<_>>();
+
+                        // Each of them would read the range differently
+                        if used_ecosystems.len() > 1 && BareRange::of(&declaration.range).is_some() {
+                            return Err(Error::AmbiguousBareRange(declaration.descriptor(), used_ecosystems.into_iter().collect()));
+                        }
+
+                        DependencyScope::merge(scopes, ecosystems)
+                    },
+
+                    None => unused_ecosystem.map(|ecosystem| DependencyScope {ecosystem: *ecosystem, islands: BTreeSet::new()}),
+                };
+
+                if let Some(scope) = scope {
+                    declaration.scope = scope;
+                    declarations.push(declaration);
+                }
+            }
         }
 
         Ok(declarations)
+    }
+
+    /**
+     * What the workspaces that each profile applies to are about. The
+     * profiles add dependencies to what comes from a package.json, so the
+     * other manifests don't count.
+     */
+    fn list_profile_scopes(project: &Project) -> Result<BTreeMap<String, Vec<DependencyScope>>, Error> {
+        let profiles
+            = workspace_profiles_from_config(&project.config.settings.workspace_profiles);
+
+        let mut profile_scopes: BTreeMap<String, Vec<DependencyScope>>
+            = BTreeMap::new();
+
+        for workspace in &project.workspaces {
+            let scope
+                = project.dependency_scope(workspace);
+
+            for profile in applicable_profiles(&profiles, &workspace.manifest)? {
+                profile_scopes.entry(profile.to_string())
+                    .or_default()
+                    .push(scope.clone());
+            }
+        }
+
+        Ok(profile_scopes)
+    }
+
+    /**
+     * What the workspaces referencing each entry of the catalogs are about,
+     * whether they do it themselves or through a profile.
+     */
+    fn list_catalog_scopes(project: &Project, configuration: &[Declaration], profile_scopes: &BTreeMap<String, Vec<DependencyScope>>) -> BTreeMap<(String, Ident), Vec<DependencyScope>> {
+        let mut catalog_scopes: BTreeMap<(String, Ident), Vec<DependencyScope>>
+            = BTreeMap::new();
+
+        let mut push_scopes = |descriptor: &Descriptor, scopes: &[DependencyScope]| {
+            if let Range::Catalog(params) = &descriptor.unpatched().range {
+                catalog_scopes.entry((catalog_name(params).to_string(), descriptor.ident.clone()))
+                    .or_default()
+                    .extend_from_slice(scopes);
+            }
+        };
+
+        for workspace in &project.workspaces {
+            let scope
+                = project.dependency_scope(workspace);
+
+            for dependency in workspace.manifest.iter_hard_dependencies() {
+                push_scopes(dependency.descriptor, std::slice::from_ref(&scope));
+            }
+        }
+
+        for declaration in configuration {
+            if let DeclarationSource::Profile(profile) = &declaration.source {
+                push_scopes(&declaration.descriptor(), profile_scopes.get(profile).map_or(&[], |scopes| scopes.as_slice()));
+            }
+        }
+
+        catalog_scopes
     }
 
     /**
@@ -128,6 +240,7 @@ impl Declaration {
                     field_path: zpm_parsers::Path::from_segments(field_path),
                     ident: Ident::new(name),
                     range,
+                    scope: DependencyScope::default(),
                 });
             }
         };
@@ -155,6 +268,33 @@ impl Declaration {
     /// The dependency this declaration stands for
     pub fn descriptor(&self) -> Descriptor {
         Descriptor::new(self.ident.clone(), self.range.clone())
+    }
+
+    /// The range of the package the dependency is about, patches set aside,
+    /// with the protocol it goes without
+    pub fn qualified_range(&self) -> Result<Range, Error> {
+        self.scope.ecosystem.qualify_range(&self.ident, &self.descriptor().unpatched().range)
+    }
+
+    /// What to write for the dependency to have this range, the patch it may
+    /// be wrapped in being kept. None if it's the one it already has.
+    pub fn range_change(&self, range: &Range) -> Result<Option<Range>, Error> {
+        let descriptor
+            = self.descriptor();
+        let previous_range
+            = &descriptor.unpatched().range;
+
+        let declare_range
+            = |range: &Range| self.scope.ecosystem.declare_range(range, Some(previous_range));
+
+        let new_range
+            = declare_range(range);
+
+        if new_range == declare_range(&self.qualified_range()?) {
+            return Ok(None);
+        }
+
+        Ok(Some(new_range.replacing(&self.range)))
     }
 
     /**

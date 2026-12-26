@@ -23,6 +23,7 @@ pub mod link;
 pub mod patch;
 pub mod pypi;
 pub mod portal;
+pub mod qualified;
 pub mod npm;
 pub mod semver;
 pub mod tag;
@@ -201,6 +202,19 @@ pub fn try_resolve_descriptor_sync(context: InstallContext<'_>, descriptor: Desc
     }
 }
 
+/// Same as `resolve_descriptor`, for the callers that don't resolve the
+/// package an alias stands for beforehand.
+pub async fn resolve_descriptor_or_alias(context: InstallContext<'_>, descriptor: Descriptor) -> Result<ResolutionResult, Error> {
+    let mut dependencies
+        = vec![];
+
+    if let Some(target) = descriptor.range.alias_target() {
+        dependencies.push(InstallOpResult::Resolved(resolve_descriptor(context.clone(), target, vec![]).await?));
+    }
+
+    resolve_descriptor(context, descriptor, dependencies).await
+}
+
 pub async fn resolve_descriptor(context: InstallContext<'_>, descriptor: Descriptor, dependencies: Vec<InstallOpResult>) -> Result<ResolutionResult, Error> {
     let project
         = context.project
@@ -228,6 +242,9 @@ pub async fn resolve_descriptor(context: InstallContext<'_>, descriptor: Descrip
 
         Range::Patch(params)
             => patch::resolve_descriptor(&context, &descriptor, params, dependencies).await,
+
+        Range::Qualified(params)
+            => qualified::resolve_descriptor(&context, &descriptor, params, dependencies).await,
 
         Range::Tarball(params)
             => tarball::resolve_descriptor(&context, &descriptor, params, dependencies).await,
@@ -270,6 +287,9 @@ pub async fn resolve_locator(context: InstallContext<'_>, locator: Locator, depe
 
         Reference::Link(params)
             => link::resolve_locator(&context, &locator, params),
+
+        Reference::Qualified(params)
+            => qualified::resolve_locator(&context, &locator, params, dependencies).await,
 
         Reference::Portal(params)
             => portal::resolve_locator(&context, &locator, params, dependencies),

@@ -5910,6 +5910,7 @@ dependencies = [
  "reqwest",
  "ring",
  "rkyv",
+ "rstest",
  "rust-ini",
  "same-file",
  "serde",

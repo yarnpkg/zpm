@@ -4,13 +4,14 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 
 use wax::{Glob, Program};
 use zpm_parsers::{Document, JsonDocument, Value};
-use zpm_primitives::{AnonymousSemverRange, Descriptor, Ident, Range};
+use zpm_primitives::{AnonymousSemverRange, Descriptor, EcosystemName, Ident, Range};
 use zpm_utils::{FromFileString, Path, ToFileString, ToHumanString};
 
 use crate::{
     algolia::query_algolia,
     declarations::{Declaration, DeclarationSource},
     descriptor_loose::{self, DescriptorLooseDescriptor, LooseDescriptor, LooseResolution},
+    ecosystems::EcosystemExt,
     error::Error,
     install::InstallContext,
     manifests::AddOptions,
@@ -90,12 +91,12 @@ impl Manifest {
             // A dependency that's already listed is upgraded in place; the
             // patch it may be declared with must keep being applied
             let range_replacing = |existing_dependencies: &BTreeMap<Ident, Descriptor>| {
-                let range
-                    = descriptor.range.to_anonymous_range();
+                let ecosystem
+                    = options.resolve_options.scope.ecosystem;
 
                 match existing_dependencies.get(&descriptor.ident) {
-                    Some(existing_descriptor) => range.replacing(&existing_descriptor.range),
-                    None => range,
+                    Some(existing_descriptor) => ecosystem.declare_range(&descriptor.range, Some(&existing_descriptor.unpatched().range)).replacing(&existing_descriptor.range),
+                    None => ecosystem.declare_range(&descriptor.range, None),
                 }
             };
 
@@ -142,9 +143,12 @@ impl Manifest {
     }
 
     /// The dependencies the manifest declares (cf `Project::list_declarations`).
-    pub fn declarations(&self, workspace: &Workspace) -> Vec<Declaration> {
+    pub fn declarations(&self, project: &Project, workspace: &Workspace) -> Vec<Declaration> {
         let manifest_path
             = workspace.manifest_path();
+
+        let scope
+            = project.dependency_scope(workspace);
 
         let declarations = self.iter_hard_dependencies().map(|dependency| Declaration {
             source: DeclarationSource::Manifest(dependency.kind),
@@ -153,6 +157,7 @@ impl Manifest {
             field_path: zpm_parsers::Path::from_segments(vec![dependency.kind.to_str().to_string(), dependency.ident.to_file_string()]),
             ident: dependency.ident.clone(),
             range: dependency.descriptor.range.clone(),
+            scope: scope.clone(),
         });
 
         declarations.collect()
@@ -249,7 +254,8 @@ async fn expand_with_types<'a>(install_context: &InstallContext<'a>, resolve_opt
     let project = install_context.project
         .expect("Project not found");
 
-    if !project.config.settings.enable_auto_types.value {
+    // Only the packages of npm have their types published on their own
+    if !project.config.settings.enable_auto_types.value || resolve_options.scope.ecosystem != EcosystemName::Npm {
         return Ok(requests);
     }
 
