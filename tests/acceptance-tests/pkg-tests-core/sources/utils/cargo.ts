@@ -1,4 +1,5 @@
 import {Filename, PortablePath, ppath, xfs} from '@yarnpkg/fslib';
+import {execFileSync}                       from 'child_process';
 
 import * as tests                           from './tests';
 import * as yarn                            from './yarn';
@@ -65,6 +66,25 @@ export async function writeApp(path: PortablePath, dependencies: string, rest: s
 export const readLock = (path: PortablePath) => {
   return xfs.readFilePromise(ppath.join(path, `Cargo.lock`), `utf8`);
 };
+
+/**
+ * The packages of a Cargo.lock, without their checksums.
+ */
+export async function readLockedVersions(path: PortablePath) {
+  return [...(await readLock(path)).matchAll(/^name = "(.*)"\nversion = "(.*)"$/gm)].map(match => `${match[1]}@${match[2]}`);
+}
+
+export const VENDOR_PATH = `.yarn/ignore/cargo/rust/vendor`;
+export const VENDOR_CONFIG_PATH = `.yarn/ignore/cargo/rust/config.toml`;
+
+export function hasCargo() {
+  try {
+    execFileSync(`cargo`, [`--version`], {stdio: `ignore`});
+    return true;
+  } catch {
+    return false;
+  }
+}
 
 export const readManifest = (path: PortablePath) => {
   return xfs.readFilePromise(ppath.join(path, `Cargo.toml`), `utf8`);

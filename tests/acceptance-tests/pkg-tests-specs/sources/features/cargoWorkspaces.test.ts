@@ -1,7 +1,8 @@
-import {ppath, xfs}                                                                  from '@yarnpkg/fslib';
-import {yarn}                                                                        from 'pkg-tests-core';
+import {PortablePath, npath, ppath, xfs}                                                                           from '@yarnpkg/fslib';
+import {execFileSync}                                                                                              from 'child_process';
+import {tests, yarn}                                                                                               from 'pkg-tests-core';
 
-import {makeCrate, readIsland, readManifest, setupCargoIsland, writeApp, writeFiles} from '../../../pkg-tests-core/sources/utils/cargo';
+import {hasCargo, makeCrate, readIsland, readLockedVersions, readManifest, setupCargoIsland, writeApp, writeFiles} from '../../../pkg-tests-core/sources/utils/cargo';
 
 describe(`Features`, () => {
   describe(`Cargo workspaces`, () => {
@@ -116,6 +117,68 @@ describe(`Features`, () => {
     );
 
     test(
+      `it should install the packages and the crates of a project`,
+      makeTemporaryEnv({
+        workspaces: [`packages/*`, `crates/*`],
+
+        // Meant for the package of that name, not for the crate
+        resolutions: {
+          [`cargo-no-deps`]: `npm:no-deps@1.0.0`,
+        },
+      }, async ({path, run}) => {
+        await setupCargoIsland(path, [`native_crate`]);
+
+        await writeFiles(path, {
+          [`packages/native/package.json`]: JSON.stringify({name: `native`, dependencies: {[`no-deps`]: `1.0.0`}, scripts: {check: `node -p "require('no-deps').version"`}}),
+          [`crates/native/Cargo.toml`]: makeCrate(`native_crate`, `[dependencies]\ncargo-no-deps = "1"\n`),
+          [`packages/app/package.json`]: JSON.stringify({name: `app`, dependencies: {native: `workspace:^`}}),
+        });
+
+        await run(`install`);
+
+        await expect(run(`workspace`, `native`, `run`, `check`)).resolves.toMatchObject({
+          stdout: `1.0.0\n`,
+        });
+
+        const island = JSON.stringify(await readIsland(path));
+
+        expect(island).toContain(`cargo-no-deps@cargo:1.1.0`);
+        expect(island).not.toContain(`npm:`);
+
+        await run(`install`, `--immutable`);
+      }),
+    );
+
+    test(
+      `it should keep the crates out of the node_modules folders`,
+      makeTemporaryEnv({
+        workspaces: [`crates/*`, `packages/*`],
+      }, async ({path, run}) => {
+        const registryUrl = await tests.startPackageServer();
+
+        await yarn.writeConfiguration(path, {
+          nodeLinker: `node-modules`,
+          cargoRegistryServer: `${registryUrl}/cargo/`,
+          unstableIslands: {
+            rust: {workspaces: [`*`], linker: `cargo`},
+          },
+        });
+
+        await writeFiles(path, {
+          [`crates/app/Cargo.toml`]: makeCrate(`app`, `[dependencies]\ncargo-no-deps = "1"\n`),
+          [`packages/js/package.json`]: JSON.stringify({name: `js`, dependencies: {[`no-deps`]: `1.0.0`}}),
+        });
+
+        await run(`install`);
+
+        await expect(xfs.readdirPromise(ppath.join(path, `node_modules`))).resolves.not.toContain(`cargo-no-deps`);
+        await expect(xfs.readdirPromise(ppath.join(path, `node_modules`))).resolves.not.toContain(`app`);
+        await expect(xfs.readdirPromise(ppath.join(path, `node_modules`))).resolves.toContain(`no-deps`);
+        expect(xfs.existsSync(ppath.join(path, `crates/app/node_modules`))).toEqual(false);
+      }),
+    );
+
+    test(
       `it should refuse the crates that aren't workspaces`,
       makeTemporaryEnv({
         workspaces: [`crates/*`],
@@ -175,6 +238,61 @@ describe(`Features`, () => {
     );
 
     test(
+      `it should not use a crate for the npm package of the same name`,
+      makeTemporaryEnv({
+        workspaces: [`crates/*`],
+        dependencies: {
+          [`no-deps`]: `*`,
+          [`no-deps-alias`]: `npm:no-deps@*`,
+        },
+        devDependencies: {
+          [`no-deps-bins`]: `latest`,
+        },
+      }, async ({path, run, source}) => {
+        await setupCargoIsland(path);
+
+        await writeFiles(path, {
+          [`crates/a/Cargo.toml`]: makeCrate(`no-deps`),
+          [`crates/b/Cargo.toml`]: makeCrate(`no-deps-bins`),
+        });
+
+        await run(`install`);
+
+        await expect(source(`require('no-deps')`)).resolves.toMatchObject({name: `no-deps`, version: `2.0.0`});
+        await expect(source(`require('no-deps-alias')`)).resolves.toMatchObject({name: `no-deps`, version: `2.0.0`});
+        await expect(source(`require('no-deps-bins/package.json')`)).resolves.toMatchObject({name: `no-deps-bins`});
+
+        await run(`install`, `--immutable`);
+      }),
+    );
+
+    test(
+      `it should run the global scripts from the folders of the crates`,
+      makeTemporaryEnv({
+        workspaces: [`crates/*`],
+        scripts: {
+          [`g:hello`]: `echo hello`,
+        },
+      }, async ({path, run}) => {
+        await setupCargoIsland(path);
+        await writeApp(path, `cargo-no-deps = "1"`);
+        await run(`install`);
+
+        const cwd = ppath.join(path, `crates/app`);
+
+        await expect(run(`run`, `g:hello`, {cwd})).resolves.toMatchObject({stdout: `hello\n`});
+
+        await expect(run(`run`, `missing`, {cwd})).rejects.toMatchObject({
+          code: 1,
+          stdout: expect.stringContaining(`missing`),
+        });
+        await expect(run(`run`, `missing`, {cwd})).rejects.not.toMatchObject({
+          stdout: expect.stringContaining(`package.json`),
+        });
+      }),
+    );
+
+    test(
       `it should ignore the invalid manifests of the crates it doesn't install`,
       makeTemporaryEnv({
         workspaces: [`crates/*`],
@@ -196,6 +314,25 @@ describe(`Features`, () => {
           code: 1,
           stdout: expect.stringContaining(`crates/app/Cargo.toml`),
         });
+      }),
+    );
+
+    test(
+      `it should ignore the crates that Cargo generates`,
+      makeTemporaryEnv({
+        workspaces: [`crates/**`],
+      }, async ({path, run}) => {
+        await setupCargoIsland(path);
+        await writeApp(path, `cargo-no-deps = "1"`);
+
+        await writeFiles(path, {
+          [`crates/app/target/package/app-0.1.0/Cargo.toml`]: makeCrate(`app`),
+          [`crates/custom-target/CACHEDIR.TAG`]: `Signature: 8a477f597d28d172789f06886806bc55\n`,
+          [`crates/custom-target/package/app-0.1.0/Cargo.toml`]: makeCrate(`app`),
+        });
+
+        await run(`install`);
+        await expect(readLockedVersions(path)).resolves.toEqual([`app@0.1.0`, `cargo-no-deps@1.1.0`]);
       }),
     );
 
@@ -382,6 +519,52 @@ describe(`Features`, () => {
           code: 1,
           stdout: expect.stringContaining(`The pattern app of island 'web' only matches workspaces of other ecosystems than npm, which its linker installs`),
         });
+      }),
+    );
+
+    // The crates and the packages have nothing to do with each other, so
+    // nothing should change for the packages of a project that gets crates
+    test(
+      `it should not mix up the packages with the crates of the same name`,
+      makeTemporaryMonorepoEnv({
+        workspaces: [`packages/*`, `crates/*`],
+      }, {
+        [`packages/web`]: {
+          name: `web`,
+          version: `1.0.0`,
+          dependencies: {[`no-deps`]: `1.0.0`, [`lib`]: `workspace:^`},
+        },
+        [`packages/lib`]: {
+          name: `lib`,
+          version: `1.0.0`,
+          peerDependencies: {[`no-deps`]: `*`},
+          devDependencies: {[`no-deps`]: `2.0.0`},
+        },
+      }, async ({path, run}) => {
+        await setupCargoIsland(path, [`no-deps`]);
+
+        await writeFiles(path, {
+          [`yarn.config.cjs`]: `exports.constraints = async ({Yarn}) => { for (const pkg of Yarn.packages()) if (pkg.workspace) console.log(pkg.ident, pkg.workspace.cwd); };\n`,
+          [`crates/no-deps/Cargo.toml`]: makeCrate(`no-deps`),
+        });
+
+        await run(`install`);
+
+        await expect(run(`constraints`)).resolves.toMatchObject({
+          stdout: expect.not.stringContaining(`no-deps`),
+        });
+
+        const {stdout: list} = await run(`workspaces`, `list`, `--verbose`, `--json`);
+        const workspaces = list.trim().split(`\n`).map((line: string) => JSON.parse(line));
+
+        expect(workspaces.find((workspace: any) => workspace.name === `web`).workspaceDependencies).toEqual([`packages/lib`]);
+        expect(workspaces.find((workspace: any) => workspace.name === `lib`)).toMatchObject({
+          workspaceDependencies: [],
+          mismatchedWorkspaceDependencies: [],
+        });
+
+        const {stdout: dependents} = await run(`workspaces`, `foreach`, `--from`, `no-deps`, `--follow-dependents`, `exec`, `pwd`);
+        expect(dependents).not.toContain(`packages/`);
       }),
     );
   });

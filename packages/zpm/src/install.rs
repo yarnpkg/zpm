@@ -13,7 +13,7 @@ use serde::{Deserialize, Serialize};
 use zpm_utils::{FromFileString, ToFileString};
 
 use crate::{
-    build, cache::CompositeCache, cargo::workspace::prepare_workspace_members, constraints::check_constraints, content_flags::ContentFlags, ecosystems::{BareRange, EcosystemExt, EcosystemInputs, EcosystemRange, cargo::CargoInputs}, error::Error, fetchers::{PackageData, SyncFetchAttempt, fetch_locator, patch::has_builtin_patch, try_fetch_locator_sync}, graph::WaitMap, http_npm, linker, lockfile::{Lockfile, LockfileCatalogs, LockfileEntry, LockfileIsland, LockfileMetadata, LockfilePackageExtension, LockfileProject, LockfileWorkspaceProfiles, catalogs_from_config, workspace_profiles_from_config}, metadata_cache, overrides::{OverrideAction, OverrideMatcher, OverrideRule, OverrideSet}, primitives_exts::{InnerDependencyKind, RangeExt}, project::{InstallMode, Project, WorkspaceSet}, report::{self, ReportContext, async_section, current_report, with_context_result}, resolvers::{Resolution, SyncResolutionAttempt, pypi, catalog::{catalog_name, lookup_catalog_entry_in, lookup_catalog_peer_range_in}, resolve_descriptor, resolve_locator, try_resolve_descriptor_sync}, tree_resolver::{ResolutionTree, TreeResolver}
+    build, cache::CompositeCache, constraints::check_constraints, content_flags::ContentFlags, ecosystems::{BareRange, EcosystemExt, EcosystemInputs, EcosystemRange, cargo::CargoInputs}, error::Error, fetchers::{PackageData, SyncFetchAttempt, fetch_locator, patch::has_builtin_patch, try_fetch_locator_sync}, graph::WaitMap, http_npm, linker, lockfile::{Lockfile, LockfileCatalogs, LockfileEntry, LockfileIsland, LockfileMetadata, LockfilePackageExtension, LockfileProject, LockfileWorkspaceProfiles, catalogs_from_config, workspace_profiles_from_config}, metadata_cache, overrides::{OverrideAction, OverrideMatcher, OverrideRule, OverrideSet}, primitives_exts::{InnerDependencyKind, RangeExt}, project::{InstallMode, Project, WorkspaceSet}, report::{self, ReportContext, async_section, current_report, with_context_result}, resolvers::{Resolution, SyncResolutionAttempt, pypi, catalog::{catalog_name, lookup_catalog_entry_in, lookup_catalog_peer_range_in}, resolve_descriptor, resolve_locator, try_resolve_descriptor_sync}, tree_resolver::{ResolutionTree, TreeResolver}
 };
 
 #[derive(Clone)]
@@ -27,7 +27,7 @@ pub struct InstallContext<'a> {
     pub enforced_resolutions: BTreeMap<Descriptor, Option<Locator>>,
     /// The versions each island should pick when the lockfile doesn't
     /// have one already, as those of the lockfile a project is imported
-    /// from (cf `yarn import uv`). Only this install sees them; the
+    /// from (cf `yarn import uv`, `yarn import cargo`). Only this install sees them; the
     /// lockfile it writes is what keeps them afterwards.
     pub island_enforced_versions: BTreeMap<String, Vec<Locator>>,
     pub refresh_lockfile: bool,
@@ -1547,14 +1547,12 @@ impl Install {
             return Err(Error::ImmutablePackageManifest(refused_manifest_changes));
         }
 
-        let cargo_updates = self.resolved_islands.iter()
-            .filter_map(|island| island.crates.as_ref())
-            .filter_map(|crates| prepare_workspace_members(&crates.workspace).transpose())
-            .collect::<Result<Vec<_>, _>>()?;
+        let project_file_updates
+            = linker::prepare_project_files(project, &self)?;
 
-        if let Some((manifest_path, _)) = cargo_updates.first() {
+        if let Some(update) = project_file_updates.first() {
             if project.config.settings.enable_immutable_installs.value {
-                return Err(Error::ImmutableCargoWorkspace(manifest_path.clone()));
+                return Err(update.immutable_error());
             }
         }
 
@@ -1563,9 +1561,10 @@ impl Install {
                 project.write_lockfile(lockfile_update)?;
             }
 
-            // The members of the Cargo workspace go with the lockfile
-            for (manifest_path, content) in &cargo_updates {
-                project.write_manifest(manifest_path, content)?;
+            // They're committed along with the lockfile; what the tools need
+            // besides them is only there once the project gets linked
+            for update in &project_file_updates {
+                update.write(project)?;
             }
         } else {
             self.install_state.nm_mode
@@ -1581,9 +1580,7 @@ impl Install {
             let link_result
                 = async_section("Linking the project", link_future).await?;
 
-            for (manifest_path, content) in &cargo_updates {
-                project.write_manifest(manifest_path, content)?;
-            }
+            linker::finish_project_files(project, &self, &project_file_updates).await?;
 
             self.install_state.last_installed_at
                 = project.last_modified_at.as_nanos();

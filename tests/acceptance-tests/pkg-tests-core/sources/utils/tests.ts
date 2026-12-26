@@ -791,7 +791,11 @@ type CargoFixtureVersion = {
   yanked?: boolean;
   // Lists another checksum in the index than the one of the archive
   badChecksum?: boolean;
+  // Path of an additional file, too long for the header of a tar member
+  longPath?: string;
 };
+
+export const CARGO_LONG_PATH = `src/${`nested/`.repeat(20)}file.rs`;
 
 // The crates of the mock crates.io: their index files are generated from
 // this table, and their archives hold a manifest and an empty library.
@@ -854,6 +858,9 @@ const CARGO_FIXTURES: Record<string, Record<string, CargoFixtureVersion>> = {
     [`0.8.0`]: {},
     [`0.10.0`]: {},
     [`0.11.0`]: {},
+  },
+  [`cargo-long-path`]: {
+    [`1.0.0`]: {longPath: CARGO_LONG_PATH},
   },
   // The registry has a few of those
   [`cargo-empty-feature`]: {
@@ -951,14 +958,80 @@ function getCargoCrate(name: string, version: string) {
   return crate;
 }
 
+// Cargo refuses the crates whose manifest doesn't match the index
+function generateCargoManifest(name: string, version: string) {
+  const release = CARGO_FIXTURES[name]![version]!;
+
+  let manifest = `[package]\nname = "${name}"\nversion = "${version}"\nedition = "2021"\n`;
+
+  if (release.links)
+    manifest += `links = "${release.links}"\n`;
+  if (release.rustVersion)
+    manifest += `rust-version = "${release.rustVersion}"\n`;
+
+  const tables = new Map<string, Array<string>>();
+
+  for (const dep of release.deps ?? []) {
+    const prefix = dep.target ? `target.'${dep.target}'.` : ``;
+    const table = `${prefix}${dep.kind && dep.kind !== `normal` ? `${dep.kind}-` : ``}dependencies`;
+
+    const features = dep.features?.filter(feature => feature !== ``);
+
+    const fields = [
+      `version = "${dep.req}"`,
+      ...dep.package ? [`package = "${dep.package}"`] : [],
+      ...features?.length ? [`features = ${JSON.stringify(features)}`] : [],
+      ...dep.optional ? [`optional = true`] : [],
+      ...dep.defaultFeatures === false ? [`default-features = false`] : [],
+    ];
+
+    tables.set(table, [...tables.get(table) ?? [], `${dep.name} = { ${fields.join(`, `)} }`]);
+  }
+
+  if (release.features)
+    tables.set(`features`, Object.entries(release.features).map(([feature, effects]) => `${feature} = ${JSON.stringify(effects)}`));
+
+  for (const [table, lines] of tables)
+    manifest += `\n[${table}]\n${lines.join(`\n`)}\n`;
+
+  return manifest;
+}
+
+// A member named after a longer path than what tar headers can hold, the way
+// Cargo writes them: the path is in a member of its own, before the file
+function makeGnuLongMember(path: string, content: string) {
+  const makeMember = (name: string, type: string, data: Buffer) => {
+    const header = Buffer.alloc(512);
+
+    header.write(name.slice(0, 100), 0);
+    header.write(`0000644\0`, 100);
+    header.write(`${data.length.toString(8).padStart(11, `0`)}\0`, 124);
+    header.write(`        `, 148);
+    header.write(type, 156);
+    header.write(`ustar  \0`, 257);
+
+    const checksum = header.reduce((sum, byte) => sum + byte, 0);
+    header.write(`${checksum.toString(8).padStart(6, `0`)}\0 `, 148);
+
+    return Buffer.concat([header, data, Buffer.alloc((512 - data.length % 512) % 512)]);
+  };
+
+  return Buffer.concat([
+    makeMember(`././@LongLink`, `L`, Buffer.from(`${path}\0`)),
+    makeMember(path, `0`, Buffer.from(content)),
+  ]);
+}
+
 // Crates are generated on the fly, the same each time so that their
 // checksum is stable
 async function buildCargoCrate(name: string, version: string) {
   const root = `${name}-${version}`;
 
   const tar = tarStream.pack();
-  tar.entry({name: `${root}/Cargo.toml`, mode: 0o644, mtime: ZIP_FIXED_DATE}, `[package]\nname = "${name}"\nversion = "${version}"\nedition = "2021"\n`);
+  tar.entry({name: `${root}/Cargo.toml`, mode: 0o644, mtime: ZIP_FIXED_DATE}, generateCargoManifest(name, version));
   tar.entry({name: `${root}/src/lib.rs`, mode: 0o644, mtime: ZIP_FIXED_DATE}, `pub const NAME: &str = "${name}@${version}";\n`);
+  if (CARGO_FIXTURES[name]![version]!.links)
+    tar.entry({name: `${root}/build.rs`, mode: 0o644, mtime: ZIP_FIXED_DATE}, `fn main() {}\n`);
   tar.finalize();
 
   const chunks: Array<Buffer> = [];
@@ -967,6 +1040,10 @@ async function buildCargoCrate(name: string, version: string) {
     tar.on(`end`, resolve);
     tar.on(`error`, reject);
   });
+
+  const longPath = CARGO_FIXTURES[name]![version]!.longPath;
+  if (longPath)
+    chunks.unshift(makeGnuLongMember(`${root}/${longPath}`, `// long\n`));
 
   return zlib.gzipSync(Buffer.concat(chunks));
 }

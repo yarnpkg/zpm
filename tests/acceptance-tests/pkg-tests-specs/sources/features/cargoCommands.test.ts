@@ -1,10 +1,48 @@
-import {Filename, PortablePath, ppath, xfs}                                          from '@yarnpkg/fslib';
-import {tests, yarn}                                                                 from 'pkg-tests-core';
+import {Filename, PortablePath, ppath, xfs}                                                              from '@yarnpkg/fslib';
+import {tests, yarn}                                                                                     from 'pkg-tests-core';
 
-import {makeCrate, readIsland, readManifest, setupCargoIsland, writeApp, writeFiles} from '../../../pkg-tests-core/sources/utils/cargo';
+import {makeCrate, readIsland, readLockedVersions, readManifest, setupCargoIsland, writeApp, writeFiles} from '../../../pkg-tests-core/sources/utils/cargo';
 
 describe(`Features`, () => {
   describe(`Commands on crates`, () => {
+    test(
+      `it should support the crates in the commands that work on workspaces`,
+      makeTemporaryEnv({
+        workspaces: [`crates/*`, `packages/*`],
+      }, async ({path, run}) => {
+        await setupCargoIsland(path);
+
+        await writeFiles(path, {
+          [`crates/app/Cargo.toml`]: makeCrate(`app`, `[dependencies]\nzlib = { path = "../zlib" }\n`),
+          [`crates/zlib/Cargo.toml`]: makeCrate(`zlib`),
+          [`packages/native/package.json`]: JSON.stringify({name: `native`, scripts: {build: `echo built`}}),
+          [`crates/native/Cargo.toml`]: makeCrate(`native_crate`, `[dependencies]\nzlib = { path = "../zlib" }\ncargo-no-deps = "1"\n`),
+        });
+
+        await run(`install`);
+
+        // The crates don't have scripts
+        await expect(run(`workspaces`, `foreach`, `-A`, `-e`, `js`, `-e`, `rs`, `run`, `build`)).resolves.toMatchObject({
+          stdout: expect.stringContaining(`built`),
+        });
+
+        // The crates a crate depends on come first
+        const {stdout} = await run(`workspaces`, `foreach`, `-At`, `-e`, `rs`, `exec`, `pwd`);
+        const folders: Array<string> = stdout.trim().split(`\n`).map((line: string) => ppath.basename(line as PortablePath));
+
+        expect(folders.indexOf(`zlib`)).toBeLessThan(folders.indexOf(`app`));
+        expect(folders.indexOf(`zlib`)).toBeLessThan(folders.indexOf(`native`));
+
+        await expect(run(`why`, `cargo-no-deps`)).resolves.toMatchObject({
+          stdout: expect.stringContaining(`cargo-no-deps@cargo:1.1.0`),
+        });
+
+        await expect(run(`info`, `-A`)).resolves.toMatchObject({
+          stdout: expect.stringContaining(`cargo-no-deps@cargo:1.1.0`),
+        });
+      }),
+    );
+
     test(
       `it should add and remove dependencies in the Cargo.toml of the crates`,
       makeTemporaryEnv({
@@ -331,6 +369,40 @@ describe(`Features`, () => {
     );
 
     test(
+      `it should describe the crates in the SBOM`,
+      makeTemporaryEnv({
+        name: `root`,
+        workspaces: [`crates/*`, `packages/*`],
+      }, async ({path, run}) => {
+        await setupCargoIsland(path);
+
+        await writeFiles(path, {
+          [`crates/app/Cargo.toml`]: makeCrate(`app`, `[dependencies]\ncargo-renamed-dep = "1"\n[build-dependencies]\ncargo-optional = "1"\n[dev-dependencies]\ncargo-dev-only = "1"\n`),
+          // Next to a crate of its own
+          [`packages/both/package.json`]: JSON.stringify({name: `both`, version: `3.0.0`, dependencies: {[`no-deps`]: `1.0.0`}}),
+          [`crates/both/Cargo.toml`]: makeCrate(`both-lib`, `[dependencies]\ncargo-build-metadata = "300"\n`),
+        });
+
+        await run(`install`);
+
+        const {stdout} = await run(`info`, `--sbom`, `--all`);
+        const {components} = JSON.parse(stdout);
+
+        const find = (name: string) => components.find((component: any) => component.name === name);
+
+        expect(find(`app`)).toMatchObject({version: `0.1.0`});
+        expect(find(`both`)).toMatchObject({version: `3.0.0`});
+        expect(find(`cargo-renamed-dep`)).toMatchObject({purl: `pkg:cargo/cargo-renamed-dep@1.0.0`, hashes: [{alg: `SHA-256`}]});
+        expect(find(`cargo-renamed-dep`).scope).not.toEqual(`excluded`);
+        expect(find(`cargo-no-deps`)).toMatchObject({version: `1.0.0`, purl: `pkg:cargo/cargo-no-deps@1.0.0`});
+        expect(find(`cargo-optional`).scope).not.toEqual(`excluded`);
+        expect(find(`cargo-dev-only`)).toMatchObject({scope: `excluded`});
+        expect(find(`cargo-build-metadata`)).toMatchObject({version: `300.5.0+3.5.0`, purl: `pkg:cargo/cargo-build-metadata@300.5.0%2B3.5.0`});
+        expect(find(`no-deps`)).toMatchObject({purl: `pkg:npm/no-deps@1.0.0`});
+      }),
+    );
+
+    test(
       `it should add the versions supporting the Rust version of the project`,
       makeTemporaryEnv({
         workspaces: [`crates/*`],
@@ -359,6 +431,31 @@ describe(`Features`, () => {
     );
 
     test(
+      `it should keep the npm packages sharing the name of a crate when adding or upgrading them`,
+      makeTemporaryEnv({
+        workspaces: [`crates/*`],
+        dependencies: {
+          [`no-deps`]: `1.0.0`,
+        },
+      }, async ({path, run, source}) => {
+        await setupCargoIsland(path);
+        await writeFiles(path, {[`crates/a/Cargo.toml`]: makeCrate(`no-deps`)});
+        await run(`install`);
+
+        const manifestPath = ppath.join(path, Filename.manifest);
+
+        await run(`up`, `no-deps`);
+        await expect(xfs.readJsonPromise(manifestPath)).resolves.toMatchObject({dependencies: {[`no-deps`]: `^2.0.0`}});
+
+        await run(`remove`, `no-deps`);
+        await run(`add`, `no-deps`);
+        await expect(xfs.readJsonPromise(manifestPath)).resolves.toMatchObject({dependencies: {[`no-deps`]: `^2.0.0`}});
+
+        await expect(source(`require('no-deps')`)).resolves.toMatchObject({name: `no-deps`, version: `2.0.0`});
+      }),
+    );
+
+    test(
       `it should upgrade the crates to their latest version when only given features`,
       makeTemporaryEnv({
         workspaces: [`crates/*`],
@@ -374,6 +471,21 @@ describe(`Features`, () => {
         const manifest = await readManifest(cwd);
         expect(manifest).toMatch(/^cargo-features = \{ version = "1\.1\.0", features = \["json"\] \}$/m);
         expect(manifest).toMatch(/^renamed = \{ package = "cargo-no-deps", version = "1\.1\.0", default-features = false \}$/m);
+      }),
+    );
+
+    test(
+      `it should let the user remove a dependency that breaks the installs`,
+      makeTemporaryEnv({
+        workspaces: [`crates/*`],
+      }, async ({path, run}) => {
+        await setupCargoIsland(path);
+        await writeApp(path, `cargo-no-deps = "1"\ncargo-optional = "not a version"`);
+
+        await expect(run(`install`)).rejects.toMatchObject({code: 1});
+
+        await run(`remove`, `cargo-optional`, {cwd: ppath.join(path, `crates/app`)});
+        await expect(readLockedVersions(path)).resolves.toEqual([`app@0.1.0`, `cargo-no-deps@1.1.0`]);
       }),
     );
   });
