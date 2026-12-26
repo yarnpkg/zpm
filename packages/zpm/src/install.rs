@@ -13,7 +13,7 @@ use serde::{Deserialize, Serialize};
 use zpm_utils::{FromFileString, ToFileString};
 
 use crate::{
-    build, cache::CompositeCache, constraints::check_constraints, content_flags::ContentFlags, ecosystems::{BareRange, EcosystemExt, EcosystemInputs, EcosystemRange}, error::Error, fetchers::{PackageData, SyncFetchAttempt, fetch_locator, patch::has_builtin_patch, try_fetch_locator_sync}, graph::WaitMap, http_npm, linker, lockfile::{Lockfile, LockfileCatalogs, LockfileEntry, LockfileIsland, LockfileMetadata, LockfilePackageExtension, LockfileProject, LockfileWorkspaceProfiles, catalogs_from_config, workspace_profiles_from_config}, overrides::{OverrideAction, OverrideMatcher, OverrideRule, OverrideSet}, primitives_exts::{InnerDependencyKind, RangeExt}, project::{InstallMode, Project, WorkspaceSet}, report::{self, ReportContext, async_section, current_report, with_context_result}, resolvers::{Resolution, SyncResolutionAttempt, pypi, catalog::{catalog_name, lookup_catalog_entry_in, lookup_catalog_peer_range_in}, resolve_descriptor, resolve_locator, try_resolve_descriptor_sync}, tree_resolver::{ResolutionTree, TreeResolver}
+    build, cache::CompositeCache, constraints::check_constraints, content_flags::ContentFlags, ecosystems::{BareRange, EcosystemExt, EcosystemInputs, EcosystemRange}, error::Error, fetchers::{PackageData, SyncFetchAttempt, fetch_locator, patch::has_builtin_patch, try_fetch_locator_sync}, graph::WaitMap, http_npm, linker, lockfile::{Lockfile, LockfileCatalogs, LockfileEntry, LockfileIsland, LockfileMetadata, LockfilePackageExtension, LockfileProject, LockfileWorkspaceProfiles, catalogs_from_config, workspace_profiles_from_config}, metadata_cache, overrides::{OverrideAction, OverrideMatcher, OverrideRule, OverrideSet}, primitives_exts::{InnerDependencyKind, RangeExt}, project::{InstallMode, Project, WorkspaceSet}, report::{self, ReportContext, async_section, current_report, with_context_result}, resolvers::{Resolution, SyncResolutionAttempt, pypi, catalog::{catalog_name, lookup_catalog_entry_in, lookup_catalog_peer_range_in}, resolve_descriptor, resolve_locator, try_resolve_descriptor_sync}, tree_resolver::{ResolutionTree, TreeResolver}
 };
 
 #[derive(Clone)]
@@ -47,7 +47,7 @@ pub struct InstallContext<'a> {
     /// Off-thread tracker for metadata cache writes. The owner must
     /// call `drain` before returning so pending writes aren't dropped
     /// when the runtime shuts down.
-    pub background_writes: Option<Arc<http_npm::BackgroundWrites>>,
+    pub background_writes: Option<Arc<metadata_cache::BackgroundWrites>>,
     /// What each ecosystem resolves its packages with; islands have
     /// their own.
     pub ecosystems: EcosystemInputs,
@@ -246,7 +246,7 @@ impl<'a> InstallContext<'a> {
         self
     }
 
-    pub fn with_background_writes(mut self, background_writes: Option<Arc<http_npm::BackgroundWrites>>) -> Self {
+    pub fn with_background_writes(mut self, background_writes: Option<Arc<metadata_cache::BackgroundWrites>>) -> Self {
         self.background_writes = background_writes;
         self
     }
@@ -919,6 +919,21 @@ fn verify_resolution_consistency(descriptor: &Descriptor, locator: &Locator) -> 
                 || (range_params.range.is_wildcard() && range_params.range.check_ignore_rc(resolved_version));
 
             if !in_range {
+                return Err(mismatch());
+            }
+        },
+
+        Range::Cargo(range_params) => {
+            let (resolved_ident, resolved_version) = match &locator.reference {
+                Reference::CargoRegistry(ref_params) => (&ref_params.ident, &ref_params.version),
+                Reference::CargoShorthand(ref_params) => (&locator.ident, &ref_params.version),
+                _ => return Err(mismatch()),
+            };
+
+            let expected_ident
+                = range_params.ident.as_ref().unwrap_or(&descriptor.ident);
+
+            if expected_ident != resolved_ident || !resolved_version.satisfies(&range_params.requirement) {
                 return Err(mismatch());
             }
         },
