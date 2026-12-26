@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use toml_edit::{Array, DocumentMut, InlineTable, Item, TableLike, Value};
 use wax::{Glob, Program};
-use zpm_primitives::{CargoRange, CargoRangeParameters, CargoRequirement, Descriptor, EcosystemName, Ident, Range};
+use zpm_primitives::{CargoRange, CargoRangeParameters, CargoRequirement, Descriptor, Ident, Range};
 use zpm_utils::{FromFileString, Path, ToFileString, ToHumanString};
 
 use crate::{
@@ -48,6 +48,11 @@ impl CrateManifest {
             Error::UnsupportedManifestDependency(descriptor.to_print_string(), manifest_path.clone(), reason.to_string())
         };
 
+        let resolve_options = ResolveOptions {
+            scope: project.dependency_scope(workspace),
+            ..options.resolve_options.clone()
+        };
+
         let siblings
             = Siblings::read(project, workspace)?;
 
@@ -75,7 +80,7 @@ impl CrateManifest {
                     = target_tables(&document, &request.name, options);
 
                 let dependency
-                    = resolve_request(context, &siblings, &document, &tables, request, &options.resolve_options).await?
+                    = resolve_request(context, &siblings, &document, &tables, request, &resolve_options).await?
                         .map_err(|reason| unsupported(descriptor, &reason))?;
 
                 for table in &tables {
@@ -506,7 +511,7 @@ async fn resolve_request(context: &InstallContext<'_>, siblings: &Siblings<'_>, 
                         return Ok(Err("the crates don't have tags to keep".to_string()));
                     }
 
-                    format_requirement(&resolvers::cargo::resolve_latest(context, &crate_name, options.range_kind).await?)
+                    format_requirement(&resolvers::cargo::resolve_latest(context, &options.scope, &crate_name, options.range_kind).await?)
                 },
             }
         },

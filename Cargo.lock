@@ -5924,6 +5924,7 @@ dependencies = [
  "rstest",
  "rust-ini",
  "same-file",
+ "semver",
  "serde",
  "serde-spdx",
  "serde_json",

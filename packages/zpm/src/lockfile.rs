@@ -528,7 +528,9 @@ impl Serialize for Lockfile {
         for (island_id, island) in &self.islands {
             let mut island_entries_map: BTreeMap<Locator, MultiKeyLockfileEntry> = BTreeMap::new();
             for (descriptor, locator) in &island.resolutions {
-                if descriptor.range.details().transient_resolution {
+                // Unlike in the rest of the project, no other descriptor of
+                // the island resolves to what an alias stands for
+                if descriptor.range.details().transient_resolution && !descriptor.range.is_alias() {
                     continue;
                 }
 

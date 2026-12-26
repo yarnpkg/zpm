@@ -6,15 +6,18 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use zpm_config::{IslandDefinition, IslandLinker};
-use zpm_primitives::{CargoRequirement, Descriptor, Ident, WorkspaceIdentRange};
+use zpm_primitives::{Descriptor, Ident};
 use zpm_utils::{Path, ToFileString, ToHumanString};
 
 use crate::{
-    cargo::manifest::{CARGO_MANIFEST_NAME, CargoDependencySource, CargoManifests, CargoMember, CargoWorkspace, generated_resolver},
+    cargo::{
+        index::DependencyKind,
+        manifest::{CARGO_MANIFEST_NAME, CargoDependencyKind, CargoDependencySource, CargoManifests, CargoMember, CargoWorkspace, generated_resolver},
+        summary::{CrateDependency, CrateSource, CrateSummary, declare_dependencies},
+    },
     error::Error,
     manifests::WorkspaceManifest,
     project::Workspace,
-    resolvers::cargo::{DeclaredDependency, merge_dependencies},
 };
 
 #[derive(Default)]
@@ -233,7 +236,11 @@ fn modified_at(path: &Path) -> Result<u128, Error> {
 pub struct IslandCrates {
     pub workspace: CargoWorkspace,
 
-    /// What each crate depends on, by the name of its Yarn workspace.
+    /// The crates, by the name of their Yarn workspace.
+    pub summaries: BTreeMap<Ident, CrateSummary>,
+
+    /// What each of them depends on. `Cargo.lock` covers everything they
+    /// may need, so that's with all their features.
     pub dependencies: BTreeMap<Ident, BTreeMap<Ident, Descriptor>>,
 }
 
@@ -250,37 +257,50 @@ pub fn describe_island_crates(project_cwd: &Path, workspace: CargoWorkspace, cra
         .map(|workspace| (&workspace.rel_path, &workspace.name))
         .collect::<BTreeMap<_, _>>();
 
-    let dependencies = workspace.members.iter()
-        .map(|member| {
-            let manifest_path = project_cwd
-                .with_join(&member.rel_path)
-                .with_join_str(CARGO_MANIFEST_NAME);
+    let mut summaries
+        = BTreeMap::new();
+    let mut dependencies
+        = BTreeMap::new();
 
-            Ok((idents_by_path[&member.rel_path].clone(), crate_dependencies(&manifest_path, member, &idents_by_path)?))
-        })
-        .collect::<Result<_, Error>>()?;
+    for member in &workspace.members {
+        let manifest_path = project_cwd
+            .with_join(&member.rel_path)
+            .with_join_str(CARGO_MANIFEST_NAME);
 
-    Ok(IslandCrates {workspace, dependencies})
+        let ident
+            = idents_by_path[&member.rel_path];
+        let summary
+            = summarize_member(&manifest_path, member, &idents_by_path)?;
+
+        let declared
+            = declare_dependencies(&summary.active_dependencies(&summary.all_features()))?;
+
+        let declared = declared.into_iter()
+            .map(|(descriptor, _)| (descriptor.ident.clone(), descriptor))
+            .collect();
+
+        summaries.insert(ident.clone(), summary);
+        dependencies.insert(ident.clone(), declared);
+    }
+
+    Ok(IslandCrates {workspace, summaries, dependencies})
 }
 
-/// The dependencies of a crate of the project. Unlike for the crates of
-/// the registry, `Cargo.lock` covers them all: the development ones, and
-/// those that are optional.
-fn crate_dependencies(manifest_path: &Path, member: &CargoMember, idents_by_path: &BTreeMap<&Path, &Ident>) -> Result<BTreeMap<Ident, Descriptor>, Error> {
-    let mut workspace_dependencies
-        = BTreeMap::new();
-    let mut registry_dependencies: Vec<(_, _, &CargoRequirement)>
+/// What a crate of the project depends on. Unlike for the crates of the
+/// registry, its development dependencies count.
+fn summarize_member(manifest_path: &Path, member: &CargoMember, idents_by_path: &BTreeMap<&Path, &Ident>) -> Result<CrateSummary, Error> {
+    let mut dependencies
         = Vec::new();
 
     for dependency in &member.dependencies {
-        match &dependency.source {
+        let source = match &dependency.source {
             CargoDependencySource::Path {path, ..} => {
                 // Cargo would silently make it part of the workspace
                 let ident = idents_by_path.get(path)
                     .copied()
                     .ok_or_else(|| unsupported(manifest_path, format!("{} is in {}, which isn't a workspace of the same island", dependency.name, path.to_print_string())))?;
 
-                workspace_dependencies.insert(ident.clone(), Descriptor::new(ident.clone(), WorkspaceIdentRange {ident: ident.clone()}.into()));
+                CrateSource::Workspace(ident.clone())
             },
 
             CargoDependencySource::Git {..} => {
@@ -291,29 +311,34 @@ fn crate_dependencies(manifest_path: &Path, member: &CargoMember, idents_by_path
                 return Err(unsupported(manifest_path, format!("{} comes from the {} registry; only crates.io is supported yet", dependency.name, registry)));
             },
 
-            CargoDependencySource::Registry {requirement, ..} => {
-                registry_dependencies.push(((dependency.kind, dependency.target.is_some()), dependency, requirement));
+            CargoDependencySource::Registry {requirement, ..} => CrateSource::Registry {
+                crate_name: dependency.crate_name().to_string(),
+                requirement: requirement.clone(),
             },
-        }
+        };
+
+        dependencies.push(CrateDependency {
+            name: dependency.name.clone(),
+            source,
+            kind: match dependency.kind {
+                CargoDependencyKind::Normal => DependencyKind::Normal,
+                CargoDependencyKind::Build => DependencyKind::Build,
+                CargoDependencyKind::Dev => DependencyKind::Dev,
+            },
+            has_target: dependency.target.is_some(),
+            optional: dependency.optional,
+            default_features: dependency.default_features,
+            features: dependency.features.clone(),
+        });
     }
 
-    registry_dependencies.sort_by_key(|(order, _, _)| *order);
+    let summary = CrateSummary::new(dependencies, &member.features, member.package.links.clone())
+        .map_err(|reason| Error::InvalidCargoManifest(manifest_path.clone(), reason))?;
 
-    let declared = registry_dependencies.into_iter()
-        .map(|(_, dependency, requirement)| Ok(DeclaredDependency {
-            name: &dependency.name,
-            crate_name: dependency.crate_name(),
-            requirement: requirement.clone(),
-            features: &dependency.features,
-            default_features: dependency.default_features,
-        }));
+    summary.check_names()
+        .map_err(|reason| Error::InvalidCargoManifest(manifest_path.clone(), reason))?;
 
-    let mut dependencies
-        = merge_dependencies(&member.package.name, declared)?;
-
-    dependencies.extend(workspace_dependencies);
-
-    Ok(dependencies)
+    Ok(summary)
 }
 
 /// Makes the crates of the project the members of its Cargo workspace,

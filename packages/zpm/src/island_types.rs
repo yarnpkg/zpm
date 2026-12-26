@@ -6,14 +6,17 @@ use zpm_primitives::{Ident, Locator, Reference};
 use zpm_semver::pubgrub::PubgrubVersion;
 use zpm_utils::ToFileString;
 
+use crate::cargo::requirement::CrateVersion;
+
 // ---------------------------------------------------------------------------
 // IslandPackage — the pubgrub P type
 // ---------------------------------------------------------------------------
 
 /// What the solver picks a single version for: a package name and, for the
 /// ecosystems whose packages can be installed in several versions at once,
-/// the slot those versions compete for. None of the ecosystems supported so
-/// far has slots: theirs is always empty, which leaves one version per name.
+/// the slot those versions compete for: the crates have one per line of
+/// compatible versions. The slot is always empty for the other ecosystems,
+/// which leaves one version per name.
 #[derive(Clone, Debug, Default, Eq, PartialEq, Hash, PartialOrd, Ord)]
 pub struct IslandSlot(pub String);
 
@@ -37,8 +40,10 @@ impl fmt::Display for IslandPackageKey {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "{}", self.ident)?;
 
+        // The messages would otherwise seem to want several versions of
+        // the same package
         if !self.slot.0.is_empty() {
-            write!(f, "#{}", self.slot.0)?;
+            write!(f, " ({})", self.slot.0)?;
         }
 
         Ok(())
@@ -57,6 +62,28 @@ pub enum IslandPackage {
         key: IslandPackageKey,
         extra: String,
     },
+
+    /// Which slot a range spanning several of them uses. Its versions are
+    /// those standing for the slots (cf `Ecosystem::slot_version`).
+    SlotChoice(SlotChoice),
+
+    /// A feature that a range spanning several slots asks for.
+    SlotChoiceFeature {
+        choice: SlotChoice,
+        feature: String,
+    },
+
+    /// Something that a single package of the island can have. Its version
+    /// is the package having it.
+    Exclusive(String),
+}
+
+/// The ranges of a package going by the same text use the same slot, which
+/// is what lets the lockfile store what a range resolves to.
+#[derive(Clone, Debug, Eq, PartialEq, Hash, PartialOrd, Ord)]
+pub struct SlotChoice {
+    pub ident: Ident,
+    pub range: String,
 }
 
 impl fmt::Display for IslandPackage {
@@ -66,6 +93,9 @@ impl fmt::Display for IslandPackage {
             IslandPackage::Named(key) => write!(f, "{}", key),
             IslandPackage::ExtraProxy { key, extra } |
             IslandPackage::ExtraFeature { key, extra } => write!(f, "{}[{}]", key, extra),
+            IslandPackage::SlotChoice(choice) => write!(f, "{}@{}", choice.ident, choice.range),
+            IslandPackage::SlotChoiceFeature { choice, feature } => write!(f, "{}@{}[{}]", choice.ident, choice.range, feature),
+            IslandPackage::Exclusive(name) => write!(f, "the only package with {}", name),
         }
     }
 }
@@ -73,19 +103,40 @@ impl fmt::Display for IslandPackage {
 impl IslandPackage {
     pub fn key(&self) -> Option<&IslandPackageKey> {
         match self {
-            IslandPackage::Root => None,
             IslandPackage::Named(key)
             | IslandPackage::ExtraProxy { key, .. }
             | IslandPackage::ExtraFeature { key, .. } => Some(key),
+
+            IslandPackage::Root
+            | IslandPackage::SlotChoice(_)
+            | IslandPackage::SlotChoiceFeature { .. }
+            | IslandPackage::Exclusive(_) => None,
         }
     }
 
     pub fn ident(&self) -> Option<&Ident> {
-        self.key().map(|key| &key.ident)
+        match self {
+            IslandPackage::Named(key)
+            | IslandPackage::ExtraProxy { key, .. }
+            | IslandPackage::ExtraFeature { key, .. } => Some(&key.ident),
+
+            IslandPackage::SlotChoice(choice)
+            | IslandPackage::SlotChoiceFeature { choice, .. } => Some(&choice.ident),
+
+            IslandPackage::Root | IslandPackage::Exclusive(_) => None,
+        }
     }
 
-    pub fn is_proxy(&self) -> bool {
-        matches!(self, IslandPackage::ExtraProxy { .. } | IslandPackage::ExtraFeature { .. })
+    /// The package this one is a feature of, or the package itself.
+    pub fn without_feature(&self) -> IslandPackage {
+        match self {
+            IslandPackage::ExtraProxy { key, .. }
+            | IslandPackage::ExtraFeature { key, .. } => IslandPackage::Named(key.clone()),
+
+            IslandPackage::SlotChoiceFeature { choice, .. } => IslandPackage::SlotChoice(choice.clone()),
+
+            _ => self.clone(),
+        }
     }
 }
 
@@ -108,6 +159,16 @@ impl IslandVersion {
         match &self.0.reference {
             Reference::Shorthand(params) => Some(params.version.clone()),
             Reference::Registry(params) => Some(params.version.clone()),
+            _ => None,
+        }
+    }
+
+    /// The version of the crates named by their own name, which is the only
+    /// way the solver names those it picks a version for. The aliased form
+    /// thus designates a package without being one of its versions.
+    pub fn crate_version(&self) -> Option<CrateVersion> {
+        match &self.0.reference {
+            Reference::CargoShorthand(params) => Some(CrateVersion::from(&params.version)),
             _ => None,
         }
     }
@@ -236,6 +297,7 @@ impl fmt::Display for ExactSet {
 pub enum IslandVersionSet {
     Semver(Ranges<PubgrubVersion>),
     Pypi(Ranges<pep440_rs::Version>),
+    Cargo(Ranges<CrateVersion>),
     Exact(ExactSet),
 }
 
@@ -269,6 +331,14 @@ impl IslandVersionSet {
         matches!(self, IslandVersionSet::Pypi(r) if *r == Ranges::full())
     }
 
+    fn is_cargo_empty(&self) -> bool {
+        matches!(self, IslandVersionSet::Cargo(r) if r.is_empty())
+    }
+
+    fn is_cargo_full(&self) -> bool {
+        matches!(self, IslandVersionSet::Cargo(r) if *r == Ranges::full())
+    }
+
     fn is_semver_empty(&self) -> bool {
         matches!(self, IslandVersionSet::Semver(r) if *r == Ranges::empty())
     }
@@ -286,11 +356,11 @@ impl IslandVersionSet {
     }
 
     fn is_logically_empty(&self) -> bool {
-        self.is_semver_empty() || self.is_exact_empty() || self.is_pypi_empty()
+        self.is_semver_empty() || self.is_exact_empty() || self.is_pypi_empty() || self.is_cargo_empty()
     }
 
     fn is_logically_full(&self) -> bool {
-        self.is_semver_full() || self.is_exact_full() || self.is_pypi_full()
+        self.is_semver_full() || self.is_exact_full() || self.is_pypi_full() || self.is_cargo_full()
     }
 }
 
@@ -299,6 +369,7 @@ impl PartialEq for IslandVersionSet {
         match (self, other) {
             (IslandVersionSet::Semver(a), IslandVersionSet::Semver(b)) => a == b,
             (IslandVersionSet::Pypi(a), IslandVersionSet::Pypi(b)) => a == b,
+            (IslandVersionSet::Cargo(a), IslandVersionSet::Cargo(b)) => a == b,
             (IslandVersionSet::Exact(a), IslandVersionSet::Exact(b)) => a == b,
             // Cross-variant: only equal if both logically empty or both logically full
             _ => {
@@ -316,6 +387,7 @@ impl fmt::Display for IslandVersionSet {
         match self {
             IslandVersionSet::Semver(r) => write!(f, "{}", r),
             IslandVersionSet::Pypi(r) => write!(f, "{}", r),
+            IslandVersionSet::Cargo(r) => write!(f, "{}", r),
             IslandVersionSet::Exact(e) => write!(f, "{}", e),
         }
     }
@@ -333,6 +405,10 @@ impl VersionSet for IslandVersionSet {
             return IslandVersionSet::Pypi(Ranges::singleton(version));
         }
 
+        if let Some(version) = v.crate_version() {
+            return IslandVersionSet::Cargo(Ranges::singleton(version));
+        }
+
         match v.version() {
             Some(version) => {
                 IslandVersionSet::Semver(Ranges::singleton(PubgrubVersion::new(version)))
@@ -347,6 +423,7 @@ impl VersionSet for IslandVersionSet {
         match self {
             IslandVersionSet::Semver(r) => IslandVersionSet::Semver(r.complement()),
             IslandVersionSet::Pypi(r) => IslandVersionSet::Pypi(r.complement()),
+            IslandVersionSet::Cargo(r) => IslandVersionSet::Cargo(r.complement()),
             IslandVersionSet::Exact(e) => IslandVersionSet::Exact(e.complement()),
         }
     }
@@ -358,6 +435,9 @@ impl VersionSet for IslandVersionSet {
             }
             (IslandVersionSet::Pypi(a), IslandVersionSet::Pypi(b)) => {
                 IslandVersionSet::Pypi(a.intersection(b))
+            }
+            (IslandVersionSet::Cargo(a), IslandVersionSet::Cargo(b)) => {
+                IslandVersionSet::Cargo(a.intersection(b))
             }
             (IslandVersionSet::Exact(a), IslandVersionSet::Exact(b)) => {
                 IslandVersionSet::Exact(a.intersection(b))
@@ -391,6 +471,12 @@ impl VersionSet for IslandVersionSet {
                     None => false,
                 }
             }
+            IslandVersionSet::Cargo(r) => {
+                match v.crate_version() {
+                    Some(version) => r.contains(&version),
+                    None => false,
+                }
+            }
             IslandVersionSet::Semver(r) => {
                 match v.version() {
                     Some(version) => r.contains(&PubgrubVersion::new(version)),
@@ -409,6 +495,7 @@ impl VersionSet for IslandVersionSet {
         match (self, other) {
             (IslandVersionSet::Semver(a), IslandVersionSet::Semver(b)) => a.is_disjoint(b),
             (IslandVersionSet::Pypi(a), IslandVersionSet::Pypi(b)) => a.is_disjoint(b),
+            (IslandVersionSet::Cargo(a), IslandVersionSet::Cargo(b)) => a.is_disjoint(b),
             (IslandVersionSet::Exact(a), IslandVersionSet::Exact(b)) => {
                 a.intersection(b).is_empty()
             }
@@ -421,6 +508,7 @@ impl VersionSet for IslandVersionSet {
         match (self, other) {
             (IslandVersionSet::Semver(a), IslandVersionSet::Semver(b)) => a.subset_of(b),
             (IslandVersionSet::Pypi(a), IslandVersionSet::Pypi(b)) => a.subset_of(b),
+            (IslandVersionSet::Cargo(a), IslandVersionSet::Cargo(b)) => a.subset_of(b),
             (IslandVersionSet::Exact(a), IslandVersionSet::Exact(b)) => {
                 *a == a.intersection(b)
             }

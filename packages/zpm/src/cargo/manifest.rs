@@ -147,6 +147,24 @@ pub struct CargoWorkspace {
     pub has_replace: bool,
 }
 
+impl CargoWorkspace {
+    /// The versions of Rust that the crates it depends on should support.
+    /// When no member sets a `rust-version`, Cargo goes by the version of
+    /// Rust that's installed; we don't, for the lockfile not to depend on
+    /// who generates it.
+    pub fn preferred_rust_versions(&self) -> Vec<RustVersion> {
+        if !self.honors_rust_version {
+            return Vec::new();
+        }
+
+        self.members.iter()
+            .filter_map(|member| member.package.rust_version)
+            .collect::<BTreeSet<_>>()
+            .into_iter()
+            .collect()
+    }
+}
+
 // ---------------------------------------------------------------------------
 // The manifest as written
 // ---------------------------------------------------------------------------
