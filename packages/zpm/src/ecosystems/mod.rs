@@ -11,10 +11,11 @@
 //! ecosystem starts with `ecosystem_ids` and `EcosystemInputs`; the
 //! compiler then points at everything else that has to know about it.
 
-use std::borrow::Cow;
+use std::{borrow::Cow, collections::BTreeSet};
 
 use pubgrub::VersionSet;
-use zpm_primitives::{Descriptor, EcosystemName, Ident, Locator, Range};
+use zpm_primitives::{Descriptor, EcosystemName, Ident, Locator, QualifiedRange, Range, Reference};
+use zpm_utils::{DataType, ToHumanString};
 
 use crate::{
     error::Error,
@@ -58,6 +59,25 @@ pub trait Ecosystem {
     /// an island resolves to may.
     fn fingerprint(_project: Option<&Project>, _inputs: &Self::Inputs) -> Vec<String> {
         Vec::new()
+    }
+
+    /// The name the packages of the ecosystem know this one by.
+    fn canonicalize_ident(ident: &Ident) -> Ident {
+        ident.clone()
+    }
+
+    /// The range a dependency has when it's declared without a protocol by
+    /// a manifest of the ecosystem, or the reason why it can't be one.
+    fn qualify_range(range: &BareRange<'_>) -> Result<Range, String>;
+
+    /// The same range without its protocol, if it's one that a manifest of
+    /// the ecosystem can declare that way.
+    fn unqualify_range(range: &Range) -> Option<Range>;
+
+    /// Whether a package of the ecosystem can come from where the range says
+    /// (cf `Range::is_location`), or the reason why it can't.
+    fn accepts_location(_range: &Range) -> Result<(), String> {
+        Ok(())
     }
 
     /// The range, if it asks for a package of the ecosystem.
@@ -186,15 +206,103 @@ impl EcosystemInputs {
 /// the implementation of `Ecosystem` of the ecosystem.
 #[allow(async_fn_in_trait)]
 pub trait EcosystemExt: Sized {
+    /// How the messages call the ecosystem.
+    fn option_name(self) -> &'static str;
+
+    /// The ecosystem of the dependencies a package declares without saying
+    /// which one they're of: the one of its registry, or the one it got from
+    /// its dependent (cf `qualify_location`). The other packages are those of
+    /// the default ecosystem; the workspaces, which have theirs, are for the
+    /// caller to deal with.
+    fn of_dependent(locator: &Locator) -> Self;
+
+    fn canonicalize_ident(self, ident: &Ident) -> Ident;
+
+    /// The range of a dependency declared by a manifest of the ecosystem,
+    /// with the protocol it goes without. This is what gets resolved, and
+    /// what the lockfile stores: once there, a range means the same thing
+    /// whoever declared it.
+    fn qualify_range(self, ident: &Ident, range: &Range) -> Result<Range, Error>;
+
+    /// The range of a dependency that says where its package is rather than
+    /// which one it is (cf `Range::is_location`), qualified with the ecosystem
+    /// of its dependent: the package is resolved as one of this ecosystem, and
+    /// forwards it to its own dependencies (cf `of_dependent`). Those of npm
+    /// go without.
+    fn qualify_location(self, ident: &Ident, range: &Range) -> Result<Range, Error>;
+
+    /// How a manifest of the ecosystem declares a range, in place of the
+    /// one it had for the dependency, if any. The npm ranges are written
+    /// without their protocol in the manifests of npm packages; everywhere
+    /// else the protocol only goes away if the dependency was already
+    /// declared without it.
+    fn declare_range(self, range: &Range, previous_range: Option<&Range>) -> Range;
+
     /// The ecosystem a set of versions can only belong to, if any.
     fn of_version_set(set: &IslandVersionSet) -> Option<Self>;
 
     async fn candidates(self, ctx: &InstallContext<'_>, ident: &Ident) -> Result<Vec<IslandVersion>, Error>;
 
     fn pick<'a>(self, candidates: &'a [IslandVersion], set: &IslandVersionSet) -> Option<&'a IslandVersion>;
+
+    /// The name of the registry of the ecosystem, for the messages.
+    fn registry_name(self) -> &'static str;
 }
 
 impl EcosystemExt for EcosystemName {
+    fn option_name(self) -> &'static str {
+        match self {
+            EcosystemName::Npm => "js",
+            EcosystemName::Pypi => "py",
+        }
+    }
+
+    fn of_dependent(locator: &Locator) -> EcosystemName {
+        if let Reference::Qualified(params) = locator.reference.physical_reference() {
+            return params.ecosystem;
+        }
+
+        EcosystemReference::of(locator)
+            .map_or(EcosystemName::DEFAULT, |reference| reference.ecosystem())
+    }
+
+    fn canonicalize_ident(self, ident: &Ident) -> Ident {
+        dispatch!(match self; EcosystemName, E => E::canonicalize_ident(ident))
+    }
+
+    fn qualify_range(self, ident: &Ident, range: &Range) -> Result<Range, Error> {
+        let Some(bare_range) = BareRange::of(range) else {
+            return Ok(range.clone());
+        };
+
+        dispatch!(match self; EcosystemName, E => E::qualify_range(&bare_range))
+            .map_err(|reason| Error::InvalidBareRange(Descriptor::new(ident.clone(), range.clone()), self, reason))
+    }
+
+    fn qualify_location(self, ident: &Ident, range: &Range) -> Result<Range, Error> {
+        if self == EcosystemName::DEFAULT || !range.is_location() {
+            return Ok(range.clone());
+        }
+
+        dispatch!(match self; EcosystemName, E => E::accepts_location(range))
+            .map_err(|reason| Error::UnsupportedLocation(Descriptor::new(ident.clone(), range.clone()), self, reason))?;
+
+        Ok(QualifiedRange {
+            ecosystem: self,
+            inner: Box::new(range.clone()),
+        }.into())
+    }
+
+    fn declare_range(self, range: &Range, previous_range: Option<&Range>) -> Range {
+        let is_bare
+            = self == EcosystemName::DEFAULT || previous_range.is_some_and(|range| BareRange::of(range).is_some());
+
+        is_bare
+            .then(|| dispatch!(match self; EcosystemName, E => E::unqualify_range(range)))
+            .flatten()
+            .unwrap_or_else(|| range.clone())
+    }
+
     fn of_version_set(set: &IslandVersionSet) -> Option<EcosystemName> {
         EcosystemName::ALL.iter().copied()
             .find(|ecosystem| dispatch!(match ecosystem; EcosystemName, E => E::owns_version_set(set)))
@@ -206,6 +314,84 @@ impl EcosystemExt for EcosystemName {
 
     fn pick<'a>(self, candidates: &'a [IslandVersion], set: &IslandVersionSet) -> Option<&'a IslandVersion> {
         dispatch!(match self; EcosystemName, E => E::pick(candidates, set))
+    }
+
+    fn registry_name(self) -> &'static str {
+        match self {
+            EcosystemName::Npm => "npm",
+            EcosystemName::Pypi => "PyPI",
+        }
+    }
+}
+
+/// A range declared without a protocol, whose meaning depends on the
+/// manifest declaring it (cf `EcosystemName::qualify_range`).
+pub enum BareRange<'a> {
+    Semver(&'a zpm_semver::Range),
+    Tag(&'a str),
+}
+
+impl<'a> BareRange<'a> {
+    pub fn of(range: &'a Range) -> Option<Self> {
+        match range {
+            Range::AnonymousSemver(params) => Some(BareRange::Semver(&params.range)),
+            Range::AnonymousTag(params) => Some(BareRange::Tag(params.tag.as_str())),
+            _ => None,
+        }
+    }
+
+    /// The range as it's written; telling the versions from the tags was
+    /// done with the syntax of npm.
+    pub fn source(&self) -> &'a str {
+        match self {
+            BareRange::Semver(range) => range.source.as_str(),
+            BareRange::Tag(tag) => tag,
+        }
+    }
+}
+
+/// What a declared dependency is about, besides what it says itself.
+#[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct DependencyScope {
+    /// The ecosystem the dependency is part of when its range doesn't name
+    /// a protocol
+    pub ecosystem: EcosystemName,
+
+    /// The islands installing the dependency; none when it's part of the
+    /// main tree of the project
+    pub islands: BTreeSet<String>,
+}
+
+impl Default for DependencyScope {
+    fn default() -> Self {
+        DependencyScope {
+            ecosystem: EcosystemName::DEFAULT,
+            islands: BTreeSet::new(),
+        }
+    }
+}
+
+impl DependencyScope {
+    /// The scope of a dependency that several workspaces share (an entry of
+    /// a catalog or of a profile), limited to those of the given ecosystems.
+    /// None if none of them is.
+    ///
+    /// Workspaces of several ecosystems only share the dependencies whose
+    /// range names its protocol (cf `Error::AmbiguousBareRange`), so which
+    /// of their ecosystems is kept doesn't matter.
+    pub fn merge(scopes: &[DependencyScope], ecosystems: &BTreeSet<EcosystemName>) -> Option<DependencyScope> {
+        let selected_scopes = scopes.iter()
+            .filter(|scope| ecosystems.contains(&scope.ecosystem))
+            .collect::<Vec<_>>();
+
+        let ecosystem
+            = selected_scopes.first()?.ecosystem;
+
+        let islands = selected_scopes.iter()
+            .flat_map(|scope| scope.islands.iter().cloned())
+            .collect();
+
+        Some(DependencyScope {ecosystem, islands})
     }
 }
 
@@ -263,6 +449,10 @@ impl<'a> EcosystemReference<'a> {
             EcosystemName::Npm => NpmEcosystem::reference(locator).map(EcosystemReference::Npm),
             EcosystemName::Pypi => PypiEcosystem::reference(locator).map(EcosystemReference::Pypi),
         })
+    }
+
+    pub fn ecosystem(&self) -> EcosystemName {
+        dispatch!(match self; EcosystemReference(_), E => E::ID)
     }
 
     pub fn accepts(&self, ctx: &InstallContext<'_>, ident: &Ident) -> bool {
@@ -333,6 +523,15 @@ mod tests {
     }
 
     #[test]
+    fn it_should_forward_the_ecosystem_of_the_qualified_packages() {
+        let locator = |source: &str| Locator::from_file_string(source).unwrap();
+
+        assert_eq!(EcosystemName::of_dependent(&locator("foo@ecosystem:pypi/link:./foo")), EcosystemName::Pypi);
+        assert_eq!(EcosystemName::of_dependent(&locator("foo@link:./foo")), EcosystemName::Npm);
+        assert_eq!(EcosystemName::of_dependent(&locator("foo@pypi:1.0.0")), EcosystemName::Pypi);
+    }
+
+    #[test]
     fn it_should_tell_which_ecosystem_a_package_comes_from() {
         let cases: &[(&str, Option<EcosystemName>)] = &[
             ("foo@npm:1.0.0", Some(EcosystemName::Npm)),
@@ -341,6 +540,7 @@ mod tests {
             ("foo@pypi:other@1.0.0", Some(EcosystemName::Pypi)),
             ("foo@workspace:foo", None),
             ("foo@workspace:packages/foo", None),
+            ("foo@ecosystem:pypi/link:./foo", None),
             ("foo@link:./foo", None),
             ("foo@file:./foo.tgz", None),
             ("foo@https://example.org/foo.tgz", None),
@@ -375,5 +575,85 @@ mod tests {
 
         assert_eq!(reference.ident, locator.ident);
         assert_eq!(reference.url, None);
+    }
+}
+
+#[cfg(test)]
+mod range_tests {
+    use super::EcosystemExt;
+    use rstest::rstest;
+    use zpm_primitives::{Ident, Range};
+    use zpm_utils::{FromFileString, ToFileString};
+
+    use super::EcosystemName;
+
+    fn range(source: &str) -> Range {
+        Range::from_file_string(source).unwrap()
+    }
+
+    #[rstest]
+    #[case(EcosystemName::Npm, "^1.0.0", "npm:^1.0.0")]
+    #[case(EcosystemName::Npm, ">=1.15", "npm:>=1.15")]
+    #[case(EcosystemName::Npm, "latest", "npm:latest")]
+    #[case(EcosystemName::Pypi, "*", "pypi:*")]
+    #[case(EcosystemName::Pypi, "latest", "pypi:latest")]
+    #[case(EcosystemName::Pypi, "1.2.3", "pypi:1.2.3")]
+    #[case(EcosystemName::Pypi, ">=1.15", "pypi:>=1.15")]
+    #[case(EcosystemName::Pypi, "~=1.2", "pypi:~=1.2")]
+    #[case(EcosystemName::Pypi, "==1.*", "pypi:==1.*")]
+    #[case(EcosystemName::Pypi, "1.0.post1", "pypi:1.0.post1")]
+    fn it_should_give_the_bare_ranges_the_protocol_of_the_ecosystem(#[case] ecosystem: EcosystemName, #[case] bare: &str, #[case] qualified: &str) {
+        assert_eq!(ecosystem.qualify_range(&Ident::new("foo"), &range(bare)).unwrap(), range(qualified));
+    }
+
+    #[rstest]
+    #[case("npm:^1.0.0")]
+    #[case("pypi:>=1.15")]
+    #[case("workspace:*")]
+    #[case("catalog:")]
+    fn it_should_leave_the_other_ranges_alone(#[case] source: &str) {
+        for ecosystem in EcosystemName::ALL {
+            assert_eq!(ecosystem.qualify_range(&Ident::new("foo"), &range(source)).unwrap(), range(source));
+        }
+    }
+
+    #[rstest]
+    #[case(EcosystemName::Pypi, "git+https://example.org/foo.git", "ecosystem:pypi/git+https://example.org/foo.git")]
+    #[case(EcosystemName::Pypi, "file:./foo", "ecosystem:pypi/file:./foo")]
+    #[case(EcosystemName::Pypi, "link:./foo", "ecosystem:pypi/link:./foo")]
+    #[case(EcosystemName::Pypi, "https://example.org/foo.tgz", "ecosystem:pypi/https://example.org/foo.tgz")]
+    #[case(EcosystemName::Npm, "git+https://example.org/foo.git", "git+https://example.org/foo.git")]
+    #[case(EcosystemName::Npm, "file:./foo", "file:./foo")]
+    #[case(EcosystemName::Pypi, "pypi:>=1.15", "pypi:>=1.15")]
+    #[case(EcosystemName::Pypi, "npm:^1.0.0", "npm:^1.0.0")]
+    #[case(EcosystemName::Pypi, "workspace:*", "workspace:*")]
+    fn it_should_qualify_the_locations_with_the_ecosystem(#[case] ecosystem: EcosystemName, #[case] source: &str, #[case] qualified: &str) {
+        assert_eq!(ecosystem.qualify_location(&Ident::new("foo"), &range(source)).unwrap(), range(qualified));
+    }
+
+    #[rstest]
+    #[case(EcosystemName::Pypi, "^1.0.0")]
+    #[case(EcosystemName::Pypi, "next")]
+    fn it_should_refuse_the_ranges_of_other_ecosystems(#[case] ecosystem: EcosystemName, #[case] source: &str) {
+        assert!(ecosystem.qualify_range(&Ident::new("foo"), &range(source)).is_err());
+    }
+
+    #[rstest]
+    #[case(EcosystemName::Npm, "npm:^1.0.0", None, "^1.0.0")]
+    #[case(EcosystemName::Npm, "npm:^1.0.0", Some("npm:^0.1.0"), "^1.0.0")]
+    #[case(EcosystemName::Npm, "npm:bar@^1.0.0", Some("^0.1.0"), "npm:bar@^1.0.0")]
+    #[case(EcosystemName::Npm, "pypi:>=1.15", Some("^0.1.0"), "pypi:>=1.15")]
+    #[case(EcosystemName::Pypi, "pypi:>=1.15", None, "pypi:>=1.15")]
+    #[case(EcosystemName::Pypi, "pypi:>=1.15", Some("pypi:>=1"), "pypi:>=1.15")]
+    #[case(EcosystemName::Pypi, "pypi:>=1.15", Some(">=1"), ">=1.15")]
+    #[case(EcosystemName::Pypi, "pypi:~=1.2.3", Some(">=1"), "~=1.2.3")]
+    #[case(EcosystemName::Pypi, "pypi:>=1.15#extras=foo", Some(">=1"), "pypi:>=1.15#extras=foo")]
+    #[case(EcosystemName::Pypi, "pypi:bar@>=1.15", Some(">=1"), "pypi:bar@>=1.15")]
+    #[case(EcosystemName::Pypi, "npm:^1.0.0", Some(">=1"), "npm:^1.0.0")]
+    fn it_should_declare_ranges_the_way_the_manifest_does(#[case] ecosystem: EcosystemName, #[case] new: &str, #[case] previous: Option<&str>, #[case] expected: &str) {
+        let previous
+            = previous.map(range);
+
+        assert_eq!(ecosystem.declare_range(&range(new), previous.as_ref()).to_file_string(), expected);
     }
 }

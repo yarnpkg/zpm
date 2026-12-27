@@ -3,7 +3,7 @@ use std::borrow::Cow;
 use zpm_primitives::{AnonymousSemverRange, AnonymousTagRange, Descriptor, EcosystemName, Ident, JsrSemverRange, JsrTagRange, Locator, Range, Reference, Registry, RegistryReference, RegistrySemverRange, RegistryTagRange};
 
 use crate::{
-    ecosystems::Ecosystem,
+    ecosystems::{BareRange, Ecosystem},
     error::Error,
     fetchers,
     install::{FetchResult, InstallContext, ResolutionResult},
@@ -31,6 +31,17 @@ impl Ecosystem for NpmEcosystem {
     type Range<'a> = NpmRange<'a>;
     type Reference = RegistryReference;
     type Inputs = ();
+
+    fn qualify_range(range: &BareRange<'_>) -> Result<Range, String> {
+        Ok(match range {
+            BareRange::Semver(range) => RegistrySemverRange {ident: None, range: (*range).clone()}.into(),
+            BareRange::Tag(tag) => RegistryTagRange {ident: None, tag: (*tag).into()}.into(),
+        })
+    }
+
+    fn unqualify_range(range: &Range) -> Option<Range> {
+        Some(range.to_anonymous_range())
+    }
 
     fn range(range: &Range) -> Option<NpmRange<'_>> {
         match range {

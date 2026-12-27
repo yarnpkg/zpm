@@ -8,7 +8,7 @@ use zpm_utils::{DataType, Hash64, Path, ToFileString, UrlEncoded};
 
 use crate::{PeerRange, PypiRangeParameters, PypiSpecifierSet, SemverPeerRange};
 
-use super::{Descriptor, Ident, Registry};
+use super::{Descriptor, EcosystemName, Ident, Registry};
 
 pub static EXPLICIT_PATH_REGEX: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"^\.{0,2}/").unwrap()
@@ -203,6 +203,22 @@ pub enum Range {
         path: String,
     },
 
+    /// A range of a package of an ecosystem, which it doesn't tell by itself
+    /// (cf `Range::is_location`): `ecosystem:pypi/git+https://...` is a
+    /// Python package, the same range without the prefix a package of npm.
+    /// The packages forward their ecosystem to these dependencies.
+    #[pattern(r"ecosystem:(?<ecosystem>[a-z]+)/(?<inner>.*)$")]
+    #[to_file_string(|params| format!("ecosystem:{}/{}", params.ecosystem.to_file_string(), params.inner.to_file_string()))]
+    #[to_print_string(|params| DataType::Range.colorize(&format!("ecosystem:{}/{}", params.ecosystem.to_file_string(), params.inner.to_file_string())))]
+    #[struct_attr(rkyv(serialize_bounds(__S: rkyv::ser::Writer + rkyv::ser::Allocator + rkyv::ser::Sharing, <__S as rkyv::rancor::Fallible>::Error: rkyv::rancor::Source)))]
+    #[struct_attr(rkyv(deserialize_bounds(__D: rkyv::de::Pooling, <__D as rkyv::rancor::Fallible>::Error: rkyv::rancor::Source)))]
+    #[struct_attr(rkyv(bytecheck(bounds(__C: rkyv::validation::ArchiveContext + rkyv::validation::SharedContext, <__C as rkyv::rancor::Fallible>::Error: rkyv::rancor::Source))))]
+    Qualified {
+        ecosystem: EcosystemName,
+        #[rkyv(omit_bounds)]
+        inner: Box<Range>,
+    },
+
     #[pattern(r"patch:(?<inner>.*)#(?<path>.*)$")]
     #[to_file_string(|params| format!("patch:{}#{}", params.inner.to_file_string(), params.path))]
     #[to_print_string(|params| DataType::Range.colorize(&format!("patch:{}#{}", params.inner.to_file_string(), params.path)))]
@@ -379,6 +395,22 @@ impl Range {
         }
     }
 
+    /// Whether the range says where a package is rather than which one of a
+    /// registry to pick, which doesn't tell which ecosystem the package is
+    /// of (cf `Range::Qualified`).
+    pub fn is_location(&self) -> bool {
+        matches!(self, Range::Link(_) | Range::Portal(_) | Range::Exec(_) | Range::Tarball(_) | Range::Folder(_) | Range::Git(_) | Range::Url(_))
+    }
+
+    /// The range without the ecosystem it may be qualified with (cf
+    /// `Range::Qualified`), which tells where the package is.
+    pub fn unqualified_range(&self) -> &Range {
+        match self {
+            Range::Qualified(params) => &params.inner,
+            _ => self,
+        }
+    }
+
     pub fn physical_range(&self) -> &Range {
         if let Range::Virtual(params) = self {
             params.inner.physical_range()
@@ -400,22 +432,6 @@ impl Range {
 
             Range::RegistryTag(params) if params.ident.is_none() => {
                 Range::AnonymousTag(AnonymousTagRange {tag: params.tag.clone()})
-            },
-
-            Range::PypiSpecifier(params) => {
-                Range::PypiSpecifier(PypiSpecifierRange {ident: None, specifier: params.specifier.clone(), parameters: params.parameters.clone()})
-            },
-
-            Range::PypiTag(params) => {
-                Range::PypiTag(PypiTagRange {ident: None, tag: params.tag.clone(), parameters: params.parameters.clone()})
-            },
-
-            Range::JsrSemver(params) => {
-                Range::JsrSemver(JsrSemverRange {ident: None, range: params.range.clone()})
-            },
-
-            Range::JsrTag(params) => {
-                Range::JsrTag(JsrTagRange {ident: None, tag: params.tag.clone()})
             },
 
             _ => self.clone(),

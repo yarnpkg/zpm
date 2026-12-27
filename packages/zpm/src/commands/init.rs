@@ -8,6 +8,7 @@ use std::{collections::BTreeMap, str::FromStr};
 use crate::{
     commands::dlx::{install_and_run_single, InstallAndRunOptions},
     descriptor_loose::{self, LooseDescriptor},
+    ecosystems::DependencyScope,
     error::Error,
     install::InstallContext,
     manifest::Manifest,
@@ -105,6 +106,7 @@ impl InitWithTemplate {
 
         let resolve_options = descriptor_loose::ResolveOptions {
             active_workspace_ident: project.active_workspace()?.name.clone(),
+            scope: DependencyScope::default(),
             range_kind: zpm_semver::RangeKind::Exact,
             resolve_tags: true,
             allow_reuse: true,

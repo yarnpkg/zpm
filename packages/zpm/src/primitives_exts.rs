@@ -117,6 +117,11 @@ impl RangeExt for Range {
                 }
             },
 
+            // The package is wherever the range it's qualified with says
+            Range::Qualified(params) => {
+                params.inner.details()
+            },
+
             Range::Virtual(_) => {
                 // Virtual ranges only appear after the install has completed,
                 // so by this point none of these fields should matter anymore.

@@ -236,7 +236,7 @@ impl ContentFlags {
     pub const VERSION: u32 = 1;
 
     pub fn extract(locator: &Locator, package_data: &PackageData) -> Result<Self, Error> {
-        if matches!(locator.reference, Reference::Link(_)) {
+        if locator.reference.is_link() {
             return Ok(Self::default());
         }
 
