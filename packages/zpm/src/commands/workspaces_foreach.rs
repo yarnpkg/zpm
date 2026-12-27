@@ -486,6 +486,9 @@ impl WorkspacesForeach {
         let mut selection
             = self.workspace_selection().select(project).await?;
 
+        let mut scriptless
+            = BTreeSet::new();
+
         if let Some((script_name, binaries_only)) = self.script_name(args) {
             selection.retain(|ident| {
                 let workspace
@@ -507,18 +510,22 @@ impl WorkspacesForeach {
                     return true;
                 }
 
+                if self.is_topological || self.is_topological_dev {
+                    scriptless.insert(ident.clone());
+                }
+
                 false
             });
         }
 
         if self.is_topological || self.is_topological_dev {
-            Ok(Selection::Topological(self.topological_sort(project, &selection)))
+            Ok(Selection::Topological(self.topological_sort(project, &selection, &scriptless)))
         } else {
             Ok(Selection::List(selection.into_iter().collect()))
         }
     }
 
-    fn topological_sort(&self, project: &Project, selection: &BTreeSet<Ident>) -> Vec<TopologicalIsland> {
+    fn topological_sort(&self, project: &Project, selection: &BTreeSet<Ident>, scriptless: &BTreeSet<Ident>) -> Vec<TopologicalIsland> {
         // Build dependency graph for selected workspaces only
         let mut graph: BTreeMap<Ident, BTreeSet<Ident>>
             = BTreeMap::new();
@@ -534,10 +541,28 @@ impl WorkspacesForeach {
                 false => &self.followed_dependencies,
             };
 
-            let deps: BTreeSet<Ident> = followed_dependencies.of(workspace)
-                .into_iter()
-                .filter(|dep| selection.contains(dep))
-                .collect();
+            // A skipped script must not break the ordering between two runnable
+            // workspaces. Follow each selected scriptless intermediate at most once.
+            let mut pending
+                = followed_dependencies.of(workspace);
+
+            let mut visited
+                = BTreeSet::new();
+
+            let mut deps
+                = BTreeSet::new();
+
+            while let Some(dep) = pending.pop_first() {
+                if selection.contains(&dep) {
+                    deps.insert(dep);
+                } else if scriptless.contains(&dep) && visited.insert(dep.clone()) {
+                    let intermediate
+                        = project.workspace_by_ident(&dep)
+                            .expect("Scriptless workspaces belong to the selection");
+
+                    pending.extend(followed_dependencies.of(intermediate));
+                }
+            }
 
             graph.insert(ident.clone(), deps);
         }
