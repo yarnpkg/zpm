@@ -191,6 +191,14 @@ pub fn parse_enum(args: ParseEnumArgs, ast: DeriveInput) -> Result<proc_macro::T
 
     let mut fallback_variant: Option<Expr> = None;
 
+    // The variants without parameters, and the first literal of each of them;
+    // they give the enum an `ALL` constant and an `as_str` method when all its
+    // variants have them
+    let mut unit_variants
+        = Vec::new();
+    let mut literal_variants
+        = Vec::new();
+
     for variant in &data.variants {
         let variant_ident
             = &variant.ident;
@@ -322,6 +330,10 @@ pub fn parse_enum(args: ParseEnumArgs, ast: DeriveInput) -> Result<proc_macro::T
                 .map(|attr| attr.parse_args::<AttributeBag>())
                 .collect::<Result<Vec<_>, _>>()?;
 
+        if matches!(variant_type, VariantType::Empty) {
+            unit_variants.push(variant_ident.clone());
+        }
+
         let pattern_attrs
             = variant.attrs.iter()
                 .filter(|attr| attr.path().is_ident("pattern"))
@@ -410,6 +422,8 @@ pub fn parse_enum(args: ParseEnumArgs, ast: DeriveInput) -> Result<proc_macro::T
                     Self::#variant_ident => #literal.to_string(),
                 });
 
+                literal_variants.push((variant_ident.clone(), literal.clone()));
+
                 has_serialization_arm = true;
             }
 
@@ -469,6 +483,31 @@ pub fn parse_enum(args: ParseEnumArgs, ast: DeriveInput) -> Result<proc_macro::T
         });
     }
 
+    let variant_count
+        = data.variants.len();
+
+    let all_constant = (fallback_variant.is_none() && unit_variants.len() == variant_count).then(|| quote! {
+        impl #enum_name {
+            pub const ALL: &'static [#enum_name] = &[#(#enum_name::#unit_variants),*];
+        }
+    });
+
+    let as_str_method = (literal_variants.len() == variant_count).then(|| {
+        let arms = literal_variants.iter().map(|(variant_ident, literal)| quote! {
+            Self::#variant_ident => #literal,
+        });
+
+        quote! {
+            impl #enum_name {
+                pub fn as_str(&self) -> &'static str {
+                    match self {
+                        #(#arms)*
+                    }
+                }
+            }
+        }
+    });
+
     let expanded = quote! {
         #(#generated_structs)*
 
@@ -512,6 +551,9 @@ pub fn parse_enum(args: ParseEnumArgs, ast: DeriveInput) -> Result<proc_macro::T
 
         zpm_utils::impl_file_string_from_str!(#enum_name);
         zpm_utils::impl_file_string_serialization!(#enum_name);
+
+        #all_constant
+        #as_str_method
     };
 
     if !errors.is_empty() {
