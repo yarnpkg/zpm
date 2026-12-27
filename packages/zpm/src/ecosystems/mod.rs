@@ -15,7 +15,7 @@ use std::{borrow::Cow, collections::BTreeSet};
 
 use pubgrub::VersionSet;
 use zpm_primitives::{Descriptor, EcosystemName, Ident, Locator, QualifiedRange, Range, Reference};
-use zpm_utils::{DataType, ToHumanString};
+use zpm_utils::{FromFileString, impl_file_string_from_str};
 
 use crate::{
     error::Error,
@@ -206,7 +206,7 @@ impl EcosystemInputs {
 /// the implementation of `Ecosystem` of the ecosystem.
 #[allow(async_fn_in_trait)]
 pub trait EcosystemExt: Sized {
-    /// How the messages call the ecosystem.
+    /// The name of the ecosystem in the options of the commands.
     fn option_name(self) -> &'static str;
 
     /// The ecosystem of the dependencies a package declares without saying
@@ -323,6 +323,24 @@ impl EcosystemExt for EcosystemName {
         }
     }
 }
+
+/// An ecosystem named by an option of a command. The options that can be
+/// repeated need a type that isn't `Copy`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct EcosystemOption(pub EcosystemName);
+
+impl FromFileString for EcosystemOption {
+    type Error = Error;
+
+    fn from_file_string(src: &str) -> Result<Self, Self::Error> {
+        EcosystemName::ALL.iter().copied()
+            .find(|ecosystem| ecosystem.option_name() == src)
+            .map(EcosystemOption)
+            .ok_or_else(|| Error::InvalidEcosystem(src.to_string()))
+    }
+}
+
+impl_file_string_from_str!(EcosystemOption);
 
 /// A range declared without a protocol, whose meaning depends on the
 /// manifest declaring it (cf `EcosystemName::qualify_range`).

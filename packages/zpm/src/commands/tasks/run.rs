@@ -200,6 +200,8 @@ impl TaskRun {
             include: &self.include,
             exclude: &self.exclude,
             private: self.private,
+            // The tasks run wherever they're defined
+            ecosystems: None,
         };
 
         selection.is_active().then_some(selection)

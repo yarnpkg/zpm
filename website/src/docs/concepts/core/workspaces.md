@@ -57,4 +57,14 @@ Yarn ships several tools specifically for working across workspaces:
 
 - [Workspace profiles](/concepts/profiles) declare shared dev dependencies once in `.yarnrc.yml` and apply them to workspaces automatically.
 
+### Projects using several ecosystems
+
+`yarn up`, `yarn workspaces foreach`, and `yarn workspaces list` only apply to the workspaces of the same ecosystem as the one you run them from. The ecosystem of a workspace is the one its manifest says: `py` for the package.json files setting `"ecosystem": "pypi"`, `js` otherwise.
+
+Use the `-e,--ecosystem` option to select other ones, from any workspace. It can be repeated:
+
+```bash
+yarn workspaces list -e js -e py
+```
+
 For workspace commands (`yarn workspaces list`, `yarn workspaces foreach`, `yarn workspaces focus`, etc.), see the [CLI reference](/cli/install/).
