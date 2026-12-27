@@ -6,6 +6,7 @@ edition = "2024"
 [dependencies]
 colored = { workspace = true }
 pep440_rs = { workspace = true }
+semver = { workspace = true }
 regex = { workspace = true }
 rkyv = { workspace = true, features = ["bytecheck"] }
 serde_plain = { workspace = true }

@@ -879,6 +879,13 @@ pub enum Error {
     #[error("{} is used by workspaces of several ecosystems ({}), which would each read its range differently; name the protocol of the registry it's for", .0.to_print_string(), .1.iter().map(|ecosystem| ecosystem.registry_name()).collect::<Vec<_>>().join(", "))]
     AmbiguousBareRange(Descriptor, Vec<zpm_primitives::EcosystemName>),
 
+    // The install reports name the package already
+    #[error("This version of Yarn doesn't support the protocol of this range")]
+    UnsupportedDescriptor(Descriptor),
+
+    #[error("This version of Yarn doesn't support the protocol of this package")]
+    UnsupportedLocator(Locator),
+
     #[error("Island resolution failed for island '{}': {}", .island_id, .message)]
     IslandResolutionFailed {
         island_id: String,

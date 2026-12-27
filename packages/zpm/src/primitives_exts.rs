@@ -62,6 +62,7 @@ impl RangeExt for Range {
             Range::RegistryTag(_) |
             Range::PypiSpecifier(_) |
             Range::PypiTag(_) |
+            Range::Cargo(_) |
             Range::JsrSemver(_) |
             Range::JsrTag(_) => {
                 RangeDetails {
