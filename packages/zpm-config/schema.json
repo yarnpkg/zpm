@@ -834,10 +834,6 @@
             "type": ["string", "null"],
             "description": "The Python version used by this island (overrides the .python-version files of the island and of the project, and the global pythonVersion setting)"
           },
-          "pypiSeedLockfile": {
-            "type": ["string", "null"],
-            "description": "Path (relative to the project root) of a uv.lock whose versions are preferred when the island has no entry in yarn.lock yet. Used by `yarn import uv` so migrating doesn't upgrade anything."
-          },
           "pypiConstraints": {
             "type": "array",
             "description": "PEP 508 requirements restricting the versions the island may select for a package, without adding the package to the island (equivalent to uv's constraint-dependencies)",

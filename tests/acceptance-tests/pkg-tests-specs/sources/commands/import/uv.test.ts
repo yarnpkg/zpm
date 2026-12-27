@@ -43,14 +43,16 @@ describe(`Commands`, () => {
       await run(`import`, `uv`, `app`);
       await run(`install`);
 
-      // ...then the extras are requested: the seed still applies to the
-      // packages the lockfile doesn't know yet
+      // ...then the extras are requested: importing again brings the
+      // versions of the packages the lockfile doesn't know yet
       await xfs.removePromise(ppath.join(path, `app/package.json` as PortablePath));
       await run(`import`, `uv`, `app`, `--all-extras`);
 
       const app = await xfs.readJsonPromise(ppath.join(path, `app/package.json` as PortablePath));
       expect(app.devDependencies).toHaveProperty([`pypi-no-deps`]);
 
+      // The installs only read our lockfile
+      await xfs.removePromise(ppath.join(path, `app/uv.lock` as PortablePath));
       await run(`install`);
 
       const {stdout} = await run(`python`, `-c`, `import pypi_no_deps; print(pypi_no_deps.VALUE)`, {cwd: ppath.join(path, `app` as PortablePath)});
@@ -166,8 +168,13 @@ describe(`Commands`, () => {
         workspaces: [`app-service`],
         linker: `venv`,
         pypiConstraints: [`pypi-conflict-a<2`],
-        pypiSeedLockfile: `services/app/uv.lock`,
       });
+
+      expect(config.unstableIslands[`app-service`]).not.toHaveProperty(`pypiSeedLockfile`);
+
+      // The import brings the versions uv locked to our lockfile
+      const lockfile = await xfs.readFilePromise(ppath.join(path, `yarn.lock` as PortablePath), `utf8`);
+      expect(lockfile).toContain(`pypi-no-deps@pypi:1.0.0`);
 
       // requires-python >=3.10 allows 3.12, the preferred version
       if (config.unstableIslands[`app-service`].pythonVersion !== undefined)

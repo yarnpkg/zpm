@@ -96,16 +96,15 @@ pub async fn resolve_island(
     ctx: &InstallContext<'_>,
     lockfile: &Lockfile,
 ) -> Result<IslandResolutionResult, Error> {
-    // Phase 2: Build locked_versions map (preferred locators from lockfile,
-    // or from the uv.lock the island was imported from)
+    // Phase 2: Build locked_versions map (preferred locators from lockfile)
     let mut locked_versions = build_locked_versions(island, lockfile);
 
-    // The seed fills the gaps of the lockfile rather than only replacing a
-    // missing one: packages added since the last install (say, new extras
-    // requested from the workspace) keep the version uv had locked instead
-    // of jumping to the latest release
-    for (ident, locator) in seed_locked_versions(ctx, island) {
-        locked_versions.entry(IslandPackageKey::new(ident)).or_insert(locator);
+    // The versions of the lockfile a project is imported from fill the gaps
+    // of ours rather than only replacing a missing one: importing a project
+    // again (say, with its extras this time) keeps the versions that were
+    // locked for the packages our lockfile doesn't have yet
+    for locator in ctx.island_enforced_versions.get(&island.id).into_iter().flatten() {
+        locked_versions.entry(IslandPackageKey::new(locator.ident.clone())).or_insert_with(|| locator.clone());
     }
 
     // Phase 3: Build root_deps (workspace singletons) and workspace_deps
@@ -580,60 +579,6 @@ fn island_result_from_lockfile(
         descriptor_to_locator: locked_island.resolutions.clone(),
         normalized_resolutions,
     })
-}
-
-/// Reads the versions pinned by the island's seed uv.lock (`pypiSeedLockfile`)
-/// as preferred versions. Only registry packages are taken into account.
-fn seed_locked_versions(ctx: &InstallContext<'_>, island: &ResolvedIsland) -> BTreeMap<Ident, Locator> {
-    let mut locked
-        = BTreeMap::new();
-
-    let Some(project) = ctx.project else {
-        return locked;
-    };
-
-    let Some(seed) = project.config.settings.unstable_islands.get(&island.id).and_then(|definition| definition.pypi_seed_lockfile.value.clone()) else {
-        return locked;
-    };
-
-    let Ok(text) = project.project_cwd.with_join_str(&seed).fs_read_text() else {
-        return locked;
-    };
-
-    let Ok(document) = text.parse::<toml_edit::DocumentMut>() else {
-        return locked;
-    };
-
-    let Some(packages) = document.get("package").and_then(|packages| packages.as_array_of_tables()) else {
-        return locked;
-    };
-
-    for package in packages.iter() {
-        let is_registry
-            = package.get("source").and_then(|source| source.as_inline_table()).map_or(false, |source| source.contains_key("registry"));
-
-        if !is_registry {
-            continue;
-        }
-
-        let (Some(name), Some(version)) = (package.get("name").and_then(|v| v.as_str()), package.get("version").and_then(|v| v.as_str())) else {
-            continue;
-        };
-
-        let Ok(ident) = Ident::from_file_string(&zpm_primitives::canonicalize_pypi_name(name)) else {
-            continue;
-        };
-
-        let Ok(version) = zpm_primitives::PypiVersion::from_file_string(version) else {
-            continue;
-        };
-
-        // A package can appear multiple times in forked uv locks; the first
-        // (highest Python) entry wins
-        locked.entry(ident.clone()).or_insert_with(|| Locator::new(ident, zpm_primitives::PypiShorthandReference {version, url: None}.into()));
-    }
-
-    locked
 }
 
 /// Extract locked locators from the previous lockfile's island data.

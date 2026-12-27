@@ -4,12 +4,12 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use clipanion::cli;
 use serde_json::{Map, Value, json};
-use zpm_primitives::canonicalize_pypi_name;
+use zpm_primitives::{Ident, Locator, PypiShorthandReference, PypiVersion, canonicalize_pypi_name};
 use zpm_utils::{CrossVolumeError, FromFileString, Path, ToFileString};
 
 use crate::{
     error::Error,
-    project::Project,
+    project::{InstallMode, Project, RunInstallOptions},
 };
 
 /// Import uv projects as Yarn workspaces
@@ -34,8 +34,8 @@ use crate::{
 /// - `tool.uv.override-dependencies` → the workspace's `resolutions`;
 /// - `tool.uv.constraint-dependencies` → the island's `pypiConstraints`;
 /// - `requires-python` → the island's `pythonVersion` (lowest allowed minor);
-/// - `uv.lock` → the island's `pypiSeedLockfile`, so the first install keeps
-///   the versions uv had locked;
+/// - `uv.lock` → the island's entry in `yarn.lock`, which gets the versions
+///   uv had locked;
 /// - uv workspace members → workspaces sharing their root's island (uv
 ///   resolves a workspace as a whole).
 ///
@@ -105,6 +105,53 @@ struct ImportedProject {
     /// Members of the uv workspace this project is the root of; they share
     /// its island, as uv resolves them together (single uv.lock)
     workspace_members: Vec<Path>,
+    /// The registry packages its uv.lock has
+    locked_versions: Vec<Locator>,
+}
+
+/// The packages of the registry that a uv.lock has.
+fn read_uv_lock(folder: &Path) -> Vec<Locator> {
+    let Ok(text) = folder.with_join_str("uv.lock").fs_read_text() else {
+        return vec![];
+    };
+
+    let Ok(document) = text.parse::<toml_edit::DocumentMut>() else {
+        return vec![];
+    };
+
+    let Some(packages) = document.get("package").and_then(|packages| packages.as_array_of_tables()) else {
+        return vec![];
+    };
+
+    let mut locked
+        = BTreeMap::new();
+
+    for package in packages.iter() {
+        let is_registry
+            = package.get("source").and_then(|source| source.as_inline_table()).map_or(false, |source| source.contains_key("registry"));
+
+        if !is_registry {
+            continue;
+        }
+
+        let (Some(name), Some(version)) = (package.get("name").and_then(|v| v.as_str()), package.get("version").and_then(|v| v.as_str())) else {
+            continue;
+        };
+
+        let Ok(ident) = Ident::from_file_string(&canonicalize_pypi_name(name)) else {
+            continue;
+        };
+
+        let Ok(version) = PypiVersion::from_file_string(version) else {
+            continue;
+        };
+
+        // A package can appear multiple times in forked uv locks; the first
+        // (highest Python) entry wins
+        locked.entry(ident.clone()).or_insert_with(|| Locator::new(ident, PypiShorthandReference {version, url: None}.into()));
+    }
+
+    locked.into_values().collect()
 }
 
 fn pyproject_name(folder: &Path) -> Option<String> {
@@ -946,10 +993,6 @@ fn import_project(project: &Project, folder: &Path, groups: &[String], own_extra
         island.insert("pypiConstraints".to_string(), json!(constraints));
     }
 
-    if folder.with_join_str("uv.lock").fs_exists() {
-        island.insert("pypiSeedLockfile".to_string(), Value::String(format!("{}/uv.lock", rel_folder)));
-    }
-
     // uv workspace members are imported alongside their root
     let members
         = str_array(uv.and_then(|uv| uv.get("workspace")).and_then(|workspace| workspace.get("members")));
@@ -981,6 +1024,7 @@ fn import_project(project: &Project, folder: &Path, groups: &[String], own_extra
         warnings,
         linked_folders,
         workspace_members,
+        locked_versions: read_uv_lock(folder),
     })
 }
 
@@ -1286,6 +1330,28 @@ impl ImportUv {
 
         root_manifest_path.fs_write(root_output)?;
         rc_path.fs_write(rc_output)?;
+
+        // The versions uv locked go to our lockfile, the only one that
+        // matters from now on; each uv.lock is the one of an island
+        let mut island_enforced_versions
+            = BTreeMap::<String, Vec<Locator>>::new();
+
+        for project_import in &imported {
+            let island_name = member_of.get(&project_import.folder)
+                .unwrap_or(&project_import.name);
+
+            island_enforced_versions.entry(island_name.clone()).or_default()
+                .extend(project_import.locked_versions.iter().cloned());
+        }
+
+        let mut project
+            = Project::new(None).await?;
+
+        project.run_install(RunInstallOptions {
+            mode: Some(InstallMode::UpdateLockfile),
+            island_enforced_versions,
+            ..Default::default()
+        }).await?;
 
         println!("Imported {} project(s); run `yarn install` to create their venvs", imported.len());
 
