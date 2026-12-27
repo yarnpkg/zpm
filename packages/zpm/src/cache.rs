@@ -187,6 +187,35 @@ impl CompositeCache {
         panic!("Expected at least one cache to be set");
     }
 
+    /// Same as [`ensure_blob`], except that under `--check-cache` (`check`)
+    /// the blob is always fetched again, and must then be identical to the
+    /// one already in the cache, if any.
+    pub async fn ensure_checked_blob<R, F>(&self, key: Locator, ext: &str, check: bool, func: F) -> Result<InfoCacheEntry, Error>
+    where
+        R: Future<Output = Result<Vec<u8>, Error>>,
+        F: FnOnce() -> R,
+    {
+        if !check {
+            return Ok(self.ensure_blob(key, ext, func).await?.into_info());
+        }
+
+        // Hashed before the fetch overwrites it
+        let existing_checksum = self.check_cache_entry(key.clone(), ext)?
+            .and_then(|entry| entry.path.fs_read_prealloc().ok())
+            .map(|bytes| Hash64::from_data(&bytes));
+
+        let entry
+            = self.refetch_blob(key.clone(), ext, func).await?.into_info();
+
+        if let (Some(existing_checksum), Some(checksum)) = (existing_checksum, &entry.checksum) {
+            if existing_checksum != *checksum {
+                return Err(Error::ChecksumMismatch(key));
+            }
+        }
+
+        Ok(entry)
+    }
+
     /// Force-refetch variant of [`ensure_blob`]: always invokes the
     /// fetcher and overwrites any existing entry.
     pub async fn refetch_blob<R, F>(&self, key: Locator, ext: &str, func: F) -> Result<CacheEntry, Error>

@@ -9,7 +9,6 @@ use reqwest::{Response, Url};
 use serde::Deserialize;
 use sha2::{Sha256, Digest};
 use tokio::sync::OnceCell;
-use tokio::task::JoinHandle;
 use zpm_config::{Configuration, NpmRegistry, NpmScope, NpmTrustPolicy};
 use zpm_parsers::JsonDocument;
 use zpm_primitives::{EcosystemName, Ident};
@@ -18,6 +17,7 @@ use zpm_utils::{DataType, Path, ToFileString};
 use crate::{
     error::Error,
     http::{HttpClient, HttpRequest, HttpResponse},
+    metadata_cache::{BackgroundWrites, ResponseValidators, StoredMetadata, read_stored_metadata, write_cache},
     manifest::Manifest,
     npm,
     registry_policy::RegistryPolicy,
@@ -594,23 +594,6 @@ static METADATA_CACHE: LazyLock<DashMap<String, Arc<OnceCell<Bytes>>>>
 static STORED_METADATA: LazyLock<DashMap<String, Arc<std::sync::OnceLock<Option<Arc<StoredMetadata>>>>>>
     = LazyLock::new(DashMap::new);
 
-#[derive(rkyv::Archive, rkyv::Serialize, rkyv::Deserialize)]
-struct CachedMetadataDisk {
-    metadata: Vec<u8>,
-    etag: Option<String>,
-    last_modified: Option<String>,
-    /// When the registry produced the metadata, in milliseconds since the
-    /// epoch, as told by the registry (see `get_response_time`).
-    fetched_at: i64,
-}
-
-struct StoredMetadata {
-    metadata: Bytes,
-    etag: Option<String>,
-    last_modified: Option<String>,
-    fetched_at: DateTime<Utc>,
-}
-
 pub struct GetPackageMetadataParams<'a> {
     pub http_client: &'a HttpClient,
     pub registry: &'a str,
@@ -627,36 +610,6 @@ pub struct GetPackageMetadataParams<'a> {
     /// falls back to an inline write (slower under parallel fetches,
     /// but safe for one-shot subcommands with no drain point).
     pub background_writes: Option<&'a BackgroundWrites>,
-}
-
-/// Tracks `spawn_blocking` cache-write tasks so the install can await
-/// them before returning. Without an explicit join, `tokio::main`
-/// drops the runtime out from under the writes when the outer future
-/// resolves.
-#[derive(Default)]
-pub struct BackgroundWrites {
-    handles: Mutex<Vec<JoinHandle<()>>>,
-}
-
-impl BackgroundWrites {
-    pub fn new() -> Self {
-        Self::default()
-    }
-
-    fn track<F>(&self, f: F)
-    where
-        F: FnOnce() + Send + 'static,
-    {
-        let handle = tokio::task::spawn_blocking(f);
-        self.handles.lock().unwrap().push(handle);
-    }
-
-    pub async fn drain(&self) {
-        let handles = std::mem::take(&mut *self.handles.lock().unwrap());
-        for handle in handles {
-            let _ = handle.await;
-        }
-    }
 }
 
 /// The key of a package in `METADATA_CACHE`. The metadata read from the
@@ -738,40 +691,6 @@ fn take_stored_metadata(cache_file: &Path) -> Option<Arc<StoredMetadata>> {
     STORED_METADATA.remove(&cache_file.to_file_string());
 
     stored
-}
-
-fn read_stored_metadata(cache_file: &Path) -> Option<StoredMetadata> {
-    // Not going through `fs_read_prealloc`: the errors are discarded, and
-    // the file is missing for every package of a cold install
-    let data
-        = std::fs::read(cache_file.to_path_buf()).ok()?;
-    let entry
-        = rkyv::from_bytes::<CachedMetadataDisk, rkyv::rancor::BoxedError>(&data).ok()?;
-
-    Some(StoredMetadata {
-        metadata: Bytes::from(entry.metadata),
-        etag: entry.etag,
-        last_modified: entry.last_modified,
-        fetched_at: DateTime::from_timestamp_millis(entry.fetched_at)?,
-    })
-}
-
-/// When the registry produced a response. Like the release dates of the
-/// versions, this comes from the registry's clock rather than ours, and
-/// accounts for the time the response spent in a cache (CDN) on the way.
-fn get_response_time(headers: &reqwest::header::HeaderMap, request_time: DateTime<Utc>) -> DateTime<Utc> {
-    let date = headers.get("date")
-        .and_then(|value| value.to_str().ok())
-        .and_then(|value| DateTime::parse_from_rfc2822(value).ok())
-        .map(|value| value.with_timezone(&Utc))
-        .unwrap_or(request_time);
-
-    let age = headers.get("age")
-        .and_then(|value| value.to_str().ok())
-        .and_then(|value| value.trim().parse::<i64>().ok())
-        .unwrap_or(0);
-
-    date - chrono::Duration::seconds(age.max(0))
 }
 
 pub fn ensure_metadata_cache_dir(global_folder: &Path) {
@@ -994,19 +913,6 @@ fn trim_npm_user(mut npm_user: serde_json::Value) -> Option<serde_json::Value> {
     Some(npm_user)
 }
 
-fn write_cache_to_disk(cache_file: &Path, entry: &CachedMetadataDisk) {
-    let Ok(encoded) = rkyv::to_bytes::<rkyv::rancor::BoxedError>(entry) else {
-        return;
-    };
-
-    let _ = cache_file.fs_create_parent();
-
-    let _ = cache_file.fs_write_atomic(|tmp| {
-        tmp.fs_write(&encoded)?;
-        Ok::<_, zpm_utils::PathError>(())
-    });
-}
-
 async fn fetch_metadata_with_disk_cache(params: &GetPackageMetadataParams<'_>) -> Result<Bytes, Error> {
     let registry_path
         = npm::registry_url_for_all_versions(params.ident);
@@ -1040,12 +946,7 @@ async fn fetch_metadata_with_disk_cache(params: &GetPackageMetadataParams<'_>) -
     }
 
     if let Some(ref cached) = cached {
-        if let Some(ref etag) = cached.etag {
-            request = request.header("if-none-match", Some(etag.as_str()));
-        }
-        if let Some(ref last_modified) = cached.last_modified {
-            request = request.header("if-modified-since", Some(last_modified.as_str()));
-        }
+        request = cached.revalidate(request);
     }
 
     let request_time
@@ -1067,17 +968,8 @@ async fn fetch_metadata_with_disk_cache(params: &GetPackageMetadataParams<'_>) -
         response
     };
 
-    let fetched_at
-        = get_response_time(response.headers(), request_time).timestamp_millis();
-
-    let etag
-        = response.headers().get("etag")
-            .and_then(|v| v.to_str().ok())
-            .map(|s| s.to_string());
-    let last_modified
-        = response.headers().get("last-modified")
-            .and_then(|v| v.to_str().ok())
-            .map(|s| s.to_string());
+    let validators
+        = ResponseValidators::of(&response, request_time);
 
     if response.status().as_u16() == 304 {
         if let Some(cached) = cached {
@@ -1086,12 +978,7 @@ async fn fetch_metadata_with_disk_cache(params: &GetPackageMetadataParams<'_>) -
             let metadata
                 = cached.metadata.clone();
 
-            write_cache_in_background(params, cache_file, move || CachedMetadataDisk {
-                metadata: cached.metadata.to_vec(),
-                etag: etag.or_else(|| cached.etag.clone()),
-                last_modified: last_modified.or_else(|| cached.last_modified.clone()),
-                fetched_at,
-            });
+            write_cache(params.background_writes, cache_file, move || validators.or_stored(&cached).into_entry(cached.metadata.to_vec()));
 
             return Ok(metadata);
         }
@@ -1112,29 +999,9 @@ async fn fetch_metadata_with_disk_cache(params: &GetPackageMetadataParams<'_>) -
     let trust_evidence
         = params.trust_evidence;
 
-    write_cache_in_background(params, cache_file, move || CachedMetadataDisk {
-        metadata: trim_metadata(&body_for_disk, trust_evidence),
-        etag,
-        last_modified,
-        fetched_at,
-    });
+    write_cache(params.background_writes, cache_file, move || validators.into_entry(trim_metadata(&body_for_disk, trust_evidence)));
 
     Ok(merged_body)
-}
-
-/// Offloads the trim/encode/write when the caller passes a tracker;
-/// otherwise falls back to an inline write (safe for one-shot subcommands
-/// with no drain point).
-fn write_cache_in_background<F: FnOnce() -> CachedMetadataDisk + Send + 'static>(params: &GetPackageMetadataParams<'_>, cache_file: Path, make_entry: F) {
-    let write = move || {
-        write_cache_to_disk(&cache_file, &make_entry());
-    };
-
-    if let Some(background_writes) = params.background_writes {
-        background_writes.track(write);
-    } else {
-        write();
-    }
 }
 
 /// Reintroduces stale `versions` entries the fresh response dropped.
@@ -1537,48 +1404,6 @@ mod tests {
                 assert_eq!(fast, dom);
             }
         }
-    }
-
-    fn headers(entries: &[(&'static str, &'static str)]) -> reqwest::header::HeaderMap {
-        entries.iter()
-            .map(|(name, value)| (reqwest::header::HeaderName::from_static(name), reqwest::header::HeaderValue::from_static(value)))
-            .collect()
-    }
-
-    #[test]
-    fn response_time_uses_the_registry_clock() {
-        let request_time
-            = DateTime::parse_from_rfc3339("2026-12-04T10:00:00Z").unwrap().with_timezone(&Utc);
-
-        assert_eq!(
-            get_response_time(&headers(&[("date", "Fri, 04 Dec 2026 22:15:51 GMT")]), request_time),
-            DateTime::parse_from_rfc3339("2026-12-04T22:15:51Z").unwrap(),
-        );
-    }
-
-    #[test]
-    fn response_time_accounts_for_the_time_spent_in_caches() {
-        let request_time
-            = DateTime::parse_from_rfc3339("2026-12-04T10:00:00Z").unwrap().with_timezone(&Utc);
-
-        assert_eq!(
-            get_response_time(&headers(&[("date", "Fri, 04 Dec 2026 22:15:51 GMT"), ("age", "268")]), request_time),
-            DateTime::parse_from_rfc3339("2026-12-04T22:11:23Z").unwrap(),
-        );
-
-        assert_eq!(
-            get_response_time(&headers(&[("age", "60")]), request_time),
-            DateTime::parse_from_rfc3339("2026-12-04T09:59:00Z").unwrap(),
-        );
-    }
-
-    #[test]
-    fn response_time_defaults_to_the_request_time() {
-        let request_time
-            = DateTime::parse_from_rfc3339("2026-12-04T10:00:00Z").unwrap().with_timezone(&Utc);
-
-        assert_eq!(get_response_time(&headers(&[]), request_time), request_time);
-        assert_eq!(get_response_time(&headers(&[("date", "yesterday"), ("age", "soon")]), request_time), request_time);
     }
 
     fn body_with_versions(keys: &[&str]) -> Vec<u8> {

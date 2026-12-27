@@ -22,6 +22,7 @@ use crate::{
     git::{GitOperation, detect_git_operation},
     http::HttpClient,
     http_npm,
+    metadata_cache,
     install::{InstallContext, InstallManager, InstallResult, InstallState},
     install_lock::InstallLock,
     linker,
@@ -2288,7 +2289,7 @@ impl Project {
             = crate::system_fetch::SystemFetchPolicy::from_config(&self.config);
 
         let background_writes
-            = Arc::new(http_npm::BackgroundWrites::new());
+            = Arc::new(metadata_cache::BackgroundWrites::new());
 
         let drain_background_writes
             = background_writes.clone();
@@ -2910,8 +2911,12 @@ impl Workspace {
             })
         });
 
-        let ecosystem = info.manifest.ecosystem
-            .unwrap_or(EcosystemName::DEFAULT);
+        // The crates are described by their Cargo.toml
+        let ecosystem = match info.manifest.ecosystem {
+            Some(EcosystemName::Cargo) => return Err(Error::UnsupportedManifestEcosystem(path.with_join_str(MANIFEST_NAME), EcosystemName::Cargo, "Cargo.toml")),
+            Some(name) => name,
+            None => EcosystemName::DEFAULT,
+        };
 
         Ok(Workspace {
             name,
