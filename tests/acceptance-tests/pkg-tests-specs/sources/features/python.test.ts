@@ -6,13 +6,20 @@ const {PYPI_AUTH_TOKEN, testIf} = tests;
 async function setupVenvProject(path: PortablePath, config: Record<string, any> = {}) {
   const registryUrl = await tests.startPackageServer();
 
-  await yarn.writeConfiguration(path, {
+  const configuration = {
     pypiRegistryServer: `${registryUrl}/simple/`,
     unstableIslands: {
       main: {workspaces: [`app`], linker: `venv`},
     },
     ...config,
-  });
+  };
+
+  await yarn.writeConfiguration(path, configuration);
+
+  // The workspaces of the venv islands are those of Python
+  for (const island of Object.values<any>(configuration.unstableIslands))
+    if (island.linker === `venv`)
+      await yarn.setWorkspaceEcosystem(path, island.workspaces, `pypi`);
 
   return registryUrl;
 }
@@ -498,6 +505,7 @@ describe(`Features`, () => {
           b: {workspaces: [`b`], linker: `venv`, pythonVersion: `3.13`},
         },
       });
+      await yarn.setWorkspaceEcosystem(path, [`a`, `b`], `pypi`);
 
       await run(`install`, `--mode=update-lockfile`);
 
@@ -538,6 +546,7 @@ describe(`Features`, () => {
           b: {workspaces: [`b`], linker: `venv`, pythonVersion: `3.13`},
         },
       });
+      await yarn.setWorkspaceEcosystem(path, [`a`, `b`], `pypi`);
 
       await run(`install`, `--mode=update-lockfile`);
 
@@ -567,6 +576,7 @@ describe(`Features`, () => {
           b: {workspaces: [`b`], linker: `venv`, pythonVersion: `3.13`},
         },
       });
+      await yarn.setWorkspaceEcosystem(path, [`b`], `pypi`);
 
       // The root workspace isn't part of the island, and resolves the same
       // release for another Python version

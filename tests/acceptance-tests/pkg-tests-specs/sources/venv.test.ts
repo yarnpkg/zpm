@@ -13,6 +13,8 @@ async function configureVenvIsland(path: PortablePath, workspaces: Array<string>
       },
     },
   });
+
+  await yarn.setWorkspaceEcosystem(path, workspaces, `pypi`);
 }
 
 describe(`Venv tests`, () => {

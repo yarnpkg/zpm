@@ -922,6 +922,7 @@ fn import_project(project: &Project, folder: &Path, groups: &[String], own_extra
 
     manifest.insert("name".to_string(), Value::String(name.clone()));
     manifest.insert("private".to_string(), Value::Bool(true));
+    manifest.insert("ecosystem".to_string(), Value::String("pypi".to_string()));
 
     if !dependencies.is_empty() {
         manifest.insert("dependencies".to_string(), Value::Object(dependencies));

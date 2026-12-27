@@ -407,7 +407,7 @@ describe(`Features`, () => {
         makeTemporaryMonorepoEnv({
           workspaces: [`app`],
         }, {
-          [`app`]: {name: `app`, version: `1.0.0`},
+          [`app`]: {name: `app`, version: `1.0.0`, ecosystem: `pypi`},
         }, async ({path, run}) => {
           await writeVersionFiles(path, {python: `~3.11.0`});
 
@@ -437,6 +437,8 @@ describe(`Features`, () => {
             main: {workspaces: [`app`], linker: `venv`, ...island},
           },
         });
+
+        await yarn.setWorkspaceEcosystem(path, island.workspaces ?? [`app`], `pypi`);
       };
 
       const islandHas = async (path: PortablePath, ident: string) => {
@@ -537,6 +539,10 @@ describe(`Features`, () => {
             main: island,
           },
         });
+
+        if (island.linker === `venv`) {
+          await yarn.setWorkspaceEcosystem(path, island.workspaces, `pypi`);
+        }
       };
 
       const islandHas = async (path: PortablePath, ident: string) => {

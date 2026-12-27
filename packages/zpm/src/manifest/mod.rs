@@ -4,7 +4,7 @@ use browser::BrowserField;
 use rkyv::Archive;
 use serde_with::{serde_as, DefaultOnError};
 use zpm_parsers::{Document, Value};
-use zpm_primitives::{Descriptor, Ident, PeerRange, descriptor_map_deserializer, descriptor_map_serializer};
+use zpm_primitives::{Descriptor, EcosystemName, Ident, PeerRange, descriptor_map_deserializer, descriptor_map_serializer};
 use zpm_switch::PackageManagerField;
 use zpm_utils::{Path, Requirements, ToFileString};
 use bin::BinField;
@@ -226,6 +226,12 @@ pub struct Manifest {
     #[serde(default)]
     #[serde(skip_serializing_if = "Option::is_none")]
     pub name: Option<Ident>,
+
+    /// The ecosystem of the workspace this manifest describes, which its
+    /// dependencies are about; npm unless told otherwise.
+    #[serde(default)]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ecosystem: Option<EcosystemName>,
 
     #[serde(default)]
     #[serde(skip_serializing_if = "Option::is_none")]
