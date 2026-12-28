@@ -1,8 +1,16 @@
-import {npath, ppath, xfs, PortablePath} from '@yarnpkg/fslib';
-import {delimiter}                       from 'path';
+import {npath, ppath, xfs, PortablePath}                             from '@yarnpkg/fslib';
+import {delimiter}                                                   from 'path';
 
-import {interrupt, spawnInterruptible}   from '../../../../pkg-tests-core/sources/utils/exec';
-import {RunFunction, testIf}             from '../../../../pkg-tests-core/sources/utils/tests';
+import {interrupt, spawnInterruptible}                               from '../../../../pkg-tests-core/sources/utils/exec';
+import {getTaskHistory, waitForCounter, waitForTaskState, waitUntil} from '../../../../pkg-tests-core/sources/utils/tasks';
+import {RunFunction, testIf}                                         from '../../../../pkg-tests-core/sources/utils/tests';
+
+// For the persistent tasks meant to fail before their warm-up elapses; it's
+// cut short when they do, so this doesn't make the tests any longer
+const LONG_WARMUP = {YARN_DAEMON_DEFAULT_WARMUP_PERIOD: `30s`};
+
+// Printed by the runs that found their persistent task already running
+const ATTACH_HEADER = `Attaching to persistent task`;
 
 function cleanupDaemon(cb: RunFunction): RunFunction {
   return async args => {
@@ -12,18 +20,6 @@ function cleanupDaemon(cb: RunFunction): RunFunction {
       await args.runSwitch(`switch`, `daemon`, `--kill-all`);
     }
   };
-}
-
-/**
- * Poll until the predicate holds or the deadline expires. It doesn't throw on
- * timeout: the assertions that follow report what went wrong.
- */
-async function waitUntil(predicate: () => Promise<boolean>, timeout = 10000) {
-  const deadline = Date.now() + timeout;
-
-  while (!await predicate() && Date.now() < deadline) {
-    await new Promise(resolve => setTimeout(resolve, 100));
-  }
 }
 
 // Windows knows nothing about the pids Git Bash gives to its processes
@@ -871,7 +867,7 @@ describe(`Commands`, () => {
             `@persistent`,
             `server:`,
             `  echo "server-started"`,
-            `  sleep 5`,
+            `  sleep 60`,
             ``,
             `client: server`,
             `  echo "client-started"`,
@@ -880,15 +876,16 @@ describe(`Commands`, () => {
           await run(`install`);
 
           // Run the client task - it should complete quickly after warm-up
-          // even though the server would take 10 seconds if we waited for it
+          // even though the server would take a minute if we waited for it
           const startTime = Date.now();
           const {stdout} = await runSwitch(`tasks`, `run`, `--standalone`, `client`);
           const endTime = Date.now();
           const totalTime = endTime - startTime;
 
-          // Should complete in under 3 seconds (warm-up period + some overhead)
-          // If it waited for server, it would take 10+ seconds
-          expect(totalTime).toBeLessThan(3000);
+          // The limit only has to tell the warm-up period (500ms) from the
+          // lifetime of the server (60s); starting everything can take
+          // seconds on a loaded machine
+          expect(totalTime).toBeLessThan(30000);
           expect(stdout).toContain(`client-started`);
         }),
       );
@@ -909,26 +906,27 @@ describe(`Commands`, () => {
             `  count=$((count + 1))`,
             `  echo $count > server-starts`,
             `  echo "server-start-$count"`,
-            `  sleep 5`,
+            `  sleep 60`,
           ].join(`\n`));
 
           await run(`install`);
 
-          // Start the server first time in background (we'll detach via timeout)
-          const serverPromise1 = runSwitch(`tasks`, `run`, `server`).catch(() => {});
+          const daemon = await runSwitch(`switch`, `daemon`, `--open`);
 
-          // Wait for warm-up
-          await new Promise(resolve => setTimeout(resolve, 700));
+          // Start the server first time in background
+          const serverPromise = runSwitch(`tasks`, `run`, `server`).catch(() => {});
+          await waitForTaskState(runSwitch, `server`, `live`);
 
           // Second invocation should attach to existing, not start new
-          const serverPromise2 = runSwitch(`tasks`, `run`, `server`).catch(() => {});
+          const {getStdout} = spawnYarnBin(path, [`tasks`, `run`, `server`], {
+            [`YARN_DAEMON_SERVER`]: daemon.stdout.trim(),
+          });
 
-          // Wait a bit for the second command to complete its attach
-          await new Promise(resolve => setTimeout(resolve, 300));
+          await waitUntil(async () => getStdout().includes(ATTACH_HEADER));
+          expect(getStdout()).toContain(ATTACH_HEADER);
 
           // Check that server only started once
-          const startCount = await xfs.readFilePromise(counterFile, `utf8`);
-          expect(startCount.trim()).toEqual(`1`);
+          expect(await waitForCounter(counterFile)).toEqual(`1`);
 
           // Clean up
           await runSwitch(`tasks`, `stop`, `server`).catch(() => {});
@@ -947,7 +945,7 @@ describe(`Commands`, () => {
             `server:`,
             `  echo $$ > server.pid`,
             `  echo "server-running"`,
-            `  sleep 5`,
+            `  sleep 60`,
           ].join(`\n`));
 
           await run(`install`);
@@ -955,19 +953,16 @@ describe(`Commands`, () => {
           // Start the server in background
           const serverPromise = runSwitch(`tasks`, `run`, `server`).catch(() => {});
 
-          // Wait for warm-up and pid file to be written
-          await new Promise(resolve => setTimeout(resolve, 700));
-
           // Verify server is running (pid file exists)
-          const pidExists = await xfs.existsPromise(pidFile);
-          expect(pidExists).toBe(true);
+          await waitUntil(() => xfs.existsPromise(pidFile));
+          expect(await xfs.existsPromise(pidFile)).toBe(true);
 
           // Stop the server
           const {stdout: stopOutput} = await runSwitch(`tasks`, `stop`, `server`);
           expect(stopOutput).toContain(`stopped successfully`);
 
-          // Wait a bit for process cleanup
-          await new Promise(resolve => setTimeout(resolve, 200));
+          // The run ends along with the server it's attached to
+          await serverPromise;
         })),
       );
 
@@ -982,25 +977,31 @@ describe(`Commands`, () => {
             `@persistent`,
             `server:`,
             `  echo "server-started"`,
-            `  sleep 0.6`,
+            `  while [ ! -f disconnected ]; do sleep 0.1; done`,
             `  echo "still-running" > still-running`,
-            `  sleep 5`,
+            `  sleep 60`,
           ].join(`\n`));
 
           await run(`install`);
 
-          // Start server and simulate client disconnect by using a short timeout
-          // We use Promise.race to simulate the client disconnecting
-          await Promise.race([
-            runSwitch(`tasks`, `run`, `server`).catch(() => {}),
-            new Promise(resolve => setTimeout(resolve, 700)),
-          ]);
+          const daemon = await runSwitch(`switch`, `daemon`, `--open`);
 
-          // Wait for the marker file to be created (proves server continued running)
-          await new Promise(resolve => setTimeout(resolve, 800));
+          const {child, closed, getStdout} = spawnYarnBin(path, [`tasks`, `run`, `server`], {
+            [`YARN_DAEMON_SERVER`]: daemon.stdout.trim(),
+          });
 
-          const markerExists = await xfs.existsPromise(markerFile);
-          expect(markerExists).toBe(true);
+          await waitUntil(async () => getStdout().includes(`server-started`));
+
+          // Disconnect the client; it detaches from persistent tasks
+          await interrupt(child);
+          expect((await closed).code).toBe(0);
+
+          // The server only creates the marker file once the client is gone,
+          // which proves that it continued running
+          await xfs.writeFilePromise(ppath.join(path, `disconnected`), ``);
+          await waitUntil(() => xfs.existsPromise(markerFile));
+
+          expect(await xfs.existsPromise(markerFile)).toBe(true);
 
           // Clean up
           await runSwitch(`tasks`, `stop`, `server`).catch(() => {});
@@ -1016,18 +1017,18 @@ describe(`Commands`, () => {
             `@persistent`,
             `server:`,
             `  echo "server running"`,
-            `  sleep 5`,
+            `  sleep 60`,
           ].join(`\n`));
 
           await run(`install`);
 
+          await runSwitch(`switch`, `daemon`, `--open`);
+
           // Start server and wait past warm-up
           const serverPromise = runSwitch(`tasks`, `run`, `server`).catch(() => {});
-          await new Promise(resolve => setTimeout(resolve, 700));
 
           // Verify via task history that the server uses the fixed persistent context ID
-          const {stdout: historyStdout} = await runSwitch(`tasks`, `history`, `--json`);
-          const historyEvents = historyStdout.trim().split(`\n`).filter(Boolean).map((line: string) => JSON.parse(line));
+          const historyEvents = await waitForTaskState(runSwitch, `server`, `live`);
 
           const persistentContextId = `4d84fea4-e0d4-4df6-8190-f312b86968b3`;
           const expectedTaskId = `test-package:server@${persistentContextId}`;
@@ -1065,7 +1066,7 @@ describe(`Commands`, () => {
             `  count=$((count + 1))`,
             `  echo $count > server-starts`,
             `  echo "server-start-$count"`,
-            `  sleep 5`,
+            `  sleep 60`,
           ].join(`\n`));
 
           await run(`install`);
@@ -1075,21 +1076,20 @@ describe(`Commands`, () => {
           // `standalone` from environment variables.
           const server1 = runSwitch(`run`, `server`).catch(() => {});
 
-          // Wait for warm-up + script execution
-          await new Promise(resolve => setTimeout(resolve, 1000));
+          // Wait for the script to run; this also means that the daemon is
+          // registered, and that the second invocation will find it
+          expect(await waitForCounter(counterFile)).toEqual(`1`);
 
           // Second invocation via `yarn run` should attach to the same
-          // daemon-managed persistent task, not start a new one.
-          const server2 = runSwitch(`run`, `server`).catch(() => {});
+          // daemon-managed persistent task, not start a new one. If standalone
+          // mode was incorrectly triggered, it'd have a daemon of its own and
+          // spawn a fresh process (count = 2) instead.
+          const {getStdout} = spawnYarnBin(path, [`run`, `server`]);
 
-          await new Promise(resolve => setTimeout(resolve, 500));
+          await waitUntil(async () => getStdout().includes(ATTACH_HEADER));
+          expect(getStdout()).toContain(ATTACH_HEADER);
 
-          // If the daemon was used correctly, the server was started only once.
-          // If standalone mode was incorrectly triggered, the first ephemeral
-          // daemon died after server1 settled, and server2 would have spawned
-          // a fresh process (count = 2).
-          const startCount = await xfs.readFilePromise(counterFile, `utf8`);
-          expect(startCount.trim()).toEqual(`1`);
+          expect(await waitForCounter(counterFile)).toEqual(`1`);
 
           // Clean up
           await runSwitch(`tasks`, `stop`, `server`).catch(() => {});
@@ -1116,7 +1116,7 @@ describe(`Commands`, () => {
             `  count=$((count + 1))`,
             `  echo $count > server-starts`,
             `  echo "server-start-$count"`,
-            `  sleep 5`,
+            `  sleep 60`,
             ``,
             `client: server`,
             `  echo "client-done"`,
@@ -1127,6 +1127,10 @@ describe(`Commands`, () => {
           // Push only "client" - server is pulled in as a transitive dependency.
           // It should start exactly once under the persistent context.
           const clientResult = await runSwitch(`tasks`, `run`, `client`);
+
+          // The client only waits for the warm-up of the server, which may
+          // elapse before its script did anything
+          await waitForCounter(counterFile);
 
           // Wait a bit to let any duplicate spawn settle
           await new Promise(resolve => setTimeout(resolve, 500));
@@ -1149,6 +1153,13 @@ describe(`Commands`, () => {
           return content.split(`\n`).filter(Boolean);
         };
 
+        // A dependent only waits for the warm-up of the server, which may elapse
+        // before the script of the server did anything
+        const waitForLines = async (path: PortablePath, name: string, count: number) => {
+          await waitUntil(async () => (await readLines(path, name)).length >= count);
+          return await readLines(path, name);
+        };
+
         const listPersistent = async (runSwitch: any) => {
           const {stdout} = await runSwitch(`tasks`, `--json`);
           return stdout.trim().split(`\n`).filter(Boolean).map((line: string) => JSON.parse(line).taskName).sort();
@@ -1163,6 +1174,10 @@ describe(`Commands`, () => {
           }
         };
 
+        // To run before a dependent adds its own line to the log, so that its
+        // order doesn't depend on how long the shell of the server takes to start
+        const waitForLog = (line: string) => `while ! grep -q ${line} log 2>/dev/null; do sleep 0.1; done`;
+
         // The server counts how many times it was started
         const serverTaskfile = [
           `@persistent`,
@@ -1176,7 +1191,7 @@ describe(`Commands`, () => {
         ];
 
         const readServerPid = async (path: PortablePath) => {
-          return parseInt(await xfs.readFilePromise(ppath.join(path, `server.pid` as PortablePath), `utf8`), 10);
+          return await readPid(ppath.join(path, `server.pid` as PortablePath));
         };
 
         test(
@@ -1229,7 +1244,7 @@ describe(`Commands`, () => {
               expect(stdout).toContain(`client-done`);
             }
 
-            expect(await readLines(path, `server-starts`)).toHaveLength(1);
+            expect(await waitForLines(path, `server-starts`, 1)).toHaveLength(1);
             expect(await listPersistent(runSwitch)).toEqual([`server`]);
 
             // Once stopped, the next run that needs it starts it again
@@ -1240,7 +1255,7 @@ describe(`Commands`, () => {
             const {stdout} = await runSwitch(`tasks`, `run`, `--no-standalone`, `client`);
             expect(stdout).toContain(`client-done`);
 
-            expect(await readLines(path, `server-starts`)).toHaveLength(2);
+            expect(await waitForLines(path, `server-starts`, 2)).toHaveLength(2);
             expect(await listPersistent(runSwitch)).toEqual([`server`]);
 
             await runSwitch(`tasks`, `stop`, `server`).catch(() => {});
@@ -1283,6 +1298,7 @@ describe(`Commands`, () => {
               `  sleep 60`,
               ``,
               `client: server`,
+              `  ${waitForLog(`server`)}`,
               `  echo client >> log`,
             ].join(`\n`));
 
@@ -1313,6 +1329,7 @@ describe(`Commands`, () => {
               `  sleep 60`,
               ``,
               `client: prepare server`,
+              `  ${waitForLog(`server`)}`,
               `  echo client >> log`,
             ].join(`\n`));
 
@@ -1342,10 +1359,12 @@ describe(`Commands`, () => {
               ``,
               `@persistent`,
               `server: database`,
+              `  ${waitForLog(`database`)}`,
               `  echo server >> log`,
               `  sleep 60`,
               ``,
               `client: server`,
+              `  ${waitForLog(`server`)}`,
               `  echo client >> log`,
             ].join(`\n`));
 
@@ -1436,14 +1455,20 @@ describe(`Commands`, () => {
             `  count=$((count + 1))`,
             `  echo $count > server-starts`,
             `  echo "server-running-$count"`,
-            `  sleep 5`,
+            `  sleep 60`,
           ].join(`\n`));
 
           await run(`install`);
 
+          await runSwitch(`switch`, `daemon`, `--open`);
+
           // Start -> warm-up -> stop -> restart cycle
           const run1 = runSwitch(`tasks`, `run`, `server`).catch(() => {});
-          await new Promise(resolve => setTimeout(resolve, 1000));
+          await waitForTaskState(runSwitch, `server`, `live`);
+
+          // The counter must be written before the server gets stopped, since
+          // the second run increments it
+          expect(await waitForCounter(counterFile)).toEqual(`1`);
 
           // Stop the server
           const {stdout: stopOutput} = await runSwitch(`tasks`, `stop`, `server`);
@@ -1451,16 +1476,7 @@ describe(`Commands`, () => {
 
           // `tasks stop` only signals the process; wait for it to actually die
           // and for its TaskCompleted to be processed
-          const getHistoryEvents = async () => {
-            const {stdout: historyStdout} = await runSwitch(`tasks`, `history`, `--json`);
-            return historyStdout.trim().split(`\n`).filter(Boolean).map((line: string) => JSON.parse(line));
-          };
-
-          let historyEvents: Array<any> = [];
-          await waitUntil(async () => {
-            historyEvents = await getHistoryEvents();
-            return historyEvents.some((event: any) => event.state.type === `failed`);
-          });
+          const historyEvents = await waitForTaskState(runSwitch, `server`, `failed`);
 
           // Verify via task history that the server went through the full lifecycle
           expect(historyEvents).toMatchObject([
@@ -1512,7 +1528,7 @@ describe(`Commands`, () => {
           await run(`install`);
 
           // Run the client task - it should fail because server failed before warm-up
-          await expect(runSwitch(`tasks`, `run`, `--standalone`, `client`)).rejects.toMatchObject({
+          await expect(runSwitch(`tasks`, `run`, `--standalone`, `client`, {env: LONG_WARMUP})).rejects.toMatchObject({
             code: 1,
           });
         }),
@@ -1636,18 +1652,20 @@ describe(`Commands`, () => {
             `@persistent`,
             `server:`,
             `  echo "server-started"`,
-            `  sleep 5`,
+            `  sleep 60`,
           ].join(`\n`));
 
           await run(`install`);
 
+          await runSwitch(`switch`, `daemon`, `--open`);
+
           // Start, wait for warm-up, stop
           const serverPromise = runSwitch(`tasks`, `run`, `server`).catch(() => {});
-          await new Promise(resolve => setTimeout(resolve, 700));
+          await waitForTaskState(runSwitch, `server`, `live`);
           await runSwitch(`tasks`, `stop`, `server`);
 
           // Wait for cleanup after stop
-          await new Promise(resolve => setTimeout(resolve, 500));
+          await waitForTaskState(runSwitch, `server`, `failed`);
 
           // Second stop should fail — task is no longer running
           await expect(runSwitch(`tasks`, `stop`, `server`)).rejects.toMatchObject({
@@ -2080,30 +2098,27 @@ describe(`Commands`, () => {
             `  count=$((count + 1))`,
             `  echo $count > start-counter`,
             `  echo "server-$count"`,
-            `  sleep 5`,
+            `  sleep 60`,
           ].join(`\n`));
 
           await run(`install`);
 
           // Explicitly start daemon first to ensure all requests use the same daemon
-          await runSwitch(`switch`, `daemon`, `--open`);
-
-          // Add a small delay to ensure daemon is fully ready
-          await new Promise(resolve => setTimeout(resolve, 200));
+          const daemon = await runSwitch(`switch`, `daemon`, `--open`);
 
           // Fire 3 concurrent requests for the same persistent task
-          const promises = [
-            runSwitch(`tasks`, `run`, `server`).catch(() => {}),
-            runSwitch(`tasks`, `run`, `server`).catch(() => {}),
-            runSwitch(`tasks`, `run`, `server`).catch(() => {}),
-          ];
+          const clients = Array.from({length: 3}, () => spawnYarnBin(path, [`tasks`, `run`, `server`], {
+            [`YARN_DAEMON_SERVER`]: daemon.stdout.trim(),
+          }));
 
-          // Wait for warm-up and some processing time
-          await new Promise(resolve => setTimeout(resolve, 1200));
+          // Whichever comes first starts the server, the others attach to it
+          const countAttached = () => clients.filter(client => client.getStdout().includes(ATTACH_HEADER)).length;
+
+          await waitUntil(async () => countAttached() === 2);
+          expect(countAttached()).toBe(2);
 
           // Check that server only started once
-          const startCount = await xfs.readFilePromise(counterFile, `utf8`);
-          expect(startCount.trim()).toBe(`1`);
+          expect(await waitForCounter(counterFile)).toBe(`1`);
 
           // Clean up
           await runSwitch(`tasks`, `stop`, `server`).catch(() => {});
@@ -2162,6 +2177,9 @@ describe(`Commands`, () => {
 
           // Clear output file
           await xfs.writeFilePromise(outputFile, ``);
+
+          // Two runs starting at once would otherwise each open a daemon
+          await runSwitch(`switch`, `daemon`, `--open`);
 
           // Run the same task twice concurrently (not using --standalone so they share daemon)
           const [result1, result2] = await Promise.all([
@@ -2240,8 +2258,9 @@ describe(`Commands`, () => {
             expect(midIndex).toBeGreaterThan(leaf2Index);
           }
 
-          // Should complete in reasonable time (under 5 seconds for simple echo commands)
-          expect(elapsed).toBeLessThan(5000);
+          // Should complete in reasonable time; most of it is spent starting the
+          // 21 shells, which takes seconds on a loaded machine
+          expect(elapsed).toBeLessThan(30000);
         }),
       );
 
@@ -2250,12 +2269,18 @@ describe(`Commands`, () => {
         makeTemporaryEnv({
           name: `test-package`,
         }, async ({path, run, runSwitch}) => {
-          // Create 10 parallel tasks that all run concurrently
+          // Create 10 parallel tasks that all run concurrently: each of them
+          // waits for the others to have started, and fails if they don't.
+          // Timing them instead would depend on the speed of the machine.
           const parallelCount = 10;
           const tasks = [
-            ...Array.from({length: parallelCount}, (_, i) =>
-              `parallel-${i}:\n  sleep 0.6 && echo "parallel-${i}"`,
-            ),
+            ...Array.from({length: parallelCount}, (_, i) => [
+              `parallel-${i}:`,
+              `  touch started-${i}`,
+              `  tries=0`,
+              `  while [ $(ls started-* | wc -l) -lt ${parallelCount} ] && [ $tries -lt 200 ]; do sleep 0.1; tries=$((tries + 1)); done`,
+              `  [ $(ls started-* | wc -l) -eq ${parallelCount} ] && echo "parallel-${i}"`,
+            ].join(`\n`)),
             ``,
             `root: ${Array.from({length: parallelCount}, (_, i) => `parallel-${i}&`).join(` `)}\n  echo "root"`,
           ];
@@ -2264,9 +2289,8 @@ describe(`Commands`, () => {
 
           await run(`install`);
 
-          const startTime = Date.now();
-          const {stdout} = await runSwitch(`tasks`, `run`, `--standalone`, `root`);
-          const elapsed = Date.now() - startTime;
+          // The limit is the number of CPUs by default
+          const {stdout} = await runSwitch(`tasks`, `run`, `--standalone`, `root`, {taskConcurrency: parallelCount});
 
           const lines = stdout.trim().split(`\n`);
 
@@ -2275,10 +2299,6 @@ describe(`Commands`, () => {
 
           // Root should be last
           expect(lines[lines.length - 1]).toBe(`root`);
-
-          // Since tasks run in parallel (0.6s each), total time should be much less than 10 * 0.6s = 6s
-          // Allow some overhead, but it should be under 3 seconds if parallel
-          expect(elapsed).toBeLessThan(3000);
         }),
       );
     });
@@ -2774,8 +2794,7 @@ describe(`Commands`, () => {
 
           await run(`install`);
 
-          await runSwitch(`switch`, `daemon`, `--open`);
-          await new Promise(resolve => setTimeout(resolve, 200));
+          await runSwitch(`switch`, `daemon`, `--open`, {env: LONG_WARMUP});
 
           // Run client which depends on the crashing persistent server
           const result = await runSwitch(`tasks`, `run`, `--json`, `client`).catch(e => e);
@@ -2815,31 +2834,32 @@ describe(`Commands`, () => {
             `@persistent`,
             `server:`,
             `  echo "server running"`,
-            `  sleep 5`,
+            `  sleep 60`,
           ].join(`\n`));
 
           await run(`install`);
 
-          await runSwitch(`switch`, `daemon`, `--open`);
-          await new Promise(resolve => setTimeout(resolve, 200));
+          const daemon = await runSwitch(`switch`, `daemon`, `--open`);
 
           // Start server and wait for warm-up
           const serverPromise = runSwitch(`tasks`, `run`, `--json`, `server`).catch(() => {});
-          await new Promise(resolve => setTimeout(resolve, 700));
+          await waitForTaskState(runSwitch, `server`, `live`);
 
           // Start a second request that attaches to the existing server
-          const attachPromise = runSwitch(`tasks`, `run`, `--json`, `server`).catch(() => {});
-          await new Promise(resolve => setTimeout(resolve, 300));
+          const {getStdout} = spawnYarnBin(path, [`tasks`, `run`, `--json`, `server`], {
+            [`YARN_DAEMON_SERVER`]: daemon.stdout.trim(),
+          });
+
+          await waitUntil(async () => getStdout().includes(ATTACH_HEADER));
+          expect(getStdout()).toContain(ATTACH_HEADER);
 
           // Stop and wait for process to exit
           await runSwitch(`tasks`, `stop`, `server`).catch(() => {});
-          await new Promise(resolve => setTimeout(resolve, 1000));
 
           // The second invocation attaches — it does NOT create a new task.
           // So the history should show a single task going through the full
           // lifecycle exactly once, with no duplicate "live" events.
-          const {stdout: historyStdout} = await runSwitch(`tasks`, `history`, `--json`);
-          const historyEvents = historyStdout.trim().split(`\n`).filter(Boolean).map((line: string) => JSON.parse(line));
+          const historyEvents = await waitForTaskState(runSwitch, `server`, `failed`);
 
           const persistentContextId = `4d84fea4-e0d4-4df6-8190-f312b86968b3`;
           const expectedTaskId = `test-package:server@${persistentContextId}`;
@@ -2864,12 +2884,12 @@ describe(`Commands`, () => {
           // the same ContextualTaskId because persistent tasks use a fixed
           // context ID.
           //
-          // Timeline (warmup = 2s):
-          //   t=0:     start server → timer #1 fires at t=2s
+          // Timeline (warmup = 5s):
+          //   t=0:     start server → timer #1 fires at t=5s
           //   t=~x:    stop server once it runs → timer #1 is cancelled
-          //   t=~y:    restart server → timer #2 fires at t=y+2s
+          //   t=~y:    restart server → timer #2 fires at t=y+5s
           //
-          // Without timer cancellation, timer #1 would fire at t=2s and
+          // Without timer cancellation, timer #1 would fire at t=5s and
           // produce a duplicate "live" event for the new instance.
           //
           // The warm-up is longer than in the other tests, since the server
@@ -2879,7 +2899,7 @@ describe(`Commands`, () => {
             `@persistent`,
             `server:`,
             `  echo started >> server-starts`,
-            `  sleep 10`,
+            `  sleep 60`,
           ].join(`\n`));
 
           const countStarts = async () => {
@@ -2889,10 +2909,9 @@ describe(`Commands`, () => {
 
           await run(`install`);
 
-          await runSwitch(`switch`, `daemon`, `--open`, {env: {YARN_DAEMON_DEFAULT_WARMUP_PERIOD: `2s`}});
-          await new Promise(resolve => setTimeout(resolve, 200));
+          await runSwitch(`switch`, `daemon`, `--open`, {env: {YARN_DAEMON_DEFAULT_WARMUP_PERIOD: `5s`}});
 
-          // Start the server (first run) → timer #1 set for 2s after it starts
+          // Start the server (first run) → timer #1 set for 5s after it starts
           const run1 = runSwitch(`tasks`, `run`, `server`).catch(() => {});
 
           // Stop it once it runs, during its warm-up
@@ -2900,19 +2919,19 @@ describe(`Commands`, () => {
           await runSwitch(`tasks`, `stop`, `server`);
 
           // Restart IMMEDIATELY after stop. The process exits almost instantly
-          // on SIGTERM (`sleep 10` doesn't trap signals), so TaskCompleted has
+          // on SIGTERM (`sleep 60` doesn't trap signals), so TaskCompleted has
           // already been processed. clear_task_state removes the Failed state,
           // add_task creates a fresh Pending entry. Timer #1 was cancelled when
           // the task was stopped.
           const run2 = runSwitch(`tasks`, `run`, `server`).catch(() => {});
 
-          // Wait long enough for timer #2 to fire (2s from restart); timer #1
-          // would have fired before it
-          await waitUntil(async () => await countStarts() === 2);
-          await new Promise(resolve => setTimeout(resolve, 3000));
+          // Whichever timer fires first makes the server live. If that's timer
+          // #1, then timer #2 follows once as much time elapsed as there was
+          // between the two starts; leave it the time to do so
+          await waitForTaskState(runSwitch, `server`, `live`);
+          await new Promise(resolve => setTimeout(resolve, 2000));
 
-          const {stdout: historyStdout} = await runSwitch(`tasks`, `history`, `--json`);
-          const historyEvents = historyStdout.trim().split(`\n`).filter(Boolean).map((line: string) => JSON.parse(line));
+          const historyEvents = await getTaskHistory(runSwitch);
 
           const persistentContextId = `4d84fea4-e0d4-4df6-8190-f312b86968b3`;
           const expectedTaskId = `test-package:server@${persistentContextId}`;
@@ -3044,7 +3063,7 @@ describe(`Commands`, () => {
             `long-task:`,
             `  ${writePid(`task.pid`)}`,
             `  touch running`,
-            `  sleep 5`,
+            `  sleep 60`,
           ].join(`\n`));
 
           await run(`install`);
@@ -3053,11 +3072,8 @@ describe(`Commands`, () => {
           const taskPromise = runSwitch(`tasks`, `run`, `long-task`).catch(() => {});
 
           // Wait for task to start and write its PID
-          await new Promise(resolve => setTimeout(resolve, 1000));
-
-          // Verify task is running
-          const taskRunning = await xfs.existsPromise(runningMarker);
-          expect(taskRunning).toBe(true);
+          await waitUntil(() => xfs.existsPromise(runningMarker));
+          expect(await xfs.existsPromise(runningMarker)).toBe(true);
 
           // Read the task PID
           const taskPid = parseInt(await xfs.readFilePromise(pidFile, `utf8`), 10);
@@ -3066,20 +3082,8 @@ describe(`Commands`, () => {
           await runSwitch(`switch`, `daemon`, `--kill-all`);
 
           // Wait for signal propagation and process cleanup
-          await new Promise(resolve => setTimeout(resolve, 1000));
-
-          // Check if the task process is still running
-          let processStillRunning = false;
-          try {
-            // Sending signal 0 checks if process exists without actually sending a signal
-            process.kill(taskPid, 0);
-            processStillRunning = true;
-          } catch {
-            // Process doesn't exist, which is expected
-            processStillRunning = false;
-          }
-
-          expect(processStillRunning).toBe(false);
+          await waitUntil(async () => !isProcessAlive(taskPid));
+          expect(isProcessAlive(taskPid)).toBe(false);
         }),
       );
 
@@ -3106,36 +3110,22 @@ describe(`Commands`, () => {
           const taskPromise = runSwitch(`tasks`, `run`, `stubborn-task`).catch(() => {});
 
           // Wait for task to start and write its PID
-          await new Promise(resolve => setTimeout(resolve, 1000));
-
-          // Verify task is running
-          const taskRunning = await xfs.existsPromise(runningMarker);
-          expect(taskRunning).toBe(true);
+          await waitUntil(() => xfs.existsPromise(runningMarker));
+          expect(await xfs.existsPromise(runningMarker)).toBe(true);
 
           // Read the task PID
           const taskPid = parseInt(await xfs.readFilePromise(pidFile, `utf8`), 10);
 
           // Kill the daemon - it should send SIGTERM, wait 5s, then SIGKILL
-          const startTime = Date.now();
           await runSwitch(`switch`, `daemon`, `--kill-all`);
 
           // Wait for the full signal propagation cycle (SIGTERM + 5s + SIGKILL + cleanup)
-          await new Promise(resolve => setTimeout(resolve, 7000));
-          const elapsed = Date.now() - startTime;
-
-          // Check if the task process is still running
-          let processStillRunning = false;
-          try {
-            process.kill(taskPid, 0);
-            processStillRunning = true;
-          } catch {
-            processStillRunning = false;
-          }
+          await waitUntil(async () => !isProcessAlive(taskPid));
 
           // Process should be killed even though it ignored SIGTERM
-          expect(processStillRunning).toBe(false);
+          expect(isProcessAlive(taskPid)).toBe(false);
         }),
-        15000, // Increase timeout for this test (5s wait + overhead)
+        30000,
       );
 
       test(
@@ -3163,6 +3153,7 @@ describe(`Commands`, () => {
             `  sleep 30`,
             ``,
             `client: server`,
+            `  while [ ! -f server.pid ]; do sleep 0.1; done`,
             `  echo "client-done"`,
           ].join(`\n`));
 
@@ -3177,7 +3168,7 @@ describe(`Commands`, () => {
           expect(code).toBe(0);
 
           // Read the server PID that was written before client started
-          const serverPid = parseInt(await xfs.readFilePromise(pidFile, `utf8`), 10);
+          const serverPid = await readPid(pidFile);
 
           // The server process should have been killed when the handle was
           // dropped; give it the time to exit, which a loaded machine needs
@@ -3185,7 +3176,7 @@ describe(`Commands`, () => {
 
           expect(isProcessAlive(serverPid)).toBe(false);
         }),
-        15000,
+        30000,
       );
     });
 
@@ -3385,7 +3376,7 @@ describe(`Commands`, () => {
             `@persistent`,
             `server:`,
             `  echo "server-started"`,
-            `  sleep 5`,
+            `  sleep 60`,
             ``,
             `build:`,
             `  echo "building"`,
@@ -3394,10 +3385,11 @@ describe(`Commands`, () => {
           await run(`install`);
 
           // Start daemon and get a server running
+          await runSwitch(`switch`, `daemon`, `--open`);
           const serverPromise = runSwitch(`tasks`, `run`, `server`).catch(() => {});
 
           // Wait for warm-up
-          await new Promise(resolve => setTimeout(resolve, 700));
+          await waitForTaskState(runSwitch, `server`, `live`);
 
           // Kill all daemons (persistent task is still running)
           await runSwitch(`switch`, `daemon`, `--kill-all`);

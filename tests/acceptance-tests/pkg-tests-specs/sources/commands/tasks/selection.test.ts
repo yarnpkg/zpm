@@ -1,5 +1,7 @@
 import {npath, ppath, xfs, PortablePath} from '@yarnpkg/fslib';
 
+import {waitForTaskState}                from '../../../../pkg-tests-core/sources/utils/tasks';
+
 const parseEvents = (stdout: string) => stdout.trim().split(`\n`).filter(Boolean).map(line => JSON.parse(line));
 
 const eventsOf = (events: Array<any>, type: string) => events
@@ -371,10 +373,12 @@ describe(`Commands`, () => {
         await setup(path, run);
 
         try {
+          await runSwitch(`switch`, `daemon`, `--open`);
+
           // pkg-a:build takes a while; meanwhile an --only run resolves
           // pkg-b:build without its *:build dependency
           const full = runSwitch(`tasks`, `run`, `--no-standalone`, `--json`, `--from`, `pkg-b`, `build`);
-          await new Promise(resolve => setTimeout(resolve, 500));
+          await waitForTaskState(runSwitch, `build`, `started`);
           await runSwitch(`tasks`, `run`, `--no-standalone`, `--json`, `--from`, `pkg-b`, `--only`, `build`);
 
           const events = parseEvents((await full).stdout);

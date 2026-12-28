@@ -32,7 +32,22 @@ const replaceTaskfile = async (path: PortablePath, rel: string, lines: Array<str
   const temporary = `${target}.tmp` as PortablePath;
 
   await xfs.writeFilePromise(temporary, lines.join(`\n`));
-  await xfs.renamePromise(temporary, target);
+
+  // Windows refuses to replace a file while a program has it open, which the
+  // daemon does for a short time each time it notices a change
+  const deadline = Date.now() + 10000;
+
+  while (true) {
+    try {
+      await xfs.renamePromise(temporary, target);
+      return;
+    } catch (error: any) {
+      if (error.code !== `EPERM` || Date.now() > deadline)
+        throw error;
+
+      await new Promise(resolve => setTimeout(resolve, 50));
+    }
+  }
 };
 
 async function waitUntil(predicate: () => Promise<boolean>, timeout = 10000) {
