@@ -222,11 +222,11 @@ impl CrateSummary {
 
     /// Makes sure that the lockfile can tell the dependencies apart. It has
     /// a single dependency per name, which the declarations on the same
-    /// compatibility line of a crate share (cf `declare_dependencies`); a
-    /// crate can't depend on two crates, or two lines of one, under the same
-    /// name.
+    /// compatibility line of a crate share; the lines of crates.io crates
+    /// sharing a name get one each (cf `declare_dependencies`), but nothing
+    /// else can share a name.
     pub fn check_names(&self) -> Result<(), String> {
-        let mut declared: BTreeMap<&str, &CrateSource>
+        let mut declared: BTreeMap<&str, Vec<&CrateSource>>
             = BTreeMap::new();
 
         for dependency in &self.dependencies {
@@ -236,12 +236,19 @@ impl CrateSummary {
                 CrateSource::Registry {..} => dependency.name.as_str(),
             };
 
-            let Some(existing) = declared.insert(name, &dependency.source) else {
-                continue;
-            };
+            let sources
+                = declared.entry(name).or_default();
 
-            if !is_same_dependency(existing, &dependency.source) {
-                return Err(format!("it depends on `{}` twice, on versions that aren't compatible with each other ({} and {}), which Yarn doesn't support yet; one of them can get another name (`package = \"{}\"`)", name, describe_source(existing), describe_source(&dependency.source), match &dependency.source {
+            if !sources.iter().any(|existing| is_same_dependency(existing, &dependency.source)) {
+                sources.push(&dependency.source);
+            }
+        }
+
+        for (name, sources) in declared {
+            if sources.len() > 1 && !has_distinct_lines(&sources) {
+                let last = sources.last().expect("Assertion failed: There should be several sources");
+
+                return Err(format!("it depends on `{}` several times ({}), which Yarn can't tell apart; one of them can get another name (`package = \"{}\"`)", name, sources.iter().map(|source| describe_source(source)).collect::<Vec<_>>().join(", "), match last {
                     CrateSource::Registry {crate_name, ..} => crate_name.as_str(),
                     CrateSource::Workspace(ident) => ident.as_str(),
                 }));
@@ -413,11 +420,22 @@ impl CrateSummary {
 /// A crate can depend on a crate several times under the same name (for
 /// different platforms, or for its build script). Cargo has a single version
 /// of a compatibility line of each crate, so the declarations on the same
-/// line make a single dependency, which accepts what they all accept. The
-/// others can't share a name (cf `CrateSummary::check_names`).
+/// line make a single dependency, which accepts what they all accept. When a
+/// name has several lines, each of them gets its own (cf `line_alias`).
 pub fn declare_dependencies(dependencies: &[ActiveDependency]) -> Result<Vec<(Descriptor, Vec<CrateSource>)>, Error> {
     let dependencies
         = merge_lines(dependencies);
+
+    let mut name_counts: BTreeMap<&str, usize>
+        = BTreeMap::new();
+
+    for (dependency, _) in &dependencies {
+        *name_counts.entry(dependency.name.as_str()).or_default() += 1;
+    }
+
+    let name_counts = name_counts.into_iter()
+        .map(|(name, count)| (name.to_string(), count))
+        .collect::<BTreeMap<_, _>>();
 
     let mut declared
         = Vec::new();
@@ -432,15 +450,18 @@ pub fn declare_dependencies(dependencies: &[ActiveDependency]) -> Result<Vec<(De
             },
         };
 
-        let name
-            = &dependency.name;
+        let name = match name_counts[&dependency.name] {
+            1 => dependency.name.clone(),
+            _ => line_alias(&dependency.name, requirement)
+                .ok_or_else(|| Error::InvalidResolution(format!("{}: several dependencies are named `{}`", crate_name, dependency.name)))?,
+        };
 
         let parameters
             = CargoRangeParameters::new(&dependency.features, dependency.default_features)
                 .map_err(|err| Error::InvalidResolution(format!("{}: {}", crate_name, err)))?;
 
         let range = Range::Cargo(CargoRange {
-            ident: (crate_name != name).then(|| Ident::new(crate_name)),
+            ident: (*crate_name != name).then(|| Ident::new(crate_name)),
             requirement: requirement.clone(),
             parameters,
         });
@@ -449,6 +470,26 @@ pub fn declare_dependencies(dependencies: &[ActiveDependency]) -> Result<Vec<(De
     }
 
     Ok(declared)
+}
+
+/// The name in the lockfile of a line of a crate, when the dependent uses
+/// several under the same name: `name+line`. The crate names can't have a
+/// `+`, so it doesn't collide with the dependencies named after their crate.
+fn line_alias(name: &str, requirement: &CargoRequirement) -> Option<String> {
+    RequirementSet::new(requirement).line
+        .map(|line| format!("{}+{}", name, line))
+}
+
+/// Whether the declarations under a name are lines of crates.io crates that
+/// `line_alias` names differently.
+fn has_distinct_lines(sources: &[&CrateSource]) -> bool {
+    let mut lines
+        = BTreeSet::new();
+
+    sources.iter().all(|source| match source {
+        CrateSource::Registry {requirement, ..} => RequirementSet::new(requirement).line.is_some_and(|line| lines.insert(line)),
+        CrateSource::Workspace(_) => false,
+    })
 }
 
 /// Whether two declarations under the same name are of the same dependency:
@@ -582,20 +623,38 @@ mod tests {
     }
 
     #[test]
-    fn it_should_refuse_several_lines_under_the_same_name() {
-        let reason = try_summary(r#"{"name":"foo","vers":"1.0.0","cksum":"ab","features":{},"yanked":false,"deps":[
+    fn it_should_give_each_line_of_a_name_its_own_dependency() {
+        let summary = summary(r#"{"name":"foo","vers":"1.0.0","cksum":"ab","features":{},"yanked":false,"deps":[
             {"name":"rand","req":"^0.8","features":[],"optional":false,"default_features":true,"target":null,"kind":"build"},
-            {"name":"rand","req":"^0.9","features":[],"optional":false,"default_features":true,"target":null,"kind":"normal"}
-        ]}"#).unwrap_err();
-
-        assert!(reason.contains("depends on `rand` twice"), "{reason}");
+            {"name":"rand","req":"^0.9","features":["small_rng"],"optional":false,"default_features":true,"target":null,"kind":"normal"},
+            {"name":"rand","req":"=0.9.1","features":[],"optional":false,"default_features":true,"target":"cfg(unix)","kind":"normal"},
+            {"name":"cc","req":"^1","features":[],"optional":false,"default_features":true,"target":null,"kind":"normal"},
+            {"name":"cc","req":"^0.9","features":[],"optional":false,"default_features":true,"target":null,"kind":"dev"}
+        ]}"#);
 
         // The development dependencies of the crates of the registry don't
         // count
+        assert_eq!(declare(&summary, &[]), vec![
+            "rand+0.9@cargo:rand@^0.9, =0.9.1#features=small_rng",
+            "cc@cargo:^1",
+            "rand+0.8@cargo:rand@^0.8",
+        ]);
+    }
+
+    #[test]
+    fn it_should_refuse_the_dependencies_that_a_line_does_not_tell_apart() {
+        let reason = try_summary(r#"{"name":"foo","vers":"1.0.0","cksum":"ab","features":{},"yanked":false,"deps":[
+            {"name":"rand","req":"^0.8","features":[],"optional":false,"default_features":true,"target":null,"kind":"build"},
+            {"name":"rand","req":">=0.8","features":[],"optional":false,"default_features":true,"target":null,"kind":"normal"}
+        ]}"#).unwrap_err();
+
+        assert!(reason.contains("depends on `rand` several times"), "{reason}");
+
+        // Two crates under the same name, on the same line
         assert!(try_summary(r#"{"name":"foo","vers":"1.0.0","cksum":"ab","features":{},"yanked":false,"deps":[
-            {"name":"cc","req":"^1","features":[],"optional":false,"default_features":true,"target":null,"kind":"normal"},
-            {"name":"cc","req":"^0.9","features":[],"optional":false,"default_features":true,"target":null,"kind":"dev"}
-        ]}"#).is_ok());
+            {"name":"rng","req":"^1","features":[],"optional":false,"default_features":true,"target":null,"kind":"build","package":"rand"},
+            {"name":"rng","req":"^1","features":[],"optional":false,"default_features":true,"target":null,"kind":"normal","package":"fastrand"}
+        ]}"#).is_err());
     }
 
     const FEATURES: &str = r#"{"name":"foo","vers":"1.0.0","cksum":"ab","yanked":false,"features":{
