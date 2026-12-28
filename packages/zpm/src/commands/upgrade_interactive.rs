@@ -104,7 +104,7 @@ impl UpgradeInteractive {
         }
 
         let rows
-            = upgrade_interactive::build_rows(Declaration::list(&project, &EcosystemName::ALL.iter().copied().collect())?, |ident| project.workspace_by_ident(ident).is_ok());
+            = upgrade_interactive::build_rows(Declaration::list(&project, &EcosystemName::ALL.iter().copied().collect())?, |ident| project.try_package_workspace_by_ident(ident).is_some());
 
         let workspace_names: BTreeMap<_, _> = project.workspaces.iter()
             .map(|workspace| (workspace.manifest_path(), workspace.name.to_file_string()))

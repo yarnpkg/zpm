@@ -4,15 +4,17 @@ use pubgrub::Reporter;
 use zpm_primitives::{Descriptor, EcosystemName, Ident, Locator, Reference, ShorthandReference, WorkspaceIdentReference};
 use zpm_utils::{FromFileString, ToFileString};
 
+use crate::cargo::workspace::{IslandCrates, describe_island_crates};
 use crate::ecosystems::EcosystemRange;
 use crate::error::Error;
-use crate::install::{InstallContext, normalize_resolutions};
+use crate::install::{InstallContext, normalize_resolutions, verify_resolution_consistency};
 use crate::island_provider::IslandDependencyProvider;
 use crate::island_types::{IslandPackage, IslandPackageKey, IslandVersion, IslandVersionSet};
 use crate::lockfile::{Lockfile, LockfileIsland};
 use crate::linker;
 use crate::overrides::{OverrideAction, OverrideSet};
 use crate::project::{Project, Workspace, is_island_workspace};
+use crate::report::{ReportContext, with_context_result};
 use crate::resolvers::Resolution;
 
 /// A resolved island: config globs have been evaluated against the
@@ -28,6 +30,8 @@ pub struct ResolvedIsland {
     /// The ecosystem whose packages the linker of the island installs, which
     /// is the one of its workspaces
     pub ecosystem: EcosystemName,
+    /// The crates of the island, for the ones reading Cargo.toml files
+    pub crates: Option<IslandCrates>,
 
     /// The Python version of the island's own `.python-version`, once
     /// resolved (cf `Project::island_engines`)
@@ -115,12 +119,18 @@ pub fn resolve_islands(project: &Project, config_islands: &BTreeMap<String, zpm_
             return Err(Error::EmptyIsland(island_id.clone()));
         }
 
+        let crates = match ecosystem {
+            EcosystemName::Cargo => Some(describe_island_crates(&project.project_cwd, project.cargo_workspace(island_id)?.clone(), &island_workspaces)?),
+            _ => None,
+        };
+
         resolved.push(ResolvedIsland {
             id: island_id.clone(),
             workspace_idents: island_workspaces.iter().map(|workspace| workspace.name.clone()).collect(),
             root_descriptors: island_workspaces.iter().map(|workspace| workspace.descriptor()).collect(),
             linker: island_def.linker.value,
             ecosystem,
+            crates,
             engine_python_version: None,
         });
     }
@@ -202,15 +212,25 @@ pub async fn resolve_island(
             IslandVersionSet::exact_singleton(ws_version),
         );
 
+        // Cargo locks everything its crates may depend on, whatever is
+        // about to be built
+        let Some(manifest) = workspace.package_json() else {
+            let crates = island.crates.as_ref()
+                .expect("Assertion failed: The crates should be in a Cargo island");
+
+            workspace_deps.insert(workspace.name.clone(), crates.dependencies[&workspace.name].clone());
+            continue;
+        };
+
         // Collect this workspace's dependencies for the provider
         let mut deps: BTreeMap<Ident, Descriptor> = BTreeMap::new();
 
-        for (ident, descriptor) in &workspace.manifest.remote.dependencies {
+        for (ident, descriptor) in &manifest.remote.dependencies {
             deps.insert(ident.clone(), descriptor.clone());
         }
 
         if !ctx.prune_dev_dependencies {
-            for (ident, descriptor) in &workspace.manifest.dev_dependencies {
+            for (ident, descriptor) in &manifest.dev_dependencies {
                 deps.insert(ident.clone(), descriptor.clone());
             }
 
@@ -220,7 +240,7 @@ pub async fn resolve_island(
             if let Some(engines) = project.island_engines.get(&island.id) {
                 for descriptor in engines.descriptors() {
                     let is_declared
-                        = workspace.manifest.iter_hard_dependencies().any(|dependency| dependency.ident == &descriptor.ident);
+                        = manifest.iter_hard_dependencies().any(|dependency| dependency.ident == &descriptor.ident);
 
                     if !is_declared {
                         deps.insert(descriptor.ident.clone(), descriptor);
@@ -260,6 +280,14 @@ pub async fn resolve_island(
                 = locked_island.resolutions.values().all(|locator| locked_island.packages.contains_key(locator));
 
             if has_all_packages {
+                if ctx.check_resolutions {
+                    for (descriptor, locator) in &locked_island.resolutions {
+                        with_context_result(ReportContext::Descriptor(descriptor.clone()), async {
+                            verify_resolution_consistency(descriptor, locator)
+                        }).await?;
+                    }
+                }
+
                 let mut result
                     = island_result_from_lockfile(&island.id, locked_island)?;
 
@@ -440,10 +468,12 @@ fn is_locked_island_hash(locked_hash: &zpm_utils::Hash64, input_hash: &zpm_utils
 /// `InstallContext::leaf_workspaces`), its regular dependencies otherwise
 /// (never its development ones, as for uv's editable path dependencies).
 pub fn foreign_dependencies(ctx: &InstallContext<'_>, workspace: &Workspace) -> Result<BTreeMap<Ident, Descriptor>, Error> {
-    match ctx.leaf_workspaces.contains(&workspace.name) {
-        true => Ok(BTreeMap::new()),
-        false => normalize_workspace_dependencies(ctx, workspace, &workspace.manifest.remote.dependencies),
-    }
+    // What the crates depend on is up to their island
+    let Some(manifest) = workspace.package_json().filter(|_| !ctx.leaf_workspaces.contains(&workspace.name)) else {
+        return Ok(BTreeMap::new());
+    };
+
+    normalize_workspace_dependencies(ctx, workspace, &manifest.remote.dependencies)
 }
 
 /// Registry packages have the rules of the project applied to their
@@ -579,7 +609,9 @@ fn island_input_hash(ctx: &InstallContext<'_>, island: &ResolvedIsland, workspac
 ///   PyPI);
 /// - the `resolutions` of the island's workspaces apply to the island (on
 ///   top of the root workspace's), which lets each Python project keep its
-///   own overrides (uv's `override-dependencies`);
+///   own overrides (uv's `override-dependencies`). The crates have no use
+///   for them: they name packages of other registries, and Cargo refuses
+///   the versions its manifests don't ask for;
 /// - the islands linked with Node.js leave the dependencies of the
 ///   workspaces of other trees to those trees.
 fn island_context<'a>(ctx: &InstallContext<'a>, island: &ResolvedIsland) -> InstallContext<'a> {
@@ -605,13 +637,21 @@ fn island_context<'a>(ctx: &InstallContext<'a>, island: &ResolvedIsland) -> Inst
             .collect(),
     };
 
+    if island.ecosystem == EcosystemName::Cargo {
+        island_ctx.dependency_overrides = Default::default();
+        island_ctx.package_extensions = Default::default();
+
+        return island_ctx;
+    }
+
     let root_ident
         = project.root_workspace().name.clone();
 
     let island_overrides
         = project.workspaces.iter()
             .filter(|workspace| workspace.name != root_ident && island.workspace_idents.contains(&workspace.name))
-            .flat_map(|workspace| workspace.manifest.resolutions.to_rules())
+            .filter_map(|workspace| workspace.package_json())
+            .flat_map(|manifest| manifest.resolutions.to_rules())
             .collect::<Vec<_>>();
 
     if !island_overrides.is_empty() {

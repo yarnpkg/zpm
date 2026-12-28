@@ -37,14 +37,14 @@ async fn registry_auth(project: &Project) -> Result<(String, Option<String>), Er
         = project.active_workspace()?;
 
     let registry
-        = http_npm::get_publish_registry(&project.config, &workspace.manifest)?.to_string();
+        = http_npm::get_publish_registry(&project.config, workspace.required_package_json()?)?.to_string();
 
     let authorization
         = http_npm::get_authorization(&GetAuthorizationOptions {
             configuration: &project.config,
             http_client: &project.http_client,
             registry: &registry,
-            ident: workspace.manifest.name.as_ref(),
+            ident: workspace.package_json().and_then(|manifest| manifest.name.as_ref()),
             auth_mode: AuthorizationMode::AlwaysAuthenticate,
             allow_oidc: false,
         }).await?;

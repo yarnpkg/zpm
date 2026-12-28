@@ -89,7 +89,7 @@ impl Unlink {
 
         if self.targets.is_empty() {
             if self.all {
-                for (selector, range) in root_workspace.manifest.resolutions.iter() {
+                for (selector, range) in project.root_manifest().resolutions.iter() {
                     if matches!(range, Some(zpm_primitives::Range::Portal(_))) {
                         to_unlink.push(selector.target_ident().clone());
                     }
@@ -109,12 +109,12 @@ impl Unlink {
                                 = target_workspace.workspaces().await?;
 
                             // Add root workspace's name if it has one
-                            if let Some(name) = &target_workspace.manifest.name {
+                            if let Some(name) = target_workspace.package_json().and_then(|manifest| manifest.name.as_ref()) {
                                 to_unlink.push(name.clone());
                             }
 
                             for workspace in child_workspaces {
-                                if let Some(name) = &workspace.manifest.name {
+                                if let Some(name) = workspace.package_json().and_then(|manifest| manifest.name.as_ref()) {
                                     to_unlink.push(name.clone());
                                 }
                             }
@@ -122,13 +122,13 @@ impl Unlink {
                             let target_workspace
                                 = Workspace::from_root_path(&canonical_path)?;
 
-                            if let Some(name) = &target_workspace.manifest.name {
+                            if let Some(name) = target_workspace.package_json().and_then(|manifest| manifest.name.as_ref()) {
                                 to_unlink.push(name.clone());
                             }
                         }
                     }
                     UnlinkTarget::Glob(glob) => {
-                        for (selector, range) in root_workspace.manifest.resolutions.iter() {
+                        for (selector, range) in project.root_manifest().resolutions.iter() {
                             if matches!(range, Some(zpm_primitives::Range::Portal(_))) {
                                 let ident
                                     = selector.target_ident();

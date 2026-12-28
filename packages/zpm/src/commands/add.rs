@@ -44,6 +44,17 @@ use crate::{
 /// and have the ranges of Python (`yarn add 'httpx@>=0.27'`); the `^` modifier stands for a lower bound (`>=1.2.3`), `~` for a compatible release
 /// (`~=1.2.3`), and exact ranges for a pin (`==1.2.3`). Use the `npm:` protocol to add a package of the npm registry there.
 ///
+/// The workspaces that are crates (those of the islands using the `cargo` linker) get their `Cargo.toml` updated instead:
+///
+/// - The packages are crates, whose ranges have the meaning Cargo gives them (`1.2` accepts `1.3`). The features to enable can follow the range, as in
+///   `tokio@cargo:^1#features=rt,macros`.
+///
+/// - A crate declared by the `[workspace.dependencies]` of the project is inherited from there unless a range is given, and a crate of the same island
+///   is added by path.
+///
+/// - `-D,--dev` adds the crate to `[dev-dependencies]`, and `-O,--optional` marks it as optional. The other types of dependencies (`-P,--peer`, npm
+///   packages, git repositories, ...) are errors.
+///
 /// The versions that `npmMinimalAgeGate` holds back (published too recently) and those that `npmTrustPolicy` rejects (published with weaker
 /// trust evidence than earlier versions) are skipped when resolving ranges, and the command fails if nothing else matches. `--no-time-gate` and
 /// `--no-trust-gate` respectively disable those checks, including the overrides set in `npmScopes`, `sourceRules`, and `packageRules`, for all
@@ -71,6 +82,10 @@ use crate::{
 /// Add a package to the `devDependencies` of the current workspace
 ///
 /// `yarn add -D typescript`
+///
+/// Add a crate with some of its features to a crate of the project
+///
+/// `yarn add tokio@cargo:^1#features=rt,macros`
 ///
 /// Add a local package (gzipped tarball format) to the current workspace
 ///

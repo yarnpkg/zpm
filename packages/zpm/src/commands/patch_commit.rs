@@ -123,7 +123,7 @@ impl PatchCommit {
                 let mut document
                     = JsonDocument::new(manifest_content)?;
 
-                for dependency in workspace.manifest.iter_hard_dependencies() {
+                for dependency in workspace.package_json().into_iter().flat_map(|manifest| manifest.iter_hard_dependencies()) {
                     let unpatchified_descriptor
                         = Self::ensure_unpatched_descriptor(dependency.descriptor);
 

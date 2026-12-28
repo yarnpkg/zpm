@@ -15,8 +15,8 @@ use crate::{
 ///
 /// This command prints the list of workspaces in the project.
 ///
-/// - Only the workspaces of the same ecosystem as the current one are listed. The ecosystem of a workspace is the one of its linker: `py` for the
-///   islands using the `venv` linker, `js` otherwise. Use `-e,--ecosystem` to list other ones instead; it can be repeated.
+/// - Only the workspaces of the same ecosystem as the current one are listed. The ecosystem of a workspace is the one of its linker: `js`, `py` (the
+///   islands using the `venv` linker), or `rs` (those using `cargo`). Use `-e,--ecosystem` to list other ones instead; it can be repeated.
 ///
 /// - If `--since` is set, Yarn only lists workspaces modified since the specified ref. Without an explicit ref, Yarn uses the
 ///   `changesetBaseRefs` configuration (or the `YARN_CHANGESET_BASE` / `TURBO_SCM_BASE` environment variables). Changes to the
@@ -45,9 +45,9 @@ use crate::{
 ///
 /// `yarn workspaces list --json -v`
 ///
-/// List the Python workspaces
+/// List the crates
 ///
-/// `yarn workspaces list -e py`
+/// `yarn workspaces list -e rs`
 ///
 /// List the workspaces changed since the configured base refs
 ///
@@ -81,7 +81,7 @@ pub struct WorkspacesList {
     #[cli::option("--head")]
     head: Option<String>,
 
-    /// Only include the workspaces of this ecosystem (`js` or `py`) rather than of the current one; can be repeated
+    /// Only include the workspaces of this ecosystem (`js`, `py`, or `rs`) rather than of the current one; can be repeated
     #[cli::option("-e,--ecosystem", default = vec![])]
     ecosystems: Vec<EcosystemOption>,
 
@@ -155,7 +155,7 @@ impl WorkspacesList {
                 continue;
             }
 
-            if workspace.manifest.private == Some(true) && !self.private {
+            if workspace.package_json().and_then(|manifest| manifest.private) == Some(true) && !self.private {
                 continue;
             }
 
@@ -191,14 +191,14 @@ impl WorkspacesList {
                     let mut matched_paths = Vec::new();
                     let mut mismatched_strs = Vec::new();
 
-                    for hard in workspace.manifest.iter_hard_dependencies() {
+                    for hard in workspace.package_json().into_iter().flat_map(|manifest| manifest.iter_hard_dependencies()) {
                         let ident = hard.ident;
                         let descriptor = hard.descriptor;
-                        let Ok(target_workspace) = project.workspace_by_ident(ident) else {
+                        let Some(target_workspace) = project.try_package_workspace_by_ident(ident) else {
                             continue;
                         };
 
-                        let target_version = target_workspace.manifest.remote.version.as_ref();
+                        let target_version = target_workspace.version();
 
                         let matches = match &descriptor.range {
                             zpm_primitives::Range::WorkspaceMagic(_) => true,
@@ -227,6 +227,15 @@ impl WorkspacesList {
                         }
                     }
 
+                    for dependency in project.crate_dependencies(workspace) {
+                        let rel_path
+                            = &dependency.rel_path;
+
+                        if !matched_paths.contains(&rel_path) {
+                            matched_paths.push(rel_path);
+                        }
+                    }
+
                     workspace_dependencies = Some(matched_paths);
                     mismatched_workspace_dependencies = Some(mismatched_strs);
                 }
@@ -237,7 +246,7 @@ impl WorkspacesList {
 
                 let payload = Payload {
                     location: workspace_printed_path,
-                    name: workspace.manifest.name.as_ref(),
+                    name: workspace.package_json().map_or(Some(&workspace.name), |manifest| manifest.name.as_ref()),
                     workspace_dependencies,
                     mismatched_workspace_dependencies,
                     tree_hash,

@@ -47,8 +47,8 @@ fn matching_rc_registry_keys(document: &str, registry: &str) -> Result<Vec<Strin
 /// matching package rules.
 async fn publish_registry_auth(project: &Project, ident: &Ident) -> Result<(String, Option<String>), Error> {
     let workspace_manifest
-        = project.workspace_by_ident(ident).ok()
-            .map(|workspace| &workspace.manifest)
+        = project.try_package_workspace_by_ident(ident)
+            .and_then(|workspace| workspace.package_json())
             .filter(|manifest| manifest.name.as_ref() == Some(ident));
 
     let registry = match workspace_manifest {

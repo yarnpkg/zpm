@@ -25,6 +25,7 @@ pub fn island_linker_ecosystem(linker: IslandLinker) -> EcosystemName {
     match linker {
         IslandLinker::NodeModules => EcosystemName::Npm,
         IslandLinker::Venv => EcosystemName::Pypi,
+        IslandLinker::Cargo => EcosystemName::Cargo,
     }
 }
 
@@ -55,6 +56,15 @@ pub async fn link_project<'a>(project: &'a Project, install: &'a Install) -> Res
                 let island_result = nm::link_island_nm(project, install, island).await?;
                 result.packages_by_location.extend(island_result.packages_by_location);
                 result.build_requests.extend(island_result.build_requests);
+            },
+
+            // The crates are downloaded, but Cargo isn't told about them yet
+            IslandLinker::Cargo => {
+                for workspace in &project.workspaces {
+                    if island.workspace_idents.contains(&workspace.name) {
+                        result.packages_by_location.insert(workspace.rel_path.clone(), workspace.locator());
+                    }
+                }
             },
 
             IslandLinker::Venv => {

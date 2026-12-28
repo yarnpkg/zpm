@@ -404,7 +404,7 @@ pub async fn fetch_workspace_manifests_at_ref(project: &Project, git_ref: &str, 
     let mut changed_workspaces
         = Vec::new();
 
-    for workspace in &project.workspaces {
+    for workspace in project.package_json_workspaces() {
         let manifest_rel_path
             = workspace.rel_path.with_join_str(MANIFEST_NAME);
 

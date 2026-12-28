@@ -4,7 +4,7 @@ use itertools::Itertools;
 use zpm_primitives::{Descriptor, Ident, Locator, Reference, WorkspaceIdentRange, WorkspaceIdentReference, WorkspacePathRange, WorkspacePathReference};
 
 use crate::{
-    error::Error, install::{InstallContext, IntoResolutionResult, ResolutionResult}, lockfile::LockfileWorkspaceProfiles, manifest::Manifest, resolvers::Resolution
+    error::Error, install::{InstallContext, IntoResolutionResult, ResolutionResult}, lockfile::LockfileWorkspaceProfiles, manifest::Manifest, project::Workspace, resolvers::Resolution
 };
 
 /// The profile that applies to every workspace, whether they extend it or not.
@@ -145,9 +145,16 @@ fn order_profiles<'a>(extends: Vec<&'a str>, get_profile_extends: impl Fn(&'a st
     Ok(precedence)
 }
 
-fn resolve_workspace(context: &InstallContext<'_>, locator: Locator, manifest: Manifest) -> Result<ResolutionResult, Error> {
+fn resolve_workspace(context: &InstallContext<'_>, locator: Locator, workspace: &Workspace) -> Result<ResolutionResult, Error> {
     let project = context.project
         .expect("The project is required for resolving a workspace package");
+
+    // What a crate depends on is solved by its island, from its Cargo.toml
+    // (cf `island::resolve_island`)
+    let Some(manifest) = workspace.package_json() else {
+        return Resolution::new_empty(locator, zpm_semver::Version::new())
+            .into_resolution_result(context);
+    };
 
     let root_workspace
         = project.root_workspace();
@@ -162,7 +169,7 @@ fn resolve_workspace(context: &InstallContext<'_>, locator: Locator, manifest: M
         = is_root_workspace.then_some(&project.engines);
 
     let mut resolution
-        = workspace_resolution(&context.workspace_profiles, locator, manifest, engines, !context.prune_dev_dependencies)?;
+        = workspace_resolution(&context.workspace_profiles, locator, manifest.clone(), engines, !context.prune_dev_dependencies)?;
 
     // The workspaces of another tree get their dependencies from that tree
     // (cf `InstallContext::leaf_workspaces`); what this one would resolve
@@ -189,10 +196,8 @@ pub fn resolve_name_descriptor(context: &InstallContext<'_>, descriptor: &Descri
     let project = context.project
         .expect("The project is required for resolving a workspace package");
 
-    let manifest
-        = project.workspace_by_ident(&params.ident)?
-            .manifest
-            .clone();
+    let workspace
+        = project.workspace_by_ident(&params.ident)?;
 
     let reference = WorkspaceIdentReference {
         ident: params.ident.clone(),
@@ -201,7 +206,19 @@ pub fn resolve_name_descriptor(context: &InstallContext<'_>, descriptor: &Descri
     let locator
         = descriptor.resolve_with(reference.into());
 
-    resolve_workspace(context, locator, manifest)
+    resolve_workspace(context, locator, workspace)
+}
+
+/// The workspace that a range of the npm registry leads to, when they can
+/// (cf `enableTransparentWorkspaces`). The crates sharing the name of the
+/// package aren't it.
+pub fn resolve_transparent_descriptor(context: &InstallContext<'_>, descriptor: &Descriptor) -> Option<ResolutionResult> {
+    let workspace = context.project
+        .expect("The project is required for resolving a workspace package")
+        .workspace_set()
+        .try_package_by_ident(&descriptor.ident)?;
+
+    resolve_name_descriptor(context, descriptor, &WorkspaceIdentRange {ident: workspace.name.clone()}).ok()
 }
 
 pub fn resolve_path_descriptor(context: &InstallContext<'_>, descriptor: &Descriptor, params: &WorkspacePathRange) -> Result<ResolutionResult, Error> {
@@ -214,13 +231,14 @@ pub fn resolve_path_descriptor(context: &InstallContext<'_>, descriptor: &Descri
     resolve_name_descriptor(context, descriptor, &WorkspaceIdentRange {ident: workspace.name.clone()})
 }
 
-pub fn resolve_ident(context: &InstallContext<'_>, ident: &Ident) -> Option<ResolutionResult> {
+/// Same as `resolve_transparent_descriptor`, but the result only depends on
+/// the workspace.
+pub fn resolve_package_ident(context: &InstallContext<'_>, ident: &Ident) -> Option<ResolutionResult> {
     let project = context.project
         .expect("The project is required for resolving a workspace package");
 
-    let Ok(workspace) = project.workspace_by_ident(&ident) else {
-        return None;
-    };
+    let workspace = project.workspace_set()
+        .try_package_by_ident(ident)?;
 
     let locator = Locator::new(ident.clone(), WorkspaceIdentReference {
         ident: workspace.name.clone(),
@@ -241,24 +259,14 @@ pub fn resolve_locator_ident(context: &InstallContext<'_>, locator: &Locator, pa
     let project = context.project
         .expect("The project is required for resolving a workspace package");
 
-    let manifest = project
-        .workspace_by_ident(&params.ident)?
-        .manifest
-        .clone();
-
-    resolve_workspace(context, locator.clone(), manifest)
+    resolve_workspace(context, locator.clone(), project.workspace_by_ident(&params.ident)?)
 }
 
 pub fn resolve_locator_path(context: &InstallContext<'_>, locator: &Locator, params: &WorkspacePathReference) -> Result<ResolutionResult, Error> {
     let project = context.project
         .expect("The project is required for resolving a workspace package");
 
-    let manifest = project
-        .workspace_by_rel_path(&params.path)?
-        .manifest
-        .clone();
-
-    resolve_workspace(context, locator.clone(), manifest)
+    resolve_workspace(context, locator.clone(), project.workspace_by_rel_path(&params.path)?)
 }
 
 #[cfg(test)]

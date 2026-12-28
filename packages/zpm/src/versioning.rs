@@ -136,7 +136,7 @@ impl<'a> Versioning<'a> {
                     = self.project.workspace_by_ident(&ident)?;
 
                 let current_version
-                    = workspace.manifest.remote.version.as_ref()
+                    = workspace.version()
                         .ok_or_else(|| Error::NoVersionFoundForWorkspace(ident.clone()))?;
 
                 let resulting_version

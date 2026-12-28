@@ -94,7 +94,7 @@ impl<'a> Graph<'a> {
             }
 
             let kind = match workspace {
-                Some(workspace) if !is_production_dependency(&workspace.manifest, ident) => DependencyKind::Development,
+                Some(workspace) if workspace.package_json().is_none_or(|manifest| !is_production_dependency(manifest, ident)) => DependencyKind::Development,
                 _ => DependencyKind::Production,
             };
 
@@ -280,12 +280,12 @@ fn describe_workspace(workspace: &Workspace) -> Component {
         = Component::new(ComponentKind::Workspace, workspace.name.clone());
 
     component.version
-        = workspace.manifest.remote.version.as_ref()
+        = workspace.version()
             .map(|version| version.to_file_string());
 
     // Workspaces that aren't private are meant to be published, under the
     // name and version their manifest lists
-    if workspace.manifest.private != Some(true) {
+    if workspace.package_json().and_then(|manifest| manifest.private) != Some(true) {
         component.purl = component.version.as_ref()
             .and_then(|version| npm_purl(&workspace.name, version));
     }

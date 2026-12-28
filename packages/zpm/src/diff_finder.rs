@@ -93,6 +93,12 @@ pub trait DiffController {
     type Data: Debug + Send + Sync + Archive;
 
     fn is_relevant_entry(file_name: &str, file_type: &FileType) -> bool;
+
+    /// Whether a directory that `is_relevant_entry` accepts must still be
+    /// left out, given what's in it.
+    fn is_skipped_directory(_path: &Path) -> bool {
+        false
+    }
     fn get_file_data(path: &Path, metadata: &Metadata) -> Result<Self::Data, Error>;
 }
 
@@ -176,6 +182,10 @@ impl<TController: DiffController> DiffFinder<TController> {
             };
 
             if !TController::is_relevant_entry(file_name, &file_type) {
+                continue;
+            }
+
+            if file_type.is_dir() && TController::is_skipped_directory(&abs_path.with_join_str(file_name)) {
                 continue;
             }
 

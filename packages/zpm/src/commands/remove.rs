@@ -26,6 +26,8 @@ use crate::{
 ///
 /// This command accepts glob patterns as arguments. Make sure to escape the patterns, to prevent your own shell from trying to expand them.
 ///
+/// The workspaces that are crates (those of the islands using the `cargo` linker) get the dependencies removed from their `Cargo.toml`.
+///
 /// ## Examples
 ///
 /// Remove a dependency from the current project
@@ -67,9 +69,12 @@ impl Remove {
         let project
             = Project::new(None).await?;
 
-        let patterns = self.identifiers.iter()
+        let globs = self.identifiers.iter()
             .map(|ident| Glob::new(ident.as_str()).map_err(|_| Error::InvalidIdent(ident.to_file_string())))
             .collect::<Result<Vec<_>, _>>()?;
+
+        let patterns = globs.iter()
+            .collect::<Vec<_>>();
 
         let mut manifest_update
             = ManifestUpdate::new();
