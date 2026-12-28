@@ -1,6 +1,7 @@
-import {ppath, xfs}  from '@yarnpkg/fslib';
+import {ppath, xfs}       from '@yarnpkg/fslib';
 
-import {RunFunction} from '../../../../pkg-tests-core/sources/utils/tests';
+import {waitForTaskState} from '../../../../pkg-tests-core/sources/utils/tasks';
+import {RunFunction}      from '../../../../pkg-tests-core/sources/utils/tests';
 
 function cleanupDaemon(cb: RunFunction): RunFunction {
   return async args => {
@@ -48,9 +49,11 @@ describe(`Commands`, () => {
 
         await run(`install`);
 
+        await runSwitch(`switch`, `daemon`, `--open`);
+
         // Start the persistent task
         const serverPromise = runSwitch(`tasks`, `run`, `server`).catch(() => {});
-        await new Promise(resolve => setTimeout(resolve, 800));
+        await waitForTaskState(runSwitch, `server`, `live`);
 
         const {stdout} = await runSwitch(`tasks`, `--json`);
         const lines = stdout.trim().split(`\n`);
@@ -86,12 +89,14 @@ describe(`Commands`, () => {
 
         await run(`install`);
 
+        await runSwitch(`switch`, `daemon`, `--open`);
+
         // Start and then stop the persistent task
         const serverPromise = runSwitch(`tasks`, `run`, `server`).catch(() => {});
-        await new Promise(resolve => setTimeout(resolve, 800));
+        await waitForTaskState(runSwitch, `server`, `live`);
 
         await runSwitch(`tasks`, `stop`, `server`);
-        await new Promise(resolve => setTimeout(resolve, 500));
+        await waitForTaskState(runSwitch, `server`, `failed`);
 
         // Stopped tasks are removed from the persistent registry
         const {stdout} = await runSwitch(`tasks`, `--json`);
@@ -118,12 +123,14 @@ describe(`Commands`, () => {
 
         await run(`install`);
 
-        // Start both persistent tasks sequentially to avoid race
-        const apiPromise = runSwitch(`tasks`, `run`, `api`).catch(() => {});
-        await new Promise(resolve => setTimeout(resolve, 800));
+        await runSwitch(`switch`, `daemon`, `--open`);
 
+        // Start both persistent tasks
+        const apiPromise = runSwitch(`tasks`, `run`, `api`).catch(() => {});
         const webPromise = runSwitch(`tasks`, `run`, `web`).catch(() => {});
-        await new Promise(resolve => setTimeout(resolve, 800));
+
+        await waitForTaskState(runSwitch, `api`, `live`);
+        await waitForTaskState(runSwitch, `web`, `live`);
 
         const {stdout} = await runSwitch(`tasks`, `--json`);
         const lines = stdout.trim().split(`\n`);
