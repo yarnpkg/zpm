@@ -81,7 +81,7 @@ impl<'a> Graph<'a> {
     /// What the Cargo.toml of a workspace says about it, if it's a crate.
     fn crate_package(&self, workspace: &Workspace) -> Option<&CargoPackage> {
         self.cargo_islands.iter()
-            .find_map(|island| island.crates.as_ref()?.packages.get(&workspace.name))
+            .find_map(|island| island.manifests.crates()?.packages.get(&workspace.name))
     }
 
     /// The dependencies of a package instance (which may be a virtual one),
@@ -98,7 +98,7 @@ impl<'a> Graph<'a> {
             = self.workspace(locator)?;
 
         let crates
-            = self.cargo_island(*tree_idx).and_then(|island| island.crates.as_ref());
+            = self.cargo_island(*tree_idx).and_then(|island| island.manifests.crates());
 
         let is_production_dependency = |workspace: &Workspace, ident: &Ident| match crates {
             Some(crates) => !crates.dev_dependencies.get(&workspace.name).is_some_and(|dependencies| dependencies.contains(ident)),

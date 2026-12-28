@@ -32,7 +32,7 @@ use crate::{
     cargo::{manifest::{CARGO_MANIFEST_NAME, CargoWorkspace}, workspace::{LoadedCrates, load_crates}},
     ecosystems::{DependencyScope, EcosystemExt, EcosystemOption},
     manifest_finder::{CachedManifestFinder, FoundManifest},
-    manifests::{CrateManifest, ManifestKind, WorkspaceManifest},
+    manifests::{CrateManifest, DependencyKind, ManifestKind, WorkspaceDependency, WorkspaceManifest},
     npm::NpmEntryExt,
     primitives_exts::RangeExt,
     report::{StreamReport, StreamReportConfig, async_section, current_report, with_report_result},
@@ -1194,11 +1194,53 @@ impl Project {
         Ok(workspace)
     }
 
-    /// The workspaces of the crates that the crate of a workspace depends on.
-    pub fn crate_dependencies<'a>(&'a self, workspace: &'a Workspace) -> impl Iterator<Item = &'a Workspace> {
-        workspace.crate_manifest().into_iter()
-            .flat_map(|crate_manifest| &crate_manifest.dependencies)
-            .filter_map(|rel_path| self.workspaces_by_rel_path.get(rel_path).map(|idx| &self.workspaces[*idx]))
+    /// Makes sure that the workspaces only depend on the workspaces of their
+    /// own format: a package can't depend on a crate, which is only
+    /// installed for the other crates (and the other way around). It's for
+    /// the installs to report, so that the commands editing the manifests
+    /// can still fix them.
+    fn check_workspace_dependencies(&self) -> Result<(), Error> {
+        for workspace in &self.workspaces {
+            for dependency in self.dependencies_on_workspaces(workspace) {
+                let Some(declared) = dependency.declared else {
+                    continue;
+                };
+
+                if dependency.workspace.manifest_kind() != workspace.manifest_kind() {
+                    return Err(Error::CrossFormatDependency {
+                        workspace: workspace.name.clone(),
+                        descriptor: declared.descriptor,
+                        kind: dependency.workspace.manifest_kind(),
+                    });
+                }
+            }
+        }
+
+        Ok(())
+    }
+
+    /// The dependencies of a workspace on the other workspaces of the
+    /// project: those leading to one, and those named after one of the same
+    /// format (a `package.json` never depends on a crate, whatever their
+    /// names).
+    pub fn dependencies_on_workspaces<'a>(&'a self, workspace: &'a Workspace) -> Vec<WorkspaceDependency<'a>> {
+        let kind
+            = workspace.manifest_kind();
+
+        let named = |ident: &Ident| self.workspace_by_ident(ident).ok()
+            .filter(|target| target.manifest_kind() == kind);
+
+        let dependencies = workspace.manifest.dependencies().into_iter().filter_map(|declared| {
+            let target = self.try_workspace_by_descriptor(&declared.descriptor).ok().flatten()
+                .or_else(|| named(&declared.descriptor.ident))?;
+
+            Some(WorkspaceDependency {workspace: target, declared: Some(declared)})
+        });
+
+        let peer_dependencies = workspace.manifest.peer_dependencies().into_iter()
+            .filter_map(|(ident, _)| Some(WorkspaceDependency {workspace: named(&ident)?, declared: None}));
+
+        dependencies.chain(peer_dependencies).collect()
     }
 
     pub fn workspace_by_rel_path(&self, rel_path: &Path) -> Result<&Workspace, Error> {
@@ -1218,23 +1260,20 @@ impl Project {
                 continue;
             }
 
-            // What the crates depend on is up to Cargo
-            let Some(manifest) = self.workspace_by_ident(&ident)?.package_json() else {
-                continue;
-            };
+            for dependency in self.dependencies_on_workspaces(self.workspace_by_ident(&ident)?) {
+                let Some(declared) = &dependency.declared else {
+                    continue;
+                };
 
-            let mut relevant_dependencies
-                = manifest.remote.dependencies.values()
-                    .chain(manifest.remote.optional_dependencies.values())
-                    .collect::<Vec<_>>();
+                let is_relevant = match declared.kind {
+                    DependencyKind::Regular | DependencyKind::Optional => true,
+                    DependencyKind::Dev => include_dev_dependencies,
+                };
 
-            if include_dev_dependencies {
-                relevant_dependencies.extend(manifest.dev_dependencies.values());
-            }
-
-            for dependency in relevant_dependencies {
-                if let Some(workspace) = self.try_workspace_by_descriptor(dependency)? {
-                    process_queue.push(workspace.name.clone());
+                // The ranges only named after a workspace get their package
+                // from elsewhere
+                if is_relevant && self.try_workspace_by_descriptor(&declared.descriptor)?.is_some() {
+                    process_queue.push(dependency.workspace.name.clone());
                 }
             }
         }
@@ -1283,10 +1322,16 @@ impl Project {
         None
     }
 
+    /// Whether an island resolves and links the dependencies of the
+    /// workspace, instead of the project.
+    pub fn is_island_workspace(&self, workspace: &Workspace) -> bool {
+        workspace.island.is_some()
+    }
+
     /// The dependencies the manifests of the workspaces of the given
-    /// ecosystems declare (cf `WorkspaceManifest::declarations`). Those a file
-    /// declares for several workspaces (the ones the crates inherit from the
-    /// root manifest, say) are only listed once.
+    /// ecosystems declare. Those a file declares for several workspaces (the
+    /// ones the crates inherit from the root manifest, say) are only listed
+    /// once.
     pub fn list_declarations(&self, ecosystems: &BTreeSet<EcosystemName>) -> Result<Vec<Declaration>, Error> {
         let mut declarations
             = Vec::new();
@@ -1306,12 +1351,6 @@ impl Project {
         }
 
         Ok(declarations)
-    }
-
-    /// Whether an island resolves and links the dependencies of the
-    /// workspace, instead of the project.
-    pub fn is_island_workspace(&self, workspace: &Workspace) -> bool {
-        workspace.island.is_some()
     }
 
     /// The ecosystem of an island: the one its linker installs.
@@ -2370,6 +2409,8 @@ impl Project {
     }
 
     pub async fn run_install(&mut self, options: RunInstallOptions) -> Result<InstallResult, Error> {
+        self.check_workspace_dependencies()?;
+
         // No two installs of a project may run at the same time (see
         // `install_lock`); lazy installs already hold the lock by now
         let (_install_lock, waited)
@@ -2840,6 +2881,7 @@ pub struct Workspace {
     /// The island whose patterns match the workspace and whose linker
     /// installs its ecosystem, which installs it instead of the project
     pub island: Option<String>,
+
     pub last_changed_at: u128,
 }
 
@@ -3053,7 +3095,7 @@ impl Workspace {
             name: Ident::new(&crate_name),
             path: root.with_join(rel_path),
             rel_path: rel_path.clone(),
-            manifest: WorkspaceManifest::CargoToml(CrateManifest {name: crate_name, dependencies: BTreeSet::new()}),
+            manifest: WorkspaceManifest::CargoToml(CrateManifest {name: crate_name, dependencies: vec![]}),
             ecosystem: EcosystemName::Cargo,
             island: None,
             last_changed_at,

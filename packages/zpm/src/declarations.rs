@@ -165,12 +165,12 @@ impl Declaration {
             = BTreeMap::new();
 
         for workspace in &project.workspaces {
-            let scope
-                = project.dependency_scope(workspace);
-
             let Some(manifest) = workspace.package_json() else {
                 continue;
             };
+
+            let scope
+                = project.dependency_scope(workspace);
 
             for profile in applicable_profiles(&profiles, manifest)? {
                 profile_scopes.entry(profile.to_string())
