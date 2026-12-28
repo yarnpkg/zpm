@@ -1,4 +1,5 @@
-import {ppath, xfs} from '@yarnpkg/fslib';
+import {ppath, xfs}  from '@yarnpkg/fslib';
+import {tests, yarn} from 'pkg-tests-core';
 
 // Capturing a backtrace walks the whole stack, which is very expensive in
 // static builds; RUST_BACKTRACE=1 used to make installs an order of
@@ -59,6 +60,30 @@ describe(`Features`, () => {
         }),
       );
     }
+
+    test(
+      `it shouldn't capture backtraces for expected errors when installing crates`,
+      makeTemporaryEnv({
+        workspaces: [`crates/*`],
+      }, async ({path, run}) => {
+        await yarn.writeConfiguration(path, {
+          cargoRegistryServer: `${await tests.startPackageServer()}/cargo/`,
+          unstableIslands: {rust: {workspaces: [`*`], linker: `cargo`}},
+        });
+
+        await xfs.mkdirPromise(ppath.join(path, `crates/app/src`), {recursive: true});
+        await xfs.writeFilePromise(ppath.join(path, `crates/app/src/lib.rs`), ``);
+        await xfs.writeFilePromise(ppath.join(path, `crates/app/Cargo.toml`), `[package]\nname = "app"\n\n[dependencies]\ncargo-one-dep = "1"\n`);
+
+        const firstInstall = await run(`install`, {env: reportEnv});
+        expect(firstInstall.stderr).toContain(`Captured backtraces: 0\n`);
+
+        await xfs.removePromise(ppath.join(path, `crates/app/Cargo.lock`));
+
+        const secondInstall = await run(`install`, {env: reportEnv});
+        expect(secondInstall.stderr).toContain(`Captured backtraces: 0\n`);
+      }),
+    );
 
     test(
       `it should print a backtrace for reported I/O errors when RUST_BACKTRACE is set`,

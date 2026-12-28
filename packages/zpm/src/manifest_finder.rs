@@ -48,8 +48,9 @@ impl CachedManifestFinder {
         // the new version may parse some of their fields differently
         let save_state
             = save_state_path
-                .fs_read_prealloc()
+                .fs_read_if_exists()
                 .ok()
+                .flatten()
                 .and_then(|save_data| CacheState::from_slice(&save_data).ok())
                 .filter(|save_state: &CacheState<FoundManifest>| save_state.version == get_bin_version())
                 .unwrap_or_else(|| CacheState::new(Vec::new()));

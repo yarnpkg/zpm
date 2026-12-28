@@ -1941,12 +1941,13 @@ impl Project {
 
         // Islands are covered by the same checks as the rest of the project
         // (manifests, configuration, lockfile); we only need to make sure
-        // their venvs haven't been removed.
+        // that their venvs haven't been removed, and that the files Cargo
+        // reads are still those the install wrote.
         let venvs_missing = self.workspaces.iter()
             .filter(|workspace| self.try_island_by_rel_path(&workspace.rel_path, IslandLinker::Venv).is_some())
             .any(|workspace| !workspace.path.with_join_str(".venv/bin/python").fs_exists());
 
-        if venvs_missing {
+        if venvs_missing || !crate::linker::cargo::are_islands_installed(self) {
             return Ok(false);
         }
 

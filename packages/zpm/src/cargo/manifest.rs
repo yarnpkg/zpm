@@ -148,6 +148,16 @@ pub struct CargoWorkspace {
 }
 
 impl CargoWorkspace {
+    /// The folder of the root manifest, which is the root of the project.
+    pub fn root_path(&self) -> Path {
+        self.manifest_path.dirname()
+            .expect("Assertion failed: The manifest should be in a folder")
+    }
+
+    pub fn lock_path(&self) -> Path {
+        self.root_path().with_join_str(crate::cargo::lock::CARGO_LOCK_NAME)
+    }
+
     /// The versions of Rust that the crates it depends on should support.
     /// When no member sets a `rust-version`, Cargo goes by the version of
     /// Rust that's installed; we don't, for the lockfile not to depend on

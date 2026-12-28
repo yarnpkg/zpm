@@ -719,6 +719,21 @@
       "default": "https://registry.npmjs.org",
       "examples": ["https://registry.example.org"]
     },
+    "cargoRegistryServer": {
+      "_package": "@yarnpkg/core",
+      "title": "Define the sparse index to read the Rust crates from.",
+      "description": "Used by the [`cargo:` protocol](/protocol/cargo). Cargo's `sparse+` prefix is optional.",
+      "type": "string",
+      "format": "uri",
+      "default": "https://index.crates.io/"
+    },
+    "cargoMinimalAgeGate": {
+      "_package": "@yarnpkg/core",
+      "title": "Minimum age of a crate version required before installation.",
+      "description": "The versions published more recently than this duration are ignored. The versions whose publication time isn't in the index are never filtered. Can be overridden per crate through `packageRules`, or per index through `sourceRules`.",
+      "type": "string",
+      "default": "0s"
+    },
     "pypiRegistryServer": {
       "_package": "@yarnpkg/core",
       "title": "Define the PyPI registry to use when fetching Python packages.",
@@ -886,7 +901,7 @@
     "packageRules": {
       "_package": "@yarnpkg/core",
       "title": "Package-specific configuration rules.",
-      "description": "Rules are applied in order, and later matching rules override earlier ones. Each rule must define at least one of `ecosystemFilter` (`npm` or `pypi`) or `packageFilter` (a package name glob pattern). Besides the filters, a rule accepts `npmRegistryServer`, `npmPublishRegistry`, `npmMinimalAgeGate`, `npmTrustPolicy`, `npmAlwaysAuth`, `npmAuthIdent`, `npmAuthToken`, `pypiRegistryServer`, `pypiMinimalAgeGate`, `pypiAuthIdent`, and `pypiAuthToken`, which override the matching global settings for the packages it matches. Package rules take precedence over `npmScopes`, `npmRegistries`, and `sourceRules`.",
+      "description": "Rules are applied in order, and later matching rules override earlier ones. Each rule must define at least one of `ecosystemFilter` (`npm`, `pypi` or `cargo`) or `packageFilter` (a package name glob pattern). Besides the filters, a rule accepts `npmRegistryServer`, `npmPublishRegistry`, `npmMinimalAgeGate`, `npmTrustPolicy`, `npmAlwaysAuth`, `npmAuthIdent`, `npmAuthToken`, `pypiRegistryServer`, `pypiMinimalAgeGate`, `pypiAuthIdent`, `pypiAuthToken`, and `cargoMinimalAgeGate`, which override the matching global settings for the packages it matches. Package rules take precedence over `npmScopes`, `npmRegistries`, and `sourceRules`.",
       "type": "array",
       "items": {
         "type": "object",
@@ -917,6 +932,10 @@
           "pypiMinimalAgeGate": {
             "_hidden": true,
             "anyOf": [{"$ref": "#/properties/pypiMinimalAgeGate"}, {"type": "null"}]
+          },
+          "cargoMinimalAgeGate": {
+            "_hidden": true,
+            "anyOf": [{"$ref": "#/properties/cargoMinimalAgeGate"}, {"type": "null"}]
           },
           "pypiAuthIdent": {
             "_hidden": true,
@@ -1001,7 +1020,7 @@
     "sourceRules": {
       "_package": "@yarnpkg/core",
       "title": "Source-specific configuration rules.",
-      "description": "Rules are applied in order, and later matching rules override earlier ones. Each rule must define at least one of `ecosystemFilter` (`npm` or `pypi`) or `registryFilter` (a registry or index URL, compared after normalizing trailing slashes). Besides the filters, a rule accepts `npmMinimalAgeGate`, `npmTrustPolicy`, `npmAlwaysAuth`, `npmAuthIdent`, `npmAuthToken`, `pypiMinimalAgeGate`, `pypiAuthIdent`, and `pypiAuthToken`, which override the matching global settings for the requests sent to the sources it matches. Source rules take precedence over `npmScopes` and `npmRegistries`, and are themselves overridden by `packageRules`.",
+      "description": "Rules are applied in order, and later matching rules override earlier ones. Each rule must define at least one of `ecosystemFilter` (`npm`, `pypi` or `cargo`) or `registryFilter` (a registry or index URL, compared after normalizing trailing slashes). Besides the filters, a rule accepts `npmMinimalAgeGate`, `npmTrustPolicy`, `npmAlwaysAuth`, `npmAuthIdent`, `npmAuthToken`, `pypiMinimalAgeGate`, `pypiAuthIdent`, `pypiAuthToken`, and `cargoMinimalAgeGate`, which override the matching global settings for the requests sent to the sources it matches. Source rules take precedence over `npmScopes` and `npmRegistries`, and are themselves overridden by `packageRules`.",
       "type": "array",
       "items": {
         "type": "object",
@@ -1029,6 +1048,10 @@
           "pypiMinimalAgeGate": {
             "_hidden": true,
             "anyOf": [{"$ref": "#/properties/pypiMinimalAgeGate"}, {"type": "null"}]
+          },
+          "cargoMinimalAgeGate": {
+            "_hidden": true,
+            "anyOf": [{"$ref": "#/properties/cargoMinimalAgeGate"}, {"type": "null"}]
           },
           "pypiAuthIdent": {
             "_hidden": true,
@@ -1756,7 +1779,7 @@
     "unstableIslands": {
       "_package": "@yarnpkg/core",
       "title": "Configuration of resolution islands.",
-      "description": "Each island resolves its transitive dependencies in isolation using a constraint solver, producing at most one version of each package per island. Each entry accepts:\n\n- `workspaces`: the workspace name glob patterns belonging to the island.\n- `linker`: `node-modules`, or `venv` for Python workspaces using the [`pypi:` protocol](/protocol/pypi).\n- `pythonVersion`: the Python version of the island, overriding the `.python-version` files (the island's and the project's) and the global `pythonVersion` setting.\n- `pypiConstraints`: PEP 508 requirements restricting the versions the island may select, without adding the packages to the island (like uv's `constraint-dependencies`).",
+      "description": "Each island resolves its transitive dependencies in isolation using a constraint solver, producing a single version of each package per island (one per compatibility line for the crates). Each entry accepts:\n\n- `workspaces`: the workspace name glob patterns belonging to the island.\n- `linker`: `node-modules`, `venv` for Python workspaces using the [`pypi:` protocol](/protocol/pypi), or `cargo` for the Rust crates (cf the [`cargo:` protocol](/protocol/cargo)).\n- `pythonVersion`: the Python version of the island, overriding the `.python-version` files (the island's and the project's) and the global `pythonVersion` setting.\n- `pypiConstraints`: PEP 508 requirements restricting the versions the island may select, without adding the packages to the island (like uv's `constraint-dependencies`).",
       "type": "object",
       "patternProperties": {
         "^(.+)$": {
@@ -1774,7 +1797,7 @@
               "_hidden": true,
               "description": "The linker to use for the workspaces of this island.",
               "type": "string",
-              "enum": ["node-modules", "venv"]
+              "enum": ["node-modules", "venv", "cargo"]
             },
             "pythonVersion": {
               "_hidden": true,
