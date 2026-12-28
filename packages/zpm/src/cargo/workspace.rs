@@ -11,9 +11,9 @@ use zpm_utils::{Path, ToFileString, ToHumanString};
 
 use crate::{
     cargo::{
-        index::DependencyKind,
-        manifest::{CARGO_MANIFEST_NAME, CargoDependencyKind, CargoDependencySource, CargoManifests, CargoMember, CargoPackage, CargoWorkspace, generated_resolver},
-        summary::{CrateDependency, CrateSource, CrateSummary, declare_dependencies},
+        manifest::{CARGO_MANIFEST_NAME, CargoManifests, CargoMember, CargoPackage, CargoWorkspace, generated_resolver},
+        repository::IslandGitSources,
+        summary::{CrateSource, CrateSummary, convert_dependencies, declare_dependencies},
     },
     error::Error,
     manifests::{WorkspaceManifest, cargo_toml::declare_dependency},
@@ -275,6 +275,9 @@ pub fn describe_crates(project_cwd: &Path, workspace: CargoWorkspace, idents_by_
     let mut dev_dependencies
         = BTreeMap::new();
 
+    let git_sources
+        = IslandGitSources::default();
+
     for member in &workspace.members {
         let manifest_path = project_cwd
             .with_join(&member.rel_path)
@@ -282,8 +285,11 @@ pub fn describe_crates(project_cwd: &Path, workspace: CargoWorkspace, idents_by_
 
         let ident
             = idents_by_path[&member.rel_path];
-        let summary
+        let mut summary
             = summarize_member(&manifest_path, member, idents_by_path)?;
+
+        // The members come in the order Cargo reads them
+        summary.respell_git_sources(|source| git_sources.spell(source));
 
         let declared
             = declare_dependencies(&summary.active_dependencies(&summary.all_features()))?;
@@ -309,48 +315,12 @@ pub fn describe_crates(project_cwd: &Path, workspace: CargoWorkspace, idents_by_
 /// What a crate of the project depends on. Unlike for the crates of the
 /// registry, its development dependencies count.
 fn summarize_member(manifest_path: &Path, member: &CargoMember, idents_by_path: &BTreeMap<&Path, &Ident>) -> Result<CrateSummary, Error> {
-    let mut dependencies
-        = Vec::new();
-
-    for dependency in &member.dependencies {
-        let source = match &dependency.source {
-            CargoDependencySource::Path {path, ..} => {
-                // Cargo would silently make it part of the workspace
-                let ident = idents_by_path.get(path)
-                    .copied()
-                    .ok_or_else(|| unsupported(manifest_path, format!("{} is in {}, which isn't a workspace of the same island", dependency.name, path.to_print_string())))?;
-
-                CrateSource::Workspace(ident.clone())
-            },
-
-            CargoDependencySource::Git {..} => {
-                return Err(unsupported(manifest_path, format!("{} comes from a git repository, which isn't supported yet", dependency.name)));
-            },
-
-            CargoDependencySource::Registry {registry: Some(registry), ..} => {
-                return Err(unsupported(manifest_path, format!("{} comes from the {} registry; only crates.io is supported yet", dependency.name, registry)));
-            },
-
-            CargoDependencySource::Registry {requirement, ..} => CrateSource::Registry {
-                crate_name: dependency.crate_name().to_string(),
-                requirement: requirement.clone(),
-            },
-        };
-
-        dependencies.push(CrateDependency {
-            name: dependency.name.clone(),
-            source,
-            kind: match dependency.kind {
-                CargoDependencyKind::Normal => DependencyKind::Normal,
-                CargoDependencyKind::Build => DependencyKind::Build,
-                CargoDependencyKind::Dev => DependencyKind::Dev,
-            },
-            has_target: dependency.target.is_some(),
-            optional: dependency.optional,
-            default_features: dependency.default_features,
-            features: dependency.features.clone(),
-        });
-    }
+    // Cargo would silently make the other crates part of the workspace
+    let dependencies = convert_dependencies(member, |dependency, path, _| {
+        idents_by_path.get(path)
+            .map(|ident| CrateSource::Workspace((*ident).clone()))
+            .ok_or_else(|| format!("{} is in {}, which isn't a workspace of the same island", dependency.name, path.to_print_string()))
+    }).map_err(|reason| unsupported(manifest_path, reason))?;
 
     CrateSummary::new(dependencies, &member.features, member.package.links.clone())
         .map_err(|reason| Error::InvalidCargoManifest(manifest_path.clone(), reason))

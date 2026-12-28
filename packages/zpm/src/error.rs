@@ -961,6 +961,12 @@ pub enum Error {
     #[error("Version {} of crate {} isn't in the index", DataType::Code.colorize(.1), DataType::Code.colorize(.0))]
     CrateVersionNotFound(String, String),
 
+    #[error("The repository {} doesn't have a crate {} that can be used: {}", .1, DataType::Code.colorize(.0), .2)]
+    RepositoryCrateNotFound(String, String, String),
+
+    #[error("The repository {} doesn't have the revision {}", .0, DataType::Code.colorize(.1))]
+    GitRevisionNotFound(String, String),
+
     #[error("The Cargo index at {0} can't be read: {1}")]
     InvalidCargoIndex(String, String),
 

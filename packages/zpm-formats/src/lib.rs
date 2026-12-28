@@ -147,6 +147,20 @@ impl<'a> Entry<'a> {
         }
     }
 
+    /// The entry, once it doesn't need the archive it was read from.
+    pub fn into_owned(self) -> Entry<'static> {
+        Entry {
+            name: self.name,
+            mode: self.mode,
+            crc: self.crc,
+            data: Cow::Owned(self.data.into_owned()),
+            compression: self.compression.map(|compression| Compression {
+                data: Cow::Owned(compression.data.into_owned()),
+                algorithm: compression.algorithm,
+            }),
+        }
+    }
+
     pub fn compress_in_place(&mut self, algorithm: CompressionAlgorithm) {
         let compressed_data = match algorithm {
             CompressionAlgorithm::Deflate(level) => {

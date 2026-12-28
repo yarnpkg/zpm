@@ -14,7 +14,7 @@
 use std::{cell::RefCell, collections::{BTreeMap, BTreeSet}};
 
 use serde::Deserialize;
-use zpm_primitives::{CargoRequirement, CargoVersion};
+use zpm_primitives::{CargoGitRevision, CargoGitSource, CargoRequirement, CargoVersion};
 use zpm_utils::{FromFileString, Path, ToHumanString};
 
 use crate::{
@@ -35,14 +35,6 @@ pub enum CargoDependencyKind {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub enum CargoGitReference {
-    DefaultBranch,
-    Branch(String),
-    Tag(String),
-    Rev(String),
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum CargoDependencySource {
     /// A registry: crates.io, unless named otherwise. That's by a name from
     /// the configuration of Cargo (the `registry` key), or by the URL of its
@@ -59,9 +51,10 @@ pub enum CargoDependencySource {
         requirement: Option<CargoRequirement>,
     },
 
+    /// A crate of a git repository, whose version the requirement, if any,
+    /// must accept.
     Git {
-        url: String,
-        reference: CargoGitReference,
+        source: CargoGitSource,
         requirement: Option<CargoRequirement>,
     },
 }
@@ -392,25 +385,9 @@ fn resolve_inherited(manifest_path: &Path, name: &str, value: Option<MaybeInheri
 /// A dependency declared with `workspace = true` gets the declaration of
 /// the workspace, along with the features and the `optional` flag of its
 /// own. Like Cargo, its `default-features` only counts when the workspace
-/// disables them; it can't disable those the workspace enables.
+/// disables them; it can't disable those the workspace enables. The other
+/// keys are ignored, which Cargo only warns about.
 fn inherit_dependency(manifest_path: &Path, name: &str, dependency: RawDetailedDependency, workspace: &WorkspaceInheritance<'_>) -> Result<RawDetailedDependency, Error> {
-    // Cargo refuses what would say where the dependency comes from
-    let overridden_keys = [
-        ("version", dependency.version.is_some()),
-        ("path", dependency.path.is_some()),
-        ("git", dependency.git.is_some()),
-        ("branch", dependency.branch.is_some()),
-        ("tag", dependency.tag.is_some()),
-        ("rev", dependency.rev.is_some()),
-        ("registry", dependency.registry.is_some()),
-        ("registry-index", dependency.registry_index.is_some()),
-        ("package", dependency.package.is_some()),
-    ];
-
-    if let Some((key, _)) = overridden_keys.iter().find(|(_, is_set)| *is_set) {
-        return Err(invalid(manifest_path, format!("`{}` is inherited from the workspace, and can't set `{}` as well", name, key)));
-    }
-
     let inherited
         = workspace.dependencies.get(name)
             .ok_or_else(|| invalid(manifest_path, format!("`{}` is inherited from the workspace, which doesn't declare it in `workspace.dependencies`", name)))?
@@ -489,17 +466,17 @@ fn convert_dependency(manifest_path: &Path, base_path: &Path, name: &str, depend
         },
 
         (None, Some(url)) => {
-            let reference = match (&dependency.branch, &dependency.tag, &dependency.rev) {
-                (None, None, None) => CargoGitReference::DefaultBranch,
-                (Some(branch), None, None) => CargoGitReference::Branch(branch.clone()),
-                (None, Some(tag), None) => CargoGitReference::Tag(tag.clone()),
-                (None, None, Some(rev)) => CargoGitReference::Rev(rev.clone()),
+            let revision = match (&dependency.branch, &dependency.tag, &dependency.rev) {
+                (None, None, None) => CargoGitRevision::DefaultBranch,
+                (Some(branch), None, None) => CargoGitRevision::Branch(branch.clone()),
+                (None, Some(tag), None) => CargoGitRevision::Tag(tag.clone()),
+                (None, None, Some(rev)) => CargoGitRevision::Rev(rev.clone()),
                 _ => return Err(invalid(manifest_path, format!("`{}` can only have one of `branch`, `tag` and `rev`", name))),
             };
 
             CargoDependencySource::Git {
-                url: url.clone(),
-                reference,
+                source: CargoGitSource::new(url, revision)
+                    .map_err(|err| invalid(manifest_path, format!("`{}`: {}", name, err)))?,
                 requirement,
             }
         },
@@ -565,10 +542,6 @@ fn convert_member(manifest_path: &Path, rel_path: &Path, raw: RawManifest, works
     let edition
         = resolve_inherited(manifest_path, "edition", package.edition, workspace, |package| package.edition.as_ref())?;
 
-    if let Some(edition) = &edition {
-        edition_resolver(edition).map_err(|err| invalid(manifest_path, err))?;
-    }
-
     let version = match version {
         Some(version) => CargoVersion::from_file_string(&version).map_err(|err| invalid(manifest_path, err))?,
         None => CargoVersion::from_file_string("0.0.0").unwrap(),
@@ -605,6 +578,17 @@ fn convert_member(manifest_path: &Path, rel_path: &Path, raw: RawManifest, works
         dependencies,
         features: raw.features,
     })
+}
+
+/// Reads the manifest of a crate that has nothing to inherit. The paths it
+/// has are left relative to its folder.
+pub fn read_standalone_crate(manifest_path: &Path, text: &str) -> Result<CargoMember, Error> {
+    let workspace = WorkspaceInheritance {
+        package: None,
+        dependencies: &RawDependencies::new(),
+    };
+
+    convert_member(manifest_path, &Path::new(), parse_raw_manifest(manifest_path, text)?, &workspace)
 }
 
 // ---------------------------------------------------------------------------
@@ -731,7 +715,14 @@ impl<'a> CargoManifests<'a> {
 
             check_named_workspace(&manifest_path, member_path, &raw)?;
 
-            members.insert(member_path.clone(), convert_member(&manifest_path, member_path, raw, &inheritance)?);
+            let member
+                = convert_member(&manifest_path, member_path, raw, &inheritance)?;
+
+            if let Some(edition) = &member.package.edition {
+                edition_resolver(edition).map_err(|err| invalid(&manifest_path, err))?;
+            }
+
+            members.insert(member_path.clone(), member);
         }
 
         let members
@@ -906,7 +897,7 @@ version.workspace = true
 rust-version = { workspace = true }
 
 [dependencies]
-serde = { workspace = true, features = ["derive"], optional = true, default-features = false }
+serde = { workspace = true, features = ["derive"], optional = true, default-features = false, version = "2", package = "ignored" }
 tokio = { workspace = true, default-features = true }
 shared.workspace = true
 "#);
@@ -975,9 +966,6 @@ name = "shared"
         let message = error(None, "[package]\nname = \"app\"\n\n[dependencies]\nboth = { path = \"x\", git = \"https://example.org/x\" }\n");
         assert!(message.contains("both a `path` and a `git`"), "{message}");
 
-        let message = error(Some("[workspace.dependencies]\nserde = \"1\"\n"), "[package]\nname = \"app\"\n\n[dependencies]\nserde = { workspace = true, version = \"2\" }\n");
-        assert!(message.contains("can't set `version` as well"), "{message}");
-
         let message = error(None, "[package]\nname = \"app\"\nrust-version = \"stable\"\n");
         assert!(message.contains("isn't a version of Rust"), "{message}");
 
@@ -1025,16 +1013,16 @@ d = { git = "https://example.org/d", rev = "abc" }
 
         let references = workspace.members[0].dependencies.iter()
             .map(|dependency| match &dependency.source {
-                CargoDependencySource::Git {reference, requirement, ..} => (reference.clone(), requirement.as_ref().map(|requirement| requirement.to_file_string())),
+                CargoDependencySource::Git {source, requirement} => (source.revision().clone(), requirement.as_ref().map(|requirement| requirement.to_file_string())),
                 other => panic!("Unexpected source: {:?}", other),
             })
             .collect::<Vec<_>>();
 
         assert_eq!(references, vec![
-            (CargoGitReference::DefaultBranch, None),
-            (CargoGitReference::Branch("next".to_string()), None),
-            (CargoGitReference::Tag("v1".to_string()), Some("^1".to_string())),
-            (CargoGitReference::Rev("abc".to_string()), None),
+            (CargoGitRevision::DefaultBranch, None),
+            (CargoGitRevision::Branch("next".to_string()), None),
+            (CargoGitRevision::Tag("v1".to_string()), Some("^1".to_string())),
+            (CargoGitRevision::Rev("abc".to_string()), None),
         ]);
 
         write(&root, "crates/app/Cargo.toml", "[package]\nname = \"app\"\n[dependencies]\na = { git = \"https://example.org/a\", tag = \"v1\", rev = \"abc\" }\n");

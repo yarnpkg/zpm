@@ -281,7 +281,7 @@ impl ContentFlags {
     fn extract_zip(locator: &Locator, archive_path: &Path) -> Result<Self, Error> {
         // Crates have neither a manifest Yarn reads nor scripts it runs:
         // Cargo builds them
-        if matches!(locator.reference, Reference::CargoShorthand(_) | Reference::CargoRegistry(_)) {
+        if matches!(locator.reference, Reference::CargoShorthand(_) | Reference::CargoRegistry(_) | Reference::CargoGit(_)) {
             return Ok(Self {
                 binaries: BTreeMap::new(),
                 build_commands: vec![],

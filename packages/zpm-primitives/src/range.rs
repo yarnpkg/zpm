@@ -6,7 +6,7 @@ use rkyv::Archive;
 use zpm_macro_enum::zpm_enum;
 use zpm_utils::{DataType, Hash64, Path, ToFileString, UrlEncoded};
 
-use crate::{CargoRangeParameters, CargoRequirement, PeerRange, PypiRangeParameters, PypiSpecifierSet, SemverPeerRange};
+use crate::{CargoGitSource, CargoRangeParameters, CargoRequirement, PeerRange, PypiRangeParameters, PypiSpecifierSet, SemverPeerRange};
 
 use super::{Descriptor, EcosystemName, Ident, Registry};
 
@@ -53,15 +53,20 @@ fn format_pypi_tag(ident: &Option<Ident>, tag: &str, parameters: &Option<PypiRan
     format!("{}{}", base, format_pypi_parameters(parameters))
 }
 
-fn format_cargo(ident: &Option<Ident>, requirement: &CargoRequirement, parameters: &Option<CargoRangeParameters>) -> String {
-    let base = match ident {
-        Some(ident) => format!("cargo:{}@{}", ident.to_file_string(), requirement.to_file_string()),
-        None => format!("cargo:{}", requirement.to_file_string()),
+fn format_cargo(params: &CargoRange) -> String {
+    let base = match &params.ident {
+        Some(ident) => format!("cargo:{}@{}", ident.to_file_string(), params.requirement.to_file_string()),
+        None => format!("cargo:{}", params.requirement.to_file_string()),
     };
 
-    match parameters {
-        Some(parameters) => format!("{}#{}", base, parameters.to_file_string()),
-        None => base,
+    let parameters = [
+        params.source.as_ref().map(|source| source.to_file_string()),
+        params.parameters.as_ref().map(|parameters| parameters.to_file_string()),
+    ].into_iter().flatten().collect::<Vec<_>>();
+
+    match parameters.is_empty() {
+        true => base,
+        false => format!("{}#{}", base, parameters.join("&")),
     }
 }
 
@@ -162,14 +167,16 @@ pub enum Range {
         parameters: Option<PypiRangeParameters>,
     },
 
-    /// A crate. The parameters are absent when the dependency asks for
-    /// the default features of the crate, and nothing else.
-    #[pattern(r"cargo:(?:(?<ident>[^#@]+)@)?(?<requirement>[^#@]*)(?:#(?<parameters>[^#]+))?")]
-    #[to_file_string(|params| format_cargo(&params.ident, &params.requirement, &params.parameters))]
-    #[to_print_string(|params| DataType::Range.colorize(&format_cargo(&params.ident, &params.requirement, &params.parameters)))]
+    /// A crate. It comes from crates.io unless it has a source, and the
+    /// parameters are absent when the dependency asks for the default
+    /// features of the crate, and nothing else.
+    #[pattern(r"cargo:(?:(?<ident>[^#@]+)@)?(?<requirement>[^#@]*)(?:#(?<source>git=[^#&]+(?:&(?:branch|tag|rev)=[^#&]*)?))?(?:[#&](?<parameters>[^#]+))?")]
+    #[to_file_string(|params| format_cargo(params))]
+    #[to_print_string(|params| DataType::Range.colorize(&format_cargo(params)))]
     Cargo {
         ident: Option<Ident>,
         requirement: CargoRequirement,
+        source: Option<CargoGitSource>,
         parameters: Option<CargoRangeParameters>,
     },
 
@@ -562,6 +569,9 @@ mod tests {
     #[case("cargo:serde_json@~1.0.100")]
     #[case("cargo:>=1.0, <3#features=derive,std&default-features=false")]
     #[case("cargo:openssl-src@^300#default-features=false")]
+    #[case("cargo:*#git=https://github.com/yarnpkg/zpm.git")]
+    #[case("cargo:openssl-src@^300#git=ssh://git@example.org/foo&branch=feat/bar&features=derive,std")]
+    #[case("cargo:*#git=https://example.org/foo&default-features=false")]
     fn test_range_value_roundtrip(#[case] str: &str) {
         let range
             = Range::from_file_string(str).unwrap();
@@ -591,6 +601,8 @@ mod tests {
     #[case("cargo:^1#optional")]
     #[case("cargo:^1#features=dep:serde")]
     #[case("cargo:1.2.3 || 2")]
+    #[case("cargo:^1#git=nowhere")]
+    #[case("cargo:^1#branch=next")]
     fn test_invalid_cargo_ranges(#[case] str: &str) {
         assert!(!matches!(Range::from_file_string(str), Ok(Range::Cargo(_))), "{str} parsed as a Cargo range");
     }

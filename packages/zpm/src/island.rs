@@ -253,6 +253,8 @@ pub async fn resolve_island(
         .map(|(_, locator)| locator.ident.clone())
         .collect::<BTreeSet<_>>();
 
+    island_ctx.ecosystems.settle_locked_versions(&mut locked_versions, &refreshed_idents);
+
     locked_versions.packages.retain(|key, _| !refreshed_idents.contains(&key.ident));
     locked_versions.slots.retain(|choice, _| !refreshed_idents.contains(&choice.ident));
 

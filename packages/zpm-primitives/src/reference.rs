@@ -41,6 +41,10 @@ fn format_cargo(ident: Option<&Ident>, version: &crate::CargoVersion) -> String 
     }
 }
 
+fn format_cargo_git(version: &crate::CargoVersion, source: &crate::CargoGitSource, commit: &str) -> String {
+    format!("cargo:{}#{}&commit={}", version.to_file_string(), source.to_file_string(), commit)
+}
+
 fn format_local(protocol: &str, path: &str, hash: &Option<Hash64>) -> String {
     match hash {
         Some(hash) => format!("{}:{}#{}", protocol, path, hash.to_file_string()),
@@ -123,6 +127,16 @@ pub enum Reference {
     CargoRegistry {
         ident: Ident,
         version: crate::CargoVersion,
+    },
+
+    /// A crate from a git repository.
+    #[pattern(r"cargo:(?<version>[^#@]*)#(?<source>git=[^#&]+(?:&(?:branch|tag|rev)=[^#&]*)?)&commit=(?<commit>[a-f0-9]+)")]
+    #[to_file_string(|params| format_cargo_git(&params.version, &params.source, &params.commit))]
+    #[to_print_string(|params| DataType::Reference.colorize(&format_cargo_git(&params.version, &params.source, &params.commit)))]
+    CargoGit {
+        version: crate::CargoVersion,
+        source: crate::CargoGitSource,
+        commit: String,
     },
 
     #[pattern(r"file:(?<path>.*\.(?:tgz|tar\.gz))(?:#(?<hash>[a-f0-9]*))?")]
@@ -372,6 +386,10 @@ impl Reference {
                 format!("cargo-{}", params.version.to_file_string())
             },
 
+            Reference::CargoGit(params) => {
+                format!("cargo-git-{}", params.version.to_file_string())
+            },
+
             Reference::Tarball(_) => {
                 "file".to_string()
             },
@@ -444,6 +462,7 @@ mod tests {
     use zpm_utils::{FromFileString, ToFileString};
 
     use super::Reference;
+    use crate::Locator;
 
     const COMMIT: &str = "0123456789abcdef0123456789abcdef01234567";
 
@@ -493,6 +512,22 @@ mod tests {
         assert!(matches!(reference, Reference::CargoShorthand(_) | Reference::CargoRegistry(_)));
         assert_eq!(reference.to_file_string(), str);
         assert_eq!(reference.slug(), slug);
+    }
+
+    #[rstest]
+    #[case("cargo:0.1.0#git=https://github.com/yarnpkg/zpm.git&commit={c}")]
+    #[case("cargo:0.1.0-beta.1+build#git=ssh://git@example.org/foo&branch=feat/bar&commit={c}")]
+    fn test_cargo_git_references(#[case] str: &str) {
+        let locator
+            = Locator::from_file_string(&format!("foo@{}", str.replace("{c}", COMMIT))).unwrap();
+
+        let Reference::CargoGit(params) = &locator.reference else {
+            panic!("{str} isn't a crate of a git repository");
+        };
+
+        assert_eq!(locator.ident.as_str(), "foo");
+        assert_eq!(params.commit, COMMIT);
+        assert_eq!(locator.to_file_string(), format!("foo@{}", str.replace("{c}", COMMIT)));
     }
 
     #[test]

@@ -1,9 +1,11 @@
-//! Resolution of the `cargo:` ranges against the index of crates.io.
+//! Resolution of the `cargo:` ranges against the index of crates.io, or the
+//! repository they name.
 //!
 //! What a crate depends on comes from its index entry: the dependencies
 //! of all its targets and platforms, as `Cargo.lock` lists them, and its
 //! build dependencies. Its development dependencies are left out; Cargo
-//! only uses those of the crates of the workspace.
+//! only uses those of the crates of the workspace. The crates of a repository
+//! only have their manifest to tell.
 //!
 //! On its own, a crate has none of its features. The Cargo islands are who
 //! knows which ones are enabled, and what they add (cf
@@ -11,16 +13,19 @@
 
 use std::{cmp::Reverse, collections::{BTreeMap, BTreeSet}};
 
-use zpm_primitives::{CargoRange, CargoRegistryReference, CargoRequirement, CargoShorthandReference, CargoVersion, Descriptor, Ident, Locator, Range, Reference};
+use zpm_primitives::{CargoGitReference, CargoGitSource, CargoRange, CargoRegistryReference, CargoRequirement, CargoShorthandReference, CargoVersion, Descriptor, Ident, Locator, Range, Reference};
 use zpm_semver::RangeKind;
-use zpm_utils::{FromFileString, ToFileString};
+use zpm_utils::{FromFileString, Path, ToFileString};
 
 use crate::{
     cargo::{
         index::{self, IndexClient, IndexEntry, IndexFile},
-        summary::{CrateSummary, declare_dependencies},
+        manifest::CARGO_MANIFEST_NAME,
+        repository,
+        requirement::CrateVersion,
+        summary::{CrateSummary, accepted_versions, declare_dependencies},
     },
-    ecosystems::{DependencyScope, Ecosystem, cargo::CargoEcosystem},
+    ecosystems::{DependencyScope, Ecosystem, cargo::{CargoEcosystem, CrateReference}},
     error::Error,
     install::{InstallContext, IntoResolutionResult, ResolutionResult},
     island::resolve_cargo_islands,
@@ -54,6 +59,22 @@ pub async fn resolve_descriptor(context: &InstallContext<'_>, descriptor: &Descr
     let crate_name
         = params.ident.as_ref().unwrap_or(&descriptor.ident);
 
+    if let Some(source) = &params.source {
+        let accepted_versions
+            = accepted_versions(&params.requirement, Some(source));
+
+        let reference = repository_candidates(context, crate_name, source).await?.into_iter()
+            .find(|reference| accepted_versions.contains(&CrateVersion::from(&reference.version)))
+            .ok_or_else(|| Error::NoCandidatesFound(descriptor.range.clone()))?;
+
+        // These references don't have the name of the crate
+        let locator
+            = Locator::new(crate_name.clone(), reference.clone().into());
+
+        return build_resolution(context, locator, &CrateReference::Git(crate_name.clone(), reference), &BTreeSet::new()).await?
+            .into_resolution_result(context);
+    }
+
     let index_file
         = index::fetch_index_file(&index_client(context), crate_name.as_str(), None).await?;
 
@@ -72,16 +93,63 @@ pub async fn resolve_descriptor(context: &InstallContext<'_>, descriptor: &Descr
     let locator
         = descriptor.resolve_with(crate_reference(&descriptor.ident, crate_name, entry.version.clone()));
 
-    build_resolution(locator, entry, &BTreeSet::new())?
+    describe_crate(locator, &entry.name, &entry.version, CrateSummary::from_index_entry(entry), &BTreeSet::new())?
         .into_resolution_result(context)
 }
 
-pub async fn resolve_locator(context: &InstallContext<'_>, locator: &Locator, params: &CargoRegistryReference) -> Result<ResolutionResult, Error> {
-    let entry
-        = find_entry(context, &params.ident, &params.version).await?;
-
-    build_resolution(locator.clone(), &entry, &BTreeSet::new())?
+pub async fn resolve_locator(context: &InstallContext<'_>, locator: &Locator, reference: &CrateReference) -> Result<ResolutionResult, Error> {
+    build_resolution(context, locator.clone(), reference, &BTreeSet::new()).await?
         .into_resolution_result(context)
+}
+
+/// What a crate of the registry or of a repository depends on, or the reason
+/// why Cargo can't use it.
+pub async fn find_summary(context: &InstallContext<'_>, reference: &CrateReference) -> Result<Result<CrateSummary, String>, Error> {
+    match reference {
+        CrateReference::Registry(params) => {
+            let entry
+                = find_entry(context, &params.ident, &params.version).await?;
+
+            Ok(CrateSummary::from_index_entry(&entry))
+        },
+
+        CrateReference::Git(ident, params) => {
+            let manifest
+                = repository::read_manifest(context, ident, params).await?;
+
+            let manifest_path
+                = Path::new().with_join_str(CARGO_MANIFEST_NAME);
+
+            let summary = CrateSummary::from_repository_manifest(&manifest_path, &manifest, &params.source).map(|mut summary| {
+                summary.respell_git_sources(|source| context.ecosystems.cargo.git_sources.spell(source));
+                summary
+            });
+
+            Ok(summary)
+        },
+    }
+}
+
+/// The versions a repository has of a crate, the highest first.
+pub async fn repository_candidates(context: &InstallContext<'_>, crate_name: &Ident, source: &CargoGitSource) -> Result<Vec<CargoGitReference>, Error> {
+    let git_sources
+        = &context.ecosystems.cargo.git_sources;
+
+    let commit
+        = git_sources.commit(context, source).await?;
+    let source
+        = git_sources.spell(source);
+
+    let checkout
+        = repository::checkout(context, &source, &commit).await?;
+
+    let mut references = checkout.find_crates(&source, crate_name)?.into_iter()
+        .map(|krate| CargoGitReference {version: krate.version.clone(), source: source.clone(), commit: commit.clone()})
+        .collect::<Vec<_>>();
+
+    references.sort_by_cached_key(|reference| Reverse(reference.version.parse()));
+
+    Ok(references)
 }
 
 /// The index entry of a version of a crate. Yanked versions are still
@@ -119,6 +187,7 @@ pub async fn resolve_latest(context: &InstallContext<'_>, scope: &DependencyScop
         .ok_or_else(|| Error::NoCandidatesFound(Range::Cargo(CargoRange {
             ident: Some(crate_name.clone()),
             requirement: CargoRequirement::any(),
+            source: None,
             parameters: None,
         })))?;
 
@@ -212,16 +281,22 @@ pub async fn candidate_versions(context: &InstallContext<'_>, crate_name: &Ident
 }
 
 /// The package a version of a crate is with the given features.
-pub fn build_resolution(locator: Locator, entry: &IndexEntry, features: &BTreeSet<String>) -> Result<Resolution, Error> {
-    let version
-        = entry.version.to_lossy_semver();
-
+pub async fn build_resolution(context: &InstallContext<'_>, locator: Locator, reference: &CrateReference, features: &BTreeSet<String>) -> Result<Resolution, Error> {
     let summary
-        = CrateSummary::from_index_entry(entry)
-            .map_err(|reason| Error::InvalidResolution(format!("{}@{} can't be used: {}", entry.name, entry.version.to_file_string(), reason)))?;
+        = find_summary(context, reference).await?;
+
+    match reference {
+        CrateReference::Registry(params) => describe_crate(locator, params.ident.as_str(), &params.version, summary, features),
+        CrateReference::Git(ident, params) => describe_crate(locator, ident.as_str(), &params.version, summary, features),
+    }
+}
+
+fn describe_crate(locator: Locator, name: &str, version: &CargoVersion, summary: Result<CrateSummary, String>, features: &BTreeSet<String>) -> Result<Resolution, Error> {
+    let summary = summary
+        .map_err(|reason| Error::InvalidResolution(format!("{}@{} can't be used: {}", name, version.to_file_string(), reason)))?;
 
     let mut resolution
-        = Resolution::new_empty(locator, version);
+        = Resolution::new_empty(locator, version.to_lossy_semver());
 
     resolution.dependencies
         = declare_dependencies(&summary.active_dependencies(features))?.into_iter()

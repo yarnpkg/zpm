@@ -15,7 +15,8 @@ use crate::cargo::requirement::CrateVersion;
 /// What the solver picks a single version for: a package name and, for the
 /// ecosystems whose packages can be installed in several versions at once,
 /// the slot those versions compete for: the crates have one per line of
-/// compatible versions. The slot is always empty for the other ecosystems,
+/// compatible versions, and one per git repository having the crate. The slot
+/// is always empty for the other ecosystems,
 /// which leaves one version per name.
 #[derive(Clone, Debug, Default, Eq, PartialEq, Hash, PartialOrd, Ord)]
 pub struct IslandSlot(pub String);
@@ -169,6 +170,7 @@ impl IslandVersion {
     pub fn crate_version(&self) -> Option<CrateVersion> {
         match &self.0.reference {
             Reference::CargoShorthand(params) => Some(CrateVersion::from(&params.version)),
+            Reference::CargoGit(params) => Some(CrateVersion::from(&params.version)),
             _ => None,
         }
     }

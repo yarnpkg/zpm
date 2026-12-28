@@ -1,19 +1,21 @@
 use std::{borrow::Cow, collections::{BTreeMap, BTreeSet}};
 
-use zpm_primitives::{CargoRange, CargoRegistryReference, CargoRequirement, CargoShorthandReference, Descriptor, EcosystemName, Ident, Locator, Range, Reference};
+use zpm_primitives::{CargoGitReference, CargoRange, CargoRegistryReference, CargoRequirement, CargoShorthandReference, Descriptor, EcosystemName, Ident, Locator, QualifiedReference, Range, Reference};
 use zpm_utils::{FromFileString, ToFileString};
 
 use crate::{
     cargo::{
         index::normalize_registry_url,
+        repository::IslandGitSources,
         requirement::RequirementSet,
-        summary::{CrateSummary, line_version},
+        summary::{accepted_versions, line_version, slot_source, source_slot},
     },
     ecosystems::{BareRange, DependencySlot, Ecosystem, Requirements, SolvedLocator, SolvedPackage},
     error::Error,
     fetchers,
     install::{FetchResult, InstallContext, ResolutionResult},
     island::ResolvedIsland,
+    island_provider::LockedVersions,
     island_types::{IslandPackageKey, IslandSlot, IslandVersion, IslandVersionSet, SlotChoice},
     project::Project,
     resolvers::{self, Resolution},
@@ -32,29 +34,75 @@ pub struct CargoInputs {
 
     /// The native library each crate of the project links to.
     pub links: BTreeMap<Ident, String>,
+
+    /// The repositories some of the crates come from.
+    pub git_sources: IslandGitSources,
 }
 
-/// The crates of crates.io (`cargo:` ranges).
+/// Where a crate comes from.
+#[derive(Clone, Debug)]
+pub enum CrateReference {
+    Registry(CargoRegistryReference),
+    Git(Ident, CargoGitReference),
+}
+
+/// The crates of crates.io and of the git repositories (`cargo:` ranges).
 pub struct CargoEcosystem;
 
 impl Ecosystem for CargoEcosystem {
     const ID: EcosystemName = EcosystemName::Cargo;
 
     type Range<'a> = &'a CargoRange;
-    type Reference = CargoRegistryReference;
+    type Reference = CrateReference;
     type Inputs = CargoInputs;
 
     fn island_inputs(project: &Project, inputs: &CargoInputs, island: &ResolvedIsland) -> CargoInputs {
-        match island.manifests.crates() {
-            Some(crates) => CargoInputs {
-                registry: Some(normalize_registry_url(&project.config.settings.cargo_registry_server.value)),
-                rust_versions: crates.workspace.preferred_rust_versions(),
-                links: crates.summaries.iter()
-                    .filter_map(|(ident, summary)| Some((ident.clone(), summary.links()?.to_string())))
-                    .collect(),
-            },
+        let Some(crates) = island.manifests.crates() else {
+            return inputs.clone();
+        };
 
-            None => inputs.clone(),
+        // Their manifests already agree on how to write them
+        let git_sources
+            = IslandGitSources::default();
+
+        for source in crates.summaries.values().flat_map(|summary| summary.git_sources()) {
+            git_sources.spell(source);
+        }
+
+        CargoInputs {
+            registry: Some(normalize_registry_url(&project.config.settings.cargo_registry_server.value)),
+            rust_versions: crates.workspace.preferred_rust_versions(),
+            links: crates.summaries.iter()
+                .filter_map(|(ident, summary)| Some((ident.clone(), summary.links()?.to_string())))
+                .collect(),
+            git_sources,
+        }
+    }
+
+    /// The crates of a repository are all on the same commit, so refreshing
+    /// one of them refreshes the others.
+    fn settle_locked_versions(inputs: &CargoInputs, locked_versions: &mut LockedVersions, refreshed_idents: &BTreeSet<Ident>) {
+        let refreshed_sources = locked_versions.packages.values()
+            .filter(|locator| refreshed_idents.contains(&locator.ident))
+            .filter_map(|locator| match &locator.reference {
+                Reference::CargoGit(params) => Some(params.source.canonical()),
+                _ => None,
+            })
+            .collect::<BTreeSet<_>>();
+
+        for (key, locator) in std::mem::take(&mut locked_versions.packages) {
+            let Reference::CargoGit(params) = &locator.reference else {
+                locked_versions.packages.insert(key, locator);
+                continue;
+            };
+
+            if refreshed_sources.contains(&params.source.canonical()) {
+                continue;
+            }
+
+            if let Some(source) = inputs.git_sources.lock(&params.source, &params.commit) {
+                locked_versions.lock(&Locator::new(locator.ident.clone(), CargoGitReference {source, ..params.clone()}.into()));
+            }
         }
     }
 
@@ -81,7 +129,7 @@ impl Ecosystem for CargoEcosystem {
         let requirement = CargoRequirement::from_file_string(range.source())
             .map_err(|err| err.to_string())?;
 
-        Ok(CargoRange {ident: None, requirement, parameters: None}.into())
+        Ok(CargoRange {ident: None, requirement, source: None, parameters: None}.into())
     }
 
     /// The Cargo.toml files don't declare ranges, but requirements in their
@@ -90,10 +138,11 @@ impl Ecosystem for CargoEcosystem {
         None
     }
 
-    /// The crates only come from crates.io for now.
+    /// The crates of the git repositories have their own ranges, as they're
+    /// known by their name rather than by where they are.
     fn accepts_location(range: &Range) -> Result<(), String> {
         let source = match range {
-            Range::Git(_) => "git repositories",
+            Range::Git(_) => return Err("the git repositories of crates are written as `cargo:#git=<url>`".to_string()),
             Range::Url(_) | Range::Tarball(_) => "archives",
             Range::Folder(_) | Range::Link(_) | Range::Portal(_) => "folders",
             _ => "there",
@@ -109,17 +158,21 @@ impl Ecosystem for CargoEcosystem {
         }
     }
 
-    fn reference(locator: &Locator) -> Option<Cow<'_, CargoRegistryReference>> {
-        match &locator.reference {
-            Reference::CargoRegistry(params) => Some(Cow::Borrowed(params)),
+    fn reference(locator: &Locator) -> Option<Cow<'_, CrateReference>> {
+        let reference = match &locator.reference {
+            Reference::CargoRegistry(params) => CrateReference::Registry(params.clone()),
 
-            Reference::CargoShorthand(params) => Some(Cow::Owned(CargoRegistryReference {
+            Reference::CargoShorthand(params) => CrateReference::Registry(CargoRegistryReference {
                 ident: locator.ident.clone(),
                 version: params.version.clone(),
-            })),
+            }),
 
-            _ => None,
-        }
+            Reference::CargoGit(params) => CrateReference::Git(locator.ident.clone(), params.clone()),
+
+            _ => return None,
+        };
+
+        Some(Cow::Owned(reference))
     }
 
     /// The aliases are left out: the solver would mistake the crate for the
@@ -131,7 +184,7 @@ impl Ecosystem for CargoEcosystem {
             return None;
         }
 
-        Some(IslandVersionSet::Cargo(RequirementSet::new(&range.requirement).versions))
+        Some(IslandVersionSet::Cargo(accepted_versions(&range.requirement, range.source.as_ref())))
     }
 
     fn owns_version_set(set: &IslandVersionSet) -> bool {
@@ -139,15 +192,21 @@ impl Ecosystem for CargoEcosystem {
     }
 
     /// The versions Cargo considers compatible with each other, of which
-    /// it accepts a single one.
+    /// it accepts a single one. It doesn't mix the crates of a repository
+    /// with those of the registry.
     fn slot(version: &IslandVersion) -> IslandSlot {
         match &version.0.reference {
             Reference::CargoShorthand(params) => IslandSlot(params.version.compatibility_line()),
+            Reference::CargoGit(params) => source_slot(&params.source),
             _ => IslandSlot::default(),
         }
     }
 
     fn slot_version(ident: &Ident, slot: &IslandSlot) -> Option<IslandVersion> {
+        if slot_source(slot).is_some() {
+            return None;
+        }
+
         let reference = CargoShorthandReference {
             version: line_version(&slot.0),
         };
@@ -172,16 +231,26 @@ impl Ecosystem for CargoEcosystem {
                 version: params.version.clone(),
             }.into())),
 
+            Reference::CargoGit(_) => IslandVersion(Locator::new(version.0.ident.clone(), QualifiedReference {
+                ecosystem: EcosystemName::Cargo,
+                inner: Box::new(version.0.reference.clone()),
+            }.into())),
+
             _ => version.clone(),
         }
     }
 
     /// A crate can be there in several versions; a dependency asks for the
     /// one of its compatibility line, or for the one the solver picked when
-    /// its requirement spans several lines. The aliases name their crate.
+    /// its requirement spans several lines. The aliases name their crate, and
+    /// a repository only has a version of each.
     fn dependency_slot(ident: &Ident, range: &&CargoRange) -> DependencySlot {
         let ident = range.ident.clone()
             .unwrap_or_else(|| ident.clone());
+
+        if let Some(source) = &range.source {
+            return DependencySlot::Package(IslandPackageKey {ident, slot: source_slot(source)});
+        }
 
         match RequirementSet::new(&range.requirement).line {
             Some(line) => DependencySlot::Package(IslandPackageKey {ident, slot: IslandSlot(line)}),
@@ -190,7 +259,7 @@ impl Ecosystem for CargoEcosystem {
     }
 
     /// The crates are only asked for by the ranges of their dependents.
-    fn solved_locator(locator: &Locator, _reference: &CargoRegistryReference) -> SolvedLocator {
+    fn solved_locator(locator: &Locator, _reference: &CrateReference) -> SolvedLocator {
         SolvedLocator {
             locator: locator.clone(),
             descriptor: None,
@@ -200,22 +269,16 @@ impl Ecosystem for CargoEcosystem {
 
     /// What a crate depends on follows from the features of the whole
     /// island, which are only known once it's solved.
-    async fn solved_resolution(ctx: &InstallContext<'_>, solved_locator: &SolvedLocator, reference: &CargoRegistryReference, solved: SolvedPackage) -> Result<Resolution, Error> {
-        let entry
-            = resolvers::cargo::find_entry(ctx, &reference.ident, &reference.version).await?;
-
-        resolvers::cargo::build_resolution(solved_locator.locator.clone(), &entry, &solved.features)
+    async fn solved_resolution(ctx: &InstallContext<'_>, solved_locator: &SolvedLocator, reference: &CrateReference, solved: SolvedPackage) -> Result<Resolution, Error> {
+        resolvers::cargo::build_resolution(ctx, solved_locator.locator.clone(), reference, &solved.features).await
     }
 
     fn is_missing_package(error: &Error) -> bool {
-        matches!(error, Error::CrateNotFound(..) | Error::MisspelledCrate(..))
+        matches!(error, Error::CrateNotFound(..) | Error::MisspelledCrate(..) | Error::RepositoryCrateNotFound(..))
     }
 
-    async fn requirements(ctx: &InstallContext<'_>, reference: &CargoRegistryReference, feature: Option<&str>) -> Result<Requirements, Error> {
-        let entry
-            = resolvers::cargo::find_entry(ctx, &reference.ident, &reference.version).await?;
-
-        let summary = match CrateSummary::from_index_entry(&entry) {
+    async fn requirements(ctx: &InstallContext<'_>, reference: &CrateReference, feature: Option<&str>) -> Result<Requirements, Error> {
+        let summary = match resolvers::cargo::find_summary(ctx, reference).await? {
             Ok(summary) => summary,
             Err(reason) => return Ok(Requirements::Unavailable(reason)),
         };
@@ -232,12 +295,29 @@ impl Ecosystem for CargoEcosystem {
         Ok(Requirements::Known(requirements))
     }
 
-    async fn candidates(ctx: &InstallContext<'_>, ident: &Ident) -> Result<Vec<IslandVersion>, Error> {
+    /// A repository only has the crates of its current commit.
+    fn candidates_slot(slot: &IslandSlot) -> IslandSlot {
+        match slot_source(slot) {
+            Some(_) => slot.clone(),
+            None => IslandSlot::default(),
+        }
+    }
+
+    async fn candidates(ctx: &InstallContext<'_>, key: &IslandPackageKey) -> Result<Vec<IslandVersion>, Error> {
+        if let Some(source) = slot_source(&key.slot) {
+            let references
+                = resolvers::cargo::repository_candidates(ctx, &key.ident, &source).await?;
+
+            return Ok(references.into_iter()
+                .map(|reference| IslandVersion(Locator::new(key.ident.clone(), reference.into())))
+                .collect());
+        }
+
         let versions
-            = resolvers::cargo::candidate_versions(ctx, ident).await?;
+            = resolvers::cargo::candidate_versions(ctx, &key.ident).await?;
 
         let candidates = versions.into_iter()
-            .map(|version| IslandVersion(Locator::new(ident.clone(), CargoShorthandReference {version}.into())))
+            .map(|version| IslandVersion(Locator::new(key.ident.clone(), CargoShorthandReference {version}.into())))
             .collect();
 
         Ok(candidates)
@@ -247,15 +327,15 @@ impl Ecosystem for CargoEcosystem {
         resolvers::cargo::resolve_descriptor(ctx, descriptor, range).await
     }
 
-    async fn resolve_locator(ctx: &InstallContext<'_>, locator: &Locator, reference: &CargoRegistryReference) -> Result<ResolutionResult, Error> {
+    async fn resolve_locator(ctx: &InstallContext<'_>, locator: &Locator, reference: &CrateReference) -> Result<ResolutionResult, Error> {
         resolvers::cargo::resolve_locator(ctx, locator, reference).await
     }
 
-    fn try_fetch_locator_sync(ctx: &InstallContext<'_>, locator: &Locator, reference: &CargoRegistryReference, is_mock_request: bool) -> Result<Option<FetchResult>, Error> {
+    fn try_fetch_locator_sync(ctx: &InstallContext<'_>, locator: &Locator, reference: &CrateReference, is_mock_request: bool) -> Result<Option<FetchResult>, Error> {
         fetchers::cargo::try_fetch_locator_sync(ctx, locator, reference, is_mock_request)
     }
 
-    async fn fetch_locator(ctx: &InstallContext<'_>, locator: &Locator, reference: &CargoRegistryReference, is_mock_request: bool) -> Result<FetchResult, Error> {
+    async fn fetch_locator(ctx: &InstallContext<'_>, locator: &Locator, reference: &CrateReference, is_mock_request: bool) -> Result<FetchResult, Error> {
         fetchers::cargo::fetch_locator(ctx, locator, reference, is_mock_request).await
     }
 }

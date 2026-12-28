@@ -7,7 +7,7 @@ use packageurl::PackageUrl;
 use sha2::Digest;
 use zpm_git::GitSource;
 use zpm_primitives::{Ident, Locator, Reference};
-use zpm_utils::ToFileString;
+use zpm_utils::{FromFileString, ToFileString, UnwrapInfallible};
 
 use crate::{
     error::Error,
@@ -355,6 +355,7 @@ fn package_version(locator: &Locator, resolution: &Resolution) -> String {
         Reference::PypiRegistry(params) => params.version.to_file_string(),
         Reference::CargoShorthand(params) => params.version.to_file_string(),
         Reference::CargoRegistry(params) => params.version.to_file_string(),
+        Reference::CargoGit(params) => params.version.to_file_string(),
 
         Reference::Patch(params) => package_version(&params.inner.0, resolution),
         _ => resolution.version.to_file_string(),
@@ -439,17 +440,15 @@ fn identify_package(project: &Project, locator: &Locator) -> (Option<String>, Op
             None,
         ),
 
-        Reference::Git(params) => match &params.git.repo {
-            GitSource::GitHub {owner, repository} => (
-                purl("github", Some(owner), repository.strip_suffix(".git").unwrap_or(repository), &params.git.commit),
-                Some(Source::Git {url: format!("https://github.com/{}/{}.git", owner, repository), commit: params.git.commit.clone()}),
-            ),
+        Reference::CargoGit(params) => {
+            let repo
+                = GitSource::from_file_string(params.source.url())
+                    .unwrap_infallible();
 
-            GitSource::Url(url) => (
-                None,
-                sanitize_url(url).map(|url| Source::Git {url, commit: params.git.commit.clone()}),
-            ),
+            identify_repository(&repo, &params.commit)
         },
+
+        Reference::Git(params) => identify_repository(&params.git.repo, &params.git.commit),
 
         Reference::Url(params) => (
             None,
@@ -461,6 +460,25 @@ fn identify_package(project: &Project, locator: &Locator) -> (Option<String>, Op
         Reference::Patch(params) => identify_package(project, &params.inner.0),
 
         _ => (None, None),
+    }
+}
+
+fn identify_repository(repo: &GitSource, commit: &str) -> (Option<String>, Option<Source>) {
+    match repo {
+        GitSource::GitHub {owner, repository} => {
+            let repository
+                = repository.strip_suffix(".git").unwrap_or(repository);
+
+            (
+                purl("github", Some(owner), repository, commit),
+                Some(Source::Git {url: format!("https://github.com/{}/{}.git", owner, repository), commit: commit.to_string()}),
+            )
+        },
+
+        GitSource::Url(url) => (
+            None,
+            sanitize_url(url).map(|url| Source::Git {url, commit: commit.to_string()}),
+        ),
     }
 }
 
@@ -508,11 +526,11 @@ async fn describe_package(project: &Project, context: &InstallContext<'_>, insta
         return Ok(component);
     }
 
-    if matches!(locator.reference, Reference::CargoShorthand(_) | Reference::CargoRegistry(_)) {
+    if matches!(locator.reference, Reference::CargoShorthand(_) | Reference::CargoRegistry(_) | Reference::CargoGit(_)) {
         // The archives of the crates come with the checksum of the original
         component.sha256
             = read_package_file(&package_data, fetchers::cargo::CHECKSUM_FILE_NAME)
-                .and_then(|content| fetchers::cargo::parse_checksum_file(&content).ok());
+                .and_then(|content| fetchers::cargo::parse_checksum_file(&content).ok().flatten());
 
         if let Some(bytes) = read_package_file(&package_data, CARGO_MANIFEST_NAME) {
             component.metadata = PackageMetadata::from_cargo_manifest(&String::from_utf8_lossy(&bytes));
@@ -534,7 +552,7 @@ async fn describe_package(project: &Project, context: &InstallContext<'_>, insta
 async fn fetch_package_data(context: &InstallContext<'_>, locator: &Locator, is_lazy: bool) -> Result<Option<PackageData>, Error> {
     // The fetchers of registry packages may query the registry before
     // looking into the cache; this lookup never does
-    if matches!(locator.reference, Reference::Shorthand(_) | Reference::Registry(_) | Reference::PypiShorthand(_) | Reference::PypiRegistry(_) | Reference::CargoShorthand(_) | Reference::CargoRegistry(_)) {
+    if matches!(locator.reference, Reference::Shorthand(_) | Reference::Registry(_) | Reference::PypiShorthand(_) | Reference::PypiRegistry(_) | Reference::CargoShorthand(_) | Reference::CargoRegistry(_) | Reference::CargoGit(_)) {
         if let SyncFetchAttempt::Success(result) = fetchers::try_fetch_locator_sync(context.clone(), locator, false, vec![])? {
             return Ok(Some(result.package_data));
         }

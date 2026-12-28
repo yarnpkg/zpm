@@ -5,12 +5,15 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use toml_edit::{Array, DocumentMut, InlineTable, Item, TableLike, Value};
 use wax::{Glob, Program};
-use zpm_primitives::{CargoRange, CargoRangeParameters, CargoRequirement, Descriptor, EcosystemName, Ident, LinkRange, Range, WorkspacePathRange};
+use zpm_git::{GitRange, GitSource, GitTreeish};
+use zpm_primitives::{CargoGitRevision, CargoGitSource, CargoRange, CargoRangeParameters, CargoRequirement, Descriptor, EcosystemName, Ident, LinkRange, Range, WorkspacePathRange};
 use zpm_utils::{FromFileString, Path, ToFileString, ToHumanString};
 
 use crate::{
     cargo::{
         manifest::{CARGO_MANIFEST_NAME, CargoDependency, CargoDependencyKind, CargoDependencySource, CargoWorkspace},
+        normalize::{dependency_tables, find_table, find_table_mut},
+        repository,
         workspace::{IslandCrates, describe_island_crates},
     },
     declarations::{Declaration, DeclarationSource},
@@ -141,7 +144,7 @@ impl ManifestFormat for CrateManifest {
             = read_document(&manifest_path)?;
 
         for path in dependency_tables(&document) {
-            for (name, item) in get_table(&document, &path).into_iter().flat_map(|table| table.iter()) {
+            for (name, item) in find_table(&document, &path).into_iter().flat_map(|table| table.iter()) {
                 if item.get("workspace").is_some() {
                     inherited.push(name.to_string());
                 } else {
@@ -161,7 +164,7 @@ impl ManifestFormat for CrateManifest {
                 = vec!["workspace".to_string(), "dependencies".to_string()];
 
             for name in &inherited {
-                if let Some(item) = get_table(&document, &shared_table).and_then(|table| table.get(name)) {
+                if let Some(item) = find_table(&document, &shared_table).and_then(|table| table.get(name)) {
                     declarations.extend(read_declaration(workspace, &scope, &root_path, &shared_table, name, item));
                 }
             }
@@ -175,18 +178,21 @@ impl ManifestFormat for CrateManifest {
             = read_document(manifest_path)?;
 
         for (declaration, range) in changes {
-            let Range::Cargo(CargoRange {ident, requirement, parameters}) = range else {
+            let Range::Cargo(CargoRange {ident, requirement, source, parameters}) = range else {
                 return Err(Error::UnsupportedManifestDependency(
                     Descriptor::new(declaration.ident.clone(), range.clone()).to_print_string(),
                     manifest_path.clone(),
-                    "only the crates of the registry can be upgraded in a Cargo.toml".to_string(),
+                    "it isn't the range of a crate".to_string(),
                 ));
             };
 
             let dependency = WrittenDependency {
                 name: declaration.ident.to_file_string(),
                 package: ident.as_ref().map(|ident| ident.to_file_string()),
-                source: WrittenSource::Registry {requirement: format_requirement(requirement)},
+                source: match source {
+                    Some(source) => WrittenSource::from_git_range(source, requirement),
+                    None => WrittenSource::Registry {requirement: format_requirement(requirement)},
+                },
                 parameters: parameters.clone().unwrap_or_default(),
             };
 
@@ -221,9 +227,8 @@ impl ManifestFormat for CrateManifest {
 /// theirs: the crates of the project by their path, the other ones by their
 /// requirement. It's what the crate is described by, which every command
 /// reads: what Yarn can't install is left for the installs to report, when
-/// they get what the island solves the crates with. The crates
-/// of git repositories and of other registries are thus left out, and the
-/// invalid features are ignored.
+/// they get what the island solves the crates with. The crates of the other
+/// registries are thus left out, and the invalid features are ignored.
 pub fn declare_dependency(dependency: &CargoDependency, member_paths: &[Path]) -> Option<DeclaredDependency> {
     let range = match &dependency.source {
         CargoDependencySource::Path {path, ..} if member_paths.contains(path) => {
@@ -241,12 +246,16 @@ pub fn declare_dependency(dependency: &CargoDependency, member_paths: &[Path]) -
         CargoDependencySource::Registry {requirement, registry: None} => Range::Cargo(CargoRange {
             ident: dependency.package.as_ref().map(Ident::new),
             requirement: requirement.clone(),
+            source: None,
             parameters: CargoRangeParameters::new(&dependency.features, dependency.default_features).ok().flatten(),
         }),
 
-        CargoDependencySource::Git {..} => {
-            return None;
-        },
+        CargoDependencySource::Git {source, requirement} => Range::Cargo(CargoRange {
+            ident: dependency.package.as_ref().map(Ident::new),
+            requirement: requirement.clone().unwrap_or_default(),
+            source: Some(source.clone()),
+            parameters: CargoRangeParameters::new(&dependency.features, dependency.default_features).ok().flatten(),
+        }),
     };
 
     let kind = match dependency.kind {
@@ -268,23 +277,30 @@ fn read_document(manifest_path: &Path) -> Result<DocumentMut, Error> {
         .map_err(|err| Error::InvalidCargoManifest(manifest_path.clone(), err.to_string()))
 }
 
-/// A dependency on a crate of the registry, as declared by a table. The
-/// other ones (by path, mostly) have no version to upgrade.
+/// A dependency on a crate of the registry or of a repository, as declared by
+/// a table. The other ones (by path, mostly) have no version to upgrade.
 fn read_declaration(workspace: &Workspace, scope: &DependencyScope, manifest_path: &Path, table: &[String], name: &str, item: &Item) -> Option<Declaration> {
-    let is_registry = ["path", "git", "registry"].iter()
+    let is_supported = ["path", "registry"].iter()
         .all(|key| item.get(key).is_none_or(|value| *key == "registry" && value.as_str() == Some("crates-io")));
 
-    if !is_registry {
+    if !is_supported {
         return None;
     }
 
-    let version = item.as_str()
-        .or_else(|| item.get("version")?.as_str())
-        .unwrap_or_default();
+    let source = match item.get("git") {
+        Some(url) => Some(read_git_source(url.as_str()?, item)?),
+        None => None,
+    };
+
+    let requirement = match item.as_str().or_else(|| item.get("version")?.as_str()) {
+        Some(version) => CargoRequirement::from_file_string(version).ok()?,
+        None => CargoRequirement::any(),
+    };
 
     let range = Range::Cargo(CargoRange {
         ident: item.get("package").and_then(|package| package.as_str()).filter(|package| *package != name).map(Ident::new),
-        requirement: CargoRequirement::from_file_string(version).ok()?,
+        requirement,
+        source,
         // Upgrading the crate keeps the features it's declared with
         parameters: None,
     });
@@ -298,6 +314,14 @@ fn read_declaration(workspace: &Workspace, scope: &DependencyScope, manifest_pat
         range,
         scope: scope.clone(),
     })
+}
+
+fn read_git_source(url: &str, item: &Item) -> Option<CargoGitSource> {
+    let revision = GIT_REVISION_KEYS.iter()
+        .find_map(|key| CargoGitRevision::from_key_value(key, item.get(key)?.as_str()?))
+        .unwrap_or(CargoGitRevision::DefaultBranch);
+
+    CargoGitSource::new(url, revision).ok()
 }
 
 // ---------------------------------------------------------------------------
@@ -368,6 +392,15 @@ enum RequestedSource {
         requirement: Option<CargoRequirement>,
     },
 
+    /// A crate of a repository, as named by the ranges of the ecosystem or
+    /// by the ones the other ecosystems use for the repositories.
+    Git {
+        crate_name: Option<Ident>,
+        source: CargoGitSource,
+        requirement: CargoRequirement,
+    },
+    Repository(GitRange),
+
     /// A crate of the project (`workspace:`).
     Sibling(Range),
 }
@@ -411,7 +444,11 @@ impl CrateRequest {
                     = &params.descriptor.ident;
 
                 match &params.descriptor.range {
-                    Range::Cargo(CargoRange {ident: crate_name, requirement, parameters}) => {
+                    Range::Cargo(CargoRange {ident: crate_name, requirement, source: Some(source), parameters}) => {
+                        (ident, RequestedSource::Git {crate_name: crate_name.clone(), source: source.clone(), requirement: requirement.clone()}, parameters.clone())
+                    },
+
+                    Range::Cargo(CargoRange {ident: crate_name, requirement, source: None, parameters}) => {
                         (ident, registry(crate_name.clone(), Some(requirement.clone())), parameters.clone())
                     },
 
@@ -437,18 +474,22 @@ impl CrateRequest {
                         (ident, RequestedSource::Sibling(range.clone()), None)
                     },
 
-                    Range::Git(_) => {
-                        return Err("the git repositories aren't supported yet in Cargo.toml files".to_string());
+                    Range::Git(params) => {
+                        (ident, RequestedSource::Repository(params.git.clone()), None)
                     },
 
                     _ => {
-                        return Err("only the crates of the registry and those of the project can be added to a Cargo.toml".to_string());
+                        return Err("only the crates of the registry, of git repositories, and of the project can be added to a Cargo.toml".to_string());
                     },
                 }
             },
 
+            LooseDescriptor::Range(params) if matches!(params.range, Range::Git(_)) => {
+                return Err("the crate must be named, as in `<crate>@<url>`: a repository can have several of them".to_string());
+            },
+
             LooseDescriptor::Jsr(_) | LooseDescriptor::Range(_) => {
-                return Err("only the crates of the registry and those of the project can be added to a Cargo.toml".to_string());
+                return Err("only the crates of the registry, of git repositories, and of the project can be added to a Cargo.toml".to_string());
             },
         };
 
@@ -474,8 +515,52 @@ enum WrittenSource {
         requirement: Option<String>,
     },
 
+    Git {
+        source: CargoGitSource,
+        requirement: Option<String>,
+    },
+
     /// The `[workspace.dependencies]` of the root manifest.
     Inherited,
+}
+
+impl WrittenSource {
+    fn from_git_range(source: &CargoGitSource, requirement: &CargoRequirement) -> Self {
+        WrittenSource::Git {
+            source: source.clone(),
+            requirement: (requirement != &CargoRequirement::any()).then(|| format_requirement(requirement)),
+        }
+    }
+}
+
+/// The repository that a range names, the way Cargo's manifests do.
+async fn resolve_repository(context: &InstallContext<'_>, range: &GitRange) -> Result<Result<CargoGitSource, String>, Error> {
+    let url = match &range.repo {
+        GitSource::GitHub {owner, repository} => {
+            format!("https://github.com/{}/{}", owner, repository.strip_suffix(".git").unwrap_or(repository))
+        },
+
+        // Cargo doesn't have the short form of the SSH URLs
+        GitSource::Url(url) => match (url.strip_prefix("git+").unwrap_or(url), url.split_once(':')) {
+            (url, Some((host, path))) if !url.contains("://") => format!("ssh://{}/{}", host, path.trim_start_matches('/')),
+            (url, _) => url.to_string(),
+        },
+    };
+
+    let revision = match &range.treeish {
+        GitTreeish::Head(head) if head == "HEAD" => CargoGitRevision::DefaultBranch,
+        GitTreeish::Head(head) => CargoGitRevision::Branch(head.clone()),
+        GitTreeish::Commit(commit) => CargoGitRevision::Rev(commit.clone()),
+        GitTreeish::Tag(tag) => CargoGitRevision::Tag(tag.clone()),
+        GitTreeish::Semver(_) => return Ok(Err("Cargo can't pick the tag of a repository from a range".to_string())),
+
+        GitTreeish::AnythingGoes(name) => match CargoGitSource::new(&url, CargoGitRevision::DefaultBranch) {
+            Ok(source) => repository::identify_revision(context, &source, name).await?,
+            Err(err) => return Ok(Err(err.to_string())),
+        },
+    };
+
+    Ok(CargoGitSource::new(&url, revision).map_err(|err| err.to_string()))
 }
 
 /// A dependency as it's written in the manifest.
@@ -499,7 +584,7 @@ async fn resolve_request(context: &InstallContext<'_>, siblings: &Siblings<'_>, 
         = request;
 
     let existing = tables.iter()
-        .filter_map(|table| get_table(document, table)?.get(name.as_str()))
+        .filter_map(|table| find_table(document, table)?.get(name.as_str()))
         .collect::<Vec<_>>();
 
     // Upgrading a dependency that's declared by the crate itself leaves it
@@ -532,6 +617,22 @@ async fn resolve_request(context: &InstallContext<'_>, siblings: &Siblings<'_>, 
             (crate_name, requirement)
         },
 
+        RequestedSource::Git {crate_name, source, requirement} => {
+            let crate_name
+                = crate_name.unwrap_or_else(|| get_crate_name(&existing, &name));
+
+            return dependency(&name, crate_name.as_str(), WrittenSource::from_git_range(&source, &requirement));
+        },
+
+        RequestedSource::Repository(range) => {
+            let source = match resolve_repository(context, &range).await? {
+                Ok(source) => source,
+                Err(reason) => return Ok(Err(reason)),
+            };
+
+            return dependency(&name, get_crate_name(&existing, &name).as_str(), WrittenSource::Git {source, requirement: None});
+        },
+
         RequestedSource::Sibling(range) => {
             let sibling = match &range {
                 Range::WorkspaceIdent(params) => siblings.find(&params.ident),
@@ -556,10 +657,8 @@ async fn resolve_request(context: &InstallContext<'_>, siblings: &Siblings<'_>, 
         },
     };
 
-    // The name of a renamed dependency isn't the one of a crate
-    let crate_name = crate_name
-        .or_else(|| existing.iter().find_map(|item| item.get("package")?.as_str()).map(Ident::new))
-        .unwrap_or_else(|| name.clone());
+    let crate_name
+        = crate_name.unwrap_or_else(|| get_crate_name(&existing, &name));
 
     let requirement = match requirement {
         Some(requirement) => format_requirement(&requirement),
@@ -586,6 +685,14 @@ async fn resolve_request(context: &InstallContext<'_>, siblings: &Siblings<'_>, 
     dependency(&name, crate_name.as_str(), WrittenSource::Registry {requirement})
 }
 
+/// The crate a dependency is about: the name of those that are renamed isn't
+/// the one of a crate.
+fn get_crate_name(existing: &[&Item], name: &Ident) -> Ident {
+    existing.iter()
+        .find_map(|item| item.get("package")?.as_str())
+        .map_or_else(|| name.clone(), Ident::new)
+}
+
 /// Cargo's manifests usually leave out the caret, which is implied.
 fn format_requirement(requirement: &CargoRequirement) -> String {
     let requirement
@@ -603,49 +710,13 @@ fn format_requirement(requirement: &CargoRequirement) -> String {
 
 type TablePath = Vec<String>;
 
+/// What tells the revision of a repository to use.
+const GIT_REVISION_KEYS: &[&str] = &["branch", "tag", "rev"];
+
 /// Cargo still accepts the names with an underscore in the older editions.
 const NORMAL_TABLES: &[&str] = &["dependencies"];
 const BUILD_TABLES: &[&str] = &["build-dependencies", "build_dependencies"];
 const DEV_TABLES: &[&str] = &["dev-dependencies", "dev_dependencies"];
-
-fn get_table<'a>(document: &'a DocumentMut, path: &[String]) -> Option<&'a dyn TableLike> {
-    let mut item
-        = document.as_item();
-
-    for segment in path {
-        item = item.get(segment)?;
-    }
-
-    item.as_table_like()
-}
-
-fn get_table_mut<'a>(document: &'a mut DocumentMut, path: &[String]) -> Option<&'a mut dyn TableLike> {
-    let mut item
-        = document.as_item_mut();
-
-    for segment in path {
-        item = item.get_mut(segment)?;
-    }
-
-    item.as_table_like_mut()
-}
-
-/// The dependency tables the manifest has, including the ones of its
-/// `[target.<target>]` tables.
-fn dependency_tables(document: &DocumentMut) -> Vec<TablePath> {
-    let mut parents
-        = vec![vec![]];
-
-    if let Some(targets) = document.get("target").and_then(|item| item.as_table_like()) {
-        parents.extend(targets.iter().map(|(target, _)| vec!["target".to_string(), target.to_string()]));
-    }
-
-    parents.into_iter()
-        .flat_map(|parent| [NORMAL_TABLES, BUILD_TABLES, DEV_TABLES].concat().into_iter()
-            .map(move |name| [parent.clone(), vec![name.to_string()]].concat()))
-        .filter(|path| get_table(document, path).is_some())
-        .collect()
-}
 
 /// The tables to write a dependency in: all of those that already list it,
 /// or the main one of its kind.
@@ -661,7 +732,7 @@ fn target_tables(document: &DocumentMut, name: &Ident, options: &AddOptions) -> 
         .collect::<Vec<_>>();
 
     let existing = tables.iter()
-        .filter(|path| get_table(document, path).is_some_and(|table| table.contains_key(name.as_str())))
+        .filter(|path| find_table(document, path).is_some_and(|table| table.contains_key(name.as_str())))
         .cloned()
         .collect::<Vec<_>>();
 
@@ -703,10 +774,10 @@ fn remove_keys(table: &mut dyn TableLike, keys: &[&str]) {
 }
 
 fn apply_dependency(entry: &mut dyn TableLike, dependency: &WrittenDependency, optional: bool) {
-    const GIT_KEYS: &[&str]
-        = &["git", "branch", "tag", "rev"];
-
-    remove_keys(entry, GIT_KEYS);
+    if !matches!(dependency.source, WrittenSource::Git {..}) {
+        remove_keys(entry, &["git"]);
+        remove_keys(entry, GIT_REVISION_KEYS);
+    }
 
     match &dependency.source {
         WrittenSource::Registry {requirement} => {
@@ -727,6 +798,33 @@ fn apply_dependency(entry: &mut dyn TableLike, dependency: &WrittenDependency, o
             }
 
             set_key(entry, "path", path.as_str());
+        },
+
+        WrittenSource::Git {source, requirement} => {
+            // The requirement was about another crate
+            if !entry.contains_key("git") {
+                remove_keys(entry, &["version"]);
+            }
+
+            remove_keys(entry, &["workspace", "path", "registry", "registry-index"]);
+            set_key(entry, "git", source.url());
+
+            let revision
+                = source.revision().key_value();
+
+            for key in GIT_REVISION_KEYS {
+                if revision.is_none_or(|(revision_key, _)| revision_key != *key) {
+                    remove_keys(entry, &[key]);
+                }
+            }
+
+            if let Some((key, value)) = revision {
+                set_key(entry, key, value);
+            }
+
+            if let Some(requirement) = requirement {
+                set_key(entry, "version", requirement.as_str());
+            }
         },
 
         WrittenSource::Inherited => {
@@ -769,7 +867,7 @@ fn apply_dependency(entry: &mut dyn TableLike, dependency: &WrittenDependency, o
 /// doesn't mention (its features, typically) is kept. None if one of the
 /// items on the way isn't a table.
 fn write_dependency(document: &mut DocumentMut, path: &[String], dependency: &WrittenDependency, optional: bool) -> Option<()> {
-    if get_table(document, path).is_none() {
+    if find_table(document, path).is_none() {
         // Only the tables at the root of the document can be missing
         let [name] = path else {
             return None;
@@ -783,7 +881,7 @@ fn write_dependency(document: &mut DocumentMut, path: &[String], dependency: &Wr
     }
 
     let table
-        = get_table_mut(document, path)?;
+        = find_table_mut(document, path)?;
 
     if let Some(entry) = table.get_mut(&dependency.name).and_then(|item| item.as_inline_table_mut()) {
         // The space before the closing brace belongs to the last value,
@@ -839,7 +937,7 @@ fn remove_from_document(document: &mut DocumentMut, is_removed: impl Fn(&str) ->
         = BTreeSet::new();
 
     for path in dependency_tables(document) {
-        let Some(table) = get_table_mut(document, &path) else {
+        let Some(table) = find_table_mut(document, &path) else {
             continue;
         };
 
@@ -855,11 +953,11 @@ fn remove_from_document(document: &mut DocumentMut, is_removed: impl Fn(&str) ->
         // The tables left empty go away as well, from the innermost one
         if !names.is_empty() {
             for len in (1..=path.len()).rev() {
-                if !get_table(document, &path[..len]).is_some_and(|table| table.is_empty()) {
+                if !find_table(document, &path[..len]).is_some_and(|table| table.is_empty()) {
                     break;
                 }
 
-                if let Some(parent) = get_table_mut(document, &path[..len - 1]) {
+                if let Some(parent) = find_table_mut(document, &path[..len - 1]) {
                     parent.remove(&path[len - 1]);
                 }
             }
@@ -1050,6 +1148,8 @@ mod tests {
             let source = match request.source {
                 RequestedSource::Any => "any".to_string(),
                 RequestedSource::Sibling(range) => range.to_file_string(),
+                RequestedSource::Git {crate_name, source, requirement} => format!("{:?} {} {}", crate_name.map(|name| name.to_file_string()), source.to_file_string(), requirement.to_file_string()),
+                RequestedSource::Repository(range) => range.to_file_string(),
                 RequestedSource::Registry {crate_name, requirement} => format!("{:?} {:?}", crate_name.map(|name| name.to_file_string()), requirement.map(|requirement| requirement.to_file_string())),
             };
 

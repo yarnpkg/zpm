@@ -5,13 +5,14 @@ use std::collections::BTreeMap;
 use clipanion::cli;
 use serde_json::{Map, Value, json};
 use zpm_config::IslandLinker;
-use zpm_primitives::Ident;
+use zpm_primitives::{Ident, Reference};
 use zpm_utils::{Path, ToFileString};
 
 use crate::{
     cargo::{
         lock::{CARGO_LOCK_NAME, read_locked_crates},
         manifest::{CARGO_MANIFEST_NAME, CargoManifests},
+        repository::check_approved_source,
         workspace::describe_crates,
     },
     error::Error,
@@ -96,7 +97,8 @@ impl ImportCargo {
         let cargo_workspace
             = CargoManifests::new(&project.project_cwd).read_workspace(&crate_paths)?;
 
-        describe_crates(&project.project_cwd, cargo_workspace, &idents_by_path)?;
+        let described_crates
+            = describe_crates(&project.project_cwd, cargo_workspace, &idents_by_path)?;
 
         let root_manifest_path
             = project.project_cwd.with_join_str(MANIFEST_NAME);
@@ -175,9 +177,6 @@ impl ImportCargo {
             },
         };
 
-        rc_path.fs_write(serde_yaml::to_string(&rc).map_err(|err| Error::InvalidResolution(err.to_string()))?)?;
-        root_manifest_path.fs_write(format!("{}\n", serde_json::to_string_pretty(&root_manifest).unwrap()))?;
-
         // The versions Cargo locked go to our lockfile, the only one that
         // matters from now on
         let lock_path
@@ -187,6 +186,23 @@ impl ImportCargo {
             Some(text) => read_locked_crates(&lock_path, &text)?,
             None => vec![],
         };
+
+        let declared_sources = described_crates.summaries.values()
+            .flat_map(|summary| summary.git_sources());
+
+        let locked_sources = locked_versions.iter()
+            .filter_map(|locator| match &locator.reference {
+                Reference::CargoGit(params) => Some(&params.source),
+                _ => None,
+            });
+
+        // Better to know before the project changes
+        for source in declared_sources.chain(locked_sources) {
+            check_approved_source(&project, source)?;
+        }
+
+        rc_path.fs_write(serde_yaml::to_string(&rc).map_err(|err| Error::InvalidResolution(err.to_string()))?)?;
+        root_manifest_path.fs_write(format!("{}\n", serde_json::to_string_pretty(&root_manifest).unwrap()))?;
 
         let mut project
             = Project::new(None).await?;

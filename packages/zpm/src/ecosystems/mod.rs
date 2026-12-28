@@ -21,6 +21,7 @@ use crate::{
     error::Error,
     install::{FetchResult, InstallContext, ResolutionResult},
     island::ResolvedIsland,
+    island_provider::LockedVersions,
     island_types::{IslandPackageKey, IslandSlot, IslandVersion, IslandVersionSet, SlotChoice},
     project::Project,
     resolvers::Resolution,
@@ -174,6 +175,12 @@ pub trait Ecosystem {
         Vec::new()
     }
 
+    /// Makes what the lockfile has for an island consistent with the inputs
+    /// it gets resolved with, `refreshed_idents` being the packages that must
+    /// be resolved again.
+    fn settle_locked_versions(_inputs: &Self::Inputs, _locked_versions: &mut LockedVersions, _refreshed_idents: &BTreeSet<Ident>) {
+    }
+
     /// The name the packages of the ecosystem know this one by.
     fn canonicalize_ident(ident: &Ident) -> Ident {
         ident.clone()
@@ -280,9 +287,15 @@ pub trait Ecosystem {
         Ok(Requirements::AsResolved)
     }
 
+    /// The slot to ask the candidates of a package for. They usually are the
+    /// same for all of its slots, unless those tell where it comes from.
+    fn candidates_slot(_slot: &IslandSlot) -> IslandSlot {
+        IslandSlot::default()
+    }
+
     /// The versions of a package the solver may pick, the preferred ones
     /// first.
-    async fn candidates(ctx: &InstallContext<'_>, ident: &Ident) -> Result<Vec<IslandVersion>, Error>;
+    async fn candidates(ctx: &InstallContext<'_>, key: &IslandPackageKey) -> Result<Vec<IslandVersion>, Error>;
 
     /// The candidate to try first amongst those a set accepts.
     fn pick<'a>(candidates: &'a [IslandVersion], set: &IslandVersionSet) -> Option<&'a IslandVersion> {
@@ -361,6 +374,14 @@ impl EcosystemInputs {
         }
     }
 
+    pub fn settle_locked_versions(&self, locked_versions: &mut LockedVersions, refreshed_idents: &BTreeSet<Ident>) {
+        let EcosystemInputs {npm, pypi, cargo} = self;
+
+        NpmEcosystem::settle_locked_versions(npm, locked_versions, refreshed_idents);
+        PypiEcosystem::settle_locked_versions(pypi, locked_versions, refreshed_idents);
+        CargoEcosystem::settle_locked_versions(cargo, locked_versions, refreshed_idents);
+    }
+
     pub fn fingerprint(&self, project: Option<&Project>) -> Vec<String> {
         let EcosystemInputs {npm, pypi, cargo} = self;
 
@@ -424,7 +445,9 @@ pub trait EcosystemExt: Sized {
 
     fn is_missing_package(self, error: &Error) -> bool;
 
-    async fn candidates(self, ctx: &InstallContext<'_>, ident: &Ident) -> Result<Vec<IslandVersion>, Error>;
+    fn candidates_slot(self, slot: &IslandSlot) -> IslandSlot;
+
+    async fn candidates(self, ctx: &InstallContext<'_>, key: &IslandPackageKey) -> Result<Vec<IslandVersion>, Error>;
 
     fn pick<'a>(self, candidates: &'a [IslandVersion], set: &IslandVersionSet) -> Option<&'a IslandVersion>;
 
@@ -512,8 +535,12 @@ impl EcosystemExt for EcosystemName {
         dispatch!(match self; EcosystemName, E => E::is_missing_package(error))
     }
 
-    async fn candidates(self, ctx: &InstallContext<'_>, ident: &Ident) -> Result<Vec<IslandVersion>, Error> {
-        dispatch!(match self; EcosystemName, E => E::candidates(ctx, ident).await)
+    fn candidates_slot(self, slot: &IslandSlot) -> IslandSlot {
+        dispatch!(match self; EcosystemName, E => E::candidates_slot(slot))
+    }
+
+    async fn candidates(self, ctx: &InstallContext<'_>, key: &IslandPackageKey) -> Result<Vec<IslandVersion>, Error> {
+        dispatch!(match self; EcosystemName, E => E::candidates(ctx, key).await)
     }
 
     fn pick<'a>(self, candidates: &'a [IslandVersion], set: &IslandVersionSet) -> Option<&'a IslandVersion> {
@@ -882,7 +909,7 @@ mod range_tests {
     }
 
     #[rstest]
-    #[case("git+https://example.org/foo.git", "crates can't come from git repositories yet")]
+    #[case("git+https://example.org/foo.git", "the git repositories of crates are written as")]
     #[case("file:./foo", "crates can't come from folders yet")]
     #[case("https://example.org/foo.tgz", "crates can't come from archives yet")]
     fn it_should_refuse_the_locations_cargo_cant_install(#[case] source: &str, #[case] reason: &str) {

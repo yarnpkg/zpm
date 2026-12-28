@@ -7,13 +7,15 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use zpm_primitives::{CargoRange, CargoRangeParameters, CargoRequirement, CargoVersion, Descriptor, Ident, Range, WorkspaceIdentRange};
-use zpm_utils::{FromFileString, ToFileString};
+use pubgrub::Ranges;
+use zpm_primitives::{CargoGitSource, CargoRange, CargoRangeParameters, CargoRequirement, CargoVersion, Descriptor, Ident, Range, WorkspaceIdentRange};
+use zpm_utils::{FromFileString, Path, ToFileString};
 
 use crate::{
     cargo::{
         index::{CRATES_IO_GIT_INDEX, DependencyKind, IndexEntry},
-        requirement::RequirementSet,
+        manifest::{CargoDependency, CargoDependencyKind, CargoDependencySource, CargoMember, read_standalone_crate},
+        requirement::{CrateVersion, RequirementSet},
     },
     ecosystems::Requirement,
     error::Error,
@@ -32,8 +34,47 @@ pub enum CrateSource {
         requirement: CargoRequirement,
     },
 
+    /// The version of a crate that a git repository has.
+    Git {
+        crate_name: String,
+        source: CargoGitSource,
+        requirement: CargoRequirement,
+    },
+
     /// A crate of the island, by the name of its workspace.
     Workspace(Ident),
+}
+
+impl CrateSource {
+    /// The name of the crate, for those that aren't of the project.
+    fn crate_name(&self) -> Option<&str> {
+        match self {
+            CrateSource::Registry {crate_name, ..} | CrateSource::Git {crate_name, ..} => Some(crate_name),
+            CrateSource::Workspace(_) => None,
+        }
+    }
+}
+
+/// The versions a requirement accepts. The dependencies on the crates of a
+/// repository usually don't have any, which even accepts the prereleases.
+pub fn accepted_versions(requirement: &CargoRequirement, source: Option<&CargoGitSource>) -> Ranges<CrateVersion> {
+    if source.is_some() && requirement == &CargoRequirement::any() {
+        return Ranges::full();
+    }
+
+    RequirementSet::new(requirement).versions
+}
+
+/// The slot of the crates of a repository, which has a single commit within
+/// an island. The other slots are lines of versions.
+pub fn source_slot(source: &CargoGitSource) -> IslandSlot {
+    IslandSlot(source.to_file_string())
+}
+
+/// The repository a slot is for, if any.
+pub fn slot_source(slot: &IslandSlot) -> Option<CargoGitSource> {
+    slot.0.starts_with("git=")
+        .then(|| CargoGitSource::from_file_string(&slot.0).expect("Assertion failed: The slot should have been made from a valid source"))
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -102,15 +143,21 @@ pub struct ActiveDependency {
 impl ActiveDependency {
     /// What the crate asks the solver for.
     fn requirement(&self) -> Requirement {
-        let (crate_name, requirement) = match &self.source {
-            CrateSource::Registry {crate_name, requirement} => (crate_name, requirement),
+        let (crate_name, requirement, versions, slot) = match &self.source {
+            CrateSource::Registry {crate_name, requirement} => {
+                let set
+                    = RequirementSet::new(requirement);
+
+                (crate_name, requirement, set.versions, set.line.map(IslandSlot))
+            },
+
+            CrateSource::Git {crate_name, source, requirement} => {
+                (crate_name, requirement, accepted_versions(requirement, Some(source)), Some(source_slot(source)))
+            },
 
             // The crates of the project already have all their features
             CrateSource::Workspace(ident) => return Requirement::Workspace(ident.clone()),
         };
-
-        let set
-            = RequirementSet::new(requirement);
 
         let mut features
             = self.features.clone();
@@ -122,8 +169,8 @@ impl ActiveDependency {
         Requirement::Package {
             ident: Ident::new(crate_name),
             range: requirement.to_file_string(),
-            versions: IslandVersionSet::Cargo(set.versions),
-            slot: set.line.map(IslandSlot),
+            versions: IslandVersionSet::Cargo(versions),
+            slot,
             features,
         }
     }
@@ -209,14 +256,50 @@ impl CrateSummary {
             });
         }
 
-        // Cargo only looks at the development dependencies of the crates
-        // of the workspace, but the features may still name them
-        let mut summary
-            = CrateSummary::new(dependencies, &entry.features, entry.links.clone())?;
+        Ok(CrateSummary::new(dependencies, &entry.features, entry.links.clone())?
+            .without_dev_dependencies())
+    }
 
-        summary.dependencies.retain(|dependency| dependency.kind != DependencyKind::Dev);
+    /// What a crate of a git repository depends on, from its manifest. The
+    /// crates it names by their path come from the same repository.
+    pub fn from_repository_manifest(manifest_path: &Path, manifest: &str, source: &CargoGitSource) -> Result<Self, String> {
+        let member
+            = read_standalone_crate(manifest_path, manifest)
+                .map_err(|err| err.to_string())?;
 
-        Ok(summary)
+        let dependencies = convert_dependencies(&member, |dependency, _, requirement| Ok(CrateSource::Git {
+            crate_name: dependency.crate_name().to_string(),
+            source: source.clone(),
+            requirement: requirement.cloned().unwrap_or_default(),
+        }))?;
+
+        Ok(CrateSummary::new(dependencies, &member.features, member.package.links.clone())?
+            .without_dev_dependencies())
+    }
+
+    /// Cargo only looks at the development dependencies of the crates of the
+    /// workspace, but the features of the others may still name them.
+    fn without_dev_dependencies(mut self) -> Self {
+        self.dependencies.retain(|dependency| dependency.kind != DependencyKind::Dev);
+        self
+    }
+
+    /// The repositories the crate directly depends on.
+    pub fn git_sources(&self) -> impl Iterator<Item = &CargoGitSource> {
+        self.dependencies.iter().filter_map(|dependency| match &dependency.source {
+            CrateSource::Git {source, ..} => Some(source),
+            _ => None,
+        })
+    }
+
+    /// Writes the repositories the way the given function does (cf
+    /// `IslandGitSources`).
+    pub fn respell_git_sources(&mut self, spell: impl Fn(&CargoGitSource) -> CargoGitSource) {
+        for dependency in &mut self.dependencies {
+            if let CrateSource::Git {source, ..} = &mut dependency.source {
+                *source = spell(source);
+            }
+        }
     }
 
     /// Whether only development dependencies come from there.
@@ -375,6 +458,52 @@ impl CrateSummary {
     }
 }
 
+/// The dependencies a manifest declares, or why Yarn can't install them. The
+/// crates given by their path are for the caller to find.
+pub fn convert_dependencies(member: &CargoMember, find_path_source: impl Fn(&CargoDependency, &Path, Option<&CargoRequirement>) -> Result<CrateSource, String>) -> Result<Vec<CrateDependency>, String> {
+    let mut dependencies
+        = Vec::new();
+
+    for dependency in &member.dependencies {
+        let source = match &dependency.source {
+            CargoDependencySource::Path {path, requirement} => {
+                find_path_source(dependency, path, requirement.as_ref())?
+            },
+
+            CargoDependencySource::Git {source, requirement} => CrateSource::Git {
+                crate_name: dependency.crate_name().to_string(),
+                source: source.clone(),
+                requirement: requirement.clone().unwrap_or_default(),
+            },
+
+            CargoDependencySource::Registry {registry: Some(registry), ..} => {
+                return Err(format!("{} comes from the {} registry; only crates.io is supported yet", dependency.name, registry));
+            },
+
+            CargoDependencySource::Registry {requirement, ..} => CrateSource::Registry {
+                crate_name: dependency.crate_name().to_string(),
+                requirement: requirement.clone(),
+            },
+        };
+
+        dependencies.push(CrateDependency {
+            name: dependency.name.clone(),
+            source,
+            kind: match dependency.kind {
+                CargoDependencyKind::Normal => DependencyKind::Normal,
+                CargoDependencyKind::Build => DependencyKind::Build,
+                CargoDependencyKind::Dev => DependencyKind::Dev,
+            },
+            has_target: dependency.target.is_some(),
+            optional: dependency.optional,
+            default_features: dependency.default_features,
+            features: dependency.features.clone(),
+        });
+    }
+
+    Ok(dependencies)
+}
+
 /// The dependencies of a crate the way the lockfile stores them, along with
 /// the declarations each of them comes from.
 ///
@@ -394,8 +523,9 @@ pub fn declare_dependencies(dependencies: &[ActiveDependency]) -> Result<Vec<(De
         = Vec::new();
 
     for ((dependency, sources), name) in dependencies.into_iter().zip(names) {
-        let (crate_name, requirement) = match &dependency.source {
-            CrateSource::Registry {crate_name, requirement} => (crate_name, requirement),
+        let (crate_name, requirement, source) = match &dependency.source {
+            CrateSource::Registry {crate_name, requirement} => (crate_name, requirement, None),
+            CrateSource::Git {crate_name, source, requirement} => (crate_name, requirement, Some(source.clone())),
 
             CrateSource::Workspace(ident) => {
                 declared.push((Descriptor::new(ident.clone(), WorkspaceIdentRange {ident: ident.clone()}.into()), sources));
@@ -410,6 +540,7 @@ pub fn declare_dependencies(dependencies: &[ActiveDependency]) -> Result<Vec<(De
         let range = Range::Cargo(CargoRange {
             ident: (crate_name != &name).then(|| Ident::new(crate_name)),
             requirement: requirement.clone(),
+            source,
             parameters,
         });
 
@@ -426,7 +557,7 @@ pub fn declare_dependencies(dependencies: &[ActiveDependency]) -> Result<Vec<(De
 ///
 /// A shared name goes to the crate that really has it, if any. The other ones
 /// get the name of their crate, along with the line they're on if needed
-/// (`rand-0.8`). Nothing but the lockfile and the commands see those names.
+/// (`rand-0.8`, or `rand-git` for a repository). Nothing but the lockfile and the commands see those names.
 fn name_dependencies(dependencies: &[(ActiveDependency, Vec<CrateSource>)]) -> Vec<String> {
     let mut names
         = vec![None; dependencies.len()];
@@ -444,7 +575,7 @@ fn name_dependencies(dependencies: &[(ActiveDependency, Vec<CrateSource>)]) -> V
     for only_own_names in [true, false] {
         for (name, (dependency, _)) in names.iter_mut().zip(dependencies) {
             let has_own_name
-                = matches!(&dependency.source, CrateSource::Registry {crate_name, ..} if crate_name == &dependency.name);
+                = dependency.source.crate_name() == Some(&dependency.name);
 
             if name.is_none() && (has_own_name || !only_own_names) && taken_names.insert(dependency.name.clone()) {
                 *name = Some(dependency.name.clone());
@@ -454,17 +585,18 @@ fn name_dependencies(dependencies: &[(ActiveDependency, Vec<CrateSource>)]) -> V
 
     names.into_iter().zip(dependencies)
         .map(|(name, (dependency, _))| name.unwrap_or_else(|| {
-            let CrateSource::Registry {crate_name, requirement} = &dependency.source else {
-                unreachable!("The crates of the project already have their name");
-            };
+            let crate_name = dependency.source.crate_name()
+                .expect("Assertion failed: The crates of the project already have their name");
 
-            let line
-                = RequirementSet::new(requirement).line;
+            let line = match &dependency.source {
+                CrateSource::Registry {requirement, ..} => RequirementSet::new(requirement).line,
+                _ => Some("git".to_string()),
+            };
 
             let line_name
                 = format!("{}-{}", crate_name, line.as_deref().unwrap_or("any"));
 
-            let name = [crate_name.clone(), line_name.clone()].into_iter()
+            let name = [crate_name.to_string(), line_name.clone()].into_iter()
                 .chain((2..).map(|index| format!("{}-{}", line_name, index)))
                 .find(|name| !taken_names.contains(name))
                 .expect("Assertion failed: There should always be a free name");
@@ -476,7 +608,7 @@ fn name_dependencies(dependencies: &[(ActiveDependency, Vec<CrateSource>)]) -> V
 }
 
 /// Merges the dependencies on the same compatibility line of a crate under
-/// the same name, along with the declarations they come from.
+/// the same name, or on the one of a repository, along with the declarations they come from.
 fn merge_lines(dependencies: &[ActiveDependency]) -> Vec<(ActiveDependency, Vec<CrateSource>)> {
     let mut merged: Vec<(ActiveDependency, Vec<CrateSource>)>
         = Vec::new();
@@ -490,6 +622,10 @@ fn merge_lines(dependencies: &[ActiveDependency]) -> Vec<(ActiveDependency, Vec<
                         && RequirementSet::new(existing_requirement).line.is_some_and(|line| RequirementSet::new(requirement).line.as_ref() == Some(&line))
                 },
 
+                (CrateSource::Git {crate_name: existing_crate, source: existing_source, ..}, CrateSource::Git {crate_name, source, ..}) => {
+                    existing.name == dependency.name && existing_crate == crate_name && existing_source == source
+                },
+
                 _ => false,
             }
         });
@@ -499,8 +635,13 @@ fn merge_lines(dependencies: &[ActiveDependency]) -> Vec<(ActiveDependency, Vec<
             continue;
         };
 
-        if let (CrateSource::Registry {requirement: existing_requirement, ..}, CrateSource::Registry {requirement, ..}) = (&mut existing.source, &dependency.source) {
-            *existing_requirement = existing_requirement.intersect(requirement);
+        match (&mut existing.source, &dependency.source) {
+            (CrateSource::Registry {requirement: existing_requirement, ..}, CrateSource::Registry {requirement, ..}) |
+            (CrateSource::Git {requirement: existing_requirement, ..}, CrateSource::Git {requirement, ..}) => {
+                *existing_requirement = existing_requirement.intersect(requirement);
+            },
+
+            _ => {},
         }
 
         existing.features.extend(dependency.features.iter().cloned());

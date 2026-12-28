@@ -1,6 +1,6 @@
 use std::borrow::Cow;
 
-use zpm_primitives::{AnonymousSemverRange, AnonymousTagRange, Descriptor, EcosystemName, Ident, JsrSemverRange, JsrTagRange, Locator, Range, Reference, Registry, RegistryReference, RegistrySemverRange, RegistryTagRange, ShorthandReference};
+use zpm_primitives::{AnonymousSemverRange, AnonymousTagRange, Descriptor, EcosystemName, JsrSemverRange, JsrTagRange, Locator, Range, Reference, Registry, RegistryReference, RegistrySemverRange, RegistryTagRange, ShorthandReference};
 use zpm_utils::ToFileString;
 
 use crate::{
@@ -8,7 +8,7 @@ use crate::{
     error::Error,
     fetchers,
     install::{FetchResult, InstallContext, ResolutionResult},
-    island_types::{IslandVersion, IslandVersionSet},
+    island_types::{IslandPackageKey, IslandVersion, IslandVersionSet},
     resolvers,
 };
 
@@ -98,9 +98,9 @@ impl Ecosystem for NpmEcosystem {
         }
     }
 
-    async fn candidates(ctx: &InstallContext<'_>, ident: &Ident) -> Result<Vec<IslandVersion>, Error> {
+    async fn candidates(ctx: &InstallContext<'_>, key: &IslandPackageKey) -> Result<Vec<IslandVersion>, Error> {
         let versions
-            = resolvers::resolve_versions(ctx, &Registry::Npm(ident.clone())).await?;
+            = resolvers::resolve_versions(ctx, &Registry::Npm(key.ident.clone())).await?;
 
         // The registry lists them in ascending order; the highest ones
         // are tried first

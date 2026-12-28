@@ -573,6 +573,12 @@ impl LooseDescriptor {
                 }
             },
 
+            // The ranges of the repositories stay the same, whatever they
+            // currently lead to
+            (Range::Cargo(CargoRange {source: Some(_), ..}), UpgradeRequest::Latest | UpgradeRequest::LatestCrate(_)) => {
+                keep()
+            },
+
             (Range::Cargo(CargoRange {ident: target, ..}), request) => {
                 let unsupported = |reason: String| Error::UnsupportedCrateUpgrade(ident.clone(), reason);
 
@@ -588,7 +594,7 @@ impl LooseDescriptor {
                         let requirement = CargoRequirement::from_file_string(params.range.source.as_str())
                             .map_err(|err| unsupported(err.to_string()))?;
 
-                        CargoRange {ident: target.clone(), requirement, parameters: None}.into()
+                        CargoRange {ident: target.clone(), requirement, source: None, parameters: None}.into()
                     },
 
                     UpgradeRequest::Range(Range::AnonymousTag(params)) if params.tag.as_str() != "latest" => {
@@ -608,7 +614,7 @@ impl LooseDescriptor {
                             _ => None,
                         };
 
-                        CargoRange {ident: target.clone(), requirement, parameters}.into()
+                        CargoRange {ident: target.clone(), requirement, source: None, parameters}.into()
                     },
 
                     UpgradeRequest::Range(range) => {

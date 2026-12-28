@@ -1,7 +1,8 @@
 //! Linker for the islands declared with `linker: cargo`. Cargo builds the
 //! crates itself; it only has to be given their sources, as a folder with
 //! one entry per crate (what `cargo vendor` generates). Those are symlinks
-//! to folders of the global folder, unpacked once per machine.
+//! to folders of the global folder, unpacked once per machine. The crates of
+//! each git repository have their own folder.
 //!
 //! What's meant to be committed (the root Cargo.toml, `Cargo.lock`, and
 //! `.cargo/config.toml`) is prepared before anything is linked, for the
@@ -14,7 +15,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use rayon::prelude::*;
 use zpm_config::IslandLinker;
 use zpm_parsers::JsonDocument;
-use zpm_primitives::{Locator, Reference};
+use zpm_primitives::{CargoGitSource, Locator, Reference};
 use zpm_sync::{SyncItem, SyncTree};
 use zpm_utils::{DataType, Hash64, Path, ToFileString, ToHumanString};
 
@@ -22,7 +23,7 @@ use crate::{
     build::BuildRequests,
     cargo::{
         config::{FIRST_CARGO_WITH_INCLUDE, find_config_path, prepare_config, render_vendor_config},
-        lock::{LockPackage, LockPackageId, update_lock},
+        lock::{LockPackage, LockPackageId, LockSource, update_lock},
         rust_version::parse_rust_version,
         workspace::{IslandCrates, prepare_workspace_members},
     },
@@ -126,7 +127,13 @@ fn lock_packages(project: &Project, install: &Install, island: &ResolvedIsland, 
         Reference::CargoShorthand(params) => Ok(LockPackageId {
             name: locator.ident.as_str().to_string(),
             version: params.version.parse(),
-            is_registry: true,
+            source: Some(LockSource::CratesIo),
+        }),
+
+        Reference::CargoGit(params) => Ok(LockPackageId {
+            name: locator.ident.as_str().to_string(),
+            version: params.version.parse(),
+            source: Some(LockSource::from_git_reference(params)),
         }),
 
         _ => {
@@ -136,7 +143,7 @@ fn lock_packages(project: &Project, install: &Install, island: &ResolvedIsland, 
             Ok(LockPackageId {
                 name: package.name.clone(),
                 version: package.version.parse(),
-                is_registry: false,
+                source: None,
             })
         },
     };
@@ -152,9 +159,9 @@ fn lock_packages(project: &Project, install: &Install, island: &ResolvedIsland, 
                 })
                 .collect::<Result<_, Error>>()?;
 
-            let checksum = match locator.reference.is_workspace_reference() {
-                true => None,
-                false => Some(read_checksum(project, install, locator)?),
+            let checksum = match &locator.reference {
+                Reference::CargoShorthand(_) => Some(read_checksum(project, install, locator)?),
+                _ => None,
             };
 
             Ok((get_id(locator)?, LockPackage {checksum, dependencies}))
@@ -178,13 +185,23 @@ fn get_archive_path<'a>(install: &'a Install, locator: &Locator) -> Result<&'a P
     }
 }
 
-/// `<name>-<version>`, which is unique within an island.
+/// `<name>-<version>`, which is unique among the crates of an island that
+/// come from the same source.
 fn crate_folder_name(locator: &Locator) -> Result<String, Error> {
-    let Reference::CargoShorthand(params) = &locator.reference else {
-        return Err(Error::InvalidResolution(format!("{} isn't a crate of the registry named by its own name", locator.to_print_string())));
+    let version = match &locator.reference {
+        Reference::CargoShorthand(params) => &params.version,
+        Reference::CargoGit(params) => &params.version,
+        _ => return Err(Error::InvalidResolution(format!("{} isn't a crate named by its own name", locator.to_print_string()))),
     };
 
-    Ok(format!("{}-{}", locator.ident.as_str(), params.version.to_file_string()))
+    Ok(format!("{}-{}", locator.ident.as_str(), version.to_file_string()))
+}
+
+/// The folder of the crates of a repository, within the one of the crates of
+/// the registry: they are all replaced at once this way. Cargo ignores the
+/// hidden folders when it lists the latter.
+fn git_folder_name(source: &CargoGitSource) -> String {
+    format!(".git-{}", Hash64::from_data(source.canonical().to_file_string().as_bytes()).short())
 }
 
 /// The name of a crate in the store. It depends on the content of the
@@ -219,7 +236,8 @@ fn read_checksum(project: &Project, install: &Install, locator: &Locator) -> Res
         .fs_read_if_exists()?
         .ok_or_else(|| Error::InvalidResolution(format!("The archive of {} doesn't tell its checksum; {} makes Yarn download it again", locator.to_print_string(), DataType::Code.colorize("yarn cache clean"))))?;
 
-    parse_checksum_file(&checksum_file)
+    parse_checksum_file(&checksum_file)?
+        .ok_or_else(|| Error::InvalidResolution(format!("The archive of {} doesn't tell its checksum", locator.to_print_string())))
 }
 
 fn ensure_unpacked(project: &Project, install: &Install, locator: &Locator) -> Result<Path, Error> {
@@ -370,11 +388,11 @@ pub async fn link_island_cargo(project: &Project, install: &Install, island: &Re
         installed_files_path.fs_rm_file()?;
     }
 
-    let registry_locators = install.install_state.island_normalized_resolutions[&island.id].keys()
+    let crate_locators = install.install_state.island_normalized_resolutions[&island.id].keys()
         .filter(|locator| !locator.reference.is_workspace_reference())
         .collect::<Vec<_>>();
 
-    let unpacked_crates = registry_locators.into_par_iter()
+    let unpacked_crates = crate_locators.into_par_iter()
         .map(|locator| Ok((locator, ensure_unpacked(project, install, locator)?)))
         .collect::<Result<Vec<_>, Error>>()?;
 
@@ -385,17 +403,30 @@ pub async fn link_island_cargo(project: &Project, install: &Install, island: &Re
     vendor_tree.link_type
         = project.config.settings.win_link_type.value.into();
 
-    for (locator, unpacked_path) in unpacked_crates {
-        let folder_name
-            = crate_folder_name(locator)?;
+    let mut git_folders
+        = BTreeMap::new();
 
-        let location = vendor_path.with_join_str(&folder_name)
+    for (locator, unpacked_path) in unpacked_crates {
+        let mut crate_path
+            = Path::new();
+
+        if let Reference::CargoGit(params) = &locator.reference {
+            let folder_name
+                = git_folder_name(&params.source);
+
+            crate_path = crate_path.with_join_str(&folder_name);
+            git_folders.insert(params.source.clone(), folder_name);
+        }
+
+        crate_path = crate_path.with_join_str(crate_folder_name(locator)?);
+
+        let location = vendor_path.with_join(&crate_path)
             .relative_to(&project.project_cwd)
             .expect("Assertion failed: The crates should be linked within the project");
 
         packages_by_location.insert(location, locator.clone());
 
-        vendor_tree.register_entry(Path::new().with_join_str(&folder_name), SyncItem::Symlink {
+        vendor_tree.register_entry(crate_path, SyncItem::Symlink {
             target_path: unpacked_path,
         })?;
     }
@@ -419,7 +450,7 @@ pub async fn link_island_cargo(project: &Project, install: &Install, island: &Re
     next_vendor_path.fs_rename(&vendor_path)?;
 
     let config
-        = render_vendor_config(&format!("{}/vendor", island_folder_name(&island.id)));
+        = render_vendor_config(&format!("{}/vendor", island_folder_name(&island.id)), &git_folders);
     let config_path
         = island_path.with_join_str("config.toml");
 

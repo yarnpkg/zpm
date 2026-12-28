@@ -5,7 +5,7 @@ title: Cargo Protocol
 description: How the dependencies of Rust crates work in Yarn.
 ---
 
-The `cargo:` protocol fetches crates from crates.io. The crates of a project declare their dependencies in their `Cargo.toml`, as usual; Yarn reads them as `cargo:` ranges, which is how they're stored in the lockfile:
+The `cargo:` protocol fetches crates from crates.io, or from git repositories. The crates of a project declare their dependencies in their `Cargo.toml`, as usual; Yarn reads them as `cargo:` ranges, which is how they're stored in the lockfile:
 
 | `Cargo.toml` | Range |
 | --- | --- |
@@ -13,6 +13,7 @@ The `cargo:` protocol fetches crates from crates.io. The crates of a project dec
 | `serde = { version = "1", features = ["derive"] }` | `cargo:^1#features=derive` |
 | `tokio = { version = "1", default-features = false }` | `cargo:^1#default-features=false` |
 | `json = { package = "serde_json", version = "1" }` | `cargo:serde_json@^1` |
+| `foo = { git = "https://example.org/foo.git", branch = "next" }` | `cargo:*#git=https://example.org/foo.git&branch=next` |
 
 The requirements follow [Cargo's syntax](https://doc.rust-lang.org/cargo/reference/specifying-dependencies.html): a bare version is a caret requirement. Only the crates can depend on crates; the other workspaces and packages can't.
 
@@ -34,6 +35,34 @@ unstableIslands:
 ```
 
 An island only takes the workspaces of the ecosystem its linker installs, so `*` makes all the crates the workspaces of a Cargo island. A project has a single Cargo island.
+
+## Git repositories
+
+The crates of a git repository are found by their name, wherever they are in the repository. The `branch`, `tag`, and `rev` keys work as they do with Cargo:
+
+```toml
+[dependencies]
+foo = { git = "https://github.com/example/foo.git" }
+bar = { git = "https://github.com/example/bar.git", tag = "v1.2.0" }
+```
+
+They can also be added from the command line, with the same URLs as for the [other git dependencies](/protocol/git):
+
+```sh
+yarn add foo@https://github.com/example/foo.git
+yarn add bar@https://github.com/example/bar.git#tag=v1.2.0
+```
+
+As for any git dependency, the project must approve the repositories (and their submodules) first:
+
+```yaml
+approvedSources:
+  - "https://github.com/example/*"
+```
+
+The lockfile records the commit, which all the crates coming from the same branch or tag of a repository share. `yarn up foo` moves them to the current one.
+
+Each crate is installed on its own: what its manifest inherits from the workspace of the repository is copied into it, but the files that are outside of its folder aren't available. Symlinks to them are fine.
 
 ## Registry
 

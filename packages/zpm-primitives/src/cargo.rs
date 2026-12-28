@@ -10,6 +10,7 @@
 use std::collections::BTreeSet;
 
 use rkyv::Archive;
+use url::Url;
 use zpm_utils::{DataType, FromFileString, QueryString, QueryStringValue, ToFileString, ToHumanString, impl_file_string_from_str, impl_file_string_serialization};
 
 #[derive(thiserror::Error, Clone, Debug, PartialEq, Eq)]
@@ -28,6 +29,12 @@ pub enum CargoError {
 
     #[error("Invalid Cargo range parameters: {0}")]
     InvalidRangeParameters(String),
+
+    #[error("Invalid git repository: {0} ({1})")]
+    InvalidGitUrl(String, String),
+
+    #[error("Invalid source of a crate: {0}")]
+    InvalidSource(String),
 }
 
 /// The version of a crate. It's stored as text, which is what both the
@@ -398,6 +405,196 @@ impl ToHumanString for CargoRangeParameters {
 impl_file_string_from_str!(CargoRangeParameters);
 impl_file_string_serialization!(CargoRangeParameters);
 
+/// What a crate is taken from in a git repository, as the manifests name
+/// it. Cargo tells them apart even when they lead to the same commit.
+#[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Archive, rkyv::Serialize, rkyv::Deserialize)]
+#[rkyv(derive(PartialEq, Eq, PartialOrd, Ord, Hash))]
+pub enum CargoGitRevision {
+    // In the order Cargo sorts them in
+    Tag(String),
+    Branch(String),
+
+    /// A commit, possibly abbreviated, or the name of a reference that is
+    /// neither a branch nor a tag (`refs/pull/1/head`).
+    Rev(String),
+
+    DefaultBranch,
+}
+
+impl CargoGitRevision {
+    /// The key Cargo gives to the revision, in the manifests and in its
+    /// lockfile, along with its value.
+    pub fn key_value(&self) -> Option<(&'static str, &str)> {
+        match self {
+            CargoGitRevision::Tag(tag) => Some(("tag", tag)),
+            CargoGitRevision::Branch(branch) => Some(("branch", branch)),
+            CargoGitRevision::Rev(rev) => Some(("rev", rev)),
+            CargoGitRevision::DefaultBranch => None,
+        }
+    }
+
+    pub fn from_key_value(key: &str, value: &str) -> Option<Self> {
+        match key {
+            "tag" => Some(CargoGitRevision::Tag(value.to_string())),
+            "branch" => Some(CargoGitRevision::Branch(value.to_string())),
+            "rev" => Some(CargoGitRevision::Rev(value.to_string())),
+            _ => None,
+        }
+    }
+}
+
+/// The git repository a crate comes from, rather than crates.io.
+#[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Archive, rkyv::Serialize, rkyv::Deserialize)]
+#[rkyv(derive(PartialEq, Eq, PartialOrd, Ord, Hash))]
+pub struct CargoGitSource {
+    url: String,
+    revision: CargoGitRevision,
+}
+
+impl CargoGitSource {
+    pub fn new(url: &str, revision: CargoGitRevision) -> Result<Self, CargoError> {
+        let invalid
+            = |reason: &str| CargoError::InvalidGitUrl(url.to_string(), reason.to_string());
+
+        let mut parsed_url
+            = Url::parse(url)
+                .map_err(|err| invalid(&err.to_string()))?;
+
+        if parsed_url.cannot_be_a_base() {
+            return Err(invalid("it must be a URL, such as ssh://git@example.org/repository.git"));
+        }
+
+        // Cargo ignores it
+        parsed_url.set_fragment(None);
+
+        Ok(Self {
+            url: parsed_url.to_string(),
+            revision,
+        })
+    }
+
+    /// The URL as it's declared, which is what the repository must be
+    /// fetched from.
+    pub fn url(&self) -> &str {
+        &self.url
+    }
+
+    pub fn revision(&self) -> &CargoGitRevision {
+        &self.revision
+    }
+
+    /// The form that all the ways to write the URL of a same repository
+    /// share, following what Cargo does. It's only meant for comparisons: a
+    /// server may not know the repository by that URL.
+    pub fn canonical(&self) -> CargoGitSource {
+        let mut url
+            = Url::parse(&self.url)
+                .expect("Assertion failed: The URL was checked when the source got created");
+
+        if let Ok(mut segments) = url.path_segments_mut() {
+            segments.pop_if_empty();
+        }
+
+        if url.host_str() == Some("github.com") {
+            let https_url
+                = format!("https{}", &url[url::Position::AfterScheme..]);
+
+            url = Url::parse(&https_url)
+                .expect("Assertion failed: Changing the scheme of a URL should keep it valid");
+
+            let path
+                = url.path().to_lowercase();
+
+            url.set_path(&path);
+        }
+
+        if let Some(path) = url.path().strip_suffix(".git").map(|path| path.to_string()) {
+            url.set_path(&path);
+        }
+
+        CargoGitSource {
+            url: url.to_string(),
+            revision: self.revision.clone(),
+        }
+    }
+}
+
+/// Escapes what has a meaning in the parameters of our ranges; the URLs are
+/// otherwise left readable.
+fn encode_parameter(value: &str) -> String {
+    let mut encoded
+        = String::new();
+
+    for ch in value.chars() {
+        match ch {
+            '%' | '&' | '#' | '=' | ' ' => encoded.push_str(&format!("%{:02X}", ch as u32)),
+            _ => encoded.push(ch),
+        }
+    }
+
+    encoded
+}
+
+/// `git=<url>`, followed by `&branch=<name>`, `&tag=<name>` or `&rev=<name>`.
+impl FromFileString for CargoGitSource {
+    type Error = CargoError;
+
+    fn from_file_string(src: &str) -> Result<Self, Self::Error> {
+        let invalid
+            = || CargoError::InvalidSource(src.to_string());
+
+        let query_string
+            = QueryString::from_file_string(src)
+                .map_err(|_| invalid())?;
+
+        let mut url
+            = None;
+        let mut revision
+            = CargoGitRevision::DefaultBranch;
+
+        for (key, value) in query_string.fields {
+            let QueryStringValue::String(value) = value else {
+                return Err(invalid());
+            };
+
+            if key == "git" {
+                url = Some(value);
+                continue;
+            }
+
+            if revision != CargoGitRevision::DefaultBranch {
+                return Err(invalid());
+            }
+
+            revision = CargoGitRevision::from_key_value(&key, &value)
+                .ok_or_else(invalid)?;
+        }
+
+        Self::new(&url.ok_or_else(invalid)?, revision)
+    }
+}
+
+impl ToFileString for CargoGitSource {
+    fn to_file_string(&self) -> String {
+        let url
+            = format!("git={}", encode_parameter(&self.url));
+
+        match self.revision.key_value() {
+            Some((key, value)) => format!("{}&{}={}", url, key, encode_parameter(value)),
+            None => url,
+        }
+    }
+}
+
+impl ToHumanString for CargoGitSource {
+    fn to_print_string(&self) -> String {
+        DataType::Range.colorize(&self.to_file_string())
+    }
+}
+
+impl_file_string_from_str!(CargoGitSource);
+impl_file_string_serialization!(CargoGitSource);
+
 #[cfg(test)]
 mod tests {
     use rstest::rstest;
@@ -531,5 +728,41 @@ mod tests {
     #[case("optional")]
     fn test_invalid_range_parameters(#[case] src: &str) {
         assert!(CargoRangeParameters::from_file_string(src).is_err());
+    }
+
+    #[rstest]
+    #[case("git=https://github.com/yarnpkg/zpm.git", "git=https://github.com/yarnpkg/zpm.git")]
+    #[case("git=https://example.org/foo&branch=feat/bar", "git=https://example.org/foo&branch=feat/bar")]
+    #[case("branch=next&git=https://example.org/foo", "git=https://example.org/foo&branch=next")]
+    #[case("git=ssh://git@example.org/foo&tag=a%26b", "git=ssh://git@example.org/foo&tag=a%26b")]
+    #[case("git=https://example.org/foo%23bar&rev=abc", "git=https://example.org/foo&rev=abc")]
+    fn test_git_source(#[case] src: &str, #[case] expected: &str) {
+        let source
+            = CargoGitSource::from_file_string(src).unwrap();
+
+        assert_eq!(source.to_file_string(), expected);
+        assert_eq!(CargoGitSource::from_file_string(expected).unwrap(), source);
+    }
+
+    #[rstest]
+    #[case("branch=next")]
+    #[case("git=https://example.org/foo&branch=next&tag=v1")]
+    #[case("git=https://example.org/foo&commit=abc")]
+    #[case("git=git@github.com:yarnpkg/zpm.git")]
+    #[case("git=../foo")]
+    fn test_invalid_git_source(#[case] src: &str) {
+        assert!(CargoGitSource::from_file_string(src).is_err());
+    }
+
+    #[rstest]
+    #[case("https://github.com/Yarnpkg/ZPM.git", "https://github.com/yarnpkg/zpm")]
+    #[case("ssh://git@github.com/yarnpkg/zpm/", "https://git@github.com/yarnpkg/zpm")]
+    #[case("https://example.org/Foo.git/", "https://example.org/Foo")]
+    #[case("file:///repositories/foo", "file:///repositories/foo")]
+    fn test_canonical_git_source(#[case] url: &str, #[case] expected: &str) {
+        let source
+            = CargoGitSource::new(url, CargoGitRevision::DefaultBranch).unwrap();
+
+        assert_eq!(source.canonical().url(), expected);
     }
 }

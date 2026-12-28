@@ -12,6 +12,8 @@ pub mod config;
 pub mod index;
 pub mod lock;
 pub mod manifest;
+pub mod normalize;
+pub mod repository;
 pub mod requirement;
 pub mod rust_version;
 pub mod summary;
