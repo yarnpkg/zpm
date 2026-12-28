@@ -1,6 +1,6 @@
-import {Filename, ppath, xfs}                                                                                        from '@yarnpkg/fslib';
+import {Filename, ppath, xfs}                                                                                                  from '@yarnpkg/fslib';
 
-import {makeCrate, readCrates, readIsland, readLockedVersions, readManifest, setupCargoIsland, writeApp, writeFiles} from '../../../pkg-tests-core/sources/utils/cargo';
+import {makeCrate, readCrates, readIsland, readLock, readLockedVersions, readManifest, setupCargoIsland, writeApp, writeFiles} from '../../../pkg-tests-core/sources/utils/cargo';
 
 describe(`Features`, () => {
   describe(`Crate resolution`, () => {
@@ -52,18 +52,39 @@ describe(`Features`, () => {
     );
 
     test(
-      `it should refuse the crates depending on several versions of another under the same name`,
+      `it should support a crate depending on several crates under the same name`,
       makeTemporaryEnv({
         workspaces: [`crates/*`],
       }, async ({path, run}) => {
         await setupCargoIsland(path);
 
-        await writeApp(path, `cargo-lines = "0.8"\n[build-dependencies]\ncargo-lines = "1"`);
+        await writeApp(path, `cargo-shares-names = "1"\ncargo-lines = "0.8"\n[build-dependencies]\ncargo-lines = "1"`);
 
-        await expect(run(`install`)).rejects.toMatchObject({
-          code: 1,
-          stdout: expect.stringContaining(`it depends on \`cargo-lines\` twice`),
-        });
+        await run(`install`);
+
+        await expect(readCrates(path)).resolves.toEqual([
+          `cargo-lines@cargo:0.8.5`,
+          `cargo-lines@cargo:0.9.0`,
+          `cargo-lines@cargo:1.5.0`,
+          `cargo-shares-names@cargo:1.0.0`,
+          `cargo-wide-lines@cargo:0.8.0`,
+        ]);
+
+        expect(Object.keys(await readIsland(path))).toEqual([
+          `cargo-lines@cargo:^0.8`,
+          `cargo-lines-0.9@cargo:cargo-lines@^0.9`,
+          `cargo-lines-1@cargo:cargo-lines@^1`,
+          `cargo-shares-names@cargo:^1`,
+          `cargo-wide-lines@cargo:^0.8`,
+        ]);
+
+        await run(`install`, `--immutable`);
+
+        // Cargo doesn't know about those names
+        const lock = await readLock(path);
+
+        expect(lock).toContain(`name = "app"\nversion = "0.1.0"\ndependencies = [\n "cargo-lines 0.8.5",\n "cargo-lines 1.5.0",\n "cargo-shares-names",\n]`);
+        expect(lock).toContain(`dependencies = [\n "cargo-lines 0.8.5",\n "cargo-lines 0.9.0",\n "cargo-wide-lines",\n]`);
       }),
     );
 

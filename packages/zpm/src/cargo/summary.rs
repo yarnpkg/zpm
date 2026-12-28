@@ -215,40 +215,8 @@ impl CrateSummary {
             = CrateSummary::new(dependencies, &entry.features, entry.links.clone())?;
 
         summary.dependencies.retain(|dependency| dependency.kind != DependencyKind::Dev);
-        summary.check_names()?;
 
         Ok(summary)
-    }
-
-    /// Makes sure that the lockfile can tell the dependencies apart. It has
-    /// a single dependency per name, which the declarations on the same
-    /// compatibility line of a crate share (cf `declare_dependencies`); a
-    /// crate can't depend on two crates, or two lines of one, under the same
-    /// name.
-    pub fn check_names(&self) -> Result<(), String> {
-        let mut declared: BTreeMap<&str, &CrateSource>
-            = BTreeMap::new();
-
-        for dependency in &self.dependencies {
-            // The crates of the project are known by their workspace
-            let name = match &dependency.source {
-                CrateSource::Workspace(ident) => ident.as_str(),
-                CrateSource::Registry {..} => dependency.name.as_str(),
-            };
-
-            let Some(existing) = declared.insert(name, &dependency.source) else {
-                continue;
-            };
-
-            if !is_same_dependency(existing, &dependency.source) {
-                return Err(format!("it depends on `{}` twice, on versions that aren't compatible with each other ({} and {}), which Yarn doesn't support yet; one of them can get another name (`package = \"{}\"`)", name, describe_source(existing), describe_source(&dependency.source), match &dependency.source {
-                    CrateSource::Registry {crate_name, ..} => crate_name.as_str(),
-                    CrateSource::Workspace(ident) => ident.as_str(),
-                }));
-            }
-        }
-
-        Ok(())
     }
 
     /// Whether only development dependencies come from there.
@@ -414,15 +382,18 @@ impl CrateSummary {
 /// different platforms, or for its build script). Cargo has a single version
 /// of a compatibility line of each crate, so the declarations on the same
 /// line make a single dependency, which accepts what they all accept. The
-/// others can't share a name (cf `CrateSummary::check_names`).
+/// others get a name of their own (cf `name_dependencies`).
 pub fn declare_dependencies(dependencies: &[ActiveDependency]) -> Result<Vec<(Descriptor, Vec<CrateSource>)>, Error> {
     let dependencies
         = merge_lines(dependencies);
 
+    let names
+        = name_dependencies(&dependencies);
+
     let mut declared
         = Vec::new();
 
-    for (dependency, sources) in dependencies {
+    for ((dependency, sources), name) in dependencies.into_iter().zip(names) {
         let (crate_name, requirement) = match &dependency.source {
             CrateSource::Registry {crate_name, requirement} => (crate_name, requirement),
 
@@ -432,44 +403,76 @@ pub fn declare_dependencies(dependencies: &[ActiveDependency]) -> Result<Vec<(De
             },
         };
 
-        let name
-            = &dependency.name;
-
         let parameters
             = CargoRangeParameters::new(&dependency.features, dependency.default_features)
                 .map_err(|err| Error::InvalidResolution(format!("{}: {}", crate_name, err)))?;
 
         let range = Range::Cargo(CargoRange {
-            ident: (crate_name != name).then(|| Ident::new(crate_name)),
+            ident: (crate_name != &name).then(|| Ident::new(crate_name)),
             requirement: requirement.clone(),
             parameters,
         });
 
-        declared.push((Descriptor::new(Ident::new(name), range), sources));
+        declared.push((Descriptor::new(Ident::new(&name), range), sources));
     }
 
     Ok(declared)
 }
 
-/// Whether two declarations under the same name are of the same dependency:
-/// the same crate of the project, or the same compatibility line of a crate.
-fn is_same_dependency(a: &CrateSource, b: &CrateSource) -> bool {
-    match (a, b) {
-        (CrateSource::Workspace(a), CrateSource::Workspace(b)) => a == b,
+/// The names the lockfile gives to the dependencies of a crate. It has a
+/// single dependency per name, whereas Cargo lets several crates, or several
+/// lines of one, share theirs: `serde` can be `serde_core` for the builds,
+/// and `serde` itself for a platform that doesn't exist.
+///
+/// A shared name goes to the crate that really has it, if any. The other ones
+/// get the name of their crate, along with the line they're on if needed
+/// (`rand-0.8`). Nothing but the lockfile and the commands see those names.
+fn name_dependencies(dependencies: &[(ActiveDependency, Vec<CrateSource>)]) -> Vec<String> {
+    let mut names
+        = vec![None; dependencies.len()];
+    let mut taken_names
+        = BTreeSet::new();
 
-        (CrateSource::Registry {crate_name: a_crate, requirement: a_requirement}, CrateSource::Registry {crate_name: b_crate, requirement: b_requirement}) => {
-            a_crate == b_crate && (a_requirement == b_requirement || RequirementSet::new(a_requirement).line.is_some_and(|line| RequirementSet::new(b_requirement).line == Some(line)))
-        },
-
-        _ => false,
+    // The crates of the project are known by their workspace
+    for (name, (dependency, _)) in names.iter_mut().zip(dependencies) {
+        if let CrateSource::Workspace(ident) = &dependency.source {
+            taken_names.insert(ident.as_str().to_string());
+            *name = Some(ident.as_str().to_string());
+        }
     }
-}
 
-fn describe_source(source: &CrateSource) -> String {
-    match source {
-        CrateSource::Workspace(ident) => format!("the crate {} of the project", ident.as_str()),
-        CrateSource::Registry {crate_name, requirement} => format!("{} {}", crate_name, requirement.to_file_string()),
+    for only_own_names in [true, false] {
+        for (name, (dependency, _)) in names.iter_mut().zip(dependencies) {
+            let has_own_name
+                = matches!(&dependency.source, CrateSource::Registry {crate_name, ..} if crate_name == &dependency.name);
+
+            if name.is_none() && (has_own_name || !only_own_names) && taken_names.insert(dependency.name.clone()) {
+                *name = Some(dependency.name.clone());
+            }
+        }
     }
+
+    names.into_iter().zip(dependencies)
+        .map(|(name, (dependency, _))| name.unwrap_or_else(|| {
+            let CrateSource::Registry {crate_name, requirement} = &dependency.source else {
+                unreachable!("The crates of the project already have their name");
+            };
+
+            let line
+                = RequirementSet::new(requirement).line;
+
+            let line_name
+                = format!("{}-{}", crate_name, line.as_deref().unwrap_or("any"));
+
+            let name = [crate_name.clone(), line_name.clone()].into_iter()
+                .chain((2..).map(|index| format!("{}-{}", line_name, index)))
+                .find(|name| !taken_names.contains(name))
+                .expect("Assertion failed: There should always be a free name");
+
+            taken_names.insert(name.clone());
+            name
+        }))
+        .collect()
 }
 
 /// Merges the dependencies on the same compatibility line of a crate under
@@ -582,20 +585,31 @@ mod tests {
     }
 
     #[test]
-    fn it_should_refuse_several_lines_under_the_same_name() {
-        let reason = try_summary(r#"{"name":"foo","vers":"1.0.0","cksum":"ab","features":{},"yanked":false,"deps":[
-            {"name":"rand","req":"^0.8","features":[],"optional":false,"default_features":true,"target":null,"kind":"build"},
-            {"name":"rand","req":"^0.9","features":[],"optional":false,"default_features":true,"target":null,"kind":"normal"}
-        ]}"#).unwrap_err();
+    fn it_should_name_the_dependencies_sharing_a_name() {
+        // Several lines of a crate
+        let ahash = summary(r#"{"name":"foo","vers":"1.0.0","cksum":"ab","features":{},"yanked":false,"deps":[
+            {"name":"rand","req":">=0.8, <0.10","features":[],"optional":false,"default_features":true,"target":null,"kind":"normal"},
+            {"name":"rand","req":"^0.9","features":["small_rng"],"optional":false,"default_features":true,"target":"cfg(windows)","kind":"normal"},
+            {"name":"rand","req":"^0.7","features":[],"optional":false,"default_features":true,"target":null,"kind":"build"},
+            {"name":"rand","req":">=0.6","features":[],"optional":false,"default_features":true,"target":null,"kind":"build"},
+            {"name":"rand-0.7","req":"^1","features":[],"optional":false,"default_features":true,"target":null,"kind":"build"}
+        ]}"#);
 
-        assert!(reason.contains("depends on `rand` twice"), "{reason}");
+        assert_eq!(declare(&ahash, &[]), vec![
+            "rand@cargo:>=0.8, <0.10",
+            "rand-0.9@cargo:rand@^0.9#features=small_rng",
+            "rand-0.7-2@cargo:rand@^0.7",
+            "rand-any@cargo:rand@>=0.6",
+            "rand-0.7@cargo:^1",
+        ]);
 
-        // The development dependencies of the crates of the registry don't
-        // count
-        assert!(try_summary(r#"{"name":"foo","vers":"1.0.0","cksum":"ab","features":{},"yanked":false,"deps":[
-            {"name":"cc","req":"^1","features":[],"optional":false,"default_features":true,"target":null,"kind":"normal"},
-            {"name":"cc","req":"^0.9","features":[],"optional":false,"default_features":true,"target":null,"kind":"dev"}
-        ]}"#).is_ok());
+        // Several crates, as `semver` has
+        let semver = summary(r#"{"name":"foo","vers":"1.0.0","cksum":"ab","features":{},"yanked":false,"deps":[
+            {"name":"serde","req":"^1","features":[],"optional":false,"default_features":true,"target":null,"kind":"normal","package":"serde_core"},
+            {"name":"serde","req":"^1","features":[],"optional":false,"default_features":true,"target":"cfg(any())","kind":"normal"}
+        ]}"#);
+
+        assert_eq!(declare(&semver, &[]), vec!["serde_core@cargo:^1", "serde@cargo:^1"]);
     }
 
     const FEATURES: &str = r#"{"name":"foo","vers":"1.0.0","cksum":"ab","yanked":false,"features":{

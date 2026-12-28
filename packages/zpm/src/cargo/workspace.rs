@@ -352,13 +352,8 @@ fn summarize_member(manifest_path: &Path, member: &CargoMember, idents_by_path: 
         });
     }
 
-    let summary = CrateSummary::new(dependencies, &member.features, member.package.links.clone())
-        .map_err(|reason| Error::InvalidCargoManifest(manifest_path.clone(), reason))?;
-
-    summary.check_names()
-        .map_err(|reason| Error::InvalidCargoManifest(manifest_path.clone(), reason))?;
-
-    Ok(summary)
+    CrateSummary::new(dependencies, &member.features, member.package.links.clone())
+        .map_err(|reason| Error::InvalidCargoManifest(manifest_path.clone(), reason))
 }
 
 /// Makes the crates of the project the members of its Cargo workspace,

@@ -690,14 +690,16 @@ pub(super) async fn install_upgrades(project: &Project, changes: &[(&Declaration
 }
 
 /// The features asked for don't change what a crate resolves to, and the
-/// upgrades don't know about those of the manifests.
+/// upgrades don't know about those of the manifests. Neither does the name of
+/// the dependency, which the lockfile may have changed (cf
+/// `declare_dependencies`).
 fn is_same_dependency(locked: &Descriptor, recorded: &Descriptor) -> bool {
-    if locked.ident != recorded.ident {
-        return false;
-    }
-
     match (&locked.range, &recorded.range) {
-        (Range::Cargo(locked), Range::Cargo(recorded)) => locked.ident == recorded.ident && locked.requirement == recorded.requirement,
-        (locked, recorded) => locked == recorded,
+        (Range::Cargo(locked_range), Range::Cargo(recorded_range)) => {
+            locked_range.ident.as_ref().unwrap_or(&locked.ident) == recorded_range.ident.as_ref().unwrap_or(&recorded.ident)
+                && locked_range.requirement == recorded_range.requirement
+        },
+
+        _ => locked.ident == recorded.ident && locked.range == recorded.range,
     }
 }
