@@ -251,6 +251,13 @@ impl CrateSummary {
         Ok(())
     }
 
+    /// Whether only development dependencies come from there.
+    pub fn is_dev_source(&self, source: &CrateSource) -> bool {
+        self.dependencies.iter()
+            .filter(|dependency| &dependency.source == source)
+            .all(|dependency| dependency.kind == DependencyKind::Dev)
+    }
+
     pub fn all_features(&self) -> BTreeSet<String> {
         self.features.keys().cloned().collect()
     }
