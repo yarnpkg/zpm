@@ -13,7 +13,7 @@ use serde::{Deserialize, Serialize};
 use zpm_utils::{FromFileString, ToFileString};
 
 use crate::{
-    build, cache::CompositeCache, cargo::workspace::prepare_workspace_members, constraints::check_constraints, content_flags::ContentFlags, ecosystems::{BareRange, EcosystemExt, EcosystemInputs, EcosystemRange}, error::Error, fetchers::{PackageData, SyncFetchAttempt, fetch_locator, patch::has_builtin_patch, try_fetch_locator_sync}, graph::WaitMap, http_npm, linker, lockfile::{Lockfile, LockfileCatalogs, LockfileEntry, LockfileIsland, LockfileMetadata, LockfilePackageExtension, LockfileProject, LockfileWorkspaceProfiles, catalogs_from_config, workspace_profiles_from_config}, metadata_cache, overrides::{OverrideAction, OverrideMatcher, OverrideRule, OverrideSet}, primitives_exts::{InnerDependencyKind, RangeExt}, project::{InstallMode, Project, WorkspaceSet}, report::{self, ReportContext, async_section, current_report, with_context_result}, resolvers::{Resolution, SyncResolutionAttempt, pypi, catalog::{catalog_name, lookup_catalog_entry_in, lookup_catalog_peer_range_in}, resolve_descriptor, resolve_locator, try_resolve_descriptor_sync}, tree_resolver::{ResolutionTree, TreeResolver}
+    build, cache::CompositeCache, cargo::workspace::prepare_workspace_members, constraints::check_constraints, content_flags::ContentFlags, ecosystems::{BareRange, EcosystemExt, EcosystemInputs, EcosystemRange, cargo::CargoInputs}, error::Error, fetchers::{PackageData, SyncFetchAttempt, fetch_locator, patch::has_builtin_patch, try_fetch_locator_sync}, graph::WaitMap, http_npm, linker, lockfile::{Lockfile, LockfileCatalogs, LockfileEntry, LockfileIsland, LockfileMetadata, LockfilePackageExtension, LockfileProject, LockfileWorkspaceProfiles, catalogs_from_config, workspace_profiles_from_config}, metadata_cache, overrides::{OverrideAction, OverrideMatcher, OverrideRule, OverrideSet}, primitives_exts::{InnerDependencyKind, RangeExt}, project::{InstallMode, Project, WorkspaceSet}, report::{self, ReportContext, async_section, current_report, with_context_result}, resolvers::{Resolution, SyncResolutionAttempt, pypi, catalog::{catalog_name, lookup_catalog_entry_in, lookup_catalog_peer_range_in}, resolve_descriptor, resolve_locator, try_resolve_descriptor_sync}, tree_resolver::{ResolutionTree, TreeResolver}
 };
 
 #[derive(Clone)]
@@ -55,6 +55,8 @@ pub struct InstallContext<'a> {
     /// commands looking for versions ahead of the install; use
     /// `resolvers::pypi::scope_inputs` to get them.
     pub pypi_scope_inputs: Arc<tokio::sync::OnceCell<pypi::ScopeInputs>>,
+    /// Same for the Cargo islands (cf `resolvers::cargo::scope_rust_versions`).
+    pub cargo_island_inputs: Arc<tokio::sync::OnceCell<BTreeMap<String, CargoInputs>>>,
     /// Which packages are lazy (cf the `lazy` module); none without it.
     pub lazy_policy: Option<Arc<crate::lazy::LazyPolicy>>,
     /// The lazy packages to download anyway.
@@ -152,6 +154,7 @@ impl<'a> Default for InstallContext<'a> {
             background_writes: None,
             ecosystems: EcosystemInputs::default(),
             pypi_scope_inputs: Arc::default(),
+            cargo_island_inputs: Arc::default(),
             lazy_policy: None,
             fetch_lazy: crate::lazy::FetchLazy::None,
             leaf_workspaces: BTreeSet::new(),

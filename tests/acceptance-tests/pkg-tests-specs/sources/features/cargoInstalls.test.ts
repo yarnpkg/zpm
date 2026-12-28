@@ -1,7 +1,7 @@
 import {Filename, npath, ppath, xfs} from '@yarnpkg/fslib';
 import http                          from 'http';
 import {AddressInfo}                 from 'net';
-import {tests}                       from 'pkg-tests-core';
+import {tests, yarn}                 from 'pkg-tests-core';
 
 import {setupCargoIsland, writeApp}  from '../../../pkg-tests-core/sources/utils/cargo';
 
@@ -63,6 +63,30 @@ async function withRegistry<T>({files = {}, dl}: RegistryOptions, fn: (url: stri
 
 describe(`Features`, () => {
   describe(`Crate installs`, () => {
+    test(
+      `it should not make the registry of the crates part of the other islands`,
+      makeTemporaryMonorepoEnv({
+        workspaces: [`packages/*`],
+      }, {
+        [`packages/web`]: {
+          name: `web`,
+          dependencies: {
+            [`no-deps`]: `1.0.0`,
+          },
+        },
+      }, async ({path, run}) => {
+        const unstableIslands = {
+          web: {workspaces: [`web`], linker: `node-modules`},
+        };
+
+        await yarn.writeConfiguration(path, {unstableIslands});
+        await run(`install`);
+
+        await yarn.writeConfiguration(path, {unstableIslands, cargoRegistryServer: `https://example.org/`});
+        await run(`install`, `--immutable`);
+      }),
+    );
+
     test(
       `it should check the archives of the crates against the registry`,
       makeTemporaryEnv({
