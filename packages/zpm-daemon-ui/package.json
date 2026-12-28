@@ -18,8 +18,8 @@
   "dependencies": {
     "@fontsource-variable/jetbrains-mono": "^5.3.0",
     "@fontsource-variable/space-grotesk": "^5.3.0",
-    "@reduxjs/toolkit": "^2.15.0",
-    "@tanstack/react-router": "^1.170.46",
+    "@reduxjs/toolkit": "^2.16.0",
+    "@tanstack/react-router": "^1.171.0",
     "@wterm/core": "^0.6.1",
     "@wterm/dom": "^0.6.1",
     "@wterm/ghostty": "^0.6.1",
@@ -36,10 +36,10 @@
     "@tailwindcss/vite": "^4.3.5",
     "@types/react": "^19.3.3",
     "@types/react-dom": "^19.3.0",
-    "@vitejs/plugin-react": "^6.3.0",
+    "@vitejs/plugin-react": "^6.3.1",
     "@yarnpkg/monorepo": "workspace:*",
     "tailwindcss": "^4.3.5",
     "typescript": "^5.9.3",
-    "vite": "^8.4.0"
+    "vite": "^8.4.4"
   }
 }
