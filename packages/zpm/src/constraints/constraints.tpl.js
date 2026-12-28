@@ -1103,8 +1103,8 @@ for (const workspace of input.workspaces) {
       range: peerDependency.range,
       type: `peerDependencies`,
       resolution: null,
-      update: () => {
-        setFn([`peerDependencies`, peerDependency.ident], peerDependency.range, { caller: getCaller() });
+      update: (range) => {
+        setFn([`peerDependencies`, peerDependency.ident], range, { caller: getCaller() });
       },
       delete: () => {
         setFn([`peerDependencies`, peerDependency.ident], void 0, { caller: getCaller() });
@@ -1123,8 +1123,8 @@ for (const workspace of input.workspaces) {
       range: devDependency.range,
       type: `devDependencies`,
       resolution,
-      update: () => {
-        setFn([`devDependencies`, devDependency.ident], devDependency.range, { caller: getCaller() });
+      update: (range) => {
+        setFn([`devDependencies`, devDependency.ident], range, { caller: getCaller() });
       },
       delete: () => {
         setFn([`devDependencies`, devDependency.ident], void 0, { caller: getCaller() });
