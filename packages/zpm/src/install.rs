@@ -1111,6 +1111,13 @@ pub struct InstallState {
     /// The islands installing crates, which only depend on other crates.
     pub cargo_islands: BTreeSet<String>,
 
+    /// Files outside the workspaces that the install read, relative to the
+    /// project root, with the time they were last modified then: the
+    /// manifests of the crates reached through `path =`. The install is
+    /// outdated once one of them changes.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub watched_manifests: BTreeMap<Path, u128>,
+
 
     pub descriptor_to_locator: BTreeMap<Descriptor, Locator>,
     pub normalized_resolutions: BTreeMap<Locator, Resolution>,
@@ -1157,6 +1164,14 @@ pub struct InstallState {
     pub complete: bool,
 }
 
+/// When a file was last modified, if it exists.
+pub fn modified_at(path: &Path) -> Option<u128> {
+    path.fs_metadata().ok()
+        .and_then(|metadata| metadata.modified().ok())
+        .and_then(|modified| modified.duration_since(std::time::UNIX_EPOCH).ok())
+        .map(|duration| duration.as_nanos())
+}
+
 impl Default for InstallState {
     fn default() -> Self {
         Self {
@@ -1170,6 +1185,7 @@ impl Default for InstallState {
             island_resolution_trees: BTreeMap::new(),
             venv_islands: BTreeSet::new(),
             cargo_islands: BTreeSet::new(),
+            watched_manifests: BTreeMap::new(),
             descriptor_to_locator: BTreeMap::new(),
             normalized_resolutions: BTreeMap::new(),
             packages_by_location: BTreeMap::new(),
@@ -2253,6 +2269,14 @@ impl<'a> InstallManager<'a> {
             if island.ecosystem == EcosystemName::Cargo {
                 self.result.install_state.cargo_islands
                     .insert(island.id.clone());
+            }
+
+            if let (Some(project), Some(crates)) = (project, island.manifests.crates()) {
+                for rel_path in crates.path_crates.values().flat_map(|path_crate| &path_crate.manifest_paths) {
+                    if let Some(modified_at) = modified_at(&project.project_cwd.with_join(rel_path)) {
+                        self.result.install_state.watched_manifests.insert(rel_path.clone(), modified_at);
+                    }
+                }
             }
 
             if island.linker == zpm_config::IslandLinker::Venv {

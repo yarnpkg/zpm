@@ -6,7 +6,7 @@ use regex::Regex;
 use serde::{Deserialize, Serialize};
 use serde_with::{DefaultOnError, serde_as};
 use zpm_parsers::JsonDocument;
-use zpm_primitives::{Ident, Locator, Reference};
+use zpm_primitives::{EcosystemName, Ident, Locator, Reference};
 use zpm_utils::Path;
 
 use crate::{
@@ -238,6 +238,13 @@ impl ContentFlags {
     pub fn extract(locator: &Locator, package_data: &PackageData) -> Result<Self, Error> {
         if locator.reference.is_link() {
             return Ok(Self::default());
+        }
+
+        // Cargo builds the crates that it reads in place as well
+        if let Reference::Qualified(params) = &locator.reference {
+            if params.ecosystem == EcosystemName::Cargo {
+                return Ok(Self::default());
+            }
         }
 
         match package_data {

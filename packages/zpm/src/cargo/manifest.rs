@@ -369,6 +369,9 @@ fn parse_raw_manifest(manifest_path: &Path, text: &str) -> Result<RawManifest, E
 
 /// What members inherit from the root manifest of their workspace.
 struct WorkspaceInheritance<'a> {
+    /// The folder of the root manifest, relative to the project root.
+    root_path: Path,
+
     package: Option<&'a RawWorkspacePackage>,
     dependencies: &'a RawDependencies,
 }
@@ -529,10 +532,9 @@ fn convert_dependency_table(manifest_path: &Path, base_path: &Path, table: Optio
         let dependency
             = dependency.into_detailed();
 
-        // The paths inherited from the workspace are relative to its root,
-        // which is the one of the project
+        // The paths inherited from the workspace are relative to its root
         let (dependency, base_path) = match (dependency.workspace, workspace) {
-            (Some(true), Some(workspace)) => (inherit_dependency(manifest_path, &name, dependency, workspace)?, Path::new()),
+            (Some(true), Some(workspace)) => (inherit_dependency(manifest_path, &name, dependency, workspace)?, workspace.root_path.clone()),
             (Some(true), None) => return Err(invalid(manifest_path, format!("`{}` can't be inherited from the workspace here", name))),
             (Some(false), _) => return Err(invalid(manifest_path, format!("`{}.workspace` can only be `true`", name))),
             (None, _) => (dependency, base_path.clone()),
@@ -655,6 +657,65 @@ impl<'a> CargoManifests<'a> {
         Ok(name)
     }
 
+    /// Reads a crate that a crate of the project reaches through `path =`
+    /// without it being a member. Cargo reads it in place, with what it
+    /// inherits from its own workspace (cf `find_workspace_root`), whose
+    /// folder is returned along with it.
+    pub fn read_path_crate(&self, rel_path: &Path) -> Result<(CargoMember, Option<Path>), Error> {
+        let manifest_path
+            = self.manifest_path(rel_path);
+
+        let raw = self.try_read(rel_path)?
+            .ok_or_else(|| Error::ManifestNotFound(manifest_path.clone()))?;
+
+        let Some(package) = &raw.package else {
+            return Err(invalid(&manifest_path, "a crate must have a `[package]` table"));
+        };
+
+        let root_path = match (&raw.workspace, &package.workspace) {
+            (Some(_), _) => Some(rel_path.clone()),
+            (None, Some(workspace)) => Some(join_folder(rel_path, workspace)),
+            (None, None) => self.find_workspace_root(rel_path)?,
+        };
+
+        let root_workspace = match &root_path {
+            Some(root_path) if root_path == rel_path => raw.workspace.clone(),
+            Some(root_path) => self.try_read(root_path)?.and_then(|raw| raw.workspace),
+            None => None,
+        };
+
+        let root_workspace
+            = root_workspace.unwrap_or_default();
+
+        let inheritance = WorkspaceInheritance {
+            root_path: root_path.clone().unwrap_or_else(|| rel_path.clone()),
+            package: root_workspace.package.as_ref(),
+            dependencies: &root_workspace.dependencies,
+        };
+
+        Ok((convert_member(&manifest_path, rel_path, raw, &inheritance)?, root_path))
+    }
+
+    /// The closest folder above a crate whose manifest declares a
+    /// workspace, relative to the project root.
+    fn find_workspace_root(&self, rel_path: &Path) -> Result<Option<Path>, Error> {
+        let mut folder
+            = self.project_root.with_join(rel_path).dirname();
+
+        while let Some(path) = folder {
+            let rel_path = path.relative_to(self.project_root)
+                .map_err(|_| Error::ManifestNotFound(self.manifest_path(rel_path)))?;
+
+            if self.try_read(&rel_path)?.is_some_and(|raw| raw.workspace.is_some()) {
+                return Ok(Some(rel_path));
+            }
+
+            folder = path.dirname();
+        }
+
+        Ok(None)
+    }
+
     /// Reads the workspace made of the given crates (relative to the project
     /// root). Its root manifest may not exist yet.
     pub fn read_workspace(&self, member_paths: &[Path]) -> Result<CargoWorkspace, Error> {
@@ -680,6 +741,7 @@ impl<'a> CargoManifests<'a> {
             = raw_root.workspace.take().unwrap_or_default();
 
         let inheritance = WorkspaceInheritance {
+            root_path: root_path.clone(),
             package: raw_workspace.package.as_ref(),
             dependencies: &raw_workspace.dependencies,
         };

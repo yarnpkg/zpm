@@ -7,12 +7,15 @@ use crate::{
 
 use super::PackageData;
 
-pub fn fetch_locator(_context: &InstallContext, _locator: &Locator, params: &PortalReference, dependencies: Vec<InstallOpResult>) -> Result<FetchResult, Error> {
-    let parent_data
-        = dependencies[0].as_fetched();
+pub fn fetch_locator(context: &InstallContext, _locator: &Locator, params: &PortalReference, dependencies: Vec<InstallOpResult>) -> Result<FetchResult, Error> {
+    // The portals that aren't bound to a package are relative to the
+    // project (cf `path_crate_locator`)
+    let context_directory = match dependencies.first() {
+        Some(parent) => parent.as_fetched().package_data.context_directory(),
+        None => &context.project.expect("The project is required for fetching unbound portals").project_cwd,
+    };
 
-    let package_directory = parent_data.package_data
-        .context_directory()
+    let package_directory = context_directory
         .with_join_str(&params.path);
 
     Ok(FetchResult {

@@ -1915,6 +1915,14 @@ impl Project {
     ///
     /// Lazy installs ask before every script, so what doesn't depend on
     /// `request.complete` must remain a handful of `stat` calls.
+    /// Whether a file that the last install read outside the workspaces
+    /// changed or disappeared since then (cf `InstallState::watched_manifests`).
+    fn has_watched_manifest_changed(&self, install_state: &InstallState) -> bool {
+        install_state.watched_manifests.iter().any(|(rel_path, installed_modified_at)| {
+            crate::install::modified_at(&self.project_cwd.with_join(rel_path)) != Some(*installed_modified_at)
+        })
+    }
+
     pub fn check_install(&self, request: &InstallRequest) -> Result<InstallCheck, Error> {
         let Some(install_state) = &self.install_state else {
             return Ok(InstallCheck::InstallAll);
@@ -1930,6 +1938,7 @@ impl Project {
         let is_satisfied = request.is_covered_by(install_state)
             && cache_exists
             && !self.last_modified_at.has_changed_since(install_state.last_installed_at)
+            && !self.has_watched_manifest_changed(install_state)
             && install_state.lockfile_changed_at == self.lockfile_changed_at()?
             && install_state.install_config_hash.as_ref() == Some(&self.install_config_hash())
             && (!request.complete || self.is_install_complete(install_state)?);

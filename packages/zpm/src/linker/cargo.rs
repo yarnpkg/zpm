@@ -131,6 +131,7 @@ fn lock_packages(project: &Project, install: &Install, island: &ResolvedIsland, 
 
         _ => {
             let package = crates.packages.get(&locator.ident)
+                .or_else(|| crates.path_crates.get(&locator.ident).map(|path_crate| &path_crate.package))
                 .ok_or_else(|| Error::InvalidResolution(format!("{} isn't a crate of the project", locator.to_print_string())))?;
 
             Ok(LockPackageId {
@@ -152,7 +153,7 @@ fn lock_packages(project: &Project, install: &Install, island: &ResolvedIsland, 
                 })
                 .collect::<Result<_, Error>>()?;
 
-            let checksum = match locator.reference.is_workspace_reference() {
+            let checksum = match is_read_in_place(locator) {
                 true => None,
                 false => Some(read_checksum(project, install, locator)?),
             };
@@ -176,6 +177,13 @@ fn get_archive_path<'a>(install: &'a Install, locator: &Locator) -> Result<&'a P
         Some(PackageData::Zip {archive_path, ..}) => Ok(archive_path),
         _ => Err(Error::InvalidResolution(format!("Expected {} to be in the cache", locator.to_print_string()))),
     }
+}
+
+/// Whether Cargo reads the crate where it is: one of the project, or one
+/// that a crate reaches through `path =`.
+fn is_read_in_place(locator: &Locator) -> bool {
+    locator.reference.is_workspace_reference()
+        || matches!(locator.reference.unqualified_reference(), Reference::Portal(_))
 }
 
 /// `<name>-<version>`, which is unique within an island.
@@ -371,7 +379,7 @@ pub async fn link_island_cargo(project: &Project, install: &Install, island: &Re
     }
 
     let registry_locators = install.install_state.island_normalized_resolutions[&island.id].keys()
-        .filter(|locator| !locator.reference.is_workspace_reference())
+        .filter(|locator| !is_read_in_place(locator))
         .collect::<Vec<_>>();
 
     let unpacked_crates = registry_locators.into_par_iter()
