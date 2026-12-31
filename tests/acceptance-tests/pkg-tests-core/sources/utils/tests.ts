@@ -853,6 +853,10 @@ const CARGO_FIXTURES: Record<string, Record<string, CargoFixtureVersion>> = {
   [`cargo-uses-many-lines`]: {
     [`1.0.0`]: {deps: [{name: `cargo-lines`, req: `>=0.8, <1`}]},
   },
+  // Normal and build dependencies are built apart, so their lines can differ
+  [`cargo-uses-two-lines`]: {
+    [`1.0.0`]: {deps: [{name: `cargo-lines`, req: `^0.8`}, {name: `cargo-lines`, req: `^1`, kind: `build`}]},
+  },
   // The highest line isn't the last one alphabetically
   [`cargo-wide-lines`]: {
     [`0.8.0`]: {},

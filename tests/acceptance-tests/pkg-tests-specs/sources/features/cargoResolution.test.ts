@@ -1,6 +1,6 @@
-import {Filename, ppath, xfs}                                                                                        from '@yarnpkg/fslib';
+import {Filename, ppath, xfs}                                                                                                  from '@yarnpkg/fslib';
 
-import {makeCrate, readCrates, readIsland, readLockedVersions, readManifest, setupCargoIsland, writeApp, writeFiles} from '../../../pkg-tests-core/sources/utils/cargo';
+import {makeCrate, readCrates, readIsland, readLock, readLockedVersions, readManifest, setupCargoIsland, writeApp, writeFiles} from '../../../pkg-tests-core/sources/utils/cargo';
 
 describe(`Features`, () => {
   describe(`Crate resolution`, () => {
@@ -52,17 +52,64 @@ describe(`Features`, () => {
     );
 
     test(
-      `it should refuse the crates depending on several versions of another under the same name`,
+      `it should support a crate depending on several lines of another under the same name`,
       makeTemporaryEnv({
         workspaces: [`crates/*`],
       }, async ({path, run}) => {
         await setupCargoIsland(path);
 
-        await writeApp(path, `cargo-lines = "0.8"\n[build-dependencies]\ncargo-lines = "1"`);
+        await writeApp(path, `cargo-lines = "0.8"\n[build-dependencies]\ncargo-lines = "1"\n[target.'cfg(windows)'.dependencies]\ncargo-lines = "=0.8.4"`);
+
+        const {stdout} = await run(`install`);
+        expect(stdout).not.toContain(`Cargo doesn't accept`);
+
+        await expect(readCrates(path)).resolves.toEqual([
+          `cargo-lines@cargo:0.8.4`,
+          `cargo-lines@cargo:1.5.0`,
+        ]);
+
+        await expect(readLock(path)).resolves.toContain(` "cargo-lines 0.8.4",\n "cargo-lines 1.5.0",\n`);
+
+        await run(`install`, `--immutable`);
+      }),
+    );
+
+    test(
+      `it should support the crates of the registry depending on several lines of another under the same name`,
+      makeTemporaryEnv({
+        workspaces: [`crates/*`],
+      }, async ({path, run}) => {
+        await setupCargoIsland(path);
+
+        await writeApp(path, `cargo-uses-two-lines = "1"`);
+
+        const {stdout} = await run(`install`);
+        expect(stdout).not.toContain(`Cargo doesn't accept`);
+
+        await expect(readCrates(path)).resolves.toEqual([
+          `cargo-lines@cargo:0.8.5`,
+          `cargo-lines@cargo:1.5.0`,
+          `cargo-uses-two-lines@cargo:1.0.0`,
+        ]);
+
+        await expect(readLock(path)).resolves.toContain(` "cargo-lines 0.8.5",\n "cargo-lines 1.5.0",\n`);
+
+        await run(`install`, `--immutable`);
+      }),
+    );
+
+    test(
+      `it should refuse the dependencies under the same name that their lines don't tell apart`,
+      makeTemporaryEnv({
+        workspaces: [`crates/*`],
+      }, async ({path, run}) => {
+        await setupCargoIsland(path);
+
+        await writeApp(path, `cargo-lines = ">=0.8"\n[build-dependencies]\ncargo-lines = "1"`);
 
         await expect(run(`install`)).rejects.toMatchObject({
           code: 1,
-          stdout: expect.stringContaining(`it depends on \`cargo-lines\` twice`),
+          stdout: expect.stringContaining(`it depends on \`cargo-lines\` several times`),
         });
       }),
     );
