@@ -244,6 +244,25 @@ pub struct IslandCrates {
 
     /// The ones that nothing but its tests, examples, ... needs.
     pub dev_dependencies: BTreeMap<Ident, BTreeSet<Ident>>,
+
+    /// The crates that the crates reach through `path =` without them being
+    /// members, by their name.
+    pub path_crates: BTreeMap<Ident, PathCrate>,
+}
+
+/// A crate that Cargo reads in place, outside of the project.
+#[derive(Clone, Debug)]
+pub struct PathCrate {
+    /// Its folder, relative to the project root.
+    pub path: Path,
+
+    /// The files it's described by, relative to the project root: its
+    /// manifest, and the one of the workspace it inherits from.
+    pub manifest_paths: Vec<Path>,
+
+    pub package: CargoPackage,
+    pub summary: CrateSummary,
+    pub dependencies: BTreeMap<Ident, Descriptor>,
 }
 
 pub fn describe_island_crates(project_cwd: &Path, workspace: CargoWorkspace, crates: &[&Workspace]) -> Result<IslandCrates, Error> {
@@ -275,6 +294,9 @@ pub fn describe_crates(project_cwd: &Path, workspace: CargoWorkspace, idents_by_
     let mut dev_dependencies
         = BTreeMap::new();
 
+    let mut pending_paths
+        = Vec::new();
+
     for member in &workspace.members {
         let manifest_path = project_cwd
             .with_join(&member.rel_path)
@@ -283,7 +305,9 @@ pub fn describe_crates(project_cwd: &Path, workspace: CargoWorkspace, idents_by_
         let ident
             = idents_by_path[&member.rel_path];
         let summary
-            = summarize_member(&manifest_path, member, idents_by_path)?;
+            = summarize_member(project_cwd, &manifest_path, member, idents_by_path, true)?;
+
+        pending_paths.extend(path_sources(&summary));
 
         let declared
             = declare_dependencies(&summary.active_dependencies(&summary.all_features()))?;
@@ -303,24 +327,91 @@ pub fn describe_crates(project_cwd: &Path, workspace: CargoWorkspace, idents_by_
         dev_dependencies.insert(ident.clone(), dev_declared);
     }
 
-    Ok(IslandCrates {workspace, summaries, packages, dependencies, dev_dependencies})
+    let manifests
+        = CargoManifests::new(project_cwd);
+
+    let mut path_crates: BTreeMap<Ident, PathCrate>
+        = BTreeMap::new();
+
+    while let Some((ident, path)) = pending_paths.pop() {
+        if path_crates.get(&ident).is_some_and(|path_crate| path_crate.path == path) {
+            continue;
+        }
+
+        let manifest_path = project_cwd
+            .with_join(&path)
+            .with_join_str(CARGO_MANIFEST_NAME);
+
+        let (member, workspace_root)
+            = manifests.read_path_crate(&path)?;
+
+        let manifest_paths = std::iter::once(&path).chain(workspace_root.as_ref())
+            .map(|folder| folder.with_join_str(CARGO_MANIFEST_NAME))
+            .collect();
+
+        if member.package.name != ident.as_str() {
+            return Err(unsupported(&manifest_path, format!("it's the crate {}, but its dependents name it {}", member.package.name, ident.as_str())));
+        }
+
+        if let Some(other) = path_crates.get(&ident) {
+            return Err(unsupported(&manifest_path, format!("the crate {} is also in {}; Cargo can't have both", ident.as_str(), other.path.to_print_string())));
+        }
+
+        if summaries.contains_key(&ident) {
+            return Err(unsupported(&manifest_path, format!("the crate {} has the name of a workspace of the island", ident.as_str())));
+        }
+
+        // Cargo only looks at the development dependencies of the members
+        let summary
+            = summarize_member(project_cwd, &manifest_path, &member, idents_by_path, false)?;
+
+        pending_paths.extend(path_sources(&summary));
+
+        let dependencies = declare_dependencies(&summary.active_dependencies(&summary.all_features()))?.into_iter()
+            .map(|(descriptor, _)| (descriptor.ident.clone(), descriptor))
+            .collect();
+
+        path_crates.insert(ident, PathCrate {path, manifest_paths, package: member.package, summary, dependencies});
+    }
+
+    Ok(IslandCrates {workspace, summaries, packages, dependencies, dev_dependencies, path_crates})
 }
 
-/// What a crate of the project depends on. Unlike for the crates of the
-/// registry, its development dependencies count.
-fn summarize_member(manifest_path: &Path, member: &CargoMember, idents_by_path: &BTreeMap<&Path, &Ident>) -> Result<CrateSummary, Error> {
+/// The crates outside of the project that a crate reaches through `path =`.
+fn path_sources(summary: &CrateSummary) -> Vec<(Ident, Path)> {
+    summary.sources().into_iter()
+        .filter_map(|source| match source {
+            CrateSource::Path {ident, path} => Some((ident.clone(), path.clone())),
+            _ => None,
+        })
+        .collect()
+}
+
+/// What a crate depends on: a crate of the project, along with its
+/// development dependencies unlike for the crates of the registry, or a
+/// crate it reaches through `path =`, without them.
+fn summarize_member(project_cwd: &Path, manifest_path: &Path, member: &CargoMember, idents_by_path: &BTreeMap<&Path, &Ident>, with_dev_dependencies: bool) -> Result<CrateSummary, Error> {
     let mut dependencies
         = Vec::new();
 
     for dependency in &member.dependencies {
-        let source = match &dependency.source {
-            CargoDependencySource::Path {path, ..} => {
-                // Cargo would silently make it part of the workspace
-                let ident = idents_by_path.get(path)
-                    .copied()
-                    .ok_or_else(|| unsupported(manifest_path, format!("{} is in {}, which isn't a workspace of the same island", dependency.name, path.to_print_string())))?;
+        if !with_dev_dependencies && dependency.kind == CargoDependencyKind::Dev {
+            continue;
+        }
 
-                CrateSource::Workspace(ident.clone())
+        let source = match &dependency.source {
+            CargoDependencySource::Path {path, ..} => match idents_by_path.get(path) {
+                Some(ident) => CrateSource::Workspace((*ident).clone()),
+
+                // Cargo would silently make it part of the workspace
+                None if is_in_project(project_cwd, path) => {
+                    return Err(unsupported(manifest_path, format!("{} is in {}, which isn't a workspace of the same island", dependency.name, path.to_print_string())));
+                },
+
+                None => CrateSource::Path {
+                    ident: Ident::new(dependency.crate_name()),
+                    path: path.clone(),
+                },
             },
 
             CargoDependencySource::Git {..} => {
@@ -410,6 +501,14 @@ pub fn prepare_workspace_members(workspace: &CargoWorkspace) -> Result<Option<(P
     table.insert("members", toml_edit::value(members));
 
     Ok(Some((workspace.manifest_path.clone(), document.to_string())))
+}
+
+/// Whether a folder, relative to the project root, is inside it.
+fn is_in_project(project_cwd: &Path, path: &Path) -> bool {
+    match path.is_absolute() {
+        true => project_cwd.contains(path),
+        false => !path.as_str().starts_with(".."),
+    }
 }
 
 fn unsupported(manifest_path: &Path, message: impl std::fmt::Display) -> Error {

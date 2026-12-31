@@ -7,8 +7,8 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use zpm_primitives::{CargoRange, CargoRangeParameters, CargoRequirement, CargoVersion, Descriptor, Ident, Range, WorkspaceIdentRange};
-use zpm_utils::{FromFileString, ToFileString};
+use zpm_primitives::{CargoRange, CargoRangeParameters, CargoRequirement, CargoVersion, Descriptor, EcosystemName, Ident, Locator, PortalRange, PortalReference, QualifiedRange, QualifiedReference, Range, WorkspaceIdentRange};
+use zpm_utils::{FromFileString, Path, ToFileString, ToHumanString};
 
 use crate::{
     cargo::{
@@ -17,7 +17,7 @@ use crate::{
     },
     ecosystems::Requirement,
     error::Error,
-    island_types::{IslandSlot, IslandVersionSet},
+    island_types::{IslandSlot, IslandVersion, IslandVersionSet},
 };
 
 /// The feature the dependencies enable unless they say otherwise. Unlike
@@ -34,6 +34,36 @@ pub enum CrateSource {
 
     /// A crate of the island, by the name of its workspace.
     Workspace(Ident),
+
+    /// A crate that a crate of the island reaches through `path =` without
+    /// it being a member, which Cargo reads in place (cf `path_crate_locator`).
+    Path {
+        ident: Ident,
+        path: Path,
+    },
+}
+
+/// The package of a crate reached through `path =`, by its folder relative
+/// to the project root. It isn't bound to its dependent: the crates reaching
+/// the same folder share it, as they share it in `Cargo.lock`.
+pub fn path_crate_locator(ident: &Ident, path: &Path) -> Locator {
+    Locator::new(ident.clone(), QualifiedReference {
+        ecosystem: EcosystemName::Cargo,
+        inner: Box::new(PortalReference {path: path.to_file_string(), hash: None}.into()),
+    }.into())
+}
+
+/// The slot of a crate reached through `path =`, which isn't a line: Cargo
+/// tells it apart from the crates of crates.io, whatever their versions.
+pub fn path_crate_slot(path: &Path) -> IslandSlot {
+    IslandSlot(format!("path:{}", path.to_file_string()))
+}
+
+fn path_crate_range(path: &Path) -> Range {
+    QualifiedRange {
+        ecosystem: EcosystemName::Cargo,
+        inner: Box::new(PortalRange {path: path.to_file_string()}.into()),
+    }.into()
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -107,11 +137,30 @@ impl ActiveDependency {
 
             // The crates of the project already have all their features
             CrateSource::Workspace(ident) => return Requirement::Workspace(ident.clone()),
+
+            // A single version, whose features are those of its dependents
+            CrateSource::Path {ident, path} => return Requirement::Package {
+                ident: ident.clone(),
+                range: path.to_file_string(),
+                versions: IslandVersionSet::exact_singleton(IslandVersion(path_crate_locator(ident, path))),
+                slot: Some(path_crate_slot(path)),
+                features: self.requested_features(),
+            },
         };
 
         let set
             = RequirementSet::new(requirement);
 
+        Requirement::Package {
+            ident: Ident::new(crate_name),
+            range: requirement.to_file_string(),
+            versions: IslandVersionSet::Cargo(set.versions),
+            slot: set.line.map(IslandSlot),
+            features: self.requested_features(),
+        }
+    }
+
+    fn requested_features(&self) -> BTreeSet<String> {
         let mut features
             = self.features.clone();
 
@@ -119,13 +168,7 @@ impl ActiveDependency {
             features.insert(DEFAULT_FEATURE.to_string());
         }
 
-        Requirement::Package {
-            ident: Ident::new(crate_name),
-            range: requirement.to_file_string(),
-            versions: IslandVersionSet::Cargo(set.versions),
-            slot: set.line.map(IslandSlot),
-            features,
-        }
+        features
     }
 }
 
@@ -232,7 +275,7 @@ impl CrateSummary {
         for dependency in &self.dependencies {
             // The crates of the project are known by their workspace
             let name = match &dependency.source {
-                CrateSource::Workspace(ident) => ident.as_str(),
+                CrateSource::Workspace(ident) | CrateSource::Path {ident, ..} => ident.as_str(),
                 CrateSource::Registry {..} => dependency.name.as_str(),
             };
 
@@ -250,12 +293,19 @@ impl CrateSummary {
 
                 return Err(format!("it depends on `{}` several times ({}), which Yarn can't tell apart; one of them can get another name (`package = \"{}\"`)", name, sources.iter().map(|source| describe_source(source)).collect::<Vec<_>>().join(", "), match last {
                     CrateSource::Registry {crate_name, ..} => crate_name.as_str(),
-                    CrateSource::Workspace(ident) => ident.as_str(),
+                    CrateSource::Workspace(ident) | CrateSource::Path {ident, ..} => ident.as_str(),
                 }));
             }
         }
 
         Ok(())
+    }
+
+    /// Where the dependencies come from, whichever features enable them.
+    pub fn sources(&self) -> Vec<&CrateSource> {
+        self.dependencies.iter()
+            .map(|dependency| &dependency.source)
+            .collect()
     }
 
     /// Whether only development dependencies come from there.
@@ -448,6 +498,11 @@ pub fn declare_dependencies(dependencies: &[ActiveDependency]) -> Result<Vec<(De
                 declared.push((Descriptor::new(ident.clone(), WorkspaceIdentRange {ident: ident.clone()}.into()), sources));
                 continue;
             },
+
+            CrateSource::Path {ident, path} => {
+                declared.push((Descriptor::new(ident.clone(), path_crate_range(path)), sources));
+                continue;
+            },
         };
 
         let name = match name_counts[&dependency.name] {
@@ -488,7 +543,7 @@ fn has_distinct_lines(sources: &[&CrateSource]) -> bool {
 
     sources.iter().all(|source| match source {
         CrateSource::Registry {requirement, ..} => RequirementSet::new(requirement).line.is_some_and(|line| lines.insert(line)),
-        CrateSource::Workspace(_) => false,
+        CrateSource::Workspace(_) | CrateSource::Path {..} => false,
     })
 }
 
@@ -497,6 +552,7 @@ fn has_distinct_lines(sources: &[&CrateSource]) -> bool {
 fn is_same_dependency(a: &CrateSource, b: &CrateSource) -> bool {
     match (a, b) {
         (CrateSource::Workspace(a), CrateSource::Workspace(b)) => a == b,
+        (CrateSource::Path {path: a, ..}, CrateSource::Path {path: b, ..}) => a == b,
 
         (CrateSource::Registry {crate_name: a_crate, requirement: a_requirement}, CrateSource::Registry {crate_name: b_crate, requirement: b_requirement}) => {
             a_crate == b_crate && (a_requirement == b_requirement || RequirementSet::new(a_requirement).line.is_some_and(|line| RequirementSet::new(b_requirement).line == Some(line)))
@@ -509,6 +565,7 @@ fn is_same_dependency(a: &CrateSource, b: &CrateSource) -> bool {
 fn describe_source(source: &CrateSource) -> String {
     match source {
         CrateSource::Workspace(ident) => format!("the crate {} of the project", ident.as_str()),
+        CrateSource::Path {ident, path} => format!("the crate {} in {}", ident.as_str(), path.to_print_string()),
         CrateSource::Registry {crate_name, requirement} => format!("{} {}", crate_name, requirement.to_file_string()),
     }
 }
