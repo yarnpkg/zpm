@@ -23,6 +23,12 @@ git clone https://github.com/yarnpkg/zpm.git
 cd zpm
 ```
 
+Install the dependencies, including those of the Rust crates:
+
+```bash
+yarn install
+```
+
 Build the release binaries:
 
 ```bash
