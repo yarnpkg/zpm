@@ -1,4 +1,4 @@
-use zpm_utils::Path;
+use zpm_utils::{IoResultExt, Path};
 
 use crate::{
     error::Error,
@@ -27,7 +27,8 @@ use crate::{
  */
 #[derive(Default)]
 pub struct ManifestUpdate {
-    originals: Vec<(Path, Vec<u8>)>,
+    /// None for the files that didn't exist.
+    originals: Vec<(Path, Option<Vec<u8>>)>,
     keep: bool,
 }
 
@@ -41,7 +42,7 @@ impl ManifestUpdate {
             .any(|(path, _)| path == manifest_path);
 
         if !is_tracked {
-            self.originals.push((manifest_path.clone(), manifest_path.fs_read()?));
+            self.originals.push((manifest_path.clone(), manifest_path.fs_read().ok_missing()?));
         }
 
         manifest_path
@@ -73,7 +74,10 @@ impl Drop for ManifestUpdate {
         // We're already on an error path; a manifest that can't be restored
         // must not hide the error that brought us here.
         for (manifest_path, original_content) in &self.originals {
-            let _ = manifest_path.fs_change(original_content, false);
+            let _ = match original_content {
+                Some(original_content) => manifest_path.fs_change(original_content, false).map(|_| ()),
+                None => manifest_path.fs_rm_file().map(|_| ()),
+            };
         }
     }
 }
