@@ -20,7 +20,7 @@ yarn up -e rs serde           # upgrades it everywhere, along with its requireme
 yarn up -R -e rs clipanion    # moves to the latest commit of its repository
 ```
 
-After editing a `Cargo.toml` by hand, run `yarn install`. The git dependencies are declared this way, and their repository must be in the `approvedSources` of `.yarnrc.yml`.
+After editing a `Cargo.toml` by hand, run `yarn install`. The git dependencies can be added with `yarn add <crate>@<url>`; their repository must be in the `approvedSources` of `.yarnrc.yml`.
 
 ### Changing what the lockfile contains
 

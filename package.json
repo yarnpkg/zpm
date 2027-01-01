@@ -1,6 +1,6 @@
 {
   "name": "@yarnpkg/monorepo",
-  "packageManager": "yarn@6.0.0-git.20270101.hash-4321c88d0bbdc4ddbb5e2aca2ab2100887a3e75d",
+  "packageManager": "yarn@6.0.0-git.20270101.hash-96a1c3872c5cba4f1eab2888f55ccfa87aa9a121",
   "scripts": {
     "codegen:daemon-types": "cargo run -p zpm --bin generate_daemon_types",
     "codegen:daemon-types:check": "cargo run -p zpm --bin generate_daemon_types -- --check",
