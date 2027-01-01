@@ -1,8 +1,8 @@
-import {Filename, PortablePath, npath, ppath, xfs}                                                                                      from '@yarnpkg/fslib';
-import {execFileSync}                                                                                                                   from 'child_process';
-import {tests, yarn}                                                                                                                    from 'pkg-tests-core';
+import {Filename, PortablePath, npath, ppath, xfs}                                                                                                    from '@yarnpkg/fslib';
+import {execFileSync}                                                                                                                                 from 'child_process';
+import {tests, yarn}                                                                                                                                  from 'pkg-tests-core';
 
-import {commitFiles, getRepositoryUrl, git, hasCargo, readCrates, readLock, readLockedVersions, setupCargoIsland, writeApp, writeFiles} from '../../../pkg-tests-core/sources/utils/cargo';
+import {commitFiles, getRepositoryUrl, git, hasCargo, readCrates, readLock, readLockedVersions, readManifest, setupCargoIsland, writeApp, writeFiles} from '../../../pkg-tests-core/sources/utils/cargo';
 
 const getRepository = (path: PortablePath) => {
   return ppath.join(ppath.dirname(path), `${ppath.basename(path)}-repository`);
@@ -233,15 +233,12 @@ describe(`Features`, () => {
 
         await commitFiles(repository, {
           [`Cargo.toml`]: `[package]\nname = "foo"\nversion = "1.0.0"\n`,
-          [`.gitmodules`]: `[submodule "sys"]\n\tpath = sys/vendor\n\turl = https://example.org/sys\n`,
-          [`sys/Cargo.toml`]: `[package]\nname = "foo-sys"\nversion = "1.0.0"\n`,
         });
 
         const cases: Array<[string, string]> = [
           [`missing = { git = "${url}" }`, `doesn't have a crate named missing`],
           [`foo = { git = "${url}", version = "2" }`, `foo`],
           [`foo = { git = "${url}", branch = "missing" }`, `Invalid Git branch (missing)`],
-          [`foo-sys = { git = "${url}" }`, `uses the git submodule sys/vendor`],
           [`foo = { git = "git@example.org:foo" }`, `Invalid git repository for a crate`],
         ];
 
@@ -253,6 +250,118 @@ describe(`Features`, () => {
             stdout: expect.stringContaining(message),
           });
         }
+      }),
+    );
+
+    test(
+      `it should add the crates of git repositories`,
+      makeTemporaryEnv({
+        workspaces: [`crates/*`],
+      }, async ({path, run}) => {
+        await setupCargoIsland(path);
+
+        const repository = getRepository(path);
+        const url = getRepositoryUrl(repository);
+        const commit = await commitFiles(repository, workspaceFiles);
+
+        git(repository, `tag`, `v1`);
+        git(repository, `branch`, `feat/next`);
+
+        await writeApp(path, `cargo-no-deps = "1"`);
+
+        const cwd = ppath.join(path, `crates/app`);
+        const readDependencies = async () => (await readManifest(cwd)).split(`[dependencies]\n`)[1];
+
+        const cases: Array<[string, string]> = [
+          [`bar@git+${url}`, `{ git = "${url}" }`],
+          [`bar@git+${url}#head=feat/next`, `{ git = "${url}", branch = "feat/next" }`],
+          [`bar@git+${url}#commit=${commit}`, `{ git = "${url}", rev = "${commit}" }`],
+          // Finds out what the names stand for
+          [`bar@git+${url}#v1`, `{ git = "${url}", tag = "v1" }`],
+          [`bar@git+${url}#feat/next`, `{ git = "${url}", branch = "feat/next" }`],
+          [`cargo:bar@git+${url}?tag=v1#version=2&features=extra`, `{ git = "${url}", tag = "v1", version = "2", features = ["extra"] }`],
+        ];
+
+        for (const [descriptor, expected] of cases) {
+          await run(`add`, descriptor, {cwd});
+          await expect(readDependencies()).resolves.toEqual(`bar = ${expected}\ncargo-no-deps = "1"\n`);
+          await expect(readLock(path)).resolves.toContain(`#${commit}"`);
+
+          await run(`remove`, `bar`, {cwd});
+          await expect(readDependencies()).resolves.toEqual(`cargo-no-deps = "1"\n`);
+        }
+
+        // Restored once the install fails
+        await expect(run(`add`, `missing@git+${url}`, {cwd})).rejects.toMatchObject({
+          code: 1,
+          stdout: expect.stringContaining(`doesn't have a crate named missing`),
+        });
+
+        await expect(readDependencies()).resolves.toEqual(`cargo-no-deps = "1"\n`);
+      }),
+    );
+
+    test(
+      `it should install the submodules of the repositories`,
+      makeTemporaryEnv({
+        workspaces: [`crates/*`],
+      }, async ({path, run}) => {
+        await setupCargoIsland(path);
+
+        const repository = getRepository(path);
+        const url = getRepositoryUrl(repository);
+
+        const nativePath = `${repository}-native` as PortablePath;
+        const nestedPath = `${repository}-nested` as PortablePath;
+
+        await commitFiles(nestedPath, {[`nested.c`]: `// Nested\n`});
+        await commitFiles(nativePath, {
+          [`native.c`]: `// Native\n`,
+          [`bindings/Cargo.toml`]: `[package]\nname = "bindings"\nversion = "3.0.0"\n`,
+        });
+
+        const addSubmodule = (parent: PortablePath, url: string, folder: string) => {
+          git(parent, `-c`, `protocol.file.allow=always`, `submodule`, `--quiet`, `add`, url, folder);
+          git(parent, `commit`, `--quiet`, `--message`, `Add ${folder}`);
+        };
+
+        // Their URLs can be relative to the one of their repository
+        addSubmodule(nativePath, getRepositoryUrl(nestedPath), `deps/nested`);
+
+        await commitFiles(repository, {
+          [`foo-sys/Cargo.toml`]: `[package]\nname = "foo-sys"\nversion = "1.0.0"\n[dependencies]\nbindings = { path = "native/bindings" }\n`,
+        });
+
+        git(repository, `remote`, `add`, `origin`, url);
+        addSubmodule(repository, `../${ppath.basename(nativePath)}`, `foo-sys/native`);
+
+        const commit = git(repository, `rev-parse`, `HEAD`);
+
+        // Only the commits that the repositories had count
+        await commitFiles(nativePath, {[`native.c`]: `// Changed\n`});
+
+        await writeApp(path, `foo-sys = { git = "${url}" }`);
+
+        await expect(run(`install`, {approvedSources: [url]})).rejects.toMatchObject({
+          code: 1,
+          stdout: expect.stringContaining(`Request to '${getRepositoryUrl(nativePath)}' has been blocked because it doesn't match any of the patterns in 'approvedSources'`),
+        });
+
+        await run(`install`);
+
+        await expect(readCrates(path)).resolves.toEqual([
+          `bindings@cargo:git+${url}#commit=${commit}&version=3.0.0`,
+          `foo-sys@cargo:git+${url}#commit=${commit}&version=1.0.0`,
+        ]);
+
+        const gitPath = ppath.join(path, `.yarn/ignore/cargo/rust/git`);
+        const sourceNames = await xfs.readdirPromise(gitPath);
+        const cratePath = ppath.join(gitPath, sourceNames[0]!, `foo-sys-1.0.0-${commit.slice(0, 12)}` as Filename);
+
+        await expect(xfs.readFilePromise(ppath.join(cratePath, `native/native.c`), `utf8`)).resolves.toEqual(`// Native\n`);
+        await expect(xfs.readFilePromise(ppath.join(cratePath, `native/deps/nested/nested.c`), `utf8`)).resolves.toEqual(`// Nested\n`);
+
+        await run(`install`, `--immutable`, `--check-cache`);
       }),
     );
 

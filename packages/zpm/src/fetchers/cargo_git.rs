@@ -94,11 +94,6 @@ fn list_entries(checkout: &Checkout, locator: &Locator, params: &CargoGitReferen
         .find(|(_, member)| member.package.version == params.version)
         .ok_or_else(|| Error::CrateVersionNotInRepository(locator.ident.to_file_string(), params.version.to_file_string()))?;
 
-    // Cargo would have cloned them
-    if let Some(submodule) = checkout.submodules().iter().find(|submodule| folder.contains(submodule)) {
-        return Err(Error::CrateWithSubmodules(locator.ident.to_file_string(), submodule.clone()));
-    }
-
     let manifest
         = CargoManifests::from_checkout(checkout)
             .read_standalone_manifest(&folder)?;
@@ -150,6 +145,8 @@ pub async fn fetch_manifest(context: &InstallContext<'_>, locator: &Locator) -> 
 mod tests {
     use zpm_primitives::Ident;
 
+    use crate::cargo::git::CheckoutBuilder;
+
     use super::*;
 
     #[test]
@@ -169,6 +166,11 @@ mod tests {
             entry("repo-123/foobar/Cargo.toml", 0o644, "[package]\nname = \"foobar\"\nversion = \"1.0.0\"\n"),
         ]);
 
+        let mut checkout
+            = CheckoutBuilder::default();
+
+        assert!(!checkout.add_archive(&Path::new(), &tar).unwrap());
+
         let params = CargoGitReference {
             source: zpm_primitives::CargoGitSource::from_file_string("git+https://example.org/repo").unwrap(),
             commit: "0123456789012345678901234567890123456789".to_string(),
@@ -179,7 +181,7 @@ mod tests {
             = Locator::new(Ident::new("foo"), params.clone().into());
 
         let entries
-            = list_entries(&Checkout::from_tar(&tar).unwrap(), &locator, &params).unwrap().into_iter()
+            = list_entries(&checkout.build(), &locator, &params).unwrap().into_iter()
                 .map(|entry| (entry.name.to_file_string(), entry.mode, String::from_utf8(entry.data.into_owned()).unwrap()))
                 .collect::<Vec<_>>();
 

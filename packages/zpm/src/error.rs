@@ -967,9 +967,6 @@ pub enum Error {
     #[error("There's no crate {} with the version {} in the repository", DataType::Code.colorize(.0), DataType::Code.colorize(.1))]
     CrateVersionNotInRepository(String, String),
 
-    #[error("Crate {} uses the git submodule {}, which isn't supported yet", DataType::Code.colorize(.0), .1.to_print_string())]
-    CrateWithSubmodules(String, Path),
-
     #[error("In the repository {0}: {1}")]
     InvalidCargoRepository(String, std::sync::Arc<Error>),
 

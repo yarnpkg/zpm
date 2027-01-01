@@ -113,8 +113,8 @@ impl LooseDescriptor {
     pub fn is_crate(&self) -> bool {
         match self {
             LooseDescriptor::Cargo(_) => true,
-            LooseDescriptor::Descriptor(params) => matches!(params.descriptor.range, Range::Cargo(_)) || self.renamed_crate().is_some(),
-            LooseDescriptor::Range(params) => matches!(params.range, Range::Cargo(_)),
+            LooseDescriptor::Descriptor(params) => matches!(params.descriptor.range, Range::Cargo(_) | Range::CargoGit(_)) || self.renamed_crate().is_some(),
+            LooseDescriptor::Range(params) => matches!(params.range, Range::Cargo(_) | Range::CargoGit(_)),
             _ => false,
         }
     }
