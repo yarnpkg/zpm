@@ -9,7 +9,7 @@ use crate::{
     fetchers,
     install::{FetchResult, InstallContext, ResolutionResult},
     island::ResolvedIsland,
-    island_types::{IslandVersion, IslandVersionSet},
+    island_types::{IslandSlot, IslandVersion, IslandVersionSet},
     project::Project,
     python_env::PythonTargets,
     resolvers,
@@ -206,7 +206,7 @@ impl Ecosystem for PypiEcosystem {
         matches!(set, IslandVersionSet::Pypi(_))
     }
 
-    async fn candidates(ctx: &InstallContext<'_>, ident: &Ident) -> Result<Vec<IslandVersion>, Error> {
+    async fn candidates(ctx: &InstallContext<'_>, ident: &Ident, _slot: Option<&IslandSlot>) -> Result<Vec<IslandVersion>, Error> {
         let versions
             = resolvers::pypi::candidate_versions(ctx, ident).await?;
 

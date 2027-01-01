@@ -26,11 +26,11 @@ use super::PackageData;
 pub const CHECKSUM_FILE_NAME: &str = ".cargo-checksum.json";
 
 /// The sha256 of the archive a crate got published as, from the content of
-/// that file.
-pub fn parse_checksum_file(content: &[u8]) -> Result<String, Error> {
+/// that file. The crates of git repositories weren't published.
+pub fn parse_checksum_file(content: &[u8]) -> Result<Option<String>, Error> {
     #[derive(Deserialize)]
     struct ChecksumFile {
-        package: String,
+        package: Option<String>,
     }
 
     let checksum_file: ChecksumFile
@@ -39,7 +39,7 @@ pub fn parse_checksum_file(content: &[u8]) -> Result<String, Error> {
     Ok(checksum_file.package)
 }
 
-fn package_data(archive_path: zpm_utils::Path, checksum: Option<zpm_utils::Hash64>) -> PackageData {
+pub(super) fn package_data(archive_path: zpm_utils::Path, checksum: Option<zpm_utils::Hash64>) -> PackageData {
     PackageData::Zip {
         archive_path: archive_path.clone(),
         checksum,

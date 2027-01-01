@@ -123,7 +123,7 @@ describe(`Features`, () => {
           [[`no-deps@npm:^1.0.0`], `only the crates of the registry and those of the project`],
           [[`no-deps@file:./foo`], `only the crates of the registry and those of the project`],
           [[`cargo-no-deps@beta`], `the crates don't have tags`],
-          [[`cargo-no-deps@https://github.com/yarnpkg/example.git`], `git repositories aren't supported yet`],
+          [[`cargo-no-deps@https://github.com/yarnpkg/example.git`], `declare it in the Cargo.toml yourself`],
           [[`@types/no-deps`], `the names of the crates don't have scopes`],
           [[`other@workspace:^`], `it isn't another crate of the same island`],
           // Restored once the install fails

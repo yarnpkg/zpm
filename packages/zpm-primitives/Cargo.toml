@@ -12,6 +12,7 @@ rkyv = { workspace = true, features = ["bytecheck"] }
 serde_plain = { workspace = true }
 serde = { workspace = true, features = ["derive"] }
 thiserror = { workspace = true }
+url = { workspace = true }
 zpm-git = { workspace = true }
 zpm-macro-enum = { workspace = true }
 zpm-semver = { workspace = true }

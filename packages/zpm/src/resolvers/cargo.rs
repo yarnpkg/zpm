@@ -11,12 +11,13 @@
 
 use std::{cmp::Reverse, collections::{BTreeMap, BTreeSet}};
 
-use zpm_primitives::{CargoRange, CargoRegistryReference, CargoRequirement, CargoShorthandReference, CargoVersion, Descriptor, Ident, Locator, Range, Reference};
+use zpm_primitives::{CargoGitReference, CargoRange, CargoRegistryReference, CargoRequirement, CargoShorthandReference, CargoVersion, Descriptor, Ident, Locator, Range, Reference};
 use zpm_semver::RangeKind;
 use zpm_utils::{FromFileString, ToFileString};
 
 use crate::{
     cargo::{
+        git,
         index::{self, IndexClient, IndexEntry, IndexFile},
         summary::{CrateSummary, declare_dependencies},
     },
@@ -209,6 +210,22 @@ pub async fn candidate_versions(context: &InstallContext<'_>, crate_name: &Ident
             .collect();
 
     Ok(versions)
+}
+
+/// Same as `build_resolution`, for a crate of a git repository.
+pub async fn build_git_resolution(context: &InstallContext<'_>, locator: &Locator, params: &CargoGitReference, features: &BTreeSet<String>) -> Result<Resolution, Error> {
+    let git_crate
+        = git::describe_crate(context, locator, &params.source).await?;
+
+    let mut resolution
+        = Resolution::new_empty(locator.clone(), params.version.to_lossy_semver());
+
+    resolution.dependencies
+        = declare_dependencies(&git_crate.summary.active_dependencies(features))?.into_iter()
+            .map(|(descriptor, _)| (descriptor.ident.clone(), descriptor))
+            .collect();
+
+    Ok(resolution)
 }
 
 /// The package a version of a crate is with the given features.

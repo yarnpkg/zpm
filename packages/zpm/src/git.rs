@@ -1,4 +1,5 @@
 use std::collections::BTreeMap;
+use std::future::Future;
 use std::sync::LazyLock;
 
 use git_url_parse::GitUrl;
@@ -6,16 +7,18 @@ use regex::Regex;
 use reqwest::Url;
 use zpm_config::Setting;
 use zpm_git::{GitRange, GitSource, GitTreeish};
-use zpm_primitives::AnonymousSemverRange;
+use zpm_primitives::{AnonymousSemverRange, CargoGitSelector};
 use zpm_utils::{repeat_until_ok, Path};
 use zpm_utils::{FromFileString, ToFileString};
 
 use crate::{
     approved_sources::check_approved_url,
+    cargo,
     error::Error,
     github,
     http::HttpConfig,
     install::InstallContext,
+    project::Project,
     script::ScriptEnvironment,
 };
 
@@ -261,10 +264,9 @@ fn make_git_env() -> BTreeMap<String, String> {
     env
 }
 
-pub async fn clone_repository(context: &InstallContext<'_>, source: &GitSource, commit: &str) -> Result<Path, Error> {
-    let project = context.project
-        .expect("The project is required for cloning repositories");
-
+/// Fails unless the repository can be reached, as far as the settings of
+/// the project are concerned.
+fn check_repository(project: &Project, source: &GitSource) -> Result<(), Error> {
     let approved_sources = &project.config.settings.approved_sources;
     let http_config = &project.http_client.config;
 
@@ -288,6 +290,18 @@ pub async fn clone_repository(context: &InstallContext<'_>, source: &GitSource, 
         }));
     }
 
+    Ok(())
+}
+
+pub async fn clone_repository(context: &InstallContext<'_>, source: &GitSource, commit: &str) -> Result<Path, Error> {
+    let project = context.project
+        .expect("The project is required for cloning repositories");
+
+    let approved_sources = &project.config.settings.approved_sources;
+    let http_config = &project.http_client.config;
+
+    check_repository(project, source)?;
+
     let clone_dir
         = Path::temp_dir()?;
 
@@ -305,6 +319,98 @@ pub async fn clone_repository(context: &InstallContext<'_>, source: &GitSource, 
     Ok(clone_dir)
 }
 
+/// The files of a commit, as a tar archive having them all in a folder. It
+/// comes from GitHub when it has the repository; `git archive` makes the same
+/// one otherwise.
+pub async fn archive_repository(context: &InstallContext<'_>, source: &GitSource, commit: &str) -> Result<Vec<u8>, Error> {
+    let project = context.project
+        .expect("The project is required for cloning repositories");
+
+    check_repository(project, source)?;
+
+    if let Some(archive) = github::download_archive(source, commit, &project.http_client).await? {
+        return Ok(archive);
+    }
+
+    with_bare_clone(project, source, |clone_dir| async move {
+        let has_commit
+            = run_git(&clone_dir, &["cat-file", "-e", &format!("{commit}^{{commit}}")]).await.is_ok();
+
+        // It may not be in any of the branches
+        if !has_commit {
+            run_git(&clone_dir, &["fetch", "origin", commit]).await?;
+        }
+
+        run_git(&clone_dir, &["archive", "--format=tar", "--prefix=repository/", commit]).await
+    }).await
+}
+
+/// The commit that a dependency of a crate is currently on.
+pub async fn resolve_cargo_selector(context: &InstallContext<'_>, source: &GitSource, selector: &CargoGitSelector) -> Result<String, Error> {
+    if let CargoGitSelector::Rev(rev) = selector {
+        if cargo::git::is_full_commit(rev) {
+            return Ok(rev.to_lowercase());
+        }
+    }
+
+    let project = context.project
+        .expect("The project is required for cloning repositories");
+
+    let refs
+        = ls_remote(source, &project.http_client.config, &project.config.settings.approved_sources).await?;
+
+    if let Some(commit) = cargo::git::find_commit(&refs, selector)? {
+        return Ok(commit);
+    }
+
+    // Only the repository itself knows about the other revisions, which are
+    // abbreviated commits for the most part
+    let CargoGitSelector::Rev(rev) = selector else {
+        unreachable!("Assertion failed: The branches and the tags should be listed by the repository");
+    };
+
+    let commit = with_bare_clone(project, source, |clone_dir| async move {
+        run_git(&clone_dir, &["rev-parse", "--verify", "--end-of-options", &format!("{rev}^{{commit}}")]).await
+            .map_err(|_| Error::InvalidGitCommit(rev.clone()))
+    }).await?;
+
+    Ok(String::from_utf8_lossy(&commit).trim().to_string())
+}
+
+/// Runs something on a clone of a repository, which is then removed.
+async fn with_bare_clone<T, F: Future<Output = Result<T, Error>>>(project: &Project, source: &GitSource, callback: impl FnOnce(Path) -> F) -> Result<T, Error> {
+    let clone_dir
+        = Path::temp_dir()?;
+
+    let _clone_permit
+        = project.clone_limiter
+            .acquire()
+            .await
+            .expect("The clone limiter semaphore should not be closed");
+
+    let result = match git_clone(source, &["--bare"], &clone_dir, &project.http_client.config, &project.config.settings.approved_sources).await {
+        Ok(()) => callback(clone_dir.clone()).await,
+        Err(err) => Err(err),
+    };
+
+    // It's a temporary folder; failing to remove it isn't worth an error
+    let _ = clone_dir.fs_rm();
+
+    result
+}
+
+async fn run_git(cwd: &Path, args: &[&str]) -> Result<Vec<u8>, Error> {
+    let output = ScriptEnvironment::new()?
+        .with_cwd(cwd.clone())
+        .with_env(make_git_env())
+        .run_exec("git", args)
+        .await?
+        .ok()?
+        .output();
+
+    Ok(output.stdout)
+}
+
 async fn download_into(source: &GitSource, commit: &str, download_dir: &Path, http_client: &std::sync::Arc<crate::http::HttpClient>) -> Result<Option<()>, Error> {
     if github::download_into(source, commit, download_dir, http_client).await?.is_some() {
         return Ok(Some(()));
@@ -314,26 +420,32 @@ async fn download_into(source: &GitSource, commit: &str, download_dir: &Path, ht
 }
 
 async fn git_clone_into(source: &GitSource, commit: &str, clone_dir: &Path, config: &HttpConfig, approved_sources: &[Setting<String>]) -> Result<(), Error> {
+    git_clone(source, &[], clone_dir, config, approved_sources).await?;
+    run_git(clone_dir, &["checkout", commit]).await?;
+
+    Ok(())
+}
+
+async fn git_clone(source: &GitSource, options: &[&str], clone_dir: &Path, config: &HttpConfig, approved_sources: &[Setting<String>]) -> Result<(), Error> {
     repeat_until_ok(source.to_urls(), |clone_url| async move {
         validate_repo_url(&clone_url, config, approved_sources)?;
 
+        let clone_path
+            = clone_dir.to_native_string();
+
+        let args = ["clone", "-c", "core.autocrlf=false"].into_iter()
+            .chain(options.iter().copied())
+            .chain([clone_url.as_str(), clone_path.as_str()])
+            .collect::<Vec<_>>();
+
         ScriptEnvironment::new()?
             .with_env(make_git_env())
-            .run_exec("git", &["clone", "-c", "core.autocrlf=false", &clone_url, &clone_dir.to_native_string()])
+            .run_exec("git", &args)
             .await?
             .ok()?;
 
         Ok::<(), Error>(())
-    }).await?;
-
-    ScriptEnvironment::new()?
-        .with_cwd(clone_dir.clone())
-        .with_env(make_git_env())
-        .run_exec("git", &["checkout", commit])
-        .await?
-        .ok()?;
-
-    Ok(())
+    }).await
 }
 
 #[cfg(test)]

@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use toml_edit::{Array, DocumentMut, InlineTable, Item, TableLike, Value};
 use wax::{Glob, Program};
-use zpm_primitives::{CargoRange, CargoRangeParameters, CargoRequirement, Descriptor, EcosystemName, Ident, LinkRange, Range, WorkspacePathRange};
+use zpm_primitives::{CargoGitRange, CargoRange, CargoRangeParameters, CargoRequirement, Descriptor, EcosystemName, Ident, LinkRange, Range, WorkspacePathRange};
 use zpm_utils::{FromFileString, Path, ToFileString, ToHumanString};
 
 use crate::{
@@ -219,11 +219,11 @@ impl ManifestFormat for CrateManifest {
 
 /// A dependency of a crate of the project, as the other manifests declare
 /// theirs: the crates of the project by their path, the other ones by their
-/// requirement. It's what the crate is described by, which every command
-/// reads: what Yarn can't install is left for the installs to report, when
-/// they get what the island solves the crates with. The crates
-/// of git repositories and of other registries are thus left out, and the
-/// invalid features are ignored.
+/// requirement or by their repository. It's what the crate is described by,
+/// which every command reads: what Yarn can't install is left for the
+/// installs to report, when they get what the island solves the crates with.
+/// The crates of other registries are thus left out, and the invalid features
+/// are ignored.
 pub fn declare_dependency(dependency: &CargoDependency, member_paths: &[Path]) -> Option<DeclaredDependency> {
     let range = match &dependency.source {
         CargoDependencySource::Path {path, ..} if member_paths.contains(path) => {
@@ -244,9 +244,12 @@ pub fn declare_dependency(dependency: &CargoDependency, member_paths: &[Path]) -
             parameters: CargoRangeParameters::new(&dependency.features, dependency.default_features).ok().flatten(),
         }),
 
-        CargoDependencySource::Git {..} => {
-            return None;
-        },
+        CargoDependencySource::Git {source, requirement} => Range::CargoGit(CargoGitRange {
+            ident: dependency.package.as_ref().map(Ident::new),
+            source: source.clone(),
+            requirement: requirement.clone(),
+            parameters: CargoRangeParameters::new(&dependency.features, dependency.default_features).ok().flatten(),
+        }),
     };
 
     let kind = match dependency.kind {
@@ -437,8 +440,8 @@ impl CrateRequest {
                         (ident, RequestedSource::Sibling(range.clone()), None)
                     },
 
-                    Range::Git(_) => {
-                        return Err("the git repositories aren't supported yet in Cargo.toml files".to_string());
+                    Range::Git(_) | Range::CargoGit(_) => {
+                        return Err("adding the crates of git repositories isn't supported yet; declare it in the Cargo.toml yourself".to_string());
                     },
 
                     _ => {

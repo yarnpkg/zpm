@@ -698,6 +698,7 @@ fn is_same_dependency(locked: &Descriptor, recorded: &Descriptor) -> bool {
 
     match (&locked.range, &recorded.range) {
         (Range::Cargo(locked), Range::Cargo(recorded)) => locked.ident == recorded.ident && locked.requirement == recorded.requirement,
+        (Range::CargoGit(locked), Range::CargoGit(recorded)) => locked.ident == recorded.ident && locked.source == recorded.source,
         (locked, recorded) => locked == recorded,
     }
 }

@@ -280,9 +280,25 @@ pub trait Ecosystem {
         Ok(Requirements::AsResolved)
     }
 
+    /// Where the candidates of a package come from, when it's not from the
+    /// registry, in which case none of its other slots have them.
+    fn candidates_slot(_slot: &IslandSlot) -> Option<IslandSlot> {
+        None
+    }
+
+    /// Whether the packages of a slot all go together, whatever their name:
+    /// upgrading one of them upgrades the other ones.
+    fn is_shared_slot(_slot: &IslandSlot) -> bool {
+        false
+    }
+
+    /// Makes the solver stick to what's implied by the packages that the
+    /// lockfile already has.
+    fn lock_inputs(_inputs: &mut Self::Inputs, _locators: &[&Locator]) {}
+
     /// The versions of a package the solver may pick, the preferred ones
-    /// first.
-    async fn candidates(ctx: &InstallContext<'_>, ident: &Ident) -> Result<Vec<IslandVersion>, Error>;
+    /// first. The slot is the one `candidates_slot` returned.
+    async fn candidates(ctx: &InstallContext<'_>, ident: &Ident, slot: Option<&IslandSlot>) -> Result<Vec<IslandVersion>, Error>;
 
     /// The candidate to try first amongst those a set accepts.
     fn pick<'a>(candidates: &'a [IslandVersion], set: &IslandVersionSet) -> Option<&'a IslandVersion> {
@@ -361,6 +377,16 @@ impl EcosystemInputs {
         }
     }
 
+    /// Has the solver stick to what the locked packages imply (cf
+    /// `Ecosystem::lock_inputs`).
+    pub fn lock(&mut self, locators: &[&Locator]) {
+        let EcosystemInputs {npm, pypi, cargo} = self;
+
+        NpmEcosystem::lock_inputs(npm, locators);
+        PypiEcosystem::lock_inputs(pypi, locators);
+        CargoEcosystem::lock_inputs(cargo, locators);
+    }
+
     pub fn fingerprint(&self, project: Option<&Project>) -> Vec<String> {
         let EcosystemInputs {npm, pypi, cargo} = self;
 
@@ -424,7 +450,11 @@ pub trait EcosystemExt: Sized {
 
     fn is_missing_package(self, error: &Error) -> bool;
 
-    async fn candidates(self, ctx: &InstallContext<'_>, ident: &Ident) -> Result<Vec<IslandVersion>, Error>;
+    fn candidates_slot(self, slot: &IslandSlot) -> Option<IslandSlot>;
+
+    fn is_shared_slot(self, slot: &IslandSlot) -> bool;
+
+    async fn candidates(self, ctx: &InstallContext<'_>, ident: &Ident, slot: Option<&IslandSlot>) -> Result<Vec<IslandVersion>, Error>;
 
     fn pick<'a>(self, candidates: &'a [IslandVersion], set: &IslandVersionSet) -> Option<&'a IslandVersion>;
 
@@ -512,8 +542,16 @@ impl EcosystemExt for EcosystemName {
         dispatch!(match self; EcosystemName, E => E::is_missing_package(error))
     }
 
-    async fn candidates(self, ctx: &InstallContext<'_>, ident: &Ident) -> Result<Vec<IslandVersion>, Error> {
-        dispatch!(match self; EcosystemName, E => E::candidates(ctx, ident).await)
+    fn candidates_slot(self, slot: &IslandSlot) -> Option<IslandSlot> {
+        dispatch!(match self; EcosystemName, E => E::candidates_slot(slot))
+    }
+
+    fn is_shared_slot(self, slot: &IslandSlot) -> bool {
+        dispatch!(match self; EcosystemName, E => E::is_shared_slot(slot))
+    }
+
+    async fn candidates(self, ctx: &InstallContext<'_>, ident: &Ident, slot: Option<&IslandSlot>) -> Result<Vec<IslandVersion>, Error> {
+        dispatch!(match self; EcosystemName, E => E::candidates(ctx, ident, slot).await)
     }
 
     fn pick<'a>(self, candidates: &'a [IslandVersion], set: &IslandVersionSet) -> Option<&'a IslandVersion> {
@@ -882,7 +920,7 @@ mod range_tests {
     }
 
     #[rstest]
-    #[case("git+https://example.org/foo.git", "crates can't come from git repositories yet")]
+    #[case("git+https://example.org/foo.git", "written `cargo:git+<url>`")]
     #[case("file:./foo", "crates can't come from folders yet")]
     #[case("https://example.org/foo.tgz", "crates can't come from archives yet")]
     fn it_should_refuse_the_locations_cargo_cant_install(#[case] source: &str, #[case] reason: &str) {

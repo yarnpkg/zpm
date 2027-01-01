@@ -5,7 +5,7 @@ title: Cargo Protocol
 description: How the dependencies of Rust crates work in Yarn.
 ---
 
-The `cargo:` protocol fetches crates from crates.io. The crates of a project declare their dependencies in their `Cargo.toml`, as usual; Yarn reads them as `cargo:` ranges, which is how they're stored in the lockfile:
+The `cargo:` protocol fetches crates from crates.io and from git repositories. The crates of a project declare their dependencies in their `Cargo.toml`, as usual; Yarn reads them as `cargo:` ranges, which is how they're stored in the lockfile:
 
 | `Cargo.toml` | Range |
 | --- | --- |
@@ -13,6 +13,8 @@ The `cargo:` protocol fetches crates from crates.io. The crates of a project dec
 | `serde = { version = "1", features = ["derive"] }` | `cargo:^1#features=derive` |
 | `tokio = { version = "1", default-features = false }` | `cargo:^1#default-features=false` |
 | `json = { package = "serde_json", version = "1" }` | `cargo:serde_json@^1` |
+| `foo = { git = "https://example.org/foo" }` | `cargo:git+https://example.org/foo` |
+| `foo = { git = "https://example.org/foo", branch = "next", version = "1" }` | `cargo:git+https://example.org/foo?branch=next#version=^1` |
 
 The requirements follow [Cargo's syntax](https://doc.rust-lang.org/cargo/reference/specifying-dependencies.html): a bare version is a caret requirement. Only the crates can depend on crates; the other workspaces and packages can't.
 
@@ -34,6 +36,21 @@ unstableIslands:
 ```
 
 An island only takes the workspaces of the ecosystem its linker installs, so `*` makes all the crates the workspaces of a Cargo island. A project has a single Cargo island.
+
+## Git repositories
+
+The `git` dependencies can use a `branch`, a `tag`, or a `rev`, as with Cargo; without any they use the default branch. The crate is looked for by name in the whole repository, whatever folder it's in, and what it inherits from its workspace is applied.
+
+The lockfile stores the commit. All the crates of a repository that are asked for the same way come from the same one, so `yarn up -R` on one of them upgrades them all (with `-e rs` from the root of the project, which is a package). The crates a crate has by `path` are from the same repository too.
+
+As for any other git dependency, the repository must be one of the [`approvedSources`](/configuration/yarnrc#field-approvedsources):
+
+```yaml
+approvedSources:
+  - https://github.com/mycompany/*
+```
+
+A crate only gets the files of its own folder, like with `cargo vendor`, so its build can't read the other ones of the repository. The crates whose folder has git submodules can't be installed.
 
 ## Registry
 

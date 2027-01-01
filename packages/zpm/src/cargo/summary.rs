@@ -7,7 +7,8 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use zpm_primitives::{CargoRange, CargoRangeParameters, CargoRequirement, CargoVersion, Descriptor, EcosystemName, Ident, Locator, PortalRange, PortalReference, QualifiedRange, QualifiedReference, Range, WorkspaceIdentRange};
+use pubgrub::Ranges;
+use zpm_primitives::{CargoGitRange, CargoGitSource, CargoRange, CargoRangeParameters, CargoRequirement, CargoVersion, Descriptor, EcosystemName, Ident, Locator, PortalRange, PortalReference, QualifiedRange, QualifiedReference, Range, WorkspaceIdentRange};
 use zpm_utils::{FromFileString, Path, ToFileString, ToHumanString};
 
 use crate::{
@@ -41,6 +42,37 @@ pub enum CrateSource {
         ident: Ident,
         path: Path,
     },
+
+    /// A crate of a git repository.
+    Git {
+        crate_name: String,
+        source: CargoGitSource,
+        requirement: Option<CargoRequirement>,
+    },
+}
+
+/// The slot of the crates of a git repository, which aren't a line either. It
+/// doesn't tell the commit, that's for the solver to pick.
+pub fn git_crate_slot(source: &CargoGitSource) -> IslandSlot {
+    IslandSlot(source.to_file_string())
+}
+
+/// The repository that the crates of a slot are from, if any.
+pub fn git_slot_source(slot: &IslandSlot) -> Option<CargoGitSource> {
+    match slot.0.starts_with("git+") {
+        true => CargoGitSource::from_file_string(&slot.0).ok(),
+        false => None,
+    }
+}
+
+/// The versions accepted from a git repository. Cargo takes what's there
+/// when the dependency doesn't ask for any in particular, prereleases
+/// included.
+pub fn git_version_set(requirement: Option<&CargoRequirement>) -> IslandVersionSet {
+    IslandVersionSet::Cargo(match requirement {
+        Some(requirement) => RequirementSet::new(requirement).versions,
+        None => Ranges::full(),
+    })
 }
 
 /// The package of a crate reached through `path =`, by its folder relative
@@ -144,6 +176,14 @@ impl ActiveDependency {
                 range: path.to_file_string(),
                 versions: IslandVersionSet::exact_singleton(IslandVersion(path_crate_locator(ident, path))),
                 slot: Some(path_crate_slot(path)),
+                features: self.requested_features(),
+            },
+
+            CrateSource::Git {crate_name, source, requirement} => return Requirement::Package {
+                ident: Ident::new(crate_name),
+                range: source.to_file_string(),
+                versions: git_version_set(requirement.as_ref()),
+                slot: Some(git_crate_slot(source)),
                 features: self.requested_features(),
             },
         };
@@ -266,8 +306,9 @@ impl CrateSummary {
     /// Makes sure that the lockfile can tell the dependencies apart. It has
     /// a single dependency per name, which the declarations on the same
     /// compatibility line of a crate share; the lines of crates.io crates
-    /// sharing a name get one each (cf `declare_dependencies`), but nothing
-    /// else can share a name.
+    /// sharing a name get one each (cf `declare_dependencies`), whether
+    /// they're of the same crate or not, and so does a requirement spanning
+    /// several lines. Nothing else can share a name.
     pub fn check_names(&self) -> Result<(), String> {
         let mut declared: BTreeMap<&str, Vec<&CrateSource>>
             = BTreeMap::new();
@@ -276,7 +317,7 @@ impl CrateSummary {
             // The crates of the project are known by their workspace
             let name = match &dependency.source {
                 CrateSource::Workspace(ident) | CrateSource::Path {ident, ..} => ident.as_str(),
-                CrateSource::Registry {..} => dependency.name.as_str(),
+                CrateSource::Registry {..} | CrateSource::Git {..} => dependency.name.as_str(),
             };
 
             let sources
@@ -288,11 +329,16 @@ impl CrateSummary {
         }
 
         for (name, sources) in declared {
-            if sources.len() > 1 && !has_distinct_lines(&sources) {
+            let is_registry
+                = sources.iter().all(|source| matches!(source, CrateSource::Registry {..}));
+            let spanning_count
+                = sources.iter().filter(|source| source_line(source).is_none()).count();
+
+            if sources.len() > 1 && (!is_registry || spanning_count > 1) {
                 let last = sources.last().expect("Assertion failed: There should be several sources");
 
                 return Err(format!("it depends on `{}` several times ({}), which Yarn can't tell apart; one of them can get another name (`package = \"{}\"`)", name, sources.iter().map(|source| describe_source(source)).collect::<Vec<_>>().join(", "), match last {
-                    CrateSource::Registry {crate_name, ..} => crate_name.as_str(),
+                    CrateSource::Registry {crate_name, ..} | CrateSource::Git {crate_name, ..} => crate_name.as_str(),
                     CrateSource::Workspace(ident) | CrateSource::Path {ident, ..} => ident.as_str(),
                 }));
             }
@@ -471,26 +517,30 @@ impl CrateSummary {
 /// different platforms, or for its build script). Cargo has a single version
 /// of a compatibility line of each crate, so the declarations on the same
 /// line make a single dependency, which accepts what they all accept. When a
-/// name has several lines, each of them gets its own (cf `line_alias`).
+/// name has several lines, each of them gets its own (cf `line_alias`), as do
+/// the different crates that share a name: `semver` has both `serde_core` and
+/// `serde` as its `serde`, the latter for a platform that doesn't exist. A
+/// requirement spanning several lines isn't on any of them, so it keeps the
+/// name (`stacker` has `windows-sys` both ways).
 pub fn declare_dependencies(dependencies: &[ActiveDependency]) -> Result<Vec<(Descriptor, Vec<CrateSource>)>, Error> {
     let dependencies
         = merge_lines(dependencies);
 
-    let mut name_counts: BTreeMap<&str, usize>
+    let mut lines_by_name: BTreeMap<String, Vec<Option<String>>>
         = BTreeMap::new();
 
     for (dependency, _) in &dependencies {
-        *name_counts.entry(dependency.name.as_str()).or_default() += 1;
+        lines_by_name.entry(dependency.name.clone()).or_default()
+            .push(source_line(&dependency.source));
     }
-
-    let name_counts = name_counts.into_iter()
-        .map(|(name, count)| (name.to_string(), count))
-        .collect::<BTreeMap<_, _>>();
 
     let mut declared
         = Vec::new();
 
     for (dependency, sources) in dependencies {
+        let parameters = |crate_name: &str| CargoRangeParameters::new(&dependency.features, dependency.default_features)
+            .map_err(|err| Error::InvalidResolution(format!("{}: {}", crate_name, err)));
+
         let (crate_name, requirement) = match &dependency.source {
             CrateSource::Registry {crate_name, requirement} => (crate_name, requirement),
 
@@ -503,22 +553,36 @@ pub fn declare_dependencies(dependencies: &[ActiveDependency]) -> Result<Vec<(De
                 declared.push((Descriptor::new(ident.clone(), path_crate_range(path)), sources));
                 continue;
             },
+
+            CrateSource::Git {crate_name, source, requirement} => {
+                let range = Range::CargoGit(CargoGitRange {
+                    ident: (*crate_name != dependency.name).then(|| Ident::new(crate_name)),
+                    source: source.clone(),
+                    requirement: requirement.clone(),
+                    parameters: parameters(crate_name)?,
+                });
+
+                declared.push((Descriptor::new(Ident::new(&dependency.name), range), sources));
+                continue;
+            },
         };
 
-        let name = match name_counts[&dependency.name] {
-            1 => dependency.name.clone(),
-            _ => line_alias(&dependency.name, requirement)
-                .ok_or_else(|| Error::InvalidResolution(format!("{}: several dependencies are named `{}`", crate_name, dependency.name)))?,
-        };
+        let lines
+            = &lines_by_name[&dependency.name];
 
-        let parameters
-            = CargoRangeParameters::new(&dependency.features, dependency.default_features)
-                .map_err(|err| Error::InvalidResolution(format!("{}: {}", crate_name, err)))?;
+        if lines.iter().filter(|line| line.is_none()).count() > 1 {
+            return Err(Error::InvalidResolution(format!("{}: several dependencies are named `{}`", crate_name, dependency.name)));
+        }
+
+        let name = match (lines.len(), source_line(&dependency.source)) {
+            (1, _) | (_, None) => dependency.name.clone(),
+            (_, Some(line)) => line_alias(&dependency.name, crate_name, &line, lines),
+        };
 
         let range = Range::Cargo(CargoRange {
             ident: (*crate_name != name).then(|| Ident::new(crate_name)),
             requirement: requirement.clone(),
-            parameters,
+            parameters: parameters(crate_name)?,
         });
 
         declared.push((Descriptor::new(Ident::new(name), range), sources));
@@ -528,23 +592,27 @@ pub fn declare_dependencies(dependencies: &[ActiveDependency]) -> Result<Vec<(De
 }
 
 /// The name in the lockfile of a line of a crate, when the dependent uses
-/// several under the same name: `name+line`. The crate names can't have a
-/// `+`, so it doesn't collide with the dependencies named after their crate.
-fn line_alias(name: &str, requirement: &CargoRequirement) -> Option<String> {
-    RequirementSet::new(requirement).line
-        .map(|line| format!("{}+{}", name, line))
+/// several under the same name: `name+line`, or `name+crate+line` if they
+/// aren't all on a line of their own, which takes several crates. The crate
+/// names can't have a `+`, so it doesn't collide with the dependencies named
+/// after their crate.
+fn line_alias(name: &str, crate_name: &str, line: &str, lines: &[Option<String>]) -> String {
+    let are_lines_distinct
+        = lines.iter().collect::<BTreeSet<_>>().len() == lines.len();
+
+    match are_lines_distinct {
+        true => format!("{}+{}", name, line),
+        false => format!("{}+{}+{}", name, crate_name, line),
+    }
 }
 
-/// Whether the declarations under a name are lines of crates.io crates that
-/// `line_alias` names differently.
-fn has_distinct_lines(sources: &[&CrateSource]) -> bool {
-    let mut lines
-        = BTreeSet::new();
-
-    sources.iter().all(|source| match source {
-        CrateSource::Registry {requirement, ..} => RequirementSet::new(requirement).line.is_some_and(|line| lines.insert(line)),
-        CrateSource::Workspace(_) | CrateSource::Path {..} => false,
-    })
+/// The compatibility line of a crate of crates.io, when its requirement is
+/// on a single one.
+fn source_line(source: &CrateSource) -> Option<String> {
+    match source {
+        CrateSource::Registry {requirement, ..} => RequirementSet::new(requirement).line,
+        CrateSource::Workspace(_) | CrateSource::Path {..} | CrateSource::Git {..} => None,
+    }
 }
 
 /// Whether two declarations under the same name are of the same dependency:
@@ -553,6 +621,10 @@ fn is_same_dependency(a: &CrateSource, b: &CrateSource) -> bool {
     match (a, b) {
         (CrateSource::Workspace(a), CrateSource::Workspace(b)) => a == b,
         (CrateSource::Path {path: a, ..}, CrateSource::Path {path: b, ..}) => a == b,
+
+        (CrateSource::Git {crate_name: a_crate, source: a_source, ..}, CrateSource::Git {crate_name: b_crate, source: b_source, ..}) => {
+            a_crate == b_crate && a_source == b_source
+        },
 
         (CrateSource::Registry {crate_name: a_crate, requirement: a_requirement}, CrateSource::Registry {crate_name: b_crate, requirement: b_requirement}) => {
             a_crate == b_crate && (a_requirement == b_requirement || RequirementSet::new(a_requirement).line.is_some_and(|line| RequirementSet::new(b_requirement).line == Some(line)))
@@ -567,23 +639,26 @@ fn describe_source(source: &CrateSource) -> String {
         CrateSource::Workspace(ident) => format!("the crate {} of the project", ident.as_str()),
         CrateSource::Path {ident, path} => format!("the crate {} in {}", ident.as_str(), path.to_print_string()),
         CrateSource::Registry {crate_name, requirement} => format!("{} {}", crate_name, requirement.to_file_string()),
+        CrateSource::Git {crate_name, source, ..} => format!("{} in {}", crate_name, source.to_print_string()),
     }
 }
 
 /// Merges the dependencies on the same compatibility line of a crate under
-/// the same name, along with the declarations they come from.
+/// the same name (or on the same crate of a git repository), along with the
+/// declarations they come from.
 fn merge_lines(dependencies: &[ActiveDependency]) -> Vec<(ActiveDependency, Vec<CrateSource>)> {
     let mut merged: Vec<(ActiveDependency, Vec<CrateSource>)>
         = Vec::new();
 
     for dependency in dependencies {
         let existing = merged.iter_mut().find(|(existing, _)| {
-            match (&existing.source, &dependency.source) {
+            existing.name == dependency.name && match (&existing.source, &dependency.source) {
                 (CrateSource::Registry {crate_name: existing_crate, requirement: existing_requirement}, CrateSource::Registry {crate_name, requirement}) => {
-                    existing.name == dependency.name
-                        && existing_crate == crate_name
+                    existing_crate == crate_name
                         && RequirementSet::new(existing_requirement).line.is_some_and(|line| RequirementSet::new(requirement).line.as_ref() == Some(&line))
                 },
+
+                (existing @ CrateSource::Git {..}, source @ CrateSource::Git {..}) => is_same_dependency(existing, source),
 
                 _ => false,
             }
@@ -594,8 +669,19 @@ fn merge_lines(dependencies: &[ActiveDependency]) -> Vec<(ActiveDependency, Vec<
             continue;
         };
 
-        if let (CrateSource::Registry {requirement: existing_requirement, ..}, CrateSource::Registry {requirement, ..}) = (&mut existing.source, &dependency.source) {
-            *existing_requirement = existing_requirement.intersect(requirement);
+        match (&mut existing.source, &dependency.source) {
+            (CrateSource::Registry {requirement: existing_requirement, ..}, CrateSource::Registry {requirement, ..}) => {
+                *existing_requirement = existing_requirement.intersect(requirement);
+            },
+
+            (CrateSource::Git {requirement: existing_requirement, ..}, CrateSource::Git {requirement: Some(requirement), ..}) => {
+                *existing_requirement = Some(match existing_requirement {
+                    Some(existing_requirement) => existing_requirement.intersect(requirement),
+                    None => requirement.clone(),
+                });
+            },
+
+            _ => {},
         }
 
         existing.features.extend(dependency.features.iter().cloned());
@@ -701,17 +787,51 @@ mod tests {
     #[test]
     fn it_should_refuse_the_dependencies_that_a_line_does_not_tell_apart() {
         let reason = try_summary(r#"{"name":"foo","vers":"1.0.0","cksum":"ab","features":{},"yanked":false,"deps":[
-            {"name":"rand","req":"^0.8","features":[],"optional":false,"default_features":true,"target":null,"kind":"build"},
+            {"name":"rand","req":">=0.7","features":[],"optional":false,"default_features":true,"target":null,"kind":"build"},
             {"name":"rand","req":">=0.8","features":[],"optional":false,"default_features":true,"target":null,"kind":"normal"}
         ]}"#).unwrap_err();
 
         assert!(reason.contains("depends on `rand` several times"), "{reason}");
+    }
 
-        // Two crates under the same name, on the same line
-        assert!(try_summary(r#"{"name":"foo","vers":"1.0.0","cksum":"ab","features":{},"yanked":false,"deps":[
+    #[test]
+    fn it_should_tell_apart_the_requirements_on_one_line_and_on_several() {
+        let stacker = summary(r#"{"name":"stacker","vers":"0.1.23","cksum":"ab","features":{},"yanked":false,"deps":[
+            {"name":"windows-sys","req":">=0.52.0, <0.60.0","features":["a"],"optional":false,"default_features":true,"target":"cfg(windows)","kind":"normal"},
+            {"name":"windows-sys","req":">=0.59.0, <0.60.0","features":["b"],"optional":false,"default_features":true,"target":"arm64ec-pc-windows-msvc","kind":"normal"}
+        ]}"#);
+
+        assert_eq!(declare(&stacker, &[]), vec![
+            "windows-sys@cargo:>=0.52.0, <0.60.0#features=a",
+            "windows-sys+0.59@cargo:windows-sys@>=0.59.0, <0.60.0#features=b",
+        ]);
+    }
+
+    #[test]
+    fn it_should_give_each_crate_of_a_name_its_own_dependency() {
+        // What the crates that were on serde before it got split do
+        let semver = summary(r#"{"name":"semver","vers":"1.0.28","cksum":"ab","features":{},"features2":{"serde":["dep:serde"]},"yanked":false,"v":2,"deps":[
+            {"name":"serde","req":"^1.0.220","features":[],"optional":true,"default_features":false,"target":null,"kind":"normal","package":"serde_core"},
+            {"name":"serde","req":"^1.0.220","features":[],"optional":true,"default_features":false,"target":"cfg(any())","kind":"normal"}
+        ]}"#);
+
+        assert_eq!(declare(&semver, &[]), Vec::<String>::new());
+
+        assert_eq!(declare(&semver, &["serde"]), vec![
+            "serde+serde_core+1@cargo:serde_core@^1.0.220#default-features=false",
+            "serde+serde+1@cargo:serde@^1.0.220#default-features=false",
+        ]);
+
+        // The lines are enough
+        let lines = summary(r#"{"name":"foo","vers":"1.0.0","cksum":"ab","features":{},"yanked":false,"deps":[
             {"name":"rng","req":"^1","features":[],"optional":false,"default_features":true,"target":null,"kind":"build","package":"rand"},
-            {"name":"rng","req":"^1","features":[],"optional":false,"default_features":true,"target":null,"kind":"normal","package":"fastrand"}
-        ]}"#).is_err());
+            {"name":"rng","req":"^2","features":[],"optional":false,"default_features":true,"target":null,"kind":"normal","package":"fastrand"}
+        ]}"#);
+
+        assert_eq!(declare(&lines, &[]), vec![
+            "rng+2@cargo:fastrand@^2",
+            "rng+1@cargo:rand@^1",
+        ]);
     }
 
     const FEATURES: &str = r#"{"name":"foo","vers":"1.0.0","cksum":"ab","yanked":false,"features":{

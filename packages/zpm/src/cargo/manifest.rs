@@ -14,11 +14,13 @@
 use std::{cell::RefCell, collections::{BTreeMap, BTreeSet}};
 
 use serde::Deserialize;
-use zpm_primitives::{CargoRequirement, CargoVersion};
+use toml_edit::{DocumentMut, InlineTable, Item, TableLike, Value};
+use zpm_primitives::{CargoGitSelector, CargoGitSource, CargoRequirement, CargoVersion};
 use zpm_utils::{FromFileString, Path, ToHumanString};
 
 use crate::{
     cargo::{
+        git::Checkout,
         index::{CRATES_IO_GIT_INDEX, CRATES_IO_INDEX, normalize_registry_url},
         rust_version::{RustVersion, parse_rust_version},
     },
@@ -32,14 +34,6 @@ pub enum CargoDependencyKind {
     Normal,
     Build,
     Dev,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum CargoGitReference {
-    DefaultBranch,
-    Branch(String),
-    Tag(String),
-    Rev(String),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -59,9 +53,10 @@ pub enum CargoDependencySource {
         requirement: Option<CargoRequirement>,
     },
 
+    /// A crate of a git repository, by its name. Its requirement, if any, has
+    /// to accept the version it has there.
     Git {
-        url: String,
-        reference: CargoGitReference,
+        source: CargoGitSource,
         requirement: Option<CargoRequirement>,
     },
 }
@@ -395,25 +390,9 @@ fn resolve_inherited(manifest_path: &Path, name: &str, value: Option<MaybeInheri
 /// A dependency declared with `workspace = true` gets the declaration of
 /// the workspace, along with the features and the `optional` flag of its
 /// own. Like Cargo, its `default-features` only counts when the workspace
-/// disables them; it can't disable those the workspace enables.
+/// disables them; it can't disable those the workspace enables. The other
+/// keys don't count, and Cargo warns about them.
 fn inherit_dependency(manifest_path: &Path, name: &str, dependency: RawDetailedDependency, workspace: &WorkspaceInheritance<'_>) -> Result<RawDetailedDependency, Error> {
-    // Cargo refuses what would say where the dependency comes from
-    let overridden_keys = [
-        ("version", dependency.version.is_some()),
-        ("path", dependency.path.is_some()),
-        ("git", dependency.git.is_some()),
-        ("branch", dependency.branch.is_some()),
-        ("tag", dependency.tag.is_some()),
-        ("rev", dependency.rev.is_some()),
-        ("registry", dependency.registry.is_some()),
-        ("registry-index", dependency.registry_index.is_some()),
-        ("package", dependency.package.is_some()),
-    ];
-
-    if let Some((key, _)) = overridden_keys.iter().find(|(_, is_set)| *is_set) {
-        return Err(invalid(manifest_path, format!("`{}` is inherited from the workspace, and can't set `{}` as well", name, key)));
-    }
-
     let inherited
         = workspace.dependencies.get(name)
             .ok_or_else(|| invalid(manifest_path, format!("`{}` is inherited from the workspace, which doesn't declare it in `workspace.dependencies`", name)))?
@@ -492,19 +471,19 @@ fn convert_dependency(manifest_path: &Path, base_path: &Path, name: &str, depend
         },
 
         (None, Some(url)) => {
-            let reference = match (&dependency.branch, &dependency.tag, &dependency.rev) {
-                (None, None, None) => CargoGitReference::DefaultBranch,
-                (Some(branch), None, None) => CargoGitReference::Branch(branch.clone()),
-                (None, Some(tag), None) => CargoGitReference::Tag(tag.clone()),
-                (None, None, Some(rev)) => CargoGitReference::Rev(rev.clone()),
+            let selector = match (&dependency.branch, &dependency.tag, &dependency.rev) {
+                (None, None, None) => CargoGitSelector::DefaultBranch,
+                (Some(branch), None, None) => CargoGitSelector::Branch(branch.clone()),
+                (None, Some(tag), None) => CargoGitSelector::Tag(tag.clone()),
+                (None, None, Some(rev)) => CargoGitSelector::Rev(rev.clone()),
                 _ => return Err(invalid(manifest_path, format!("`{}` can only have one of `branch`, `tag` and `rev`", name))),
             };
 
-            CargoDependencySource::Git {
-                url: url.clone(),
-                reference,
-                requirement,
-            }
+            let source
+                = CargoGitSource::new(url, selector)
+                    .map_err(|err| invalid(manifest_path, format!("`{}`: {}", name, err)))?;
+
+            CargoDependencySource::Git {source, requirement}
         },
 
         (None, None) => CargoDependencySource::Registry {
@@ -609,39 +588,234 @@ fn convert_member(manifest_path: &Path, rel_path: &Path, raw: RawManifest, works
     })
 }
 
+/// Reads the manifest of a crate that doesn't inherit anything.
+pub fn parse_crate_manifest(manifest_path: &Path, text: &str) -> Result<CargoMember, Error> {
+    let inheritance = WorkspaceInheritance {
+        root_path: Path::new(),
+        package: None,
+        dependencies: &RawDependencies::new(),
+    };
+
+    convert_member(manifest_path, &Path::new(), parse_raw_manifest(manifest_path, text)?, &inheritance)
+}
+
+// ---------------------------------------------------------------------------
+// Standalone manifests
+// ---------------------------------------------------------------------------
+
+/// The fields of the package that are paths, which the workspace gives
+/// relative to its own folder.
+const PACKAGE_PATH_FIELDS: &[&str] = &["license-file", "readme"];
+
+const DEPENDENCY_TABLES: &[&str] = &[
+    "dependencies",
+    "dev-dependencies",
+    "dev_dependencies",
+    "build-dependencies",
+    "build_dependencies",
+];
+
+/// The manifest of a crate once it has everything it inherits, for Cargo to
+/// read it without the one of its workspace. It's given that one, unless the
+/// crate doesn't have any.
+fn make_standalone(manifest_path: &Path, text: &str, workspace_text: Option<&str>, is_workspace_root: bool) -> Result<String, Error> {
+    let parse = |text: &str| text.parse::<DocumentMut>()
+        .map_err(|err| invalid(manifest_path, err.to_string().trim_end()));
+
+    let mut document
+        = parse(text)?;
+    let workspace_document
+        = parse(workspace_text.unwrap_or_default())?;
+
+    let find_shared = |path: &[&str]| {
+        let mut item
+            = workspace_document.get("workspace");
+
+        for key in path {
+            item = item.and_then(|item| item.get(key));
+        }
+
+        item.cloned()
+            .and_then(|item| item.into_value().ok())
+            .map(|value| value.decorated(" ", ""))
+            .ok_or_else(|| invalid(manifest_path, format!("`{}` is inherited from the workspace, which doesn't have it", path.join("."))))
+    };
+
+    if let Some(package) = document.get_mut("package").and_then(|package| package.as_table_like_mut()) {
+        package.remove("workspace");
+
+        for field in inherited_keys(package) {
+            if PACKAGE_PATH_FIELDS.contains(&field.as_str()) && !is_workspace_root {
+                package.remove(&field);
+            } else {
+                package.insert(&field, Item::Value(find_shared(&["package", &field])?));
+            }
+        }
+    }
+
+    for (key, path) in [("lints", ["lints"].as_slice()), ("badges", ["package", "badges"].as_slice())] {
+        if document.get(key).is_some_and(is_inherited) {
+            document.insert(key, Item::Value(find_shared(path)?));
+        }
+    }
+
+    let inherit_tables = |parent: &mut dyn TableLike| -> Result<(), Error> {
+        for name in DEPENDENCY_TABLES {
+            let Some(table) = parent.get_mut(name).and_then(|table| table.as_table_like_mut()) else {
+                continue;
+            };
+
+            for dependency in inherited_keys(table) {
+                let inherited
+                    = find_shared(&["dependencies", &dependency])?;
+
+                let Some(merged) = table.get(&dependency).and_then(|own| own.as_table_like()).map(|own| merge_dependency(own, inherited)) else {
+                    continue;
+                };
+
+                // The key may have been the one of a table
+                table.remove(&dependency);
+                table.insert(&dependency, Item::Value(merged.into()));
+            }
+        }
+
+        Ok(())
+    };
+
+    inherit_tables(document.as_table_mut())?;
+
+    if let Some(targets) = document.get_mut("target").and_then(|targets| targets.as_table_like_mut()) {
+        for (_, target) in targets.iter_mut() {
+            if let Some(target) = target.as_table_like_mut() {
+                inherit_tables(target)?;
+            }
+        }
+    }
+
+    document.remove("workspace");
+
+    Ok(document.to_string())
+}
+
+fn is_inherited(item: &Item) -> bool {
+    item.as_table_like()
+        .and_then(|table| table.get("workspace"))
+        .and_then(|workspace| workspace.as_bool()) == Some(true)
+}
+
+fn inherited_keys(table: &dyn TableLike) -> Vec<String> {
+    table.iter()
+        .filter(|(_, item)| is_inherited(item))
+        .map(|(key, _)| key.to_string())
+        .collect()
+}
+
+/// Same as `inherit_dependency`, but for the text of the manifest.
+fn merge_dependency(own: &dyn TableLike, inherited: Value) -> InlineTable {
+    let mut merged = match inherited {
+        Value::InlineTable(inherited) => inherited,
+        requirement => InlineTable::from_iter([("version", requirement)]),
+    };
+
+    let get_bool = |table: &dyn TableLike, keys: &[&str]| keys.iter()
+        .find_map(|key| table.get(key)?.as_bool());
+
+    let default_features_keys
+        = ["default-features", "default_features"];
+
+    if get_bool(&merged, &default_features_keys) == Some(false) {
+        let default_features
+            = get_bool(own, &default_features_keys).unwrap_or(false);
+
+        merged.remove("default_features");
+        merged.insert("default-features", default_features.into());
+    }
+
+    if let Some(own_features) = own.get("features").and_then(|features| features.as_array()) {
+        let mut features = merged.get("features")
+            .and_then(|features| features.as_array())
+            .cloned()
+            .unwrap_or_default();
+
+        for feature in own_features.iter().filter_map(|feature| feature.as_str()) {
+            features.push(feature);
+        }
+
+        merged.insert("features", features.into());
+    }
+
+    merged.remove("optional");
+
+    if let Some(optional) = get_bool(own, &["optional"]) {
+        merged.insert("optional", optional.into());
+    }
+
+    // The comments next to it are about the one of the workspace
+    merged.decor_mut().clear();
+    merged.fmt();
+    merged
+}
+
 // ---------------------------------------------------------------------------
 // Workspaces
 // ---------------------------------------------------------------------------
 
-/// The Cargo.toml files of a project, by the folder they're in (relative to
-/// its root). Each is only read once, even though finding the crates and
-/// what they depend on both need them.
+/// Where the manifests are read from. What's above a checkout has nothing to
+/// do with the crates it has, unlike for the folders.
+#[derive(Clone, Copy)]
+enum ManifestRoot<'a> {
+    Folder(&'a Path),
+    Checkout(&'a Checkout),
+}
+
+/// The Cargo.toml files of a project (or of a git repository), by the folder
+/// they're in (relative to its root). Each is only read once, even though
+/// finding the crates and what they depend on both need them.
 pub struct CargoManifests<'a> {
-    project_root: &'a Path,
+    root: ManifestRoot<'a>,
     manifests: RefCell<BTreeMap<Path, Result<Option<RawManifest>, Error>>>,
 }
 
 impl<'a> CargoManifests<'a> {
     pub fn new(project_root: &'a Path) -> Self {
         Self {
-            project_root,
+            root: ManifestRoot::Folder(project_root),
+            manifests: RefCell::new(BTreeMap::new()),
+        }
+    }
+
+    pub fn from_checkout(checkout: &'a Checkout) -> Self {
+        Self {
+            root: ManifestRoot::Checkout(checkout),
             manifests: RefCell::new(BTreeMap::new()),
         }
     }
 
     fn manifest_path(&self, rel_path: &Path) -> Path {
-        self.project_root.with_join(rel_path).with_join_str(CARGO_MANIFEST_NAME)
+        let folder = match self.root {
+            ManifestRoot::Folder(root) => root.with_join(rel_path),
+            ManifestRoot::Checkout(_) => rel_path.clone(),
+        };
+
+        folder.with_join_str(CARGO_MANIFEST_NAME)
+    }
+
+    fn read_text(&self, rel_path: &Path) -> Result<Option<String>, Error> {
+        let manifest_path
+            = self.manifest_path(rel_path);
+
+        Ok(match self.root {
+            ManifestRoot::Folder(_) => manifest_path.fs_read_text_if_exists()?,
+            ManifestRoot::Checkout(checkout) => checkout.read_text(&manifest_path),
+        })
     }
 
     fn try_read(&self, rel_path: &Path) -> Result<Option<RawManifest>, Error> {
         self.manifests.borrow_mut()
             .entry(rel_path.clone())
             .or_insert_with(|| {
-                let manifest_path
-                    = self.manifest_path(rel_path);
-
-                manifest_path.fs_read_text_if_exists()?
-                    .map(|text| parse_raw_manifest(&manifest_path, &text))
+                self.read_text(rel_path)?
+                    .map(|text| parse_raw_manifest(&self.manifest_path(rel_path), &text))
                     .transpose()
             })
             .clone()
@@ -696,24 +870,51 @@ impl<'a> CargoManifests<'a> {
         Ok((convert_member(&manifest_path, rel_path, raw, &inheritance)?, root_path))
     }
 
+    /// The manifest of a crate with everything it inherits, for the crates
+    /// that get taken out of their workspace.
+    pub fn read_standalone_manifest(&self, rel_path: &Path) -> Result<String, Error> {
+        let manifest_path
+            = self.manifest_path(rel_path);
+
+        // Also makes sure that the manifest is valid
+        let (_, root_path)
+            = self.read_path_crate(rel_path)?;
+
+        let text = self.read_text(rel_path)?
+            .ok_or_else(|| Error::ManifestNotFound(manifest_path.clone()))?;
+
+        let workspace_text = root_path.as_ref()
+            .map(|root_path| self.read_text(root_path))
+            .transpose()?
+            .flatten();
+
+        make_standalone(&manifest_path, &text, workspace_text.as_deref(), root_path.as_ref() == Some(rel_path))
+    }
+
     /// The closest folder above a crate whose manifest declares a
-    /// workspace, relative to the project root.
+    /// workspace, relative to the root.
     fn find_workspace_root(&self, rel_path: &Path) -> Result<Option<Path>, Error> {
-        let mut folder
-            = self.project_root.with_join(rel_path).dirname();
-
-        while let Some(path) = folder {
-            let rel_path = path.relative_to(self.project_root)
-                .map_err(|_| Error::ManifestNotFound(self.manifest_path(rel_path)))?;
-
+        for rel_path in self.parent_folders(rel_path)? {
             if self.try_read(&rel_path)?.is_some_and(|raw| raw.workspace.is_some()) {
                 return Ok(Some(rel_path));
             }
-
-            folder = path.dirname();
         }
 
         Ok(None)
+    }
+
+    /// The folders above the one of a crate, the closest first.
+    fn parent_folders(&self, rel_path: &Path) -> Result<Vec<Path>, Error> {
+        let parents
+            = |path: Path| std::iter::successors(path.dirname(), |path| path.dirname());
+
+        match self.root {
+            ManifestRoot::Checkout(_) => Ok(parents(rel_path.clone()).collect()),
+
+            ManifestRoot::Folder(root) => parents(root.with_join(rel_path))
+                .map(|path| path.relative_to(root).map_err(|_| Error::ManifestNotFound(self.manifest_path(rel_path))))
+                .collect(),
+        }
     }
 
     /// Reads the workspace made of the given crates (relative to the project
@@ -1037,9 +1238,6 @@ name = "shared"
         let message = error(None, "[package]\nname = \"app\"\n\n[dependencies]\nboth = { path = \"x\", git = \"https://example.org/x\" }\n");
         assert!(message.contains("both a `path` and a `git`"), "{message}");
 
-        let message = error(Some("[workspace.dependencies]\nserde = \"1\"\n"), "[package]\nname = \"app\"\n\n[dependencies]\nserde = { workspace = true, version = \"2\" }\n");
-        assert!(message.contains("can't set `version` as well"), "{message}");
-
         let message = error(None, "[package]\nname = \"app\"\nrust-version = \"stable\"\n");
         assert!(message.contains("isn't a version of Rust"), "{message}");
 
@@ -1068,6 +1266,99 @@ serde = { workspace = true }
     }
 
     #[test]
+    fn test_inherited_dependency_keys() {
+        let root = temp_root();
+
+        write(&root, "Cargo.toml", "[workspace.dependencies]\nbench = { package = \"real-bench\", version = \"1\" }\n");
+        write(&root, "crates/app/Cargo.toml", "[package]\nname = \"app\"\n\n[dependencies]\nbench = { workspace = true, package = \"other-bench\", version = \"2\" }\n");
+
+        let workspace
+            = CargoManifests::new(&root).read_workspace(&[path("crates/app")]).unwrap();
+
+        let dependency
+            = &workspace.members[0].dependencies[0];
+
+        // Cargo only warns that they're unused
+        assert_eq!(dependency.crate_name(), "real-bench");
+        assert_eq!(requirement(dependency), "^1");
+    }
+
+    #[test]
+    fn test_standalone_manifest() {
+        let root = temp_root();
+
+        write(&root, "Cargo.toml", r#"
+[workspace]
+members = ["a"]
+
+[workspace.package]
+version = "1.2.3"
+authors = ["Someone"]
+readme = "README.md"
+
+[workspace.lints.rust]
+unsafe_code = "forbid"
+
+[workspace.dependencies]
+serde = { version = "1", default-features = false, features = ["std"] } # Ours
+log = "0.4"
+b = { path = "b" }
+"#);
+
+        write(&root, "a/Cargo.toml", r#"# Mine
+[package]
+name = "a"
+version.workspace = true
+authors = { workspace = true }
+readme.workspace = true
+edition = "2021"
+workspace = ".."
+
+[lints]
+workspace = true
+
+[dependencies]
+serde = { workspace = true, default-features = true, features = ["derive"], optional = true }
+b.workspace = true
+cc = "1"
+
+[dependencies.log]
+workspace = true
+features = ["kv"]
+
+[target.'cfg(unix)'.dev-dependencies]
+log.workspace = true
+"#);
+
+        let text
+            = CargoManifests::new(&root).read_standalone_manifest(&path("a")).unwrap();
+
+        assert_eq!(text, r#"lints = { rust = { unsafe_code = "forbid" } }
+# Mine
+[package]
+name = "a"
+version = "1.2.3"
+authors = ["Someone"]
+edition = "2021"
+
+[dependencies]
+cc = "1"
+serde = { version = "1", default-features = true, features = ["std", "derive"], optional = true }
+b = { path = "b" }
+log = { version = "0.4", features = ["kv"] }
+
+[target.'cfg(unix)'.dev-dependencies]
+log = { version = "0.4" }
+"#);
+
+        let member
+            = parse_crate_manifest(&path("Cargo.toml"), &text).unwrap();
+
+        assert_eq!(member.package.version.to_file_string(), "1.2.3");
+        assert_eq!(member.dependencies.len(), 5);
+    }
+
+    #[test]
     fn test_git_dependencies() {
         let root = temp_root();
 
@@ -1085,18 +1376,18 @@ d = { git = "https://example.org/d", rev = "abc" }
         let workspace
             = CargoManifests::new(&root).read_workspace(&[path("crates/app")]).unwrap();
 
-        let references = workspace.members[0].dependencies.iter()
+        let sources = workspace.members[0].dependencies.iter()
             .map(|dependency| match &dependency.source {
-                CargoDependencySource::Git {reference, requirement, ..} => (reference.clone(), requirement.as_ref().map(|requirement| requirement.to_file_string())),
+                CargoDependencySource::Git {source, requirement} => (source.to_file_string(), requirement.as_ref().map(|requirement| requirement.to_file_string())),
                 other => panic!("Unexpected source: {:?}", other),
             })
             .collect::<Vec<_>>();
 
-        assert_eq!(references, vec![
-            (CargoGitReference::DefaultBranch, None),
-            (CargoGitReference::Branch("next".to_string()), None),
-            (CargoGitReference::Tag("v1".to_string()), Some("^1".to_string())),
-            (CargoGitReference::Rev("abc".to_string()), None),
+        assert_eq!(sources, vec![
+            ("git+https://example.org/a".to_string(), None),
+            ("git+https://example.org/b?branch=next".to_string(), None),
+            ("git+https://example.org/c?tag=v1".to_string(), Some("^1".to_string())),
+            ("git+https://example.org/d?rev=abc".to_string(), None),
         ]);
 
         write(&root, "crates/app/Cargo.toml", "[package]\nname = \"app\"\n[dependencies]\na = { git = \"https://example.org/a\", tag = \"v1\", rev = \"abc\" }\n");
