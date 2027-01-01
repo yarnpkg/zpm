@@ -48,7 +48,9 @@ impl<K: Ord + Clone, V: Clone> Memo<K, V> {
             .or_default()
             .clone();
 
-        cell.get_or_try_init(init).await.cloned()
+        // They're nested in each other, and run from deep within the solver;
+        // some versions of the compiler give up on types that deep
+        Box::pin(cell.get_or_try_init(init)).await.cloned()
     }
 }
 
