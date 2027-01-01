@@ -1,7 +1,7 @@
 import {PortablePath, npath, ppath, xfs} from '@yarnpkg/fslib';
 import http                              from 'http';
 import {AddressInfo}                     from 'net';
-import {exec, tests}                     from 'pkg-tests-core';
+import {exec, tests, yarn}               from 'pkg-tests-core';
 
 // The test runner rewrites the address of the mock registry in the outputs
 const REGISTRY_URL = `http://registry.example.org`;
@@ -227,6 +227,48 @@ describe(`Commands`, () => {
           version: `1.0.0`,
           othersRemain: false,
         }]);
+      }),
+    );
+
+    test(
+      `it should not compare a package with the one that has the same name in another ecosystem`,
+      makeReportEnv({
+        dependencies: {
+          [`no-deps`]: `2.0.0`,
+        },
+      }, async ({path, run, report}) => {
+        // The crate has a lower version than the npm package, which would
+        // look like a downgrade
+        await setDependencies(path, {
+          [`no-deps`]: `2.0.0`,
+          [`no-deps-crate`]: `cargo:no-deps@=1.0.0`,
+        });
+
+        await run(`install`);
+
+        const {packages} = await report();
+
+        expect(packages.updated).toEqual([]);
+        expect(packages.removed).toEqual([]);
+
+        expect(packages.added).toMatchObject([{
+          name: `no-deps`,
+          ecosystem: `cargo`,
+          origin: `cargo`,
+          version: `1.0.0`,
+          dependents: [`my-project`],
+        }]);
+
+        const {stdout} = await run(`info`, `--report`);
+
+        expect(stdout).toContain(`no-deps (cargo): 1.0.0`);
+        expect(stdout).not.toContain(`Downgrades`);
+      }, {
+        setup: async path => {
+          await yarn.writeConfiguration(path, {
+            cargoRegistryServer: `${await tests.startPackageServer()}/cargo/`,
+          });
+        },
       }),
     );
 

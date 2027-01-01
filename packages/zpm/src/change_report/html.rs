@@ -9,7 +9,7 @@ use std::{collections::BTreeMap, fmt::Write};
 
 use super::{
     diff::{FileDiff, FileStatus, LineKind, PackageDiff},
-    packages::{Origin, PackageAddition, PackageChanges, PackageRemoval, PackageUpdate, UpdateKind},
+    packages::{ecosystem_label, Origin, PackageAddition, PackageChanges, PackageRemoval, PackageUpdate, UpdateKind},
     releases::{ReleaseChanges, ReleaseDecision, WorkspaceRelease},
     settings::SettingChange,
     sources::SourceChanges,
@@ -738,6 +738,10 @@ fn render_settings(html: &mut String, settings: &[SettingChange]) {
 fn render_removal(html: &mut String, removal: &PackageRemoval) {
     let _ = write!(html, "<span class=\"tag\">{}<span class=\"tag-version\">@{}</span>", escape(&removal.name), escape(&removal.version));
 
+    if let Some(ecosystem) = ecosystem_label(removal.ecosystem) {
+        let _ = write!(html, "<small>{}</small>", ecosystem);
+    }
+
     if removal.others_remain {
         html.push_str("<small title=\"Other versions of the package are still installed\">others remain</small>");
     }
@@ -1221,7 +1225,7 @@ pub fn render(report: &ChangeReport) -> String {
 
 #[cfg(test)]
 mod tests {
-    use zpm_primitives::Locator;
+    use zpm_primitives::{EcosystemName, Locator};
     use zpm_utils::FromFileString;
 
     use crate::change_report::{
@@ -1268,6 +1272,7 @@ mod tests {
     fn update() -> PackageUpdate {
         PackageUpdate {
             name: "left-pad".to_string(),
+            ecosystem: EcosystemName::Npm,
             origin: Origin::Npm,
             kind: UpdateKind::Major,
             from: locked("left-pad@npm:1.0.0", "1.0.0"),
@@ -1365,6 +1370,7 @@ mod tests {
 
         report.packages.added.push(PackageAddition {
             name: "is-odd".to_string(),
+            ecosystem: EcosystemName::Npm,
             origin: Origin::Npm,
             locked: locked("is-odd@npm:3.0.1", "3.0.1"),
             dependents: Vec::new(),
@@ -1375,6 +1381,7 @@ mod tests {
 
         report.packages.removed.push(PackageRemoval {
             name: "is-number".to_string(),
+            ecosystem: EcosystemName::Npm,
             origin: Origin::Npm,
             version: "1.0.0".to_string(),
             others_remain: false,
@@ -1426,6 +1433,7 @@ mod tests {
 
         report.packages.added.push(PackageAddition {
             name: "is-odd".to_string(),
+            ecosystem: EcosystemName::Npm,
             origin: Origin::Npm,
             locked: locked("is-odd@npm:3.0.1", "3.0.1"),
             dependents: Vec::new(),
