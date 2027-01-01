@@ -43,14 +43,21 @@ The `git` dependencies can use a `branch`, a `tag`, or a `rev`, as with Cargo; w
 
 The lockfile stores the commit. All the crates of a repository that are asked for the same way come from the same one, so `yarn up -R` on one of them upgrades them all (with `-e rs` from the root of the project, which is a package). The crates a crate has by `path` are from the same repository too.
 
-As for any other git dependency, the repository must be one of the [`approvedSources`](/configuration/yarnrc#field-approvedsources):
+They can be added from the command line, with the same URLs as for the [other git dependencies](/protocol/git). The crate must be named, as a repository can have several:
+
+```sh
+yarn add foo@https://github.com/mycompany/foo.git
+yarn add bar@https://github.com/mycompany/bar.git#tag=v1.2.0
+```
+
+As for any other git dependency, the repository must be one of the [`approvedSources`](/configuration/yarnrc#field-approvedsources). So must its submodules, which are fetched along with it:
 
 ```yaml
 approvedSources:
   - https://github.com/mycompany/*
 ```
 
-A crate only gets the files of its own folder, like with `cargo vendor`, so its build can't read the other ones of the repository. The crates whose folder has git submodules can't be installed.
+A crate only gets the files of its own folder, like with `cargo vendor`, so its build can't read the other ones of the repository. The files that the repository leaves out of its archives (the `export-ignore` ones of its `.gitattributes`) aren't there either.
 
 ## Registry
 

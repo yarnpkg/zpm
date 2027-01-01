@@ -17,6 +17,8 @@ pub enum TarRecord<'a> {
 
     /// The target is the path of another member of the archive.
     Hardlink {name: Path, target: Path},
+
+    Directory {name: Path},
 }
 
 pub struct TarIterator<'a> {
@@ -181,9 +183,9 @@ impl<'a> TarIterator<'a> {
         })
     }
 
-    /// Returns the next file or link of the archive. Unlike the `Iterator`
-    /// implementation (which only yields regular files, as package archives
-    /// don't need anything else), links are reported too.
+    /// Returns the next file, link, or directory of the archive. Unlike the
+    /// `Iterator` implementation (which only yields regular files, as package
+    /// archives don't need anything else), the other ones are reported too.
     pub fn next_record(&mut self) -> Result<Option<TarRecord<'a>>, Error> {
         let mut pax_headers
             = HashMap::new();
@@ -239,6 +241,11 @@ impl<'a> TarIterator<'a> {
                     })
                 },
 
+                b'5' => {
+                    self.parse_name_at(offset, &pax_headers)
+                        .map(|name| TarRecord::Directory {name})
+                },
+
                 // PAX extended header for next file
                 b'x' => {
                     let header_data
@@ -280,7 +287,7 @@ impl<'a> TarIterator<'a> {
                 },
 
                 _ => {
-                    // Other types (directories, devices, etc.) - skip
+                    // Other types (devices, etc.) - skip
                     pax_headers.clear();
                     continue;
                 },

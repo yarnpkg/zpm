@@ -104,14 +104,49 @@ pub async fn get_checkout(context: &InstallContext<'_>, source: &CargoGitSource,
         = (source.clone(), commit.to_string());
 
     context.cargo_repositories.checkouts.get(&key, || async {
-        let archive
-            = git::archive_repository(context, &repository(source), commit).await?;
-
-        let checkout
-            = tokio::task::spawn_blocking(move || Checkout::from_tar(&archive)).await??;
-
-        Ok(Arc::new(checkout))
+        Ok(Arc::new(read_repository(context, source, commit).await?))
     }).await
+}
+
+/// The files of a commit, along with those of its submodules and of theirs,
+/// as Cargo clones them all. They can be from anywhere, so the project has to
+/// approve them as well.
+async fn read_repository(context: &InstallContext<'_>, source: &CargoGitSource, commit: &str) -> Result<Checkout, Error> {
+    let mut checkout
+        = CheckoutBuilder::default();
+
+    let mut queue
+        = vec![(Path::new(), repository(source), commit.to_string())];
+
+    while let Some((folder, repository, commit)) = queue.pop() {
+        let archive = git::archive_repository(context, &repository, &commit).await
+            .map_err(|err| if folder.is_empty() {err} else {in_repository(source, err)})?;
+
+        let has_submodules;
+
+        (checkout, has_submodules) = {
+            let folder
+                = folder.clone();
+
+            tokio::task::spawn_blocking(move || {
+                let has_submodules
+                    = checkout.add_archive(&folder, &archive)?;
+
+                Ok::<_, Error>((checkout, has_submodules))
+            }).await??
+        };
+
+        if has_submodules {
+            for submodule in git::list_submodules(context, &repository, &commit).await? {
+                if let Some(folder) = resolve_inside(&folder, &submodule.path) {
+                    checkout.add_submodule(folder.clone());
+                    queue.push((folder, submodule.source, submodule.commit));
+                }
+            }
+        }
+    }
+
+    Ok(tokio::task::spawn_blocking(move || checkout.build()).await?)
 }
 
 /// The commit of a source, and the versions it has of a crate (several of
@@ -211,36 +246,61 @@ pub struct CheckoutFile {
 #[derive(Debug, Default)]
 pub struct Checkout {
     files: BTreeMap<Path, CheckoutFile>,
+
+    /// The folders that are repositories of their own.
+    submodules: Vec<Path>,
 }
 
-impl Checkout {
-    /// Reads the files of an archive whose entries are all in a folder.
-    pub fn from_tar(archive: &[u8]) -> Result<Self, Error> {
-        let mut checkout
-            = Checkout::default();
+/// Puts a checkout together from the archives of the repository and of its
+/// submodules. The symlinks are only followed once they're all there, as they
+/// can lead from one to another.
+#[derive(Debug, Default)]
+pub struct CheckoutBuilder {
+    checkout: Checkout,
+    links: Vec<(Path, String)>,
+}
 
-        let mut links
-            = Vec::new();
+impl CheckoutBuilder {
+    /// Adds the files of an archive whose entries are all in a folder.
+    /// Returns whether the repository has submodules: Git has no other reason
+    /// to put an empty folder in an archive, which also tells it when the
+    /// `.gitmodules` file is left out of it.
+    pub fn add_archive(&mut self, folder: &Path, archive: &[u8]) -> Result<bool, Error> {
+        let mut directories
+            = BTreeSet::new();
+        let mut parents
+            = BTreeSet::new();
 
         let mut iterator
             = TarIterator::new(archive);
 
         while let Some(record) = iterator.next_record()? {
+            let name = match &record {
+                TarRecord::File(entry) => &entry.name,
+                TarRecord::Symlink {name, ..} | TarRecord::Hardlink {name, ..} | TarRecord::Directory {name} => name,
+            };
+
+            let Some(name) = strip_first_segment(name) else {
+                continue;
+            };
+
+            parents.extend(name.dirname());
+
             match record {
                 TarRecord::File(entry) => {
-                    if let Some(name) = strip_first_segment(&entry.name) {
-                        checkout.files.insert(name, CheckoutFile {
-                            data: Arc::new(entry.data.into_owned()),
-                            is_executable: entry.mode & 0o111 != 0,
-                            is_linked: false,
-                        });
-                    }
+                    self.checkout.files.insert(folder.with_join(&name), CheckoutFile {
+                        data: Arc::new(entry.data.into_owned()),
+                        is_executable: entry.mode & 0o111 != 0,
+                        is_linked: false,
+                    });
                 },
 
-                TarRecord::Symlink {name, target} => {
-                    if let Some(name) = strip_first_segment(&name) {
-                        links.push((name, target));
-                    }
+                TarRecord::Symlink {target, ..} => {
+                    self.links.push((folder.with_join(&name), target));
+                },
+
+                TarRecord::Directory {..} => {
+                    directories.insert(name);
                 },
 
                 // Git doesn't have any
@@ -248,11 +308,20 @@ impl Checkout {
             }
         }
 
-        checkout.follow_links(links);
-
-        Ok(checkout)
+        Ok(!directories.is_subset(&parents))
     }
 
+    pub fn add_submodule(&mut self, folder: Path) {
+        self.checkout.submodules.push(folder);
+    }
+
+    pub fn build(mut self) -> Checkout {
+        self.checkout.follow_links(self.links);
+        self.checkout
+    }
+}
+
+impl Checkout {
     /// Replaces the symlinks by what they point at, as the archives of the
     /// crates published on a registry do. Those that don't lead anywhere in
     /// the repository are left out.
@@ -358,17 +427,33 @@ impl Checkout {
             .collect()
     }
 
-    /// The crates of the given name, by the folder they're in. The manifests
-    /// that can't be read may be there for the tests of something, so they're
-    /// only reported when they're the ones we look for.
+    /// The crates of the given name, by the folder they're in. Cargo only
+    /// looks into the submodules for the crates that others have by path, so
+    /// theirs don't count when the repository has one of its own.
     pub fn find_crates(&self, crate_name: &Ident) -> Result<Vec<(Path, CargoMember)>, Error> {
+        let (submodule_folders, own_folders): (Vec<_>, Vec<_>) = self.manifest_folders().into_iter()
+            .partition(|folder| self.submodules.iter().any(|submodule| submodule.contains(folder)));
+
+        let crates
+            = self.find_crates_in(own_folders, crate_name)?;
+
+        if !crates.is_empty() {
+            return Ok(crates);
+        }
+
+        self.find_crates_in(submodule_folders, crate_name)
+    }
+
+    /// The manifests that can't be read may be there for the tests of
+    /// something, so they're only reported when they're the ones we look for.
+    fn find_crates_in(&self, folders: Vec<Path>, crate_name: &Ident) -> Result<Vec<(Path, CargoMember)>, Error> {
         let manifests
             = CargoManifests::from_checkout(self);
 
         let mut crates
             = Vec::new();
 
-        for folder in self.manifest_folders() {
+        for folder in folders {
             let Ok(Some(name)) = manifests.read_crate_name(&folder) else {
                 continue;
             };
@@ -383,27 +468,21 @@ impl Checkout {
 
         Ok(crates)
     }
-
-    /// The folders of the submodules, whose files aren't part of the
-    /// repository.
-    pub fn submodules(&self) -> Vec<Path> {
-        self.read_text(&Path::new().with_join_str(".gitmodules")).unwrap_or_default().lines()
-            .filter_map(|line| line.trim().strip_prefix("path")?.trim_start().strip_prefix('='))
-            .filter_map(|path| Path::from_file_string(path.trim()).ok())
-            .collect()
-    }
 }
 
 /// What a symlink points at, unless it's out of the repository.
 fn resolve_link(name: &Path, target: &str) -> Option<Path> {
-    let target = Path::from_file_string(target).ok()
-        .filter(|target| !target.is_absolute())?;
+    resolve_inside(&name.dirname().unwrap_or_default(), &Path::from_file_string(target).ok()?)
+}
 
-    let target
-        = name.dirname().unwrap_or_default().with_join(&target);
+/// A path relative to a folder, unless it's out of the repository.
+fn resolve_inside(folder: &Path, path: &Path) -> Option<Path> {
+    if path.is_absolute() {
+        return None;
+    }
 
-    Some(target)
-        .filter(|target| target.as_str() != ".." && !target.as_str().starts_with("../"))
+    Some(folder.with_join(path))
+        .filter(|path| path.as_str() != ".." && !path.as_str().starts_with("../"))
 }
 
 fn strip_first_segment(name: &Path) -> Option<Path> {
@@ -425,19 +504,27 @@ mod tests {
     }
 
     fn checkout(files: &[(&str, &str)], links: &[(&str, &str)]) -> Checkout {
-        let mut checkout
-            = Checkout::default();
+        checkout_with_submodules(files, links, &[])
+    }
+
+    fn checkout_with_submodules(files: &[(&str, &str)], links: &[(&str, &str)], submodules: &[&str]) -> Checkout {
+        let mut builder
+            = CheckoutBuilder::default();
 
         for (name, content) in files {
-            checkout.files.insert(path(name), CheckoutFile {
+            builder.checkout.files.insert(path(name), CheckoutFile {
                 data: Arc::new(content.as_bytes().to_vec()),
                 is_executable: false,
                 is_linked: false,
             });
         }
 
-        checkout.follow_links(links.iter().map(|(name, target)| (path(name), target.to_string())).collect());
-        checkout
+        for submodule in submodules {
+            builder.add_submodule(path(submodule));
+        }
+
+        builder.links.extend(links.iter().map(|(name, target)| (path(name), target.to_string())));
+        builder.build()
     }
 
     fn manifest(name: &str, version: &str) -> String {
@@ -523,12 +610,30 @@ mod tests {
     }
 
     #[test]
-    fn it_should_list_the_submodules() {
-        let checkout = checkout(&[
-            (".gitmodules", "[submodule \"zstd\"]\n\tpath = crates/sys/zstd\n\turl = https://example.org/zstd\n"),
-        ], &[]);
+    fn it_should_only_use_the_crates_of_the_submodules_when_there_are_no_others() {
+        let checkout = checkout_with_submodules(&[
+            ("Cargo.toml", &manifest("foo", "1.0.0")),
+            ("vendor/Cargo.toml", &manifest("foo", "2.0.0")),
+            ("vendor/sys/Cargo.toml", &manifest("foo-sys", "3.0.0")),
+            ("vendored/Cargo.toml", &manifest("bar", "1.0.0")),
+        ], &[], &["vendor"]);
 
-        assert_eq!(checkout.submodules(), vec![path("crates/sys/zstd")]);
+        let find = |name: &str| checkout.find_crates(&Ident::new(name)).unwrap().into_iter()
+            .map(|(path, _)| path.to_file_string())
+            .collect::<Vec<_>>();
+
+        assert_eq!(find("foo"), vec![""]);
+        assert_eq!(find("foo-sys"), vec!["vendor/sys"]);
+        assert_eq!(find("bar"), vec!["vendored"]);
+    }
+
+    #[rstest]
+    #[case("crates", "sys/zstd", Some("crates/sys/zstd"))]
+    #[case("", "zstd", Some("zstd"))]
+    #[case("crates", "../../zstd", None)]
+    #[case("crates", "/zstd", None)]
+    fn it_should_stay_in_the_repository(#[case] folder: &str, #[case] rel_path: &str, #[case] expected: Option<&str>) {
+        assert_eq!(resolve_inside(&path(folder), &path(rel_path)), expected.map(path));
     }
 
     #[rstest]

@@ -59,6 +59,9 @@ pub fn extract_tar_to_disk(buffer: &[u8], destination: &Path) -> Result<(), Erro
             TarRecord::Symlink {name, target} => {
                 symlinks.push((name, target));
             },
+
+            // Those that have files get created along with them
+            TarRecord::Directory {..} => {},
         }
     }
 
