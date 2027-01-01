@@ -125,7 +125,7 @@ describe(`Features`, () => {
         git(repository, `branch`, `feat/next`);
         const fourth = await makeVersion(`2.0.0-beta.1`);
 
-        const cases = [
+        const cases: Array<[string, string, string, string]> = [
           [``, ``, fourth, `2.0.0-beta.1`],
           [`, branch = "feat/next"`, `?branch=feat%2Fnext`, third, `1.2.0`],
           [`, tag = "v1.1.0"`, `?tag=v1.1.0`, second, `1.1.0`],
@@ -237,7 +237,7 @@ describe(`Features`, () => {
           [`sys/Cargo.toml`]: `[package]\nname = "foo-sys"\nversion = "1.0.0"\n`,
         });
 
-        const cases = [
+        const cases: Array<[string, string]> = [
           [`missing = { git = "${url}" }`, `doesn't have a crate named missing`],
           [`foo = { git = "${url}", version = "2" }`, `foo`],
           [`foo = { git = "${url}", branch = "missing" }`, `Invalid Git branch (missing)`],
