@@ -10,6 +10,18 @@ cargo build -r && yarn test:integration <jest options>
 yarn test:e2e <e2e test name, minus the .sh>
 ```
 
+### Changing the Rust dependencies
+
+The crates are installed by Yarn, like the JavaScript packages: `yarn.lock` is what decides their versions, and `yarn install` writes `Cargo.lock` and the `members` of the root `Cargo.toml` from it. Don't use `cargo add` nor `cargo update`, whose changes to `Cargo.lock` are lost; commit what the install wrote instead.
+
+```
+yarn add serde                # from the folder of a crate
+yarn up -e rs serde           # upgrades it everywhere, along with its requirement
+yarn up -R -e rs clipanion    # moves to the latest commit of its repository
+```
+
+After editing a `Cargo.toml` by hand, run `yarn install`. The git dependencies are declared this way, and their repository must be in the `approvedSources` of `.yarnrc.yml`.
+
 ### Changing what the lockfile contains
 
 This repository installs itself with Yarn, and with more than one build of it:

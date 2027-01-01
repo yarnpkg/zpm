@@ -1,0 +1,2 @@
+# The crates installed by Yarn
+include = [{ path = "../.yarn/ignore/cargo/rust/config.toml", optional = true }]

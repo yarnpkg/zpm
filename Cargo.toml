@@ -1,6 +1,7 @@
 [workspace]
 resolver = "2"
 members = [
+    "packages/zpm",
     "packages/zpm-allocator",
     "packages/zpm-config",
     "packages/zpm-formats",
@@ -16,7 +17,6 @@ members = [
     "packages/zpm-sync",
     "packages/zpm-tasks",
     "packages/zpm-utils",
-    "packages/zpm",
 ]
 
 [workspace.dependencies]

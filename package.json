@@ -1,6 +1,6 @@
 {
   "name": "@yarnpkg/monorepo",
-  "packageManager": "yarn@6.0.0-git.20261207.hash-2a39a722266e92c05c4b194c7d02299567613f41",
+  "packageManager": "yarn@6.0.0-git.20270101.hash-4321c88d0bbdc4ddbb5e2aca2ab2100887a3e75d",
   "scripts": {
     "codegen:daemon-types": "cargo run -p zpm --bin generate_daemon_types",
     "codegen:daemon-types:check": "cargo run -p zpm --bin generate_daemon_types -- --check",
@@ -13,7 +13,23 @@
     "tests/acceptance-tests",
     "tests/acceptance-tests/pkg-tests-core",
     "tests/acceptance-tests/pkg-tests-fixtures",
-    "tests/acceptance-tests/pkg-tests-specs"
+    "tests/acceptance-tests/pkg-tests-specs",
+    "packages/zpm-allocator",
+    "packages/zpm-config",
+    "packages/zpm-formats",
+    "packages/zpm-git",
+    "packages/zpm-import",
+    "packages/zpm-macro-enum",
+    "packages/zpm-macro-helpers",
+    "packages/zpm-parsers",
+    "packages/zpm-primitives",
+    "packages/zpm-semver",
+    "packages/zpm-shell",
+    "packages/zpm-switch",
+    "packages/zpm-sync",
+    "packages/zpm-tasks",
+    "packages/zpm-utils",
+    "packages/zpm"
   ],
   "devDependencies": {
     "@types/dom-navigation": "^1.0.6",
