@@ -1,11 +1,12 @@
 use serde::Serialize;
+use zpm_primitives::EcosystemName;
 use zpm_utils::{tree, DataType, Path, ToFileString, ToHumanString};
 
 use crate::{
     change_report::{
         self,
         github::{self, GithubContext, PublishedArtifact},
-        packages::UpdateKind,
+        packages::{ecosystem_label, UpdateKind},
         releases::ReleaseDecision,
         ChangeReport, ExportFormat, ReportOptions,
     },
@@ -56,6 +57,13 @@ fn section<'a>(title: String, children: Vec<tree::Node<'a>>) -> tree::Node<'a> {
     }
 }
 
+fn colorize_name(name: &str, ecosystem: EcosystemName) -> String {
+    match ecosystem_label(ecosystem) {
+        Some(label) => format!("{} ({})", DataType::Ident.colorize(name), label),
+        None => DataType::Ident.colorize(name),
+    }
+}
+
 fn colorize_kind(kind: UpdateKind) -> String {
     let data_type = match kind {
         UpdateKind::Major | UpdateKind::Downgrade => DataType::Error,
@@ -101,7 +109,7 @@ fn render_tree<'a>(report: &ChangeReport, export_path: Option<&Path>, artifact: 
 
     if !packages.added.is_empty() {
         children.push(section(format!("Added packages ({})", packages.added.len()), packages.added.iter().map(|addition| {
-            line(format!("{}: {}", DataType::Ident.colorize(&addition.name), DataType::Reference.colorize(&addition.locked.version)))
+            line(format!("{}: {}", colorize_name(&addition.name, addition.ecosystem), DataType::Reference.colorize(&addition.locked.version)))
         }).collect()));
     }
 
@@ -125,7 +133,7 @@ fn render_tree<'a>(report: &ChangeReport, export_path: Option<&Path>, artifact: 
         children.push(section(format!("{} ({})", title, updates.len()), updates.into_iter().map(|update| {
             line(format!(
                 "{}: {} → {} ({})",
-                DataType::Ident.colorize(&update.name),
+                colorize_name(&update.name, update.ecosystem),
                 DataType::Reference.colorize(&update.from.version),
                 DataType::Reference.colorize(&update.to.version),
                 colorize_kind(update.kind),
@@ -135,7 +143,7 @@ fn render_tree<'a>(report: &ChangeReport, export_path: Option<&Path>, artifact: 
 
     if !packages.removed.is_empty() {
         children.push(section(format!("Removed packages ({})", packages.removed.len()), packages.removed.iter().map(|removal| {
-            line(format!("{}: {}", DataType::Ident.colorize(&removal.name), DataType::Reference.colorize(&removal.version)))
+            line(format!("{}: {}", colorize_name(&removal.name, removal.ecosystem), DataType::Reference.colorize(&removal.version)))
         }).collect()));
     }
 

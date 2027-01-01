@@ -36,7 +36,7 @@ use self::{
     diff::{PackageDiff, MAX_COMPARED_PACKAGE_SIZE},
     github::GithubContext,
     metadata::PackageInfo,
-    packages::{package_name, physical_reference, LockedPackages, Origin, PackageChanges, UpdateKind},
+    packages::{package_name, physical_reference, LockedPackages, LockedVersion, Origin, PackageChanges, PackageKey, UpdateKind},
     releases::ReleaseChanges,
     sources::SourceChanges,
 };
@@ -288,9 +288,9 @@ fn locked_versions(lockfile: &Lockfile) -> impl Iterator<Item = (&Locator, &Vers
 }
 
 /// The workspaces that list each package in their own dependencies, by
-/// package name and version.
-fn collect_dependents(project: &Project, lockfile: &Lockfile) -> BTreeMap<(String, String), BTreeSet<String>> {
-    let mut dependents: BTreeMap<(String, String), BTreeSet<String>>
+/// package and version.
+fn collect_dependents(project: &Project, lockfile: &Lockfile) -> BTreeMap<(PackageKey, String), BTreeSet<String>> {
+    let mut dependents: BTreeMap<(PackageKey, String), BTreeSet<String>>
         = BTreeMap::new();
 
     for (workspace_name, dependencies) in project.workspace_dependencies() {
@@ -308,7 +308,7 @@ fn collect_dependents(project: &Project, lockfile: &Lockfile) -> BTreeMap<(Strin
             };
 
             let key = (
-                package_name(locator).as_str().to_string(),
+                PackageKey::of(locator),
                 entry.resolution.version.to_file_string(),
             );
 
@@ -323,8 +323,8 @@ fn collect_dependents(project: &Project, lockfile: &Lockfile) -> BTreeMap<(Strin
 
 /// The workspaces that install each package, directly or through other
 /// packages (including the ones of the workspaces they depend on), by
-/// package name and version.
-fn collect_impacted_workspaces(project: &Project, lockfile: &Lockfile) -> BTreeMap<(String, String), BTreeSet<String>> {
+/// package and version.
+fn collect_impacted_workspaces(project: &Project, lockfile: &Lockfile) -> BTreeMap<(PackageKey, String), BTreeSet<String>> {
     let context
         = InstallContext::default()
             .with_project(Some(project));
@@ -338,7 +338,7 @@ fn collect_impacted_workspaces(project: &Project, lockfile: &Lockfile) -> BTreeM
             .and_then(|(_, dependencies)| dependencies.as_ref().ok())
     };
 
-    let mut impacted: BTreeMap<(String, String), BTreeSet<String>>
+    let mut impacted: BTreeMap<(PackageKey, String), BTreeSet<String>>
         = BTreeMap::new();
 
     for workspace_name in workspace_dependencies.keys() {
@@ -382,7 +382,7 @@ fn collect_impacted_workspaces(project: &Project, lockfile: &Lockfile) -> BTreeM
             };
 
             let key = (
-                package_name(locator).as_str().to_string(),
+                PackageKey::of(locator),
                 entry.resolution.version.to_file_string(),
             );
 
@@ -727,27 +727,27 @@ pub async fn generate(project: &Project, options: &ReportOptions) -> Result<Chan
             let impacted_workspaces
                 = collect_impacted_workspaces(project, &head_lockfile);
 
-            let lookup = |map: &BTreeMap<(String, String), BTreeSet<String>>, name: &str, version: &str| {
-                map.get(&(name.to_string(), version.to_string()))
+            let lookup = |map: &BTreeMap<(PackageKey, String), BTreeSet<String>>, locked: &LockedVersion| {
+                map.get(&(PackageKey::of(&locked.locator), locked.version.clone()))
                     .map(|workspaces| workspaces.iter().cloned().collect::<Vec<_>>())
                     .unwrap_or_default()
             };
 
             let dependents_of
-                = |name: &str, version: &str| lookup(&dependents, name, version);
+                = |locked: &LockedVersion| lookup(&dependents, locked);
             let workspaces_of
-                = |name: &str, version: &str| lookup(&impacted_workspaces, name, version);
+                = |locked: &LockedVersion| lookup(&impacted_workspaces, locked);
 
             for update in &mut packages.updated {
-                update.dependents = dependents_of(&update.name, &update.to.version);
-                update.workspaces = workspaces_of(&update.name, &update.to.version);
+                update.dependents = dependents_of(&update.to);
+                update.workspaces = workspaces_of(&update.to);
                 update.url = package_url(project, &update.to.locator, &update.to.version);
                 update.compare_url = compare_url(project, &update.from, &update.to);
             }
 
             for addition in &mut packages.added {
-                addition.dependents = dependents_of(&addition.name, &addition.locked.version);
-                addition.workspaces = workspaces_of(&addition.name, &addition.locked.version);
+                addition.dependents = dependents_of(&addition.locked);
+                addition.workspaces = workspaces_of(&addition.locked);
                 addition.url = package_url(project, &addition.locked.locator, &addition.locked.version);
             }
 

@@ -3,11 +3,11 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use serde::Serialize;
-use zpm_primitives::{Ident, Locator, Reference};
+use zpm_primitives::{EcosystemName, Ident, Locator, Reference};
 use zpm_semver::Version;
 use zpm_utils::ToFileString;
 
-use crate::lockfile::Lockfile;
+use crate::{ecosystems::EcosystemExt, lockfile::Lockfile};
 
 use super::{diff::PackageDiff, metadata::PackageInfo};
 
@@ -17,6 +17,7 @@ use super::{diff::PackageDiff, metadata::PackageInfo};
 pub enum Origin {
     Npm,
     Pypi,
+    Cargo,
     Git,
     Url,
     /// Files of the project itself (`file:`, `portal:`, `link:`, `exec:`)
@@ -85,8 +86,34 @@ pub fn package_name(locator: &Locator) -> &Ident {
     match &locator.reference {
         Reference::Registry(params) => &params.ident,
         Reference::PypiRegistry(params) => &params.ident,
+        Reference::CargoRegistry(params) => &params.ident,
         Reference::Patch(params) => package_name(&params.inner.0),
         _ => &locator.ident,
+    }
+}
+
+/// The ecosystem a package is part of, patches set aside.
+fn package_ecosystem(locator: &Locator) -> EcosystemName {
+    match &locator.reference {
+        Reference::Patch(params) => package_ecosystem(&params.inner.0),
+        _ => EcosystemName::of_dependent(locator),
+    }
+}
+
+/// What tells a package apart from the others. Its name isn't enough: the
+/// npm package and the crate that share one have nothing else in common.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub struct PackageKey {
+    pub name: Ident,
+    pub ecosystem: EcosystemName,
+}
+
+impl PackageKey {
+    pub fn of(locator: &Locator) -> Self {
+        Self {
+            name: package_name(locator).clone(),
+            ecosystem: package_ecosystem(locator),
+        }
     }
 }
 
@@ -98,7 +125,10 @@ pub fn origin_of(reference: &Reference) -> Origin {
         Reference::PypiShorthand(_) | Reference::PypiRegistry(_)
             => Origin::Pypi,
 
-        Reference::Git(_)
+        Reference::CargoShorthand(_) | Reference::CargoRegistry(_)
+            => Origin::Cargo,
+
+        Reference::Git(_) | Reference::CargoGit(_)
             => Origin::Git,
 
         Reference::Url(_)
@@ -110,6 +140,13 @@ pub fn origin_of(reference: &Reference) -> Origin {
         _
             => Origin::Local,
     }
+}
+
+/// The ecosystem to name along with a package; none for the default one,
+/// which goes without saying.
+pub fn ecosystem_label(ecosystem: EcosystemName) -> Option<String> {
+    (ecosystem != EcosystemName::DEFAULT)
+        .then(|| ecosystem.to_file_string())
 }
 
 fn short_hash(hash: &str) -> &str {
@@ -177,16 +214,16 @@ pub fn describe_reference(reference: &Reference) -> String {
     }
 }
 
-/// The packages of a lockfile, by name then by version. A version can be
+/// The packages of a lockfile, each with its versions. A version can be
 /// locked by more than one locator (a package and its patched copy).
 #[derive(Debug, Default)]
 pub struct LockedPackages {
-    packages: BTreeMap<Ident, BTreeMap<Version, BTreeSet<Locator>>>,
+    packages: BTreeMap<PackageKey, BTreeMap<Version, BTreeSet<Locator>>>,
 }
 
 impl LockedPackages {
     pub fn from_lockfile(lockfile: &Lockfile) -> Self {
-        let mut packages: BTreeMap<Ident, BTreeMap<Version, BTreeSet<Locator>>>
+        let mut packages: BTreeMap<PackageKey, BTreeMap<Version, BTreeSet<Locator>>>
             = BTreeMap::new();
 
         let entries
@@ -198,7 +235,7 @@ impl LockedPackages {
                 continue;
             }
 
-            packages.entry(package_name(locator).clone())
+            packages.entry(PackageKey::of(locator))
                 .or_default()
                 .entry(entry.resolution.version.clone())
                 .or_default()
@@ -258,6 +295,7 @@ impl LockedVersion {
 #[serde(rename_all = "camelCase")]
 pub struct PackageUpdate {
     pub name: String,
+    pub ecosystem: EcosystemName,
     pub origin: Origin,
     pub kind: UpdateKind,
     pub from: LockedVersion,
@@ -291,6 +329,7 @@ pub struct PackageUpdate {
 #[serde(rename_all = "camelCase")]
 pub struct PackageAddition {
     pub name: String,
+    pub ecosystem: EcosystemName,
     pub origin: Origin,
     #[serde(flatten)]
     pub locked: LockedVersion,
@@ -308,6 +347,7 @@ pub struct PackageAddition {
 #[serde(rename_all = "camelCase")]
 pub struct PackageRemoval {
     pub name: String,
+    pub ecosystem: EcosystemName,
     pub origin: Origin,
     pub version: String,
 
@@ -339,22 +379,23 @@ pub fn diff_packages(base: &LockedPackages, head: &LockedPackages) -> PackageCha
     let mut changes
         = PackageChanges::default();
 
-    let names
+    let keys
         = base.packages.keys()
             .chain(head.packages.keys())
             .collect::<BTreeSet<_>>();
 
-    for name in names {
+    for key in keys {
         let base_versions
-            = base.packages.get(name);
+            = base.packages.get(key);
         let head_versions
-            = head.packages.get(name);
+            = head.packages.get(key);
 
         match (base_versions, head_versions) {
             (None, Some(head_versions)) => {
                 for (version, locators) in head_versions {
                     changes.added.push(PackageAddition {
-                        name: name.as_str().to_string(),
+                        name: key.name.as_str().to_string(),
+                        ecosystem: key.ecosystem,
                         origin: origin_of(&primary_locator(locators).reference),
                         locked: LockedVersion::new(version, locators),
                         dependents: Vec::new(),
@@ -368,7 +409,8 @@ pub fn diff_packages(base: &LockedPackages, head: &LockedPackages) -> PackageCha
             (Some(base_versions), None) => {
                 for (version, locators) in base_versions {
                     changes.removed.push(PackageRemoval {
-                        name: name.as_str().to_string(),
+                        name: key.name.as_str().to_string(),
+                        ecosystem: key.ecosystem,
                         origin: origin_of(&primary_locator(locators).reference),
                         version: version.to_file_string(),
                         others_remain: false,
@@ -377,11 +419,11 @@ pub fn diff_packages(base: &LockedPackages, head: &LockedPackages) -> PackageCha
             },
 
             (Some(base_versions), Some(head_versions)) => {
-                diff_versions(&mut changes, name, base_versions, head_versions);
+                diff_versions(&mut changes, key, base_versions, head_versions);
             },
 
             (None, None) => {
-                unreachable!("The name comes from one of the two lockfiles");
+                unreachable!("The key comes from one of the two lockfiles");
             },
         }
     }
@@ -395,7 +437,7 @@ pub fn diff_packages(base: &LockedPackages, head: &LockedPackages) -> PackageCha
     changes
 }
 
-fn diff_versions(changes: &mut PackageChanges, name: &Ident, base_versions: &BTreeMap<Version, BTreeSet<Locator>>, head_versions: &BTreeMap<Version, BTreeSet<Locator>>) {
+fn diff_versions(changes: &mut PackageChanges, key: &PackageKey, base_versions: &BTreeMap<Version, BTreeSet<Locator>>, head_versions: &BTreeMap<Version, BTreeSet<Locator>>) {
     let removed_versions
         = base_versions.keys()
             .filter(|version| !head_versions.contains_key(version))
@@ -409,7 +451,8 @@ fn diff_versions(changes: &mut PackageChanges, name: &Ident, base_versions: &BTr
             = &head_versions[to];
 
         PackageUpdate {
-            name: name.as_str().to_string(),
+            name: key.name.as_str().to_string(),
+            ecosystem: key.ecosystem,
             origin: origin_of(&primary_locator(to_locators).reference),
             kind,
             from: LockedVersion::new(from, &base_versions[from]),
@@ -451,7 +494,8 @@ fn diff_versions(changes: &mut PackageChanges, name: &Ident, base_versions: &BTr
         }
 
         changes.removed.push(PackageRemoval {
-            name: name.as_str().to_string(),
+            name: key.name.as_str().to_string(),
+            ecosystem: key.ecosystem,
             origin: origin_of(&primary_locator(&base_versions[version]).reference),
             version: version.to_file_string(),
             others_remain: true,
@@ -480,6 +524,9 @@ mod tests {
             let version = match physical_reference(&locator.reference) {
                 Reference::Shorthand(params) => params.version.clone(),
                 Reference::Registry(params) => params.version.clone(),
+                Reference::PypiShorthand(params) => Version::from_file_string(&params.version.to_file_string()).unwrap(),
+                Reference::CargoShorthand(params) => Version::from_file_string(&params.version.to_file_string()).unwrap(),
+                Reference::CargoRegistry(params) => Version::from_file_string(&params.version.to_file_string()).unwrap(),
                 _ => Version::from_file_string("1.0.0").unwrap(),
             };
 
@@ -587,6 +634,60 @@ mod tests {
             = diff(&["esbuild@npm:esbuild-wasm@0.23.0"], &["esbuild@npm:esbuild-wasm@0.23.1"]);
 
         assert_eq!(updates(&changes), vec!["esbuild-wasm 0.23.0 -> 0.23.1 (patch)"]);
+    }
+
+    #[test]
+    fn doesnt_compare_the_packages_of_different_ecosystems() {
+        let changes = diff(
+            &["foo@npm:2.0.0"],
+            &["foo@npm:2.0.0", "foo@pypi:1.5.0", "foo@cargo:1.0.0"],
+        );
+
+        assert!(changes.updated.is_empty());
+        assert!(changes.removed.is_empty());
+
+        let added = changes.added.iter()
+            .map(|addition| (addition.name.as_str(), addition.ecosystem, addition.origin, addition.locked.version.as_str()))
+            .collect::<Vec<_>>();
+
+        assert_eq!(added, vec![
+            ("foo", EcosystemName::Pypi, Origin::Pypi, "1.5.0"),
+            ("foo", EcosystemName::Cargo, Origin::Cargo, "1.0.0"),
+        ]);
+    }
+
+    #[test]
+    fn tells_a_package_from_its_namesake_even_at_the_same_version() {
+        let changes
+            = diff(&["foo@npm:1.0.0"], &["foo@cargo:1.0.0"]);
+
+        assert!(changes.updated.is_empty());
+
+        assert_eq!(removals(&changes), vec!["foo 1.0.0"]);
+        assert_eq!(changes.removed[0].ecosystem, EcosystemName::Npm);
+        assert!(!changes.removed[0].others_remain);
+
+        assert_eq!(changes.added.len(), 1);
+        assert_eq!(changes.added[0].ecosystem, EcosystemName::Cargo);
+    }
+
+    #[test]
+    fn names_aliased_crates_after_what_they_install() {
+        let changes
+            = diff(&["foo@cargo:1.0.0"], &["foo@cargo:1.0.0", "foo-next@cargo:foo@1.1.0"]);
+
+        assert_eq!(updates(&changes), vec!["foo 1.0.0 -> 1.1.0 (minor)"]);
+    }
+
+    #[test]
+    fn finds_the_ecosystem_of_the_packages_that_dont_come_from_a_registry() {
+        let key_of
+            = |locator: &str| PackageKey::of(&Locator::from_file_string(locator).unwrap());
+
+        assert_eq!(key_of("foo@git:https://github.com/yarnpkg/foo.git#commit=1111111111111111111111111111111111111111").ecosystem, EcosystemName::Npm);
+        assert_eq!(key_of("foo@ecosystem:pypi/git:https://github.com/yarnpkg/foo.git#commit=1111111111111111111111111111111111111111").ecosystem, EcosystemName::Pypi);
+        assert_eq!(key_of("foo@cargo:git+https://github.com/yarnpkg/foo.git#commit=1111111111111111111111111111111111111111&version=1.0.0").ecosystem, EcosystemName::Cargo);
+        assert_eq!(key_of("foo@patch:foo%40pypi%3A1.0.0#./foo.patch").ecosystem, EcosystemName::Pypi);
     }
 
     #[test]
