@@ -1,7 +1,8 @@
 //! Linker for the islands declared with `linker: cargo`. Cargo builds the
 //! crates itself; it only has to be given their sources, as a folder with
-//! one entry per crate (what `cargo vendor` generates). Those are symlinks
-//! to folders of the global folder, unpacked once per machine.
+//! one entry per crate (what `cargo vendor` generates), and another one for
+//! each of the git repositories they come from. Those are symlinks to folders
+//! of the global folder, unpacked once per machine.
 //!
 //! What's meant to be committed (the root Cargo.toml, `Cargo.lock`, and
 //! `.cargo/config.toml`) is prepared before anything is linked, for the
@@ -14,15 +15,16 @@ use std::collections::{BTreeMap, BTreeSet};
 use rayon::prelude::*;
 use zpm_config::IslandLinker;
 use zpm_parsers::JsonDocument;
-use zpm_primitives::{Locator, Reference};
+use serde::{Deserialize, Serialize};
+use zpm_primitives::{CargoGitSource, Locator, Reference};
 use zpm_sync::{SyncItem, SyncTree};
 use zpm_utils::{DataType, Hash64, Path, ToFileString, ToHumanString};
 
 use crate::{
     build::BuildRequests,
     cargo::{
-        config::{FIRST_CARGO_WITH_INCLUDE, find_config_path, prepare_config, render_vendor_config},
-        lock::{LockPackage, LockPackageId, update_lock},
+        config::{FIRST_CARGO_WITH_INCLUDE, find_config_path, git_folder_name, prepare_config, render_vendor_config},
+        lock::{LockGitSource, LockPackage, LockPackageId, LockSource, update_lock},
         rust_version::parse_rust_version,
         workspace::{IslandCrates, prepare_workspace_members},
     },
@@ -126,7 +128,16 @@ fn lock_packages(project: &Project, install: &Install, island: &ResolvedIsland, 
         Reference::CargoShorthand(params) => Ok(LockPackageId {
             name: locator.ident.as_str().to_string(),
             version: params.version.parse(),
-            is_registry: true,
+            source: LockSource::Registry,
+        }),
+
+        Reference::CargoGit(params) => Ok(LockPackageId {
+            name: locator.ident.as_str().to_string(),
+            version: params.version.parse(),
+            source: LockSource::Git(LockGitSource {
+                source: params.source.clone(),
+                commit: params.commit.clone(),
+            }),
         }),
 
         _ => {
@@ -137,10 +148,12 @@ fn lock_packages(project: &Project, install: &Install, island: &ResolvedIsland, 
             Ok(LockPackageId {
                 name: package.name.clone(),
                 version: package.version.parse(),
-                is_registry: false,
+                source: LockSource::Path,
             })
         },
     };
+
+    check_git_sources(resolutions.keys())?;
 
     resolutions.par_iter()
         .map(|(locator, resolution)| {
@@ -155,12 +168,35 @@ fn lock_packages(project: &Project, install: &Install, island: &ResolvedIsland, 
 
             let checksum = match is_read_in_place(locator) {
                 true => None,
-                false => Some(read_checksum(project, install, locator)?),
+                false => read_checksum(project, install, locator)?,
             };
 
             Ok((get_id(locator)?, LockPackage {checksum, dependencies}))
         })
         .collect()
+}
+
+/// Cargo doesn't tell apart the repositories whose URL is almost the same
+/// (because of a `.git` at the end, say), and only has one of them.
+fn check_git_sources<'a>(locators: impl Iterator<Item = &'a Locator>) -> Result<(), Error> {
+    let mut sources
+        = BTreeMap::new();
+
+    for locator in locators {
+        let Reference::CargoGit(params) = &locator.reference else {
+            continue;
+        };
+
+        let existing
+            = sources.entry((params.source.canonical_url(), params.source.selector()))
+                .or_insert(&params.source);
+
+        if *existing != &params.source {
+            return Err(Error::DuplicateCargoRepository(existing.to_print_string(), params.source.to_print_string()));
+        }
+    }
+
+    Ok(())
 }
 
 // ---------------------------------------------------------------------------
@@ -186,13 +222,16 @@ fn is_read_in_place(locator: &Locator) -> bool {
         || matches!(locator.reference.unqualified_reference(), Reference::Portal(_))
 }
 
-/// `<name>-<version>`, which is unique within an island.
+/// `<name>-<version>`, which is unique amongst the crates of an island that
+/// are from the same place. Cargo rebuilds the crates when their path changes
+/// but doesn't look at their files, so those of the git repositories, whose
+/// version may stay the same, also have their commit.
 fn crate_folder_name(locator: &Locator) -> Result<String, Error> {
-    let Reference::CargoShorthand(params) = &locator.reference else {
-        return Err(Error::InvalidResolution(format!("{} isn't a crate of the registry named by its own name", locator.to_print_string())));
-    };
-
-    Ok(format!("{}-{}", locator.ident.as_str(), params.version.to_file_string()))
+    match &locator.reference {
+        Reference::CargoShorthand(params) => Ok(format!("{}-{}", locator.ident.as_str(), params.version.to_file_string())),
+        Reference::CargoGit(params) => Ok(format!("{}-{}-{}", locator.ident.as_str(), params.version.to_file_string(), &params.commit[..12])),
+        _ => Err(Error::InvalidResolution(format!("{} isn't a crate named by its own name", locator.to_print_string()))),
+    }
 }
 
 /// The name of a crate in the store. It depends on the content of the
@@ -218,10 +257,10 @@ fn get_archive_checksum(install: &Install, locator: &Locator) -> Result<Hash64, 
     }
 }
 
-/// The sha256 of the archive a crate got published as, which the fetcher
-/// stores along with its files. It's read from the unpacked crate, which
-/// the link step needs anyway.
-fn read_checksum(project: &Project, install: &Install, locator: &Locator) -> Result<String, Error> {
+/// The sha256 of the archive a crate got published as, if it was, which the
+/// fetcher stores along with its files. It's read from the unpacked crate,
+/// which the link step needs anyway.
+fn read_checksum(project: &Project, install: &Install, locator: &Locator) -> Result<Option<String>, Error> {
     let checksum_file = ensure_unpacked(project, install, locator)?
         .with_join_str(CHECKSUM_FILE_NAME)
         .fs_read_if_exists()?
@@ -258,6 +297,20 @@ fn ensure_unpacked(project: &Project, install: &Install, locator: &Locator) -> R
 
 /// Lists the files that an install left for Cargo.
 const INSTALLED_FILES_NAME: &str = "installed.json";
+
+/// The folder of the crates of the registry, and the one having a folder for
+/// each git repository.
+const VENDOR_FOLDER_NAME: &str = "vendor";
+const GIT_FOLDER_NAME: &str = "git";
+
+#[derive(Serialize, Deserialize)]
+struct InstalledFiles {
+    /// The files that Cargo reads, by their path relative to the project.
+    files: BTreeMap<Path, Hash64>,
+
+    /// Whether some of the crates are from git repositories.
+    has_git_crates: bool,
+}
 
 /// Where the files generated for the islands go.
 fn islands_path(project: &Project) -> Path {
@@ -307,18 +360,23 @@ pub fn cleanup_inactive_islands(project: &Project) -> Result<(), Error> {
 /// Remembers the files of the project that an install left for Cargo; they
 /// can change without the manifests nor the lockfile of Yarn doing so.
 fn record_files(project: &Project, island_path: &Path, paths: impl IntoIterator<Item = Path>) -> Result<(), Error> {
-    let mut hashes
+    let mut files
         = BTreeMap::new();
 
     for path in paths {
         let rel_path = path.relative_to(&project.project_cwd)
             .expect("Assertion failed: The files should be within the project");
 
-        hashes.insert(rel_path, Hash64::from_data(&path.fs_read()?));
+        files.insert(rel_path, Hash64::from_data(&path.fs_read()?));
     }
 
+    let installed_files = InstalledFiles {
+        files,
+        has_git_crates: island_path.with_join_str(GIT_FOLDER_NAME).fs_is_dir(),
+    };
+
     island_path.with_join_str(INSTALLED_FILES_NAME)
-        .fs_change(JsonDocument::to_string(&hashes)?, false)?;
+        .fs_change(JsonDocument::to_string(&installed_files)?, false)?;
 
     Ok(())
 }
@@ -334,7 +392,7 @@ fn is_island_installed(project: &Project, island_id: &str) -> Result<bool, Error
     let island_path
         = island_path(project, island_id);
 
-    if !island_path.with_join_str("vendor").fs_is_dir() {
+    if !island_path.with_join_str(VENDOR_FOLDER_NAME).fs_is_dir() {
         return Ok(false);
     }
 
@@ -342,10 +400,14 @@ fn is_island_installed(project: &Project, island_id: &str) -> Result<bool, Error
         return Ok(false);
     };
 
-    let hashes: BTreeMap<Path, Hash64>
+    let installed_files: InstalledFiles
         = JsonDocument::hydrate_from_slice(&installed_files)?;
 
-    for (rel_path, hash) in hashes {
+    if installed_files.has_git_crates && !island_path.with_join_str(GIT_FOLDER_NAME).fs_is_dir() {
+        return Ok(false);
+    }
+
+    for (rel_path, hash) in installed_files.files {
         let current_hash = project.project_cwd.with_join(&rel_path)
             .fs_read_if_exists()?
             .map(|content| Hash64::from_data(&content));
@@ -370,64 +432,62 @@ pub async fn link_island_cargo(project: &Project, install: &Install, island: &Re
 
     let island_path
         = island_path(project, &island.id);
-    let vendor_path
-        = island_path.with_join_str("vendor");
 
     // What's there doesn't match any install until this one is over
     if let Some(installed_files_path) = island_path.with_join_str(INSTALLED_FILES_NAME).if_file() {
         installed_files_path.fs_rm_file()?;
     }
 
-    let registry_locators = install.install_state.island_normalized_resolutions[&island.id].keys()
+    let locators = install.install_state.island_normalized_resolutions[&island.id].keys()
         .filter(|locator| !is_read_in_place(locator))
         .collect::<Vec<_>>();
 
-    let unpacked_crates = registry_locators.into_par_iter()
+    let unpacked_crates = locators.into_par_iter()
         .map(|locator| Ok((locator, ensure_unpacked(project, install, locator)?)))
         .collect::<Result<Vec<_>, Error>>()?;
 
-    let mut vendor_tree
-        = SyncTree::new();
-
-    vendor_tree.dry_run = false;
-    vendor_tree.link_type
-        = project.config.settings.win_link_type.value.into();
+    let mut vendored_crates
+        = BTreeMap::new();
+    let mut git_crates
+        = BTreeMap::new();
+    let mut git_paths: BTreeMap<CargoGitSource, String>
+        = BTreeMap::new();
 
     for (locator, unpacked_path) in unpacked_crates {
-        let folder_name
-            = crate_folder_name(locator)?;
+        let crate_path
+            = Path::new().with_join_str(crate_folder_name(locator)?);
 
-        let location = vendor_path.with_join_str(&folder_name)
-            .relative_to(&project.project_cwd)
+        let location = match &locator.reference {
+            Reference::CargoGit(params) => {
+                let source_folder
+                    = git_folder_name(&params.source);
+                let crate_path
+                    = Path::new().with_join_str(&source_folder).with_join(&crate_path);
+
+                git_paths.insert(params.source.clone(), format!("{}/{}/{}", island_folder_name(&island.id), GIT_FOLDER_NAME, source_folder));
+                git_crates.insert(crate_path.clone(), unpacked_path);
+
+                island_path.with_join_str(GIT_FOLDER_NAME).with_join(&crate_path)
+            },
+
+            _ => {
+                vendored_crates.insert(crate_path.clone(), unpacked_path);
+
+                island_path.with_join_str(VENDOR_FOLDER_NAME).with_join(&crate_path)
+            },
+        };
+
+        let location = location.relative_to(&project.project_cwd)
             .expect("Assertion failed: The crates should be linked within the project");
 
         packages_by_location.insert(location, locator.clone());
-
-        vendor_tree.register_entry(Path::new().with_join_str(&folder_name), SyncItem::Symlink {
-            target_path: unpacked_path,
-        })?;
     }
 
-    // Built aside, for the configuration that Cargo already reads not to
-    // point at a folder that's half updated
-    let next_vendor_path
-        = island_path.with_join_str("vendor.next");
-
-    if next_vendor_path.fs_exists() {
-        next_vendor_path.fs_rm()?;
-    }
-
-    next_vendor_path.fs_create_dir_all()?;
-    vendor_tree.run(next_vendor_path.clone())?;
-
-    if vendor_path.fs_exists() {
-        vendor_path.fs_rm()?;
-    }
-
-    next_vendor_path.fs_rename(&vendor_path)?;
+    replace_links(project, &island_path.with_join_str(VENDOR_FOLDER_NAME), Some(vendored_crates))?;
+    replace_links(project, &island_path.with_join_str(GIT_FOLDER_NAME), (!git_crates.is_empty()).then_some(git_crates))?;
 
     let config
-        = render_vendor_config(&format!("{}/vendor", island_folder_name(&island.id)));
+        = render_vendor_config(&format!("{}/{}", island_folder_name(&island.id), VENDOR_FOLDER_NAME), &git_paths);
     let config_path
         = island_path.with_join_str("config.toml");
 
@@ -440,6 +500,47 @@ pub async fn link_island_cargo(project: &Project, install: &Install, island: &Re
             dependencies: BTreeMap::new(),
         },
     })
+}
+
+/// Replaces a folder by one made of the given links, if any. It's built
+/// aside, for the configuration that Cargo already reads not to point at a
+/// folder that's half updated.
+fn replace_links(project: &Project, path: &Path, links: Option<BTreeMap<Path, Path>>) -> Result<(), Error> {
+    let next_path = path.dirname()
+        .expect("Assertion failed: The folder should be the one of an island")
+        .with_join_str(format!("{}.next", path.basename().unwrap_or_default()));
+
+    if next_path.fs_exists() {
+        next_path.fs_rm()?;
+    }
+
+    if let Some(links) = &links {
+        let mut tree
+            = SyncTree::new();
+
+        tree.dry_run = false;
+        tree.link_type
+            = project.config.settings.win_link_type.value.into();
+
+        for (rel_path, target_path) in links {
+            tree.register_entry(rel_path.clone(), SyncItem::Symlink {
+                target_path: target_path.clone(),
+            })?;
+        }
+
+        next_path.fs_create_dir_all()?;
+        tree.run(next_path.clone())?;
+    }
+
+    if path.fs_exists() {
+        path.fs_rm()?;
+    }
+
+    if links.is_some() {
+        next_path.fs_rename(path)?;
+    }
+
+    Ok(())
 }
 
 /// Has Cargo use the crates that got linked: writes the files it reads, and

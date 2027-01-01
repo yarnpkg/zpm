@@ -6,13 +6,13 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use zpm_config::{IslandDefinition, IslandLinker};
-use zpm_primitives::{Descriptor, Ident};
+use zpm_primitives::{CargoGitSource, Descriptor, Ident};
 use zpm_utils::{Path, ToFileString, ToHumanString};
 
 use crate::{
     cargo::{
         index::DependencyKind,
-        manifest::{CARGO_MANIFEST_NAME, CargoDependencyKind, CargoDependencySource, CargoManifests, CargoMember, CargoPackage, CargoWorkspace, generated_resolver},
+        manifest::{CARGO_MANIFEST_NAME, CargoDependency, CargoDependencyKind, CargoDependencySource, CargoManifests, CargoMember, CargoPackage, CargoWorkspace, generated_resolver},
         summary::{CrateDependency, CrateSource, CrateSummary, declare_dependencies},
     },
     error::Error,
@@ -391,6 +391,40 @@ fn path_sources(summary: &CrateSummary) -> Vec<(Ident, Path)> {
 /// development dependencies unlike for the crates of the registry, or a
 /// crate it reaches through `path =`, without them.
 fn summarize_member(project_cwd: &Path, manifest_path: &Path, member: &CargoMember, idents_by_path: &BTreeMap<&Path, &Ident>, with_dev_dependencies: bool) -> Result<CrateSummary, Error> {
+    summarize(manifest_path, member, with_dev_dependencies, |dependency, path| match idents_by_path.get(path) {
+        Some(ident) => Ok(CrateSource::Workspace((*ident).clone())),
+
+        // Cargo would silently make it part of the workspace
+        None if is_in_project(project_cwd, path) => {
+            Err(unsupported(manifest_path, format!("{} is in {}, which isn't a workspace of the same island", dependency.name, path.to_print_string())))
+        },
+
+        None => Ok(CrateSource::Path {
+            ident: Ident::new(dependency.crate_name()),
+            path: path.clone(),
+        }),
+    })
+}
+
+/// What a crate of a git repository depends on, given its manifest once it's
+/// out of its workspace. Cargo finds the crates it has by path by their name,
+/// amongst those of the repository.
+pub fn summarize_git_crate(member: &CargoMember, source: &CargoGitSource) -> Result<CrateSummary, Error> {
+    let manifest_path
+        = Path::new().with_join_str(CARGO_MANIFEST_NAME);
+
+    summarize(&manifest_path, member, false, |dependency, _| Ok(CrateSource::Git {
+        crate_name: dependency.crate_name().to_string(),
+        source: source.clone(),
+        requirement: match &dependency.source {
+            CargoDependencySource::Path {requirement, ..} => requirement.clone(),
+            _ => None,
+        },
+    }))
+}
+
+/// What a crate depends on, given where those it has by path come from.
+fn summarize(manifest_path: &Path, member: &CargoMember, with_dev_dependencies: bool, get_path_source: impl Fn(&CargoDependency, &Path) -> Result<CrateSource, Error>) -> Result<CrateSummary, Error> {
     let mut dependencies
         = Vec::new();
 
@@ -400,22 +434,12 @@ fn summarize_member(project_cwd: &Path, manifest_path: &Path, member: &CargoMemb
         }
 
         let source = match &dependency.source {
-            CargoDependencySource::Path {path, ..} => match idents_by_path.get(path) {
-                Some(ident) => CrateSource::Workspace((*ident).clone()),
+            CargoDependencySource::Path {path, ..} => get_path_source(dependency, path)?,
 
-                // Cargo would silently make it part of the workspace
-                None if is_in_project(project_cwd, path) => {
-                    return Err(unsupported(manifest_path, format!("{} is in {}, which isn't a workspace of the same island", dependency.name, path.to_print_string())));
-                },
-
-                None => CrateSource::Path {
-                    ident: Ident::new(dependency.crate_name()),
-                    path: path.clone(),
-                },
-            },
-
-            CargoDependencySource::Git {..} => {
-                return Err(unsupported(manifest_path, format!("{} comes from a git repository, which isn't supported yet", dependency.name)));
+            CargoDependencySource::Git {source, requirement} => CrateSource::Git {
+                crate_name: dependency.crate_name().to_string(),
+                source: source.clone(),
+                requirement: requirement.clone(),
             },
 
             CargoDependencySource::Registry {registry: Some(registry), ..} => {

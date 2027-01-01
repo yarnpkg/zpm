@@ -5,6 +5,7 @@ use std::collections::BTreeMap;
 use clipanion::cli;
 use serde_json::{Map, Value, json};
 use zpm_config::IslandLinker;
+use zpm_parsers::{DataDocument, Value as DocumentValue};
 use zpm_primitives::Ident;
 use zpm_utils::{Path, ToFileString};
 
@@ -15,6 +16,7 @@ use crate::{
         workspace::describe_crates,
     },
     error::Error,
+    manifest_update::ManifestUpdate,
     project::{InstallMode, MANIFEST_NAME, Project, RunInstallOptions, WorkspacePatterns},
 };
 
@@ -123,13 +125,9 @@ impl ImportCargo {
         let rc_path
             = project.project_cwd.with_join_str(".yarnrc.yml");
 
-        let mut rc: serde_yaml::Mapping
-            = serde_yaml::from_str(&rc_path.fs_read_text().unwrap_or_default()).ok().flatten().unwrap_or_default();
-
-        let islands = rc.entry(serde_yaml::Value::String("unstableIslands".to_string()))
-            .or_insert_with(|| serde_yaml::Value::Mapping(Default::default()))
-            .as_mapping_mut()
-            .ok_or_else(|| Error::InvalidResolution("Unsupported unstableIslands field".to_string()))?;
+        // Edited in place, as its comments and its formatting matter
+        let mut rc_content
+            = rc_path.fs_read_text_if_exists()?.unwrap_or_default();
 
         let existing_island = project.config.settings.unstable_islands.iter()
             .find(|(_, island)| island.linker.value == IslandLinker::Cargo);
@@ -143,14 +141,28 @@ impl ImportCargo {
                     .collect::<Vec<_>>();
 
                 if !missing_names.is_empty() {
-                    let island_workspaces = islands.get_mut(island_id.as_str())
-                        .and_then(|island| island.get_mut("workspaces"))
-                        .and_then(|workspaces| workspaces.as_sequence_mut())
+                    let rc: serde_yaml::Value
+                        = serde_yaml::from_str(&rc_content)
+                            .map_err(|err| Error::InvalidResolution(err.to_string()))?;
+
+                    // The settings may come from another file
+                    let island_workspaces = rc.get("unstableIslands")
+                        .and_then(|islands| islands.get(island_id.as_str()))
+                        .and_then(|island| island.get("workspaces"))
+                        .and_then(|workspaces| workspaces.as_sequence())
                         .ok_or_else(|| Error::ImportedIslandNotFound(island_id.clone()))?;
 
-                    for name in &missing_names {
-                        island_workspaces.push(serde_yaml::Value::String(name.clone()));
-                    }
+                    let island_workspaces = island_workspaces.iter()
+                        .filter_map(|workspace| workspace.as_str())
+                        .chain(missing_names.iter().map(|name| name.as_str()))
+                        .map(|workspace| DocumentValue::String(workspace.to_string()))
+                        .collect::<Vec<_>>();
+
+                    rc_content = DataDocument::update_document_field(
+                        &rc_content,
+                        zpm_parsers::Path::from_segments(vec!["unstableIslands".to_string(), island_id.clone(), "workspaces".to_string()]),
+                        DocumentValue::Array(island_workspaces),
+                    )?;
 
                     println!("Added {} to the workspaces of the {} island", missing_names.join(", "), island_id);
                 }
@@ -165,18 +177,27 @@ impl ImportCargo {
 
                 // Only crates can be in a Cargo island, and a project has a
                 // single Cargo workspace
-                let island
-                    = serde_yaml::to_value(json!({"workspaces": ["*"], "linker": "cargo"}))
-                        .map_err(|err| Error::InvalidResolution(err.to_string()))?;
+                let island = DocumentValue::Object(vec![
+                    ("workspaces".to_string(), DocumentValue::Array(vec![DocumentValue::String("*".to_string())])),
+                    ("linker".to_string(), DocumentValue::String("cargo".to_string())),
+                ]);
 
-                islands.insert(serde_yaml::Value::String(ISLAND_NAME.to_string()), island);
+                rc_content = DataDocument::update_document_field(
+                    &rc_content,
+                    zpm_parsers::Path::from_segments(vec!["unstableIslands".to_string(), ISLAND_NAME.to_string()]),
+                    island,
+                )?;
 
                 ISLAND_NAME.to_string()
             },
         };
 
-        rc_path.fs_write(serde_yaml::to_string(&rc).map_err(|err| Error::InvalidResolution(err.to_string()))?)?;
-        root_manifest_path.fs_write(format!("{}\n", serde_json::to_string_pretty(&root_manifest).unwrap()))?;
+        // Restored if the install shows that the crates can't be resolved
+        let mut manifest_update
+            = ManifestUpdate::new();
+
+        manifest_update.write(&rc_path, rc_content.as_bytes())?;
+        manifest_update.write(&root_manifest_path, format!("{}\n", serde_json::to_string_pretty(&root_manifest).unwrap()).as_bytes())?;
 
         // The versions Cargo locked go to our lockfile, the only one that
         // matters from now on
@@ -191,7 +212,7 @@ impl ImportCargo {
         let mut project
             = Project::new(None).await?;
 
-        project.run_install(RunInstallOptions {
+        manifest_update.install(&mut project, RunInstallOptions {
             mode: Some(InstallMode::UpdateLockfile),
             island_enforced_versions: BTreeMap::from([(island_id, locked_versions)]),
             ..Default::default()

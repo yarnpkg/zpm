@@ -28,6 +28,9 @@ pub enum CargoError {
 
     #[error("Invalid Cargo range parameters: {0}")]
     InvalidRangeParameters(String),
+
+    #[error("Invalid git repository for a crate: {0} ({1})")]
+    InvalidGitSource(String, String),
 }
 
 /// The version of a crate. It's stored as text, which is what both the
@@ -398,11 +401,198 @@ impl ToHumanString for CargoRangeParameters {
 impl_file_string_from_str!(CargoRangeParameters);
 impl_file_string_serialization!(CargoRangeParameters);
 
+/// What a dependency wants from a git repository, as the keys of the same
+/// name of a `Cargo.toml` say it. Cargo doesn't guess which kind a name is of,
+/// and packages got through different ones are different packages to it, even
+/// when they lead to the same commit.
+#[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Archive, rkyv::Serialize, rkyv::Deserialize)]
+#[rkyv(derive(PartialEq, Eq, PartialOrd, Ord, Hash))]
+pub enum CargoGitSelector {
+    DefaultBranch,
+    Branch(String),
+    Tag(String),
+    Rev(String),
+}
+
+impl CargoGitSelector {
+    /// The key and the value that a `Cargo.toml` has for it.
+    pub fn as_field(&self) -> Option<(&'static str, &str)> {
+        match self {
+            CargoGitSelector::DefaultBranch => None,
+            CargoGitSelector::Branch(branch) => Some(("branch", branch)),
+            CargoGitSelector::Tag(tag) => Some(("tag", tag)),
+            CargoGitSelector::Rev(rev) => Some(("rev", rev)),
+        }
+    }
+
+    fn from_field(key: &str, value: String) -> Option<Self> {
+        match key {
+            "branch" => Some(CargoGitSelector::Branch(value)),
+            "tag" => Some(CargoGitSelector::Tag(value)),
+            "rev" => Some(CargoGitSelector::Rev(value)),
+            _ => None,
+        }
+    }
+}
+
+/// The git repository a crate is from: a *source*, in the words of Cargo. It's
+/// written the way `Cargo.lock` does (`git+<url>?branch=<name>`), which has to
+/// be reproduced character for character; unlike for the git packages of npm,
+/// the URL is thus kept as it is.
+#[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Archive, rkyv::Serialize, rkyv::Deserialize)]
+#[rkyv(derive(PartialEq, Eq, PartialOrd, Ord, Hash))]
+pub struct CargoGitSource {
+    url: String,
+    selector: CargoGitSelector,
+}
+
+impl CargoGitSource {
+    pub fn new(url: &str, selector: CargoGitSelector) -> Result<Self, CargoError> {
+        let invalid
+            = |reason: &str| CargoError::InvalidGitSource(url.to_string(), reason.to_string());
+
+        // The form Cargo gives to the URLs, which it refuses the scp-like
+        // addresses for as well
+        let parsed_url
+            = url::Url::parse(url)
+                .map_err(|err| invalid(&err.to_string()))?;
+
+        // Both would be mistaken for what we add to the URL
+        if parsed_url.query().is_some() || parsed_url.fragment().is_some() {
+            return Err(invalid("the URL can't have a query or a fragment"));
+        }
+
+        if let Some((_, "")) = selector.as_field() {
+            return Err(invalid("the branch, tag, or revision is empty"));
+        }
+
+        Ok(Self {
+            url: parsed_url.to_string(),
+            selector,
+        })
+    }
+
+    pub fn url(&self) -> &str {
+        &self.url
+    }
+
+    pub fn selector(&self) -> &CargoGitSelector {
+        &self.selector
+    }
+
+    /// The URL without what Cargo ignores when it compares repositories.
+    pub fn canonical_url(&self) -> String {
+        let url
+            = self.url.trim_end_matches('/');
+
+        // The names of the repositories of GitHub aren't case-sensitive
+        let url = match url::Url::parse(url).ok().and_then(|url| url.host_str().map(|host| host == "github.com")) {
+            Some(true) => url.to_lowercase(),
+            _ => url.to_string(),
+        };
+
+        url.strip_suffix(".git").unwrap_or(&url).to_string()
+    }
+
+    /// The source as text, with its selector being encoded or not: the older
+    /// versions of `Cargo.lock`, and the configuration of Cargo, have it as
+    /// it is.
+    pub fn format(&self, is_encoded: bool) -> String {
+        match self.selector.as_field() {
+            Some((key, value)) if is_encoded => format!("git+{}?{}={}", self.url, key, encode_form(value)),
+            Some((key, value)) => format!("git+{}?{}={}", self.url, key, value),
+            None => format!("git+{}", self.url),
+        }
+    }
+}
+
+/// Encodes a value as HTML forms do, which is what Cargo uses.
+fn encode_form(value: &str) -> String {
+    url::form_urlencoded::byte_serialize(value.as_bytes()).collect()
+}
+
+impl FromFileString for CargoGitSource {
+    type Error = CargoError;
+
+    fn from_file_string(src: &str) -> Result<Self, Self::Error> {
+        let invalid
+            = |reason: &str| CargoError::InvalidGitSource(src.to_string(), reason.to_string());
+
+        let source = src.strip_prefix("git+")
+            .ok_or_else(|| invalid("it must start with `git+`"))?;
+
+        let Some((url, query)) = source.split_once('?') else {
+            return Self::new(source, CargoGitSelector::DefaultBranch);
+        };
+
+        let mut fields
+            = url::form_urlencoded::parse(query.as_bytes());
+
+        let selector = match (fields.next(), fields.next()) {
+            (Some((key, value)), None) => CargoGitSelector::from_field(&key, value.into_owned()),
+            _ => None,
+        };
+
+        let selector
+            = selector.ok_or_else(|| invalid("it can only be followed by one of `branch`, `tag`, and `rev`"))?;
+
+        Self::new(url, selector)
+    }
+}
+
+impl ToFileString for CargoGitSource {
+    fn to_file_string(&self) -> String {
+        self.format(true)
+    }
+}
+
+impl ToHumanString for CargoGitSource {
+    fn to_print_string(&self) -> String {
+        DataType::Range.colorize(&self.to_file_string())
+    }
+}
+
+impl_file_string_from_str!(CargoGitSource);
+impl_file_string_serialization!(CargoGitSource);
+
 #[cfg(test)]
 mod tests {
     use rstest::rstest;
 
     use super::*;
+
+    #[rstest]
+    #[case("git+https://github.com/user/repo.git", CargoGitSelector::DefaultBranch)]
+    #[case("git+https://github.com/user/repo?branch=feat%2Fa+b", CargoGitSelector::Branch("feat/a b".to_string()))]
+    #[case("git+https://github.com/user/repo?tag=v1.0.0", CargoGitSelector::Tag("v1.0.0".to_string()))]
+    #[case("git+ssh://git@example.org/user/repo.git?rev=abcdef", CargoGitSelector::Rev("abcdef".to_string()))]
+    #[case("git+file:///srv/repo", CargoGitSelector::DefaultBranch)]
+    fn test_git_source(#[case] src: &str, #[case] selector: CargoGitSelector) {
+        let source
+            = CargoGitSource::from_file_string(src).unwrap();
+
+        assert_eq!(source.selector(), &selector);
+        assert_eq!(source.to_file_string(), src);
+    }
+
+    #[rstest]
+    #[case("https://github.com/user/repo")]
+    #[case("git+git@github.com:user/repo.git")]
+    #[case("git+https://github.com/user/repo?branch=a&tag=b")]
+    #[case("git+https://github.com/user/repo?branch=")]
+    #[case("git+https://github.com/user/repo?foo=a")]
+    #[case("git+https://github.com/user/repo#main")]
+    fn test_invalid_git_source(#[case] src: &str) {
+        assert!(CargoGitSource::from_file_string(src).is_err());
+    }
+
+    #[rstest]
+    #[case("https://github.com/User/Repo.git", "https://github.com/user/repo")]
+    #[case("https://github.com/user/repo/", "https://github.com/user/repo")]
+    #[case("https://example.org/User/Repo", "https://example.org/User/Repo")]
+    fn test_canonical_git_url(#[case] url: &str, #[case] expected: &str) {
+        assert_eq!(CargoGitSource::new(url, CargoGitSelector::DefaultBranch).unwrap().canonical_url(), expected);
+    }
 
     #[rstest]
     #[case("1.2.3", "1.2.3")]

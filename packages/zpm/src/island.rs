@@ -193,7 +193,7 @@ pub async fn resolve_island(
     let project = ctx.project
         .expect("Project is required for island resolution");
 
-    let island_ctx
+    let mut island_ctx
         = island_context(ctx, island);
 
     let mut declared_dependencies
@@ -247,14 +247,31 @@ pub async fn resolve_island(
 
     // The commands refreshing some packages (`yarn up -R`) want them to be
     // resolved again even though nothing else changed
-    let refreshed_idents = lockfile.islands.get(&island.id).into_iter()
+    let refreshed_locators = lockfile.islands.get(&island.id).into_iter()
         .flat_map(|locked_island| locked_island.resolutions.iter())
         .filter(|(descriptor, _)| matches!(ctx.enforced_resolutions.get(descriptor), Some(None)))
-        .map(|(_, locator)| locator.ident.clone())
+        .map(|(_, locator)| locator)
+        .collect::<Vec<_>>();
+
+    let refreshed_idents = refreshed_locators.iter()
+        .map(|locator| locator.ident.clone())
         .collect::<BTreeSet<_>>();
 
-    locked_versions.packages.retain(|key, _| !refreshed_idents.contains(&key.ident));
+    let refreshed_slots = refreshed_locators.iter()
+        .filter_map(|locator| {
+            let ecosystem
+                = EcosystemName::of_dependent(locator);
+            let slot
+                = ecosystem.slot(&IslandVersion((*locator).clone()));
+
+            ecosystem.is_shared_slot(&slot).then_some(slot)
+        })
+        .collect::<BTreeSet<_>>();
+
+    locked_versions.packages.retain(|key, _| !refreshed_idents.contains(&key.ident) && !refreshed_slots.contains(&key.slot));
     locked_versions.slots.retain(|choice, _| !refreshed_idents.contains(&choice.ident));
+
+    island_ctx.ecosystems.lock(&locked_versions.packages.values().collect::<Vec<_>>());
 
     let is_locked = refreshed_idents.is_empty() && lockfile.island_hashes.get(&island.id)
         .is_some_and(|locked_hash| is_locked_island_hash(locked_hash, &input_hash));

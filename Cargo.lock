@@ -6084,6 +6084,7 @@ dependencies = [
  "serde",
  "serde_plain",
  "thiserror 2.0.18",
+ "url",
  "zpm-git",
  "zpm-macro-enum",
  "zpm-semver",

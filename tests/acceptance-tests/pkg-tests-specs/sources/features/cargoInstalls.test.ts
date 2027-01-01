@@ -329,12 +329,12 @@ describe(`Features`, () => {
         await yarn.writeConfiguration(path, {});
 
         await writeFiles(path, {
-          [`crates/app/Cargo.toml`]: makeCrate(`app`, `[dependencies]\nremote = { git = "https://example.org/remote" }\n`),
+          [`crates/app/Cargo.toml`]: makeCrate(`app`, `[dependencies]\nremote = { version = "1", registry = "mine" }\n`),
         });
 
         await expect(run(`import`, `cargo`)).rejects.toMatchObject({
           code: 1,
-          stdout: expect.stringContaining(`comes from a git repository`),
+          stdout: expect.stringContaining(`only crates.io is supported yet`),
         });
 
         await expect(xfs.readJsonPromise(ppath.join(path, Filename.manifest))).resolves.not.toHaveProperty(`workspaces`);

@@ -5,15 +5,15 @@
 //! `cargo build --locked` refuses the files that aren't, character for
 //! character, what Cargo would have written: this follows its encoder.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::{cmp::Ordering, collections::{BTreeMap, BTreeSet}};
 
 use semver::Version;
 use serde::Deserialize;
-use zpm_primitives::{CargoShorthandReference, CargoVersion, Ident, Locator};
+use zpm_primitives::{CargoGitReference, CargoGitSelector, CargoGitSource, CargoShorthandReference, CargoVersion, Ident, Locator, Reference};
 use zpm_utils::{FromFileString, Path};
 
 use crate::{
-    cargo::{index::CRATES_IO_SOURCE, rust_version::RustVersion},
+    cargo::{git::is_full_commit, index::CRATES_IO_SOURCE, rust_version::RustVersion},
     error::Error,
 };
 
@@ -37,15 +37,72 @@ const NEWEST_FORMAT_RUST_VERSION: RustVersion = (1, 78, 0);
 pub struct LockPackageId {
     pub name: String,
     pub version: Version,
-
-    /// Whether the crate comes from crates.io, rather than being one of the
-    /// crates of the project.
-    pub is_registry: bool,
+    pub source: LockSource,
 }
 
-impl LockPackageId {
-    fn source(&self) -> Option<&'static str> {
-        self.is_registry.then_some(CRATES_IO_SOURCE)
+/// Where a crate comes from, in the order Cargo has for them.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum LockSource {
+    /// A crate that Cargo reads in place, as those of the project.
+    Path,
+
+    /// crates.io.
+    Registry,
+
+    Git(LockGitSource),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LockGitSource {
+    pub source: CargoGitSource,
+    pub commit: String,
+}
+
+impl LockGitSource {
+    fn sort_key(&self) -> (u8, Option<&str>, String, &str) {
+        let (rank, value) = match self.source.selector() {
+            CargoGitSelector::Tag(tag) => (0, Some(tag.as_str())),
+            CargoGitSelector::Branch(branch) => (1, Some(branch.as_str())),
+            CargoGitSelector::Rev(rev) => (2, Some(rev.as_str())),
+            CargoGitSelector::DefaultBranch => (3, None),
+        };
+
+        (rank, value, self.source.canonical_url(), &self.commit)
+    }
+}
+
+impl Ord for LockGitSource {
+    fn cmp(&self, other: &Self) -> Ordering {
+        self.sort_key().cmp(&other.sort_key())
+            .then_with(|| self.source.cmp(&other.source))
+    }
+}
+
+impl PartialOrd for LockGitSource {
+    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+impl LockSource {
+    /// The text of the source, if it has any. The older format doesn't
+    /// encode the names of the branches, and it's only where the package is
+    /// listed that its commit is.
+    fn format(&self, format: u32, with_commit: bool) -> Option<String> {
+        match self {
+            LockSource::Path => None,
+            LockSource::Registry => Some(CRATES_IO_SOURCE.to_string()),
+
+            LockSource::Git(git) => {
+                let source
+                    = git.source.format(format >= NEWEST_FORMAT);
+
+                Some(match with_commit {
+                    true => format!("{}#{}", source, git.commit),
+                    false => source,
+                })
+            },
+        }
     }
 }
 
@@ -75,6 +132,16 @@ struct RawLockPackage {
 impl RawLockPackage {
     fn is_from_crates_io(&self) -> bool {
         self.source.as_deref().is_some_and(|source| source == CRATES_IO_SOURCE || source == "sparse+https://index.crates.io/")
+    }
+
+    fn git_source(&self) -> Option<LockGitSource> {
+        let (source, commit)
+            = self.source.as_deref()?.rsplit_once('#')?;
+
+        Some(LockGitSource {
+            source: CargoGitSource::from_file_string(source).ok()?,
+            commit: Some(commit).filter(|commit| is_full_commit(commit))?.to_string(),
+        })
     }
 }
 
@@ -114,7 +181,7 @@ impl<'a> Homonyms<'a> {
 
 /// How the dependents of a package refer to it: by its name, followed by
 /// its version and its source when they're needed to tell it apart.
-fn encode_dependency<'a>(id: &'a LockPackageId, homonyms: &Homonyms<'_>) -> (&'a str, Option<String>, Option<&'static str>) {
+fn encode_dependency<'a>(id: &'a LockPackageId, homonyms: &Homonyms<'_>) -> (&'a str, Option<String>, Option<&'a LockSource>) {
     if homonyms.names.get(id.name.as_str()).copied().unwrap_or_default() <= 1 {
         return (&id.name, None, None);
     }
@@ -124,7 +191,7 @@ fn encode_dependency<'a>(id: &'a LockPackageId, homonyms: &Homonyms<'_>) -> (&'a
 
     let source = match has_unique_version {
         true => None,
-        false => id.source(),
+        false => Some(&id.source),
     };
 
     (&id.name, Some(id.version.to_string()), source)
@@ -147,7 +214,7 @@ fn render(packages: &BTreeMap<LockPackageId, LockPackage>, format: u32, comments
     for (id, package) in packages {
         out.push_str(&format!("\n[[package]]\nname = \"{}\"\nversion = \"{}\"\n", id.name, id.version));
 
-        if let Some(source) = id.source() {
+        if let Some(source) = id.source.format(format, true) {
             out.push_str(&format!("source = \"{}\"\n", source));
         }
 
@@ -173,7 +240,7 @@ fn render(packages: &BTreeMap<LockPackageId, LockPackage>, format: u32, comments
                 out.push_str(&format!(" {}", version));
             }
 
-            if let Some(source) = source {
+            if let Some(source) = source.and_then(|source| source.format(format, false)) {
                 out.push_str(&format!(" ({})", source));
             }
 
@@ -240,7 +307,7 @@ fn check_checksum(lock_path: &Path, locked: &RawLockPackage, packages: &BTreeMap
     let id = LockPackageId {
         name: locked.name.clone(),
         version,
-        is_registry: true,
+        source: LockSource::Registry,
     };
 
     let installed_checksum = packages.get(&id)
@@ -259,9 +326,9 @@ fn check_checksum(lock_path: &Path, locked: &RawLockPackage, packages: &BTreeMap
     }
 }
 
-/// The crates of crates.io that a `Cargo.lock` has, for the projects that
-/// used Cargo on its own so far to keep their versions (cf `yarn import
-/// cargo`).
+/// The crates of crates.io and of the git repositories that a `Cargo.lock`
+/// has, for the projects that used Cargo on its own so far to keep their
+/// versions (cf `yarn import cargo`).
 pub fn read_locked_crates(lock_path: &Path, text: &str) -> Result<Vec<Locator>, Error> {
     let invalid
         = |message: String| Error::InvalidCargoLock(lock_path.clone(), message);
@@ -270,7 +337,10 @@ pub fn read_locked_crates(lock_path: &Path, text: &str) -> Result<Vec<Locator>, 
         = Vec::new();
 
     for package in parse(text).map_err(invalid)?.package {
-        if !package.is_from_crates_io() {
+        let git_source
+            = package.git_source();
+
+        if !package.is_from_crates_io() && git_source.is_none() {
             continue;
         }
 
@@ -278,7 +348,12 @@ pub fn read_locked_crates(lock_path: &Path, text: &str) -> Result<Vec<Locator>, 
             = CargoVersion::from_file_string(&package.version)
                 .map_err(|err| invalid(err.to_string()))?;
 
-        locators.push(Locator::new(Ident::new(&package.name), CargoShorthandReference {version}.into()));
+        let reference: Reference = match git_source {
+            Some(LockGitSource {source, commit}) => CargoGitReference {source, commit, version}.into(),
+            None => CargoShorthandReference {version}.into(),
+        };
+
+        locators.push(Locator::new(Ident::new(&package.name), reference));
     }
 
     Ok(locators)
@@ -294,13 +369,23 @@ mod tests {
         LockPackageId {
             name: name.to_string(),
             version: Version::parse(version).unwrap(),
-            is_registry: true,
+            source: LockSource::Registry,
         }
     }
 
     fn member(name: &str, version: &str) -> LockPackageId {
         LockPackageId {
-            is_registry: false,
+            source: LockSource::Path,
+            ..id(name, version)
+        }
+    }
+
+    fn git(name: &str, version: &str, source: &str) -> LockPackageId {
+        LockPackageId {
+            source: LockSource::Git(LockGitSource {
+                source: CargoGitSource::from_file_string(source).unwrap(),
+                commit: "0123456789012345678901234567890123456789".to_string(),
+            }),
             ..id(name, version)
         }
     }
@@ -368,6 +453,69 @@ version = "1.0.19"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "ab"
 "#);
+    }
+
+    #[test]
+    fn it_should_write_the_git_repositories_as_each_format_does() {
+        let branch
+            = git("b", "0.0.0", "git+https://example.org/b?branch=feat%2Fa");
+        let default
+            = git("b", "0.0.0", "git+https://example.org/b");
+
+        let packages = BTreeMap::from([
+            (member("a", "0.1.0"), package(None, &[default.clone(), branch.clone(), id("b", "0.0.0"), git("c", "1.0.0", "git+https://example.org/b")])),
+            (default, package(None, &[])),
+            (branch, package(None, &[])),
+            (id("b", "0.0.0"), package(Some("bb"), &[])),
+            (git("c", "1.0.0", "git+https://example.org/b"), package(None, &[])),
+        ]);
+
+        let text
+            = update(None, &packages, &[]).unwrap();
+
+        assert!(text.ends_with(r#"
+[[package]]
+name = "a"
+version = "0.1.0"
+dependencies = [
+ "b 0.0.0 (registry+https://github.com/rust-lang/crates.io-index)",
+ "b 0.0.0 (git+https://example.org/b?branch=feat%2Fa)",
+ "b 0.0.0 (git+https://example.org/b)",
+ "c",
+]
+
+[[package]]
+name = "b"
+version = "0.0.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "bb"
+
+[[package]]
+name = "b"
+version = "0.0.0"
+source = "git+https://example.org/b?branch=feat%2Fa#0123456789012345678901234567890123456789"
+
+[[package]]
+name = "b"
+version = "0.0.0"
+source = "git+https://example.org/b#0123456789012345678901234567890123456789"
+
+[[package]]
+name = "c"
+version = "1.0.0"
+source = "git+https://example.org/b#0123456789012345678901234567890123456789"
+"#), "{text}");
+
+        assert_eq!(update(None, &packages, &[(1, 77, 0)]).unwrap(), text.replace("version = 4\n", "version = 3\n").replace("%2F", "/"));
+
+        for text in [text.replace("%2F", "/"), text] {
+            assert_eq!(read_locked_crates(&Path::new(), &text).unwrap().into_iter().map(|locator| locator.to_file_string()).collect::<Vec<_>>(), vec![
+                "b@cargo:0.0.0",
+                "b@cargo:git+https://example.org/b?branch=feat%2Fa#commit=0123456789012345678901234567890123456789&version=0.0.0",
+                "b@cargo:git+https://example.org/b#commit=0123456789012345678901234567890123456789&version=0.0.0",
+                "c@cargo:git+https://example.org/b#commit=0123456789012345678901234567890123456789&version=1.0.0",
+            ]);
+        }
     }
 
     #[test]

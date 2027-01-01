@@ -105,12 +105,53 @@ describe(`Features`, () => {
       }, async ({path, run}) => {
         await setupCargoIsland(path);
 
-        await writeApp(path, `cargo-lines = ">=0.8"\n[build-dependencies]\ncargo-lines = "1"`);
+        await writeApp(path, `cargo-lines = ">=0.8"\n[build-dependencies]\ncargo-lines = ">=0.9"`);
 
         await expect(run(`install`)).rejects.toMatchObject({
           code: 1,
           stdout: expect.stringContaining(`it depends on \`cargo-lines\` several times`),
         });
+      }),
+    );
+
+    test(
+      `it should tell apart the ranges accepting a single line and several ones`,
+      makeTemporaryEnv({
+        workspaces: [`crates/*`],
+      }, async ({path, run}) => {
+        await setupCargoIsland(path);
+
+        await writeApp(path, `cargo-lines = ">=0.9, <2"\n[build-dependencies]\ncargo-lines = "0.8"`);
+
+        const {stdout} = await run(`install`);
+        expect(stdout).not.toContain(`Cargo doesn't accept`);
+
+        const crates = await readCrates(path);
+        expect(crates).toHaveLength(2);
+        expect(crates).toContain(`cargo-lines@cargo:0.8.5`);
+
+        await run(`install`, `--immutable`);
+      }),
+    );
+
+    test(
+      `it should tell apart the crates used under the same name`,
+      makeTemporaryEnv({
+        workspaces: [`crates/*`],
+      }, async ({path, run}) => {
+        await setupCargoIsland(path);
+
+        // Cargo locks the dependencies of the platforms that don't exist too
+        await writeApp(path, `dep = { package = "cargo-lines", version = "1" }\n[target.'cfg(any())'.dependencies]\ndep = { package = "cargo-no-deps", version = "1" }`);
+
+        const {stdout} = await run(`install`);
+        expect(stdout).not.toContain(`Cargo doesn't accept`);
+
+        const crates = await readCrates(path);
+        expect(crates).toHaveLength(2);
+        expect(crates).toContain(`cargo-no-deps@cargo:1.1.0`);
+
+        await run(`install`, `--immutable`);
       }),
     );
 

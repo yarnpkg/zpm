@@ -1,8 +1,9 @@
-import {Filename, PortablePath, ppath, xfs} from '@yarnpkg/fslib';
-import {execFileSync}                       from 'child_process';
+import {Filename, PortablePath, npath, ppath, xfs} from '@yarnpkg/fslib';
+import {execFileSync}                              from 'child_process';
+import {pathToFileURL}                             from 'url';
 
-import * as tests                           from './tests';
-import * as yarn                            from './yarn';
+import * as tests                                  from './tests';
+import * as yarn                                   from './yarn';
 
 export async function writeFiles(path: PortablePath, files: Record<string, string>) {
   for (const [name, content] of Object.entries(files)) {
@@ -89,3 +90,38 @@ export function hasCargo() {
 export const readManifest = (path: PortablePath) => {
   return xfs.readFilePromise(ppath.join(path, `Cargo.toml`), `utf8`);
 };
+
+const gitEnv = {
+  ...process.env,
+  [`GIT_CONFIG_GLOBAL`]: `/dev/null`,
+  [`GIT_AUTHOR_NAME`]: `Yarn`,
+  [`GIT_AUTHOR_EMAIL`]: `yarn@example.org`,
+  [`GIT_COMMITTER_NAME`]: `Yarn`,
+  [`GIT_COMMITTER_EMAIL`]: `yarn@example.org`,
+};
+
+export function git(path: PortablePath, ...args: Array<string>) {
+  return execFileSync(`git`, args, {cwd: npath.fromPortablePath(path), env: gitEnv, encoding: `utf8`}).trim();
+}
+
+/**
+ * Commits the files to a git repository, which gets created if needed.
+ * Returns the new commit.
+ */
+export async function commitFiles(path: PortablePath, files: Record<string, string>) {
+  if (!xfs.existsSync(ppath.join(path, `.git`))) {
+    await xfs.mkdirPromise(path, {recursive: true});
+    git(path, `init`, `--quiet`, `--initial-branch=main`);
+  }
+
+  await writeFiles(path, files);
+
+  git(path, `add`, `.`);
+  git(path, `commit`, `--quiet`, `--message`, `Update`);
+
+  return git(path, `rev-parse`, `HEAD`);
+}
+
+export function getRepositoryUrl(path: PortablePath) {
+  return pathToFileURL(npath.fromPortablePath(path)).toString();
+}

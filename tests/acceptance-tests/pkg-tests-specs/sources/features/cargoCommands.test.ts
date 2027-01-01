@@ -120,10 +120,12 @@ describe(`Features`, () => {
         const cases: Array<[Array<string>, string]> = [
           [[`-P`, `cargo-no-deps`], `crates don't have peer dependencies`],
           [[`-D`, `-O`, `cargo-no-deps`], `the development dependencies of a crate can't be optional`],
-          [[`no-deps@npm:^1.0.0`], `only the crates of the registry and those of the project`],
-          [[`no-deps@file:./foo`], `only the crates of the registry and those of the project`],
+          [[`no-deps@npm:^1.0.0`], `only the crates of the registry, of git repositories, and of the project`],
+          [[`no-deps@file:./foo`], `only the crates of the registry, of git repositories, and of the project`],
           [[`cargo-no-deps@beta`], `the crates don't have tags`],
-          [[`cargo-no-deps@https://github.com/yarnpkg/example.git`], `git repositories aren't supported yet`],
+          [[`https://github.com/yarnpkg/example.git`], `the crate must be named`],
+          [[`cargo-no-deps@https://github.com/yarnpkg/example.git#semver=^1.0.0`], `Cargo can't pick the tag of a repository from a range`],
+          [[`cargo-no-deps@https://github.com/yarnpkg/example.git#workspace=foo`], `the crates of a repository are found by their name`],
           [[`@types/no-deps`], `the names of the crates don't have scopes`],
           [[`other@workspace:^`], `it isn't another crate of the same island`],
           // Restored once the install fails

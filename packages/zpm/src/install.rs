@@ -6,14 +6,14 @@ use futures::future::{BoxFuture, FutureExt};
 use futures::stream::{FuturesUnordered, StreamExt};
 use rayon::iter::{IntoParallelIterator, IntoParallelRefIterator, ParallelIterator};
 use zpm_config::PackageExtension;
-use zpm_primitives::{CatalogRange, Descriptor, EcosystemName, GitRange, Ident, Locator, PatchRange, PeerRange, Range, Reference, SemverDescriptor, SemverPeerRange, ShorthandReference, WorkspaceIdentRange, WorkspaceIdentReference};
+use zpm_primitives::{CargoGitSelector, CatalogRange, Descriptor, EcosystemName, GitRange, Ident, Locator, PatchRange, PeerRange, Range, Reference, SemverDescriptor, SemverPeerRange, ShorthandReference, WorkspaceIdentRange, WorkspaceIdentReference};
 use zpm_utils::{DataType, Hash64, IoResultExt, Path, ToHumanString, UrlEncoded};
 use rkyv::Archive;
 use serde::{Deserialize, Serialize};
 use zpm_utils::{FromFileString, ToFileString};
 
 use crate::{
-    build, cache::CompositeCache, constraints::check_constraints, content_flags::ContentFlags, ecosystems::{BareRange, EcosystemExt, EcosystemInputs, EcosystemRange, cargo::CargoInputs}, error::Error, fetchers::{PackageData, SyncFetchAttempt, fetch_locator, patch::has_builtin_patch, try_fetch_locator_sync}, graph::WaitMap, http_npm, linker, lockfile::{Lockfile, LockfileCatalogs, LockfileEntry, LockfileIsland, LockfileMetadata, LockfilePackageExtension, LockfileProject, LockfileWorkspaceProfiles, catalogs_from_config, workspace_profiles_from_config}, metadata_cache, overrides::{OverrideAction, OverrideMatcher, OverrideRule, OverrideSet}, primitives_exts::{InnerDependencyKind, RangeExt}, project::{InstallMode, Project, WorkspaceSet}, report::{self, ReportContext, async_section, current_report, with_context_result}, resolvers::{Resolution, SyncResolutionAttempt, pypi, catalog::{catalog_name, lookup_catalog_entry_in, lookup_catalog_peer_range_in}, resolve_descriptor, resolve_locator, try_resolve_descriptor_sync}, tree_resolver::{ResolutionTree, TreeResolver}
+    build, cache::CompositeCache, cargo::git::{CargoRepositories, is_full_commit}, constraints::check_constraints, content_flags::ContentFlags, ecosystems::{BareRange, EcosystemExt, EcosystemInputs, EcosystemRange, cargo::CargoInputs}, error::Error, fetchers::{PackageData, SyncFetchAttempt, fetch_locator, patch::has_builtin_patch, try_fetch_locator_sync}, graph::WaitMap, http_npm, linker, lockfile::{Lockfile, LockfileCatalogs, LockfileEntry, LockfileIsland, LockfileMetadata, LockfilePackageExtension, LockfileProject, LockfileWorkspaceProfiles, catalogs_from_config, workspace_profiles_from_config}, metadata_cache, overrides::{OverrideAction, OverrideMatcher, OverrideRule, OverrideSet}, primitives_exts::{InnerDependencyKind, RangeExt}, project::{InstallMode, Project, WorkspaceSet}, report::{self, ReportContext, async_section, current_report, with_context_result}, resolvers::{Resolution, SyncResolutionAttempt, pypi, catalog::{catalog_name, lookup_catalog_entry_in, lookup_catalog_peer_range_in}, resolve_descriptor, resolve_locator, try_resolve_descriptor_sync}, tree_resolver::{ResolutionTree, TreeResolver}
 };
 
 #[derive(Clone)]
@@ -57,6 +57,8 @@ pub struct InstallContext<'a> {
     pub pypi_scope_inputs: Arc<tokio::sync::OnceCell<pypi::ScopeInputs>>,
     /// Same for the Cargo islands (cf `resolvers::cargo::scope_rust_versions`).
     pub cargo_island_inputs: Arc<tokio::sync::OnceCell<BTreeMap<String, CargoInputs>>>,
+    /// What was read from the git repositories that the crates come from.
+    pub cargo_repositories: Arc<CargoRepositories>,
     /// Which packages are lazy (cf the `lazy` module); none without it.
     pub lazy_policy: Option<Arc<crate::lazy::LazyPolicy>>,
     /// The lazy packages to download anyway.
@@ -155,6 +157,7 @@ impl<'a> Default for InstallContext<'a> {
             ecosystems: EcosystemInputs::default(),
             pypi_scope_inputs: Arc::default(),
             cargo_island_inputs: Arc::default(),
+            cargo_repositories: Arc::default(),
             lazy_policy: None,
             fetch_lazy: crate::lazy::FetchLazy::None,
             leaf_workspaces: BTreeSet::new(),
@@ -938,6 +941,29 @@ pub fn verify_resolution_consistency(descriptor: &Descriptor, locator: &Locator)
 
             if expected_ident != resolved_ident || !resolved_version.satisfies(&range_params.requirement) {
                 return Err(mismatch());
+            }
+        },
+
+        Range::CargoGit(range_params) => {
+            let Reference::CargoGit(ref_params) = &locator.reference else {
+                return Err(mismatch());
+            };
+
+            let expected_ident
+                = range_params.ident.as_ref().unwrap_or(&descriptor.ident);
+
+            let is_accepted = range_params.requirement.as_ref()
+                .is_none_or(|requirement| ref_params.version.satisfies(requirement));
+
+            if *expected_ident != locator.ident || ref_params.source != range_params.source || !is_accepted {
+                return Err(mismatch());
+            }
+
+            // The other selectors need the repository to be checked
+            if let CargoGitSelector::Rev(rev) = range_params.source.selector() {
+                if is_full_commit(rev) && !ref_params.commit.eq_ignore_ascii_case(rev) {
+                    return Err(mismatch());
+                }
             }
         },
 

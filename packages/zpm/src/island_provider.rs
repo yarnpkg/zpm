@@ -116,8 +116,9 @@ pub struct IslandDependencyProvider<'a> {
     /// The versions accepted by the ranges spanning several slots, and the
     /// ecosystem they're from.
     slot_ranges: RefCell<BTreeMap<SlotChoice, (EcosystemName, IslandVersionSet)>>,
-    /// Memoized candidates, by ecosystem and package (preferred first).
-    candidates: RefCell<BTreeMap<(EcosystemName, Ident), Rc<Vec<IslandVersion>>>>,
+    /// Memoized candidates, by ecosystem, package, and where they come from
+    /// (cf `Ecosystem::candidates_slot`); the preferred ones first.
+    candidates: RefCell<BTreeMap<CandidatesKey, Rc<Vec<IslandVersion>>>>,
 
     /// Why the packages that don't exist have no candidates
     pub missing_packages: RefCell<BTreeMap<Ident, String>>,
@@ -125,6 +126,8 @@ pub struct IslandDependencyProvider<'a> {
     /// Memoized `local_workspaces()`
     local_workspaces: RefCell<Option<BTreeSet<Ident>>>,
 }
+
+type CandidatesKey = (EcosystemName, Ident, Option<IslandSlot>);
 
 impl<'a> IslandDependencyProvider<'a> {
     pub fn new(
@@ -174,15 +177,15 @@ impl<'a> IslandDependencyProvider<'a> {
 
     /// The versions the registry of an ecosystem has for a package, the
     /// preferred ones first.
-    fn fetch_candidates(&self, ecosystem: EcosystemName, package: &Ident) -> Result<Rc<Vec<IslandVersion>>, IslandResolutionError> {
+    fn fetch_candidates(&self, ecosystem: EcosystemName, package: &Ident, slot: &IslandSlot) -> Result<Rc<Vec<IslandVersion>>, IslandResolutionError> {
         let cache_key
-            = (ecosystem, package.clone());
+            = (ecosystem, package.clone(), ecosystem.candidates_slot(slot));
 
         if let Some(candidates) = self.candidates.borrow().get(&cache_key) {
             return Ok(candidates.clone());
         }
 
-        let candidates = match self.handle.block_on(ecosystem.candidates(self.ctx, package)) {
+        let candidates = match self.handle.block_on(ecosystem.candidates(self.ctx, package, cache_key.2.as_ref())) {
             Ok(candidates) => candidates,
 
             // Only the versions that need it can't be used, and there may be
@@ -208,7 +211,7 @@ impl<'a> IslandDependencyProvider<'a> {
 
     /// Get the candidates of several packages at once, for the solver not to
     /// wait on them one after the other. The errors are left for `choose_version`.
-    fn prefetch_candidates(&self, packages: impl Iterator<Item = (EcosystemName, Ident)>) {
+    fn prefetch_candidates(&self, packages: impl Iterator<Item = CandidatesKey>) {
         let missing = packages
             .filter(|cache_key| !self.candidates.borrow().contains_key(cache_key))
             .collect::<BTreeSet<_>>();
@@ -217,11 +220,11 @@ impl<'a> IslandDependencyProvider<'a> {
             return;
         }
 
-        let fetched = self.handle.block_on(futures::future::join_all(missing.into_iter().map(|(ecosystem, ident)| async move {
+        let fetched = self.handle.block_on(futures::future::join_all(missing.into_iter().map(|(ecosystem, ident, slot)| async move {
             let candidates
-                = ecosystem.candidates(self.ctx, &ident).await;
+                = ecosystem.candidates(self.ctx, &ident, slot.as_ref()).await;
 
-            ((ecosystem, ident), candidates)
+            ((ecosystem, ident, slot), candidates)
         })));
 
         for (cache_key, candidates) in fetched {
@@ -257,7 +260,7 @@ impl<'a> IslandDependencyProvider<'a> {
                     }
 
                     if !self.locked_versions.packages.contains_key(&key) {
-                        unlocked.push((ecosystem, key.ident.clone()));
+                        unlocked.push((ecosystem, key.ident.clone(), ecosystem.candidates_slot(&key.slot)));
                     }
 
                     restrict_dependency(&mut deps, IslandPackage::Named(key), versions);
@@ -275,7 +278,7 @@ impl<'a> IslandDependencyProvider<'a> {
                     }
 
                     if !self.locked_versions.slots.contains_key(&choice) {
-                        unlocked.push((ecosystem, ident));
+                        unlocked.push((ecosystem, ident, None));
                     }
 
                     restrict_dependency(&mut deps, IslandPackage::SlotChoice(choice), IslandVersionSet::full());
@@ -344,7 +347,7 @@ impl<'a> IslandDependencyProvider<'a> {
         }
 
         let candidates
-            = self.fetch_candidates(ecosystem, &choice.ident)?;
+            = self.fetch_candidates(ecosystem, &choice.ident, &IslandSlot::default())?;
 
         Ok(candidates.iter()
             .filter(|candidate| versions.contains(candidate))
@@ -777,7 +780,7 @@ impl DependencyProvider for IslandDependencyProvider<'_> {
             = self.package_ecosystem(key, range);
 
         let candidates
-            = self.fetch_candidates(ecosystem, ident)?;
+            = self.fetch_candidates(ecosystem, ident, &key.slot)?;
 
         // The packages of the other slots aren't this one
         if !key.slot.0.is_empty() {

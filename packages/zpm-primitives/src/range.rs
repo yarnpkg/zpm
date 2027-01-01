@@ -6,7 +6,7 @@ use rkyv::Archive;
 use zpm_macro_enum::zpm_enum;
 use zpm_utils::{DataType, Hash64, Path, ToFileString, UrlEncoded};
 
-use crate::{CargoRangeParameters, CargoRequirement, PeerRange, PypiRangeParameters, PypiSpecifierSet, SemverPeerRange};
+use crate::{CargoGitSource, CargoRangeParameters, CargoRequirement, PeerRange, PypiRangeParameters, PypiSpecifierSet, SemverPeerRange};
 
 use super::{Descriptor, EcosystemName, Ident, Registry};
 
@@ -62,6 +62,23 @@ fn format_cargo(ident: &Option<Ident>, requirement: &CargoRequirement, parameter
     match parameters {
         Some(parameters) => format!("{}#{}", base, parameters.to_file_string()),
         None => base,
+    }
+}
+
+fn format_cargo_git(ident: &Option<Ident>, source: &CargoGitSource, requirement: &Option<CargoRequirement>, parameters: &Option<CargoRangeParameters>) -> String {
+    let base = match ident {
+        Some(ident) => format!("cargo:{}@{}", ident.to_file_string(), source.to_file_string()),
+        None => format!("cargo:{}", source.to_file_string()),
+    };
+
+    let requirement = requirement.as_ref()
+        .map(|requirement| format!("version={}", requirement.to_file_string()));
+    let parameters = parameters.as_ref()
+        .map(|parameters| parameters.to_file_string());
+
+    match requirement.into_iter().chain(parameters).collect::<Vec<_>>() {
+        parameters if parameters.is_empty() => base,
+        parameters => format!("{}#{}", base, parameters.join("&")),
     }
 }
 
@@ -170,6 +187,20 @@ pub enum Range {
     Cargo {
         ident: Option<Ident>,
         requirement: CargoRequirement,
+        parameters: Option<CargoRangeParameters>,
+    },
+
+    /// A crate from a git repository, which may have several: it's the one
+    /// of the given name, or else of the name of the dependency. What it
+    /// requires of its version, if anything, is only checked; there's nothing
+    /// to choose from.
+    #[pattern(r"cargo:(?:(?<ident>[^#@]+)@)?(?<source>git\+[^#]+)(?:#(?:version=(?<requirement>[^#&]+)(?:&|$))?(?<parameters>[^#]+)?)?")]
+    #[to_file_string(|params| format_cargo_git(&params.ident, &params.source, &params.requirement, &params.parameters))]
+    #[to_print_string(|params| DataType::Range.colorize(&format_cargo_git(&params.ident, &params.source, &params.requirement, &params.parameters)))]
+    CargoGit {
+        ident: Option<Ident>,
+        source: CargoGitSource,
+        requirement: Option<CargoRequirement>,
         parameters: Option<CargoRangeParameters>,
     },
 
@@ -341,6 +372,7 @@ impl Range {
             Range::PypiSpecifier(params) => params.ident.as_ref(),
             Range::PypiTag(params) => params.ident.as_ref(),
             Range::Cargo(params) => params.ident.as_ref(),
+            Range::CargoGit(params) => params.ident.as_ref(),
             Range::JsrSemver(params) => params.ident.as_ref(),
             Range::JsrTag(params) => params.ident.as_ref(),
             _ => None,
@@ -354,6 +386,7 @@ impl Range {
             Range::PypiSpecifier(params) => Some(&mut params.ident),
             Range::PypiTag(params) => Some(&mut params.ident),
             Range::Cargo(params) => Some(&mut params.ident),
+            Range::CargoGit(params) => Some(&mut params.ident),
             Range::JsrSemver(params) => Some(&mut params.ident),
             Range::JsrTag(params) => Some(&mut params.ident),
             _ => None,
@@ -562,6 +595,9 @@ mod tests {
     #[case("cargo:serde_json@~1.0.100")]
     #[case("cargo:>=1.0, <3#features=derive,std&default-features=false")]
     #[case("cargo:openssl-src@^300#default-features=false")]
+    #[case("cargo:git+https://github.com/user/repo.git")]
+    #[case("cargo:git+ssh://git@example.org/user/repo.git?branch=feat%2Fa#features=derive,std")]
+    #[case("cargo:foo@git+ssh://git@example.org/user/repo.git?rev=abcdef#version=^1.2&default-features=false")]
     fn test_range_value_roundtrip(#[case] str: &str) {
         let range
             = Range::from_file_string(str).unwrap();
@@ -584,6 +620,22 @@ mod tests {
 
         assert_eq!(params.ident, ident.map(Ident::new));
         assert_eq!(params.requirement.to_file_string(), requirement);
+        assert_eq!(params.parameters.map(|parameters| parameters.to_file_string()).as_deref(), parameters);
+    }
+
+    #[rstest]
+    #[case("cargo:git+https://github.com/user/repo", None, None, None)]
+    #[case("cargo:git+ssh://git@example.org/user/repo", None, None, None)]
+    #[case("cargo:foo@git+ssh://git@example.org/user/repo#version=1", Some("foo"), Some("^1"), None)]
+    #[case("cargo:git+https://github.com/user/repo#version=>=1, <3&features=std,derive", None, Some(">=1, <3"), Some("features=derive,std"))]
+    #[case("cargo:git+https://github.com/user/repo#features=std", None, None, Some("features=std"))]
+    fn test_cargo_git_ranges(#[case] str: &str, #[case] ident: Option<&str>, #[case] requirement: Option<&str>, #[case] parameters: Option<&str>) {
+        let Range::CargoGit(params) = Range::from_file_string(str).unwrap() else {
+            panic!("{str} isn't the range of a crate of a git repository");
+        };
+
+        assert_eq!(params.ident, ident.map(Ident::new));
+        assert_eq!(params.requirement.map(|requirement| requirement.to_file_string()).as_deref(), requirement);
         assert_eq!(params.parameters.map(|parameters| parameters.to_file_string()).as_deref(), parameters);
     }
 

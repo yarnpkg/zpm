@@ -10,6 +10,7 @@ use crate::{
 
 pub mod builtin;
 pub mod cargo;
+pub mod cargo_git;
 pub mod exec;
 pub mod folder;
 pub mod git;

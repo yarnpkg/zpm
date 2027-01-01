@@ -169,6 +169,9 @@ impl IslandVersion {
     pub fn crate_version(&self) -> Option<CrateVersion> {
         match &self.0.reference {
             Reference::CargoShorthand(params) => Some(CrateVersion::from(&params.version)),
+
+            // Those of a slot are all from the same commit
+            Reference::CargoGit(params) => Some(CrateVersion::from(&params.version)),
             _ => None,
         }
     }

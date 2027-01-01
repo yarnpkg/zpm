@@ -41,6 +41,10 @@ fn format_cargo(ident: Option<&Ident>, version: &crate::CargoVersion) -> String 
     }
 }
 
+fn format_cargo_git(source: &crate::CargoGitSource, commit: &str, version: &crate::CargoVersion) -> String {
+    format!("cargo:{}#commit={}&version={}", source.to_file_string(), commit, version.to_file_string())
+}
+
 fn format_local(protocol: &str, path: &str, hash: &Option<Hash64>) -> String {
     match hash {
         Some(hash) => format!("{}:{}#{}", protocol, path, hash.to_file_string()),
@@ -122,6 +126,18 @@ pub enum Reference {
     #[to_print_string(|params| DataType::Reference.colorize(&format_cargo(Some(&params.ident), &params.version)))]
     CargoRegistry {
         ident: Ident,
+        version: crate::CargoVersion,
+    },
+
+    /// A crate from a git repository. The repository can have several, so its
+    /// name matters; the locators of the crates are always named after them.
+    /// The version is the one it has at this commit.
+    #[pattern(r"cargo:(?<source>git\+[^#]+)#commit=(?<commit>[a-f0-9]{40,64})&version=(?<version>[^#&]+)")]
+    #[to_file_string(|params| format_cargo_git(&params.source, &params.commit, &params.version))]
+    #[to_print_string(|params| DataType::Reference.colorize(&format_cargo_git(&params.source, &params.commit, &params.version)))]
+    CargoGit {
+        source: crate::CargoGitSource,
+        commit: String,
         version: crate::CargoVersion,
     },
 
@@ -372,6 +388,10 @@ impl Reference {
                 format!("cargo-{}", params.version.to_file_string())
             },
 
+            Reference::CargoGit(params) => {
+                format!("cargo-{}-{}", params.version.to_file_string(), &params.commit[..7])
+            },
+
             Reference::Tarball(_) => {
                 "file".to_string()
             },
@@ -495,6 +515,21 @@ mod tests {
         assert_eq!(reference.slug(), slug);
     }
 
+    #[rstest]
+    #[case("cargo:git+https://github.com/user/repo.git#commit={c}&version=1.0.0", "cargo-1.0.0-0123456")]
+    #[case("cargo:git+ssh://git@example.org/user/repo?branch=feat%2Fa#commit={c}&version=300.5.0+3.5.0", "cargo-300.5.0+3.5.0-0123456")]
+    fn test_cargo_git_references(#[case] str: &str, #[case] slug: &str) {
+        let str
+            = str.replace("{c}", COMMIT);
+
+        let reference
+            = Reference::from_file_string(&str).unwrap();
+
+        assert!(matches!(reference, Reference::CargoGit(_)));
+        assert_eq!(reference.to_file_string(), str);
+        assert_eq!(reference.slug(), slug);
+    }
+
     #[test]
     fn test_cargo_reference_aliasing() {
         let reference
@@ -506,6 +541,8 @@ mod tests {
     #[rstest]
     #[case("cargo:^1.0.0")]
     #[case("cargo:1.0")]
+    #[case("cargo:git+https://github.com/user/repo.git")]
+    #[case("cargo:git+https://github.com/user/repo.git#commit=abcdef&version=1.0.0")]
     fn test_cargo_references_are_pinned(#[case] str: &str) {
         assert!(Reference::from_file_string(str).is_err());
     }

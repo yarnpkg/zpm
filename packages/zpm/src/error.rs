@@ -961,6 +961,18 @@ pub enum Error {
     #[error("Version {} of crate {} isn't in the index", DataType::Code.colorize(.1), DataType::Code.colorize(.0))]
     CrateVersionNotFound(String, String),
 
+    #[error("The repository {} doesn't have a crate named {}", .1, DataType::Code.colorize(.0))]
+    CrateNotInRepository(String, String),
+
+    #[error("There's no crate {} with the version {} in the repository", DataType::Code.colorize(.0), DataType::Code.colorize(.1))]
+    CrateVersionNotInRepository(String, String),
+
+    #[error("In the repository {0}: {1}")]
+    InvalidCargoRepository(String, std::sync::Arc<Error>),
+
+    #[error("Cargo considers {} and {} to be the same repository; its URL must be the same everywhere", .0, .1)]
+    DuplicateCargoRepository(String, String),
+
     #[error("The Cargo index at {0} can't be read: {1}")]
     InvalidCargoIndex(String, String),
 

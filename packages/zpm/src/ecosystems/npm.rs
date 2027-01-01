@@ -8,7 +8,7 @@ use crate::{
     error::Error,
     fetchers,
     install::{FetchResult, InstallContext, ResolutionResult},
-    island_types::{IslandVersion, IslandVersionSet},
+    island_types::{IslandSlot, IslandVersion, IslandVersionSet},
     resolvers,
 };
 
@@ -98,7 +98,7 @@ impl Ecosystem for NpmEcosystem {
         }
     }
 
-    async fn candidates(ctx: &InstallContext<'_>, ident: &Ident) -> Result<Vec<IslandVersion>, Error> {
+    async fn candidates(ctx: &InstallContext<'_>, ident: &Ident, _slot: Option<&IslandSlot>) -> Result<Vec<IslandVersion>, Error> {
         let versions
             = resolvers::resolve_versions(ctx, &Registry::Npm(ident.clone())).await?;
 

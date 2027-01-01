@@ -56,7 +56,8 @@ The crates depend on each other through their `path` dependencies, which Yarn fo
 
 ## Differences from Cargo
 
-- The crates come from crates.io (or the sparse index set by `cargoRegistryServer`); git dependencies and other registries aren't supported yet.
+- The crates come from crates.io (or the sparse index set by `cargoRegistryServer`) and from [git repositories](/protocol/cargo#git-repositories), which must be listed in `approvedSources`; other registries aren't supported yet.
+- The crates of git repositories only have the files of their own folder.
 - `[patch]` and `[replace]` aren't supported yet.
 - The `path` dependencies of a crate must be crates of the same island.
 - A project has a single Cargo workspace, at its root, and a single Cargo island.

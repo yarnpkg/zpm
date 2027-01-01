@@ -5,11 +5,13 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use toml_edit::{Array, DocumentMut, InlineTable, Item, TableLike, Value};
 use wax::{Glob, Program};
-use zpm_primitives::{CargoRange, CargoRangeParameters, CargoRequirement, Descriptor, EcosystemName, Ident, LinkRange, Range, WorkspacePathRange};
+use zpm_git::{GitRange, GitSource, GitTreeish, PrepareParams};
+use zpm_primitives::{CargoGitRange, CargoGitSelector, CargoGitSource, CargoRange, CargoRangeParameters, CargoRequirement, Descriptor, EcosystemName, Ident, LinkRange, Range, WorkspacePathRange};
 use zpm_utils::{FromFileString, Path, ToFileString, ToHumanString};
 
 use crate::{
     cargo::{
+        git::repository,
         manifest::{CARGO_MANIFEST_NAME, CargoDependency, CargoDependencyKind, CargoDependencySource, CargoWorkspace},
         workspace::{IslandCrates, describe_island_crates},
     },
@@ -17,6 +19,7 @@ use crate::{
     descriptor_loose::{LooseDescriptor, LooseResolution, ResolveOptions},
     ecosystems::DependencyScope,
     error::Error,
+    git,
     install::InstallContext,
     island::ResolvedIsland,
     manifests::{AddOptions, DeclaredDependency, DependencyKind, ManifestFormat, ManifestKind, WorkspaceDependencies},
@@ -219,11 +222,11 @@ impl ManifestFormat for CrateManifest {
 
 /// A dependency of a crate of the project, as the other manifests declare
 /// theirs: the crates of the project by their path, the other ones by their
-/// requirement. It's what the crate is described by, which every command
-/// reads: what Yarn can't install is left for the installs to report, when
-/// they get what the island solves the crates with. The crates
-/// of git repositories and of other registries are thus left out, and the
-/// invalid features are ignored.
+/// requirement or by their repository. It's what the crate is described by,
+/// which every command reads: what Yarn can't install is left for the
+/// installs to report, when they get what the island solves the crates with.
+/// The crates of other registries are thus left out, and the invalid features
+/// are ignored.
 pub fn declare_dependency(dependency: &CargoDependency, member_paths: &[Path]) -> Option<DeclaredDependency> {
     let range = match &dependency.source {
         CargoDependencySource::Path {path, ..} if member_paths.contains(path) => {
@@ -244,9 +247,12 @@ pub fn declare_dependency(dependency: &CargoDependency, member_paths: &[Path]) -
             parameters: CargoRangeParameters::new(&dependency.features, dependency.default_features).ok().flatten(),
         }),
 
-        CargoDependencySource::Git {..} => {
-            return None;
-        },
+        CargoDependencySource::Git {source, requirement} => Range::CargoGit(CargoGitRange {
+            ident: dependency.package.as_ref().map(Ident::new),
+            source: source.clone(),
+            requirement: requirement.clone(),
+            parameters: CargoRangeParameters::new(&dependency.features, dependency.default_features).ok().flatten(),
+        }),
     };
 
     let kind = match dependency.kind {
@@ -368,9 +374,21 @@ enum RequestedSource {
         requirement: Option<CargoRequirement>,
     },
 
+    /// A crate of a repository, either the way the Cargo ecosystem writes it
+    /// or the way the other git dependencies are.
+    Git {
+        crate_name: Option<Ident>,
+        source: CargoGitSource,
+        requirement: Option<CargoRequirement>,
+    },
+    Repository(GitRange),
+
     /// A crate of the project (`workspace:`).
     Sibling(Range),
 }
+
+const UNSUPPORTED_RANGE: &str = "only the crates of the registry, of git repositories, and of the project can be added to a Cargo.toml";
+const UNNAMED_CRATE: &str = "the crate must be named, as in `<crate>@<url>`; a repository can have several of them";
 
 /// A dependency as asked for on the command line.
 struct CrateRequest {
@@ -391,6 +409,22 @@ impl CrateRequest {
         let (name, source, parameters) = match descriptor {
             LooseDescriptor::Ident(params) => {
                 (&params.ident, RequestedSource::Any, None)
+            },
+
+            // The `@` of an URL can be mistaken for the one of a selector
+            LooseDescriptor::Cargo(params) if params.ident.as_str().starts_with("git+") => {
+                return Err(UNNAMED_CRATE.to_string());
+            },
+
+            LooseDescriptor::Cargo(params) if params.selector.as_ref().is_some_and(|selector| selector.starts_with("git+")) => {
+                let range
+                    = [params.selector.as_deref(), params.parameters.as_deref()].into_iter().flatten().collect::<Vec<_>>().join("#");
+
+                let Ok(Range::CargoGit(range)) = Range::from_file_string(&format!("cargo:{range}")) else {
+                    return Err(format!("`{range}` isn't a valid git repository for a crate"));
+                };
+
+                (&params.ident, RequestedSource::Git {crate_name: None, source: range.source, requirement: range.requirement}, range.parameters)
             },
 
             LooseDescriptor::Cargo(params) => {
@@ -437,18 +471,26 @@ impl CrateRequest {
                         (ident, RequestedSource::Sibling(range.clone()), None)
                     },
 
-                    Range::Git(_) => {
-                        return Err("the git repositories aren't supported yet in Cargo.toml files".to_string());
+                    Range::CargoGit(CargoGitRange {ident: crate_name, source, requirement, parameters}) => {
+                        (ident, RequestedSource::Git {crate_name: crate_name.clone(), source: source.clone(), requirement: requirement.clone()}, parameters.clone())
+                    },
+
+                    Range::Git(params) => {
+                        (ident, RequestedSource::Repository(params.git.clone()), None)
                     },
 
                     _ => {
-                        return Err("only the crates of the registry and those of the project can be added to a Cargo.toml".to_string());
+                        return Err(UNSUPPORTED_RANGE.to_string());
                     },
                 }
             },
 
+            LooseDescriptor::Range(params) if matches!(params.range, Range::Git(_) | Range::CargoGit(_)) => {
+                return Err(UNNAMED_CRATE.to_string());
+            },
+
             LooseDescriptor::Jsr(_) | LooseDescriptor::Range(_) => {
-                return Err("only the crates of the registry and those of the project can be added to a Cargo.toml".to_string());
+                return Err(UNSUPPORTED_RANGE.to_string());
             },
         };
 
@@ -474,8 +516,57 @@ enum WrittenSource {
         requirement: Option<String>,
     },
 
+    Git {
+        source: CargoGitSource,
+        requirement: Option<String>,
+    },
+
     /// The `[workspace.dependencies]` of the root manifest.
     Inherited,
+}
+
+/// The source that Cargo has for a repository given like the other git
+/// dependencies. The inner error is the reason why it can't have any.
+async fn resolve_repository(context: &InstallContext<'_>, range: &GitRange) -> Result<Result<CargoGitSource, String>, Error> {
+    if range.prepare_params != PrepareParams::default() {
+        return Ok(Err("the crates of a repository are found by their name, not by `cwd` nor `workspace`".to_string()));
+    }
+
+    let url = match &range.repo {
+        GitSource::GitHub {owner, repository} => {
+            format!("https://github.com/{owner}/{repository}")
+        },
+
+        GitSource::Url(url) => {
+            let url
+                = url.strip_prefix("git+").unwrap_or(url);
+
+            // Cargo doesn't have the short form of the SSH URLs
+            match url.split_once(':') {
+                Some((host, path)) if !path.starts_with("//") => format!("ssh://{host}/{}", path.trim_start_matches('/')),
+                _ => url.to_string(),
+            }
+        },
+    };
+
+    let source = match CargoGitSource::new(&url, CargoGitSelector::DefaultBranch) {
+        Ok(source) => source,
+        Err(err) => return Ok(Err(err.to_string())),
+    };
+
+    let selector = match &range.treeish {
+        GitTreeish::Head(head) if head == "HEAD" => CargoGitSelector::DefaultBranch,
+        GitTreeish::Head(head) => CargoGitSelector::Branch(head.clone()),
+        GitTreeish::Tag(tag) => CargoGitSelector::Tag(tag.clone()),
+        GitTreeish::Commit(commit) => CargoGitSelector::Rev(commit.clone()),
+        GitTreeish::AnythingGoes(name) => git::identify_cargo_selector(context, &repository(&source), name).await?,
+
+        GitTreeish::Semver(_) => {
+            return Ok(Err("Cargo can't pick the tag of a repository from a range".to_string()));
+        },
+    };
+
+    Ok(CargoGitSource::new(&url, selector).map_err(|err| err.to_string()))
 }
 
 /// A dependency as it's written in the manifest.
@@ -515,6 +606,11 @@ async fn resolve_request(context: &InstallContext<'_>, siblings: &Siblings<'_>, 
         parameters: parameters.clone(),
     }));
 
+    // The name of a renamed dependency isn't the one of a crate
+    let existing_crate_name = || existing.iter()
+        .find_map(|item| item.get("package")?.as_str())
+        .map_or_else(|| name.clone(), Ident::new);
+
     let (crate_name, requirement) = match source {
         RequestedSource::Any | RequestedSource::Registry {crate_name: None, requirement: None} if can_inherit => {
             return dependency(&name, name.as_str(), WrittenSource::Inherited);
@@ -530,6 +626,22 @@ async fn resolve_request(context: &InstallContext<'_>, siblings: &Siblings<'_>, 
 
         RequestedSource::Registry {crate_name, requirement} => {
             (crate_name, requirement)
+        },
+
+        RequestedSource::Git {crate_name, source, requirement} => {
+            let requirement
+                = requirement.map(|requirement| format_requirement(&requirement));
+
+            return dependency(&name, crate_name.unwrap_or_else(existing_crate_name).as_str(), WrittenSource::Git {source, requirement});
+        },
+
+        RequestedSource::Repository(range) => {
+            let source = match resolve_repository(context, &range).await? {
+                Ok(source) => source,
+                Err(reason) => return Ok(Err(reason)),
+            };
+
+            return dependency(&name, existing_crate_name().as_str(), WrittenSource::Git {source, requirement: None});
         },
 
         RequestedSource::Sibling(range) => {
@@ -556,10 +668,8 @@ async fn resolve_request(context: &InstallContext<'_>, siblings: &Siblings<'_>, 
         },
     };
 
-    // The name of a renamed dependency isn't the one of a crate
-    let crate_name = crate_name
-        .or_else(|| existing.iter().find_map(|item| item.get("package")?.as_str()).map(Ident::new))
-        .unwrap_or_else(|| name.clone());
+    let crate_name
+        = crate_name.unwrap_or_else(existing_crate_name);
 
     let requirement = match requirement {
         Some(requirement) => format_requirement(&requirement),
@@ -703,10 +813,13 @@ fn remove_keys(table: &mut dyn TableLike, keys: &[&str]) {
 }
 
 fn apply_dependency(entry: &mut dyn TableLike, dependency: &WrittenDependency, optional: bool) {
-    const GIT_KEYS: &[&str]
-        = &["git", "branch", "tag", "rev"];
+    const SELECTOR_KEYS: &[&str]
+        = &["branch", "tag", "rev"];
 
-    remove_keys(entry, GIT_KEYS);
+    if !matches!(dependency.source, WrittenSource::Git {..}) {
+        remove_keys(entry, &["git"]);
+        remove_keys(entry, SELECTOR_KEYS);
+    }
 
     match &dependency.source {
         WrittenSource::Registry {requirement} => {
@@ -727,6 +840,30 @@ fn apply_dependency(entry: &mut dyn TableLike, dependency: &WrittenDependency, o
             }
 
             set_key(entry, "path", path.as_str());
+        },
+
+        WrittenSource::Git {source, requirement} => {
+            // The requirement was about another crate
+            if !entry.contains_key("git") {
+                remove_keys(entry, &["version"]);
+            }
+
+            remove_keys(entry, &["workspace", "path", "registry", "registry-index"]);
+            set_key(entry, "git", source.url());
+
+            let selector
+                = source.selector().as_field();
+
+            for key in SELECTOR_KEYS {
+                match selector {
+                    Some((selector_key, value)) if selector_key == *key => set_key(entry, key, value),
+                    _ => remove_keys(entry, &[key]),
+                }
+            }
+
+            if let Some(requirement) = requirement {
+                set_key(entry, "version", requirement.as_str());
+            }
         },
 
         WrittenSource::Inherited => {
@@ -936,6 +1073,18 @@ mod tests {
         }
     }
 
+    fn git_crate(name: &str, source: &str, requirement: Option<&str>) -> WrittenDependency {
+        WrittenDependency {
+            name: name.to_string(),
+            package: None,
+            source: WrittenSource::Git {
+                source: CargoGitSource::from_file_string(source).unwrap(),
+                requirement: requirement.map(|requirement| requirement.to_string()),
+            },
+            parameters: CargoRangeParameters::default(),
+        }
+    }
+
     fn add(text: &str, dependency: WrittenDependency, options: &AddOptions) -> String {
         let mut document
             = text.parse::<DocumentMut>().unwrap();
@@ -1012,6 +1161,21 @@ mod tests {
         );
 
         assert_eq!(
+            add("[dependencies]\nlog = { version = \"0.4\", features = [\"std\"] } # Logs\n", git_crate("log", "git+https://example.org/log?branch=next", None), &options(false, false)),
+            "[dependencies]\nlog = { features = [\"std\"], git = \"https://example.org/log\", branch = \"next\" } # Logs\n",
+        );
+
+        assert_eq!(
+            add("[dependencies]\nlog = { git = \"https://example.org/log\", branch = \"next\", version = \"0.4\" }\n", git_crate("log", "git+https://example.org/log?tag=v1", None), &options(false, false)),
+            "[dependencies]\nlog = { git = \"https://example.org/log\", version = \"0.4\", tag = \"v1\" }\n",
+        );
+
+        assert_eq!(
+            add("[dependencies]\nlog = \"0.3\"\n", git_crate("log", "git+https://example.org/log", Some("0.4")), &options(false, false)),
+            "[dependencies]\nlog = { git = \"https://example.org/log\", version = \"0.4\" }\n",
+        );
+
+        assert_eq!(
             add("[dependencies]\nssl = { package = \"openssl\", version = \"0.9\" } # TLS\n", registry("ssl", Some("openssl"), "0.10", &["vendored"]), &options(false, false)),
             "[dependencies]\nssl = { package = \"openssl\", version = \"0.10\", features = [\"vendored\"] } # TLS\n",
         );
@@ -1050,6 +1214,8 @@ mod tests {
             let source = match request.source {
                 RequestedSource::Any => "any".to_string(),
                 RequestedSource::Sibling(range) => range.to_file_string(),
+                RequestedSource::Repository(range) => range.to_file_string(),
+                RequestedSource::Git {crate_name, source, requirement} => format!("{:?} {} {:?}", crate_name.map(|name| name.to_file_string()), source.to_file_string(), requirement.map(|requirement| requirement.to_file_string())),
                 RequestedSource::Registry {crate_name, requirement} => format!("{:?} {:?}", crate_name.map(|name| name.to_file_string()), requirement.map(|requirement| requirement.to_file_string())),
             };
 
@@ -1066,6 +1232,17 @@ mod tests {
         assert_eq!(request("json@cargo:serde_json"), "json Some(\"serde_json\") None ");
         assert_eq!(request("json@cargo:serde_json@1"), "json Some(\"serde_json\") Some(\"^1\") ");
         assert_eq!(request("core@workspace:^"), "core workspace:^ ");
+        assert_eq!(request("foo@https://github.com/bar/foo.git#tag=v1"), "foo github:bar/foo#tag=v1 ");
+        assert_eq!(request("foo@cargo:git+https://example.org/foo"), "foo None git+https://example.org/foo None ");
+        assert_eq!(request("bar@cargo:foo@git+ssh://git@example.org/foo?branch=next#version=1&features=std"), "bar Some(\"foo\") git+ssh://git@example.org/foo?branch=next Some(\"^1\") features=std");
+        assert_eq!(request("cargo:foo@git+ssh://git@example.org/foo?branch=next#version=1&features=std"), "foo None git+ssh://git@example.org/foo?branch=next Some(\"^1\") features=std");
+    }
+
+    #[test]
+    fn it_should_want_the_name_of_the_crates_of_repositories() {
+        for text in ["https://github.com/bar/foo.git", "cargo:git+https://example.org/foo", "cargo:git+ssh://git@example.org/foo"] {
+            assert_eq!(CrateRequest::parse(&LooseDescriptor::from_file_string(text).unwrap()).err().as_deref(), Some(UNNAMED_CRATE), "{text}");
+        }
     }
 
     #[test]

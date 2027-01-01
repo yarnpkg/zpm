@@ -355,6 +355,7 @@ fn package_version(locator: &Locator, resolution: &Resolution) -> String {
         Reference::PypiRegistry(params) => params.version.to_file_string(),
         Reference::CargoShorthand(params) => params.version.to_file_string(),
         Reference::CargoRegistry(params) => params.version.to_file_string(),
+        Reference::CargoGit(params) => params.version.to_file_string(),
 
         Reference::Patch(params) => package_version(&params.inner.0, resolution),
         _ => resolution.version.to_file_string(),
@@ -393,6 +394,17 @@ fn purl(package_type: &str, namespace: Option<&str>, name: &str, version: &str) 
     }
 
     purl.with_version(version).ok()?;
+
+    Some(purl.to_string())
+}
+
+/// `pkg:cargo/name@1.2.3?vcs_url=git+<url>@<commit>`
+fn git_crate_purl(ident: &Ident, version: &str, url: &str, commit: &str) -> Option<String> {
+    let mut purl
+        = PackageUrl::new("cargo", ident.as_str()).ok()?;
+
+    purl.with_version(version).ok()?;
+    purl.add_qualifier("vcs_url", format!("git+{url}@{commit}")).ok()?;
 
     Some(purl.to_string())
 }
@@ -438,6 +450,17 @@ fn identify_package(project: &Project, locator: &Locator) -> (Option<String>, Op
             purl("cargo", None, params.ident.as_str(), &params.version.to_file_string()),
             None,
         ),
+
+        Reference::CargoGit(params) => {
+            let url
+                = sanitize_url(params.source.url());
+
+            // Otherwise it would be the crate of the registry
+            let purl = url.as_ref()
+                .and_then(|url| git_crate_purl(&locator.ident, &params.version.to_file_string(), url, &params.commit));
+
+            (purl, url.map(|url| Source::Git {url, commit: params.commit.clone()}))
+        },
 
         Reference::Git(params) => match &params.git.repo {
             GitSource::GitHub {owner, repository} => (
@@ -508,11 +531,11 @@ async fn describe_package(project: &Project, context: &InstallContext<'_>, insta
         return Ok(component);
     }
 
-    if matches!(locator.reference, Reference::CargoShorthand(_) | Reference::CargoRegistry(_)) {
+    if matches!(locator.reference, Reference::CargoShorthand(_) | Reference::CargoRegistry(_) | Reference::CargoGit(_)) {
         // The archives of the crates come with the checksum of the original
         component.sha256
             = read_package_file(&package_data, fetchers::cargo::CHECKSUM_FILE_NAME)
-                .and_then(|content| fetchers::cargo::parse_checksum_file(&content).ok());
+                .and_then(|content| fetchers::cargo::parse_checksum_file(&content).ok().flatten());
 
         if let Some(bytes) = read_package_file(&package_data, CARGO_MANIFEST_NAME) {
             component.metadata = PackageMetadata::from_cargo_manifest(&String::from_utf8_lossy(&bytes));
@@ -534,7 +557,7 @@ async fn describe_package(project: &Project, context: &InstallContext<'_>, insta
 async fn fetch_package_data(context: &InstallContext<'_>, locator: &Locator, is_lazy: bool) -> Result<Option<PackageData>, Error> {
     // The fetchers of registry packages may query the registry before
     // looking into the cache; this lookup never does
-    if matches!(locator.reference, Reference::Shorthand(_) | Reference::Registry(_) | Reference::PypiShorthand(_) | Reference::PypiRegistry(_) | Reference::CargoShorthand(_) | Reference::CargoRegistry(_)) {
+    if matches!(locator.reference, Reference::Shorthand(_) | Reference::Registry(_) | Reference::PypiShorthand(_) | Reference::PypiRegistry(_) | Reference::CargoShorthand(_) | Reference::CargoRegistry(_) | Reference::CargoGit(_)) {
         if let SyncFetchAttempt::Success(result) = fetchers::try_fetch_locator_sync(context.clone(), locator, false, vec![])? {
             return Ok(Some(result.package_data));
         }

@@ -238,7 +238,7 @@ impl ManifestFormat for Manifest {
 
     fn write_ranges(&self, manifest_update: &mut ManifestUpdate, manifest_path: &Path, changes: &[&(&Declaration, Range)]) -> Result<(), Error> {
         for (declaration, range) in changes {
-            if matches!(range, Range::Cargo(_)) && !matches!(declaration.range, Range::Cargo(_)) {
+            if matches!(range, Range::Cargo(_) | Range::CargoGit(_)) && !matches!(declaration.range, Range::Cargo(_) | Range::CargoGit(_)) {
                 return Err(unsupported_crate(Descriptor::new(declaration.ident.clone(), range.clone()).to_print_string(), manifest_path));
             }
         }
