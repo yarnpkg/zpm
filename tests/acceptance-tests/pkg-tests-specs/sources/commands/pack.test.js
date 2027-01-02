@@ -869,6 +869,43 @@ describe(`Commands`, () => {
     );
 
     test(
+      `it should exclude the default archive from repeated packs`,
+      makeTemporaryEnv({}, async ({path, run}) => {
+        await fsUtils.writeFile(`${path}/index.js`, `module.exports = 42;\n`);
+        await fsUtils.writeFile(`${path}/fixtures/package.tgz`, `fixture`);
+
+        await run(`install`);
+        await run(`pack`);
+        await run(`pack`);
+
+        const paths = [];
+        await tar.t({
+          file: npath.fromPortablePath(`${path}/package.tgz`),
+          onentry: entry => paths.push(entry.path),
+        });
+
+        expect(paths.sort()).toEqual([
+          `package/fixtures/package.tgz`,
+          `package/index.js`,
+          `package/package.json`,
+        ]);
+
+        await run(`pack`, `--out`, `custom.tgz`);
+        await run(`pack`, `--out`, `custom.tgz`);
+
+        const customPaths = [];
+        await tar.t({
+          file: npath.fromPortablePath(`${path}/custom.tgz`),
+          onentry: entry => customPaths.push(entry.path),
+        });
+
+        expect(customPaths).toContain(`package/custom.tgz`);
+        expect(customPaths).not.toContain(`package/package.tgz`);
+        expect(customPaths).toContain(`package/fixtures/package.tgz`);
+      }),
+    );
+
+    test(
       `it should put the file relative to the workspace root by default`,
       makeTemporaryEnv({
         name: `@scope/test`,

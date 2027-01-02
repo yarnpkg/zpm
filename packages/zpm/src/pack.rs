@@ -708,6 +708,8 @@ pub fn pack_list(project: &Project, workspace: &Workspace, manifest: &Manifest) 
 
     add_pack_root_paths(&mut glob_ignore, roots)?;
 
+    glob_ignore.add(&Path::new(), "/package.tgz")?;
+
     let final_list = pack_list
         .files
         .into_iter()
