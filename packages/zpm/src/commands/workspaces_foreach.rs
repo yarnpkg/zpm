@@ -7,7 +7,7 @@ use zpm_primitives::Ident;
 use zpm_utils::{DataType, Path, ToFileString, ToHumanString, Unit};
 
 use crate::{
-    algos::scc_tarjan_pearce, commands::{PartialYarnCli, YarnCli}, ecosystems::EcosystemOption, error::Error, project::Project, script::read_output_lines, workspace_glob::WorkspaceGlob, workspace_selection::{FollowedDependencies, WorkspaceSelection}
+    algos::scc_tarjan_pearce, commands::{PartialYarnCli, YarnCli}, ecosystems::EcosystemOption, error::Error, install::InstallContext, project::Project, script::read_output_lines, workspace_glob::WorkspaceGlob, workspace_selection::{FollowedDependencies, WorkspaceSelection}
 };
 
 /// An SCC island containing workspaces that can be run together,
@@ -525,13 +525,14 @@ impl WorkspacesForeach {
         }
 
         if self.is_topological || self.is_topological_dev {
-            Ok(Selection::Topological(self.topological_sort(project, &selection)))
+            Ok(Selection::Topological(self.topological_sort(project, &selection)?))
         } else {
             Ok(Selection::List(selection.into_iter().collect()))
         }
     }
 
-    fn topological_sort(&self, project: &Project, selection: &BTreeSet<Ident>) -> Vec<TopologicalIsland> {
+    fn topological_sort(&self, project: &Project, selection: &BTreeSet<Ident>) -> Result<Vec<TopologicalIsland>, Error> {
+        let context = InstallContext::default().with_project(Some(project));
         // Build dependency graph for selected workspaces only
         let mut graph: BTreeMap<Ident, BTreeSet<Ident>>
             = BTreeMap::new();
@@ -547,7 +548,7 @@ impl WorkspacesForeach {
                 false => &self.followed_dependencies,
             };
 
-            let deps: BTreeSet<Ident> = followed_dependencies.of(project, workspace)
+            let deps: BTreeSet<Ident> = followed_dependencies.of(project, &context, workspace)?
                 .into_iter()
                 .filter(|dep| selection.contains(dep))
                 .collect();
@@ -560,7 +561,7 @@ impl WorkspacesForeach {
             = scc_tarjan_pearce(&graph);
 
         // Build islands with their external dependencies
-        sccs.into_iter()
+        Ok(sccs.into_iter()
             .map(|scc_idents| {
                 let scc_set: BTreeSet<Ident>
                     = scc_idents.iter().cloned().collect();
@@ -585,7 +586,7 @@ impl WorkspacesForeach {
                     depends_on,
                 }
             })
-            .collect()
+            .collect())
     }
 
     fn script_name(&self, args: Vec<String>) -> Option<(String, bool)> {

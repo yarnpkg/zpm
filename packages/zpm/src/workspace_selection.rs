@@ -1,15 +1,17 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use zpm_macro_enum::zpm_enum;
-use zpm_primitives::Ident;
+use zpm_primitives::{Ident, WorkspaceIdentReference};
 use zpm_utils::Glob;
 
 use crate::{
     ecosystems::EcosystemOption,
     error::Error,
     git_utils,
+    install::InstallContext,
     manifests::DependencyKind,
     project::{Project, Workspace},
+    resolvers::workspace::resolve_locator_ident,
     workspace_glob::WorkspaceGlob,
 };
 
@@ -27,21 +29,39 @@ pub enum FollowedDependencies {
 }
 
 impl FollowedDependencies {
-    /// The workspaces a workspace depends on (through `workspace:` ranges)
-    /// for this kind of dependencies.
-    pub fn of(&self, project: &Project, workspace: &Workspace) -> BTreeSet<Ident> {
-        project.dependencies_on_workspaces(workspace).into_iter()
-            .filter(|dependency| dependency.declared.as_ref().is_some_and(|declared| {
-                let is_followed = match declared.kind {
-                    DependencyKind::Regular => matches!(self, FollowedDependencies::All | FollowedDependencies::Prod),
-                    DependencyKind::Dev => matches!(self, FollowedDependencies::All | FollowedDependencies::Dev),
-                    DependencyKind::Optional => false,
-                };
+    /// The workspaces a workspace depends on for this kind of dependencies.
+    pub fn of(&self, project: &Project, context: &InstallContext<'_>, workspace: &Workspace) -> Result<BTreeSet<Ident>, Error> {
+        if workspace.package_json().is_none() || workspace.island.is_some() {
+            return Ok(project.dependencies_on_workspaces(workspace).into_iter()
+                .filter(|dependency| dependency.declared.as_ref().is_some_and(|declared| {
+                    self.follows(declared.kind) && declared.descriptor.range.is_workspace()
+                }))
+                .map(|dependency| dependency.workspace.name.clone())
+                .collect());
+        }
 
-                is_followed && declared.descriptor.range.is_workspace()
-            }))
-            .map(|dependency| dependency.workspace.name.clone())
-            .collect()
+        let dependencies = workspace.manifest.dependencies();
+        let normalized = resolve_locator_ident(context, &workspace.locator(), &WorkspaceIdentReference {ident: workspace.name.clone()})?.resolution.dependencies;
+
+        Ok(dependencies.into_iter()
+            .filter_map(|declared| {
+                if !self.follows(declared.kind) {
+                    return None;
+                }
+
+                let descriptor = normalized.get(&declared.descriptor.ident)?;
+                project.try_workspace_by_descriptor(descriptor).ok().flatten()
+            })
+            .map(|dependency| dependency.name.clone())
+            .collect())
+    }
+
+    fn follows(&self, kind: DependencyKind) -> bool {
+        match kind {
+            DependencyKind::Regular => matches!(self, FollowedDependencies::All | FollowedDependencies::Prod),
+            DependencyKind::Dev => matches!(self, FollowedDependencies::All | FollowedDependencies::Dev),
+            DependencyKind::Optional => false,
+        }
     }
 }
 
@@ -154,10 +174,11 @@ impl<'a> WorkspaceSelection<'a> {
             = seeds.clone();
 
         if self.follows_dependencies() || self.follows_dependents() {
+            let context = InstallContext::default().with_project(Some(project));
             let dependency_map: BTreeMap<Ident, BTreeSet<Ident>>
                 = project.workspaces.iter()
-                    .map(|w| (w.name.clone(), self.followed_dependencies.of(project, w)))
-                    .collect();
+                    .map(|w| Ok((w.name.clone(), self.followed_dependencies.of(project, &context, w)?)))
+                    .collect::<Result<_, Error>>()?;
 
             // Dependents first, so that dependencies are then followed from
             // the dependents too (`--follow-dependents --follow-dependencies`
